@@ -56,6 +56,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
         self.assertEqual(PURE_OWNER_LOCAL_JSON_BOUNDARIES, {
             "app/rust/crates/acquisition/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/main.rs",
+            "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
             "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_seo_steps_pure/src/main.rs",
             "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",
@@ -73,6 +74,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/crates/acquisition/src/operations.rs",
             "app/rust/crates/acquisition/src/new_owner_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/new_owner_json.rs",
+            "app/rust/services/temporal_acquisition_pure/src/unreviewed_pilot_fixture_json.rs",
             "app/rust/crates/truth_domain/src/operations.rs",
             "app/rust/crates/truth_domain/src/new_owner_json.rs",
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/new_acquisition_json.rs",
