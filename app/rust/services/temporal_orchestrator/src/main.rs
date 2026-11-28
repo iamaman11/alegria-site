@@ -294,8 +294,13 @@ async fn check_orchestrator_dependency_health() -> Result<()> {
     }
     let url = Url::parse(&config.temporal_url)?;
     let host = url.host_str().context("Temporal URL host missing")?;
-    let port = url.port_or_known_default().context("Temporal URL port missing")?;
-    timeout(Duration::from_millis(1500), TcpStream::connect((host, port)))
+    let port = url
+        .port_or_known_default()
+        .context("Temporal URL port missing")?;
+    timeout(
+        Duration::from_millis(1500),
+        TcpStream::connect((host, port)),
+    )
         .await
         .context("Temporal TCP probe timed out")??;
     Ok(())

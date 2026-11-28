@@ -301,8 +301,13 @@ async fn check_owner_dependency_health() -> Result<()> {
     ensure!(!namespace.is_empty() && namespace.trim() == namespace);
     let url = Url::parse(&std::env::var("TEMPORAL_URL")?)?;
     let host = url.host_str().context("Temporal URL host missing")?;
-    let port = url.port_or_known_default().context("Temporal URL port missing")?;
-    timeout(Duration::from_millis(1500), TcpStream::connect((host, port)))
+    let port = url
+        .port_or_known_default()
+        .context("Temporal URL port missing")?;
+    timeout(
+        Duration::from_millis(1500),
+        TcpStream::connect((host, port)),
+    )
         .await
         .context("Temporal TCP probe timed out")??;
     Ok(())
