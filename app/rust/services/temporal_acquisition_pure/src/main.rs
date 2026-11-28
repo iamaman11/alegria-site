@@ -34,7 +34,7 @@ use temporalio_sdk::{
 };
 use url::Url;
 
-mod pilot_classify_fixture;
+mod pilot_classify_fixture_json;
 
 const OWNER_QUEUE_V1: &str = "alegria-acquisition-pure-owner-v1";
 const OWNER_LIVE_OPT_IN: &str = "ALEGRIA_ENABLE_ACQUISITION_PURE_OWNER_V1";
@@ -335,7 +335,7 @@ async fn main() -> Result<()> {
             ensure!(args.next().is_none(), "unexpected pilot fixture arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
             let document =
-                pilot_classify_fixture::export_pilot_fixture(Path::new(&path), &build_id)?;
+                pilot_classify_fixture_json::export_pilot_fixture(Path::new(&path), &build_id)?;
             println!("{document}");
             return Ok(());
         }

@@ -1,4 +1,4 @@
-//! Test-only, offline authoring of a *non-authorizing* one-step Acquisition
+//! Test-only JSON boundary for offline authoring of a *non-authorizing* one-step Acquisition
 //! fixture. The fixture is pinned to synthetic .test HTML, one approved
 //! operation and a zero-provider budget. No SQL, Temporal, network or grant
 //! effect occurs here. Distinct real SQL principals and an independently
