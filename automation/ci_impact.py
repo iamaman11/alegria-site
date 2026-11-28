@@ -137,12 +137,18 @@ CI_ONLY_VERIFY_FILES = {
     # Exact read-only native operator entrypoint. Its parser is exercised by
     # windows-operator-smoke, not by live Docker/credential access in PR CI.
     "infra/local/windows_site_architect_control.ps1",
+    # Deterministic, read-only drift planner; source is verified by the same
+    # Windows offline smoke as Docker CONTROL (no runtime image input).
+    "infra/local/windows_site_architect_plan.ps1",
+    "infra/local/windows_site_architect_images.ps1",
+    "infra/local/windows_site_architect_image_verify.ps1",
     # Read-only, process-tree-bounded CLI diagnostics and two standalone
     # pilot Compose operators; tested by the Windows offline operator smoke.
     "infra/local/windows_site_architect_process.ps1",
     "infra/local/windows_site_architect_transport.ps1",
     "infra/local/windows_site_architect_pure_owners.ps1",
     "automation/smoke_windows_stack.ps1",
+    "automation/smoke_windows_site_architect_image_artifact.ps1",
 } | PHYSICAL_STUDY_ONLY_FILES
 
 # Release packaging has a narrower input graph than PR verification. These
@@ -172,14 +178,21 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/run_rust_owned_check.sh",
     "automation/check_windows_staging_rollback.py",
     "automation/smoke_windows_stack.ps1",
+    "automation/smoke_windows_site_architect_image_artifact.ps1",
     "infra/local/windows_staging.ps1",
     "infra/local/windows_stack.ps1",
     # Operator runbook text is never an input to the Linux Worker image.
     "infra/local/README.md",
     "infra/local/windows_site_architect_control.ps1",
+    "infra/local/windows_site_architect_plan.ps1",
+    "infra/local/windows_site_architect_images.ps1",
+    "infra/local/windows_site_architect_image_verify.ps1",
     "infra/local/windows_site_architect_process.ps1",
     "infra/local/windows_site_architect_transport.ps1",
     "infra/local/windows_site_architect_pure_owners.ps1",
+    # Native pilot Compose deployment topology does not enter Worker images.
+    "infra/site_architect/compose.transport-pilot.yml",
+    "infra/site_architect/compose.pure-owners-pilot.yml",
     "docs/ci-fast-path.md",
     "docs/ARCHITECTURE_BOUNDARIES.md",
 }) | WORKER_NONDELIVERY_FILES | AUTOMATION_SOURCE_DOCUMENTS | PHYSICAL_STUDY_ONLY_FILES
@@ -1447,6 +1460,9 @@ def ci_jobs_for_change(
 
     if any(path in {"infra/local/windows_stack.ps1",
                     "infra/local/windows_site_architect_control.ps1",
+                    "infra/local/windows_site_architect_plan.ps1",
+                    "infra/local/windows_site_architect_images.ps1",
+                    "infra/local/windows_site_architect_image_verify.ps1",
                     "infra/local/windows_site_architect_process.ps1",
                     "infra/local/windows_site_architect_transport.ps1",
                     "infra/local/windows_site_architect_pure_owners.ps1"} or

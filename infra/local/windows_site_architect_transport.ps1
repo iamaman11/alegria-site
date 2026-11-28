@@ -21,6 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $compose = Join-Path $root 'infra\site_architect\compose.transport-pilot.yml'
@@ -36,18 +37,63 @@ $cloudflared = 'cloudflare/cloudflared:2026.11.2'
 $composeArgs = @('compose', '-p', $project, '--project-directory', $root, '-f', $compose)
 
 function Assert-Exit([string]$Stage) {
+    # Only git/gh use this legacy native exit check. Docker is always bounded.
     if ($LASTEXITCODE -ne 0) { throw "$Stage failed (exit $LASTEXITCODE)" }
 }
+function Invoke-GuardedDocker {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Stage,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [ValidateRange(1, 120)][int]$TimeoutSeconds = 12,
+        [switch]$Mutating,
+        [switch]$AllowMissing
+    )
+    $result = Invoke-BoundedSiteArchitectProcess -Executable $docker `
+        -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+    if ($result.timed_out -or $result.error_kind -eq 'process_failed_unknown_effect') {
+        $classification = if ($Mutating) { 'TIMEOUT_UNKNOWN_EFFECT' } else { 'DOCKER_READ_TIMEOUT' }
+        throw "$classification STAGE=$Stage. Inspect exact Docker state; do not replay the operation."
+    }
+    if ($result.exit_code -ne 0) {
+        # Absence is not the same as daemon failure or a permissions error.
+        if ($AllowMissing -and $result.exit_code -eq 1 -and
+            $result.stderr -match 'No such (object|container)') { return $null }
+        $classification = if ($Mutating) { 'MUTATION_RESULT_UNVERIFIED' } else { 'DOCKER_NO_GO' }
+        throw "$classification STAGE=$Stage EXIT_CODE=$($result.exit_code). Inspect state; do not replay."
+    }
+    return $result.stdout.TrimEnd()
+}
 function Invoke-Compose([string[]]$Arguments) {
-    # Compose writes successful lifecycle progress to stderr. Preserve its
-    # exit-code check while avoiding a false COMMAND_ERROR in remote PowerShell.
-    & $docker @script:composeArgs @Arguments 2>$null
-    Assert-Exit "compose $($Arguments[0])"
+    $mutating = $Arguments[0] -ne 'config'
+    $deadline = if ($mutating) { 90 } else { 12 }
+    Invoke-GuardedDocker -Stage "compose_$($Arguments[0])" `
+        -Arguments @($script:composeArgs + $Arguments) -TimeoutSeconds $deadline -Mutating:$mutating | Out-Null
+}
+function Assert-ExpectedDockerDesktop {
+    # Physical Windows B USER readback: 29.11.2026. Never let a configured
+    # DOCKER_HOST/CONTEXT redirect privileged writes to a different daemon.
+    foreach ($variable in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG',
+            'DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
+        if ([Environment]::GetEnvironmentVariable($variable)) {
+            throw "DOCKER_TARGET_NO_GO: unexpected $variable override; no mutation"
+        }
+    }
+    $context = Invoke-GuardedDocker -Stage 'docker_context_show' `
+        -Arguments @('context','show')
+    $endpoint = Invoke-GuardedDocker -Stage 'docker_context_endpoint' `
+        -Arguments @('context','inspect','--format','{{.Endpoints.docker.Host}}')
+    $identity = Invoke-GuardedDocker -Stage 'docker_engine_identity' `
+        -Arguments @('info','--format','{{.Name}}|{{.OSType}}|{{.OperatingSystem}}')
+    if ($context -cne 'desktop-linux' -or
+        $endpoint -cne 'npipe:////./pipe/dockerDesktopLinuxEngine' -or
+        $identity -cne 'docker-desktop|linux|Docker Desktop') {
+        throw 'DOCKER_TARGET_NO_GO: expected exact Windows B Docker Desktop Linux Engine; no mutation'
+    }
 }
 function Volumes {
-    $names = @(& $docker volume ls --format '{{.Name}}')
-    Assert-Exit 'list volumes'
-    return $names
+    $names = Invoke-GuardedDocker -Stage 'volume_inventory' -Arguments @('volume','ls','--format','{{.Name}}')
+    return @($names -split '\r?\n' | Where-Object { $_ -ne '' })
 }
 function Assert-Preserved([string[]]$Before) {
     $after = @(Volumes)
@@ -56,9 +102,40 @@ function Assert-Preserved([string[]]$Before) {
     }
 }
 function Container([string]$Name) {
-    $raw = & $docker inspect $Name --format '{{json .}}' 2>$null
-    if ($LASTEXITCODE -ne 0) { return $null }
-    return (($raw | Out-String) | ConvertFrom-Json)
+    $raw = Invoke-GuardedDocker -Stage "inspect_container_$Name" `
+        -Arguments @('container','inspect',$Name,'--format','{{json .}}') -AllowMissing
+    if (-not $raw) { return $null }
+    return ($raw | ConvertFrom-Json)
+}
+function Test-ExactManagedTransport([object]$Data, [string]$Name) {
+    $service = if ($Name -ceq $script:ingress) { 'signed-ingress' }
+        elseif ($Name -ceq $script:connector) { 'cloudflared' }
+        else { throw "Unknown transport container: $Name" }
+    return $Data.Config.Labels.'com.docker.compose.project' -ceq $script:project -and
+        $Data.Config.Labels.'com.docker.compose.service' -ceq $service -and
+        $Data.Config.Labels.'com.docker.compose.oneoff' -ieq 'false'
+}
+function Assert-CloudflaredIngressIdentity([object]$IngressData, [object]$ConnectorData) {
+    if (-not $IngressData -or -not $ConnectorData -or
+        $ConnectorData.HostConfig.NetworkMode -cne ('container:' + $IngressData.Id)) {
+        throw 'CLOUDFLARED_STALE_INGRESS_NAMESPACE: tunnel is not attached to the current ingress identity'
+    }
+}
+function Enter-TransportLifecycleMutex {
+    $mutex = [System.Threading.Mutex]::new($false, 'Global\AlegriaSiteArchitectTransportLifecycle')
+    try {
+        if (-not $mutex.WaitOne(0)) { throw 'LIFECYCLE_BUSY: transport Install/Update/Remove already running' }
+    } catch [System.Threading.AbandonedMutexException] {
+        # The last owner may have been killed during a write. Do not assume
+        # the previous lifecycle had no effect or auto-repeat it.
+        try { $mutex.ReleaseMutex() } catch {}
+        $mutex.Dispose()
+        throw 'LIFECYCLE_UNKNOWN_PREVIOUS_EFFECT: inspect exact transport state before retry'
+    } catch {
+        $mutex.Dispose()
+        throw
+    }
+    return $mutex
 }
 function Assert-Isolated([object]$Data, [string]$Name) {
     if ($Data.HostConfig.Privileged -or -not $Data.HostConfig.ReadonlyRootfs -or
@@ -81,27 +158,30 @@ function Assert-Isolated([object]$Data, [string]$Name) {
 function Assert-Empty-Intents {
     $all = @(Volumes)
     if ($script:intentVolume -notin $all) { throw 'Private intent volume not installed' }
-    $result = & $docker run --rm --user '65532:65532' --network none `
-        --mount "type=volume,src=$script:intentVolume,dst=/intents,readonly" `
-        --entrypoint /bin/sh $script:helper -c `
-        'test "$(find /intents -mindepth 1 -maxdepth 1 | wc -l)" -eq 0 && echo EMPTY'
-    Assert-Exit 'inspect private intents'
-    if (($result | Out-String).Trim() -cne 'EMPTY') {
+    $result = Invoke-GuardedDocker -Stage 'private_intent_preflight' -Mutating -TimeoutSeconds 35 `
+        -Arguments @('run','--rm','--user','65532:65532','--network','none',
+            '--mount',"type=volume,src=$script:intentVolume,dst=/intents,readonly",
+            '--entrypoint','/bin/sh',$script:helper,'-c',
+            'test "$(find /intents -mindepth 1 -maxdepth 1 | wc -l)" -eq 0 && echo EMPTY')
+    if ($result.Trim() -cne 'EMPTY') {
         throw 'Private intent directory contains grants; refuse automatic cutover'
     }
 }
 function Assert-Pilot-Images([string]$SourceSha) {
     foreach ($image in @(('alegria-site-architect-pg:' + $SourceSha), $script:cloudflared, $script:helper)) {
-        & $docker image inspect $image --format '{{.Id}}' | Out-Null
-        Assert-Exit "inspect preinstalled image $image (Windows must not build/pull)"
+        Invoke-GuardedDocker -Stage 'preinstalled_image' -Arguments @('image','inspect',$image,'--format','{{.Id}}') | Out-Null
     }
     $image = 'alegria-site-architect-pg:' + $SourceSha
-    $revision = (& $docker image inspect $image `
-        --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' | Out-String).Trim()
-    Assert-Exit 'inspect native image provenance label'
+    $revision = Invoke-GuardedDocker -Stage 'image_provenance' `
+        -Arguments @('image','inspect',$image,'--format','{{index .Config.Labels "by.alegria.source-head-sha"}}')
     if ($revision -cne $SourceSha) { throw 'Native owner image source SHA mismatch' }
-    $entry = (& $docker image inspect $image --format '{{json .Config.Entrypoint}}' | Out-String).Trim()
-    Assert-Exit 'inspect native owner entrypoint'
+    $healthContract = Invoke-GuardedDocker -Stage 'image_health_contract' `
+        -Arguments @('image','inspect',$image,'--format','{{index .Config.Labels "by.alegria.site-architect-healthcheck-v1"}}')
+    if ($healthContract -cne 'true') {
+        throw 'NO_GO: imported ingress image lacks native healthcheck-v1; use a new GitHub-built release'
+    }
+    $entry = Invoke-GuardedDocker -Stage 'image_entrypoint' `
+        -Arguments @('image','inspect',$image,'--format','{{json .Config.Entrypoint}}')
     if ($entry -cne '["/usr/local/bin/temporal_pg_effects"]') {
         throw 'Unexpected native ingress owner entrypoint'
     }
@@ -114,6 +194,7 @@ function Assert-Canonical-Source([string]$SourceSha) {
     Assert-Exit 'read installer source revision'
     $dirty = & git -C $root status --porcelain -- `
         'infra/local/windows_site_architect_transport.ps1' `
+        'infra/local/windows_site_architect_process.ps1' `
         'infra/site_architect/compose.transport-pilot.yml'
     Assert-Exit 'verify installer source integrity'
     if (($dirty | Out-String).Trim()) { throw 'Transport installer is locally modified' }
@@ -137,8 +218,8 @@ function Install-Private-Volumes {
     foreach ($item in @(@($script:signedVolume, $needSigned),
             @($script:connectorVolume, $needConnector), @($script:intentVolume, $needIntent))) {
         if ($item[1]) {
-            & $docker volume create --name $item[0] | Out-Null
-            Assert-Exit "create new private volume $($item[0])"
+            Invoke-GuardedDocker -Stage 'create_private_volume' -Mutating -TimeoutSeconds 25 `
+                -Arguments @('volume','create','--name',$item[0]) | Out-Null
         }
     }
     if ($needSigned -or $needConnector -or $needIntent) {
@@ -158,30 +239,30 @@ function Install-Private-Volumes {
         }
         $copy += 'chown 65532:65532 /new/signed /new/connector /new/intents /new/signed/admission.key /new/connector/token; '
         $copy += 'chmod 700 /new/signed /new/connector /new/intents; chmod 600 /new/signed/admission.key /new/connector/token; echo VOLUMES_READY'
-        & $docker run --rm --user '0:0' --network none @mounts `
-            --entrypoint /bin/sh $script:helper -c $copy
-        Assert-Exit 'stage private secret volumes'
+        Invoke-GuardedDocker -Stage 'stage_private_secret_volumes' -Mutating -TimeoutSeconds 40 `
+            -Arguments @(@('run','--rm','--user','0:0','--network','none') + $mounts +
+                @('--entrypoint','/bin/sh',$script:helper,'-c',$copy)) | Out-Null
     }
     # Read-only preflight; no file content leaves the container.
-    & $docker run --rm --user '65532:65532' --network none `
-        --mount "type=volume,src=$script:signedVolume,dst=/signed,readonly" `
-        --mount "type=volume,src=$script:connectorVolume,dst=/connector,readonly" `
-        --entrypoint /bin/sh $script:helper -c `
-        'test -s /signed/admission.key && test -s /connector/token && test "$(stat -c %a /signed/admission.key)" = 600 && test "$(stat -c %a /connector/token)" = 600'
-    Assert-Exit 'verify private-file access and mode'
+    Invoke-GuardedDocker -Stage 'verify_private_file_modes' -Mutating -TimeoutSeconds 35 `
+        -Arguments @('run','--rm','--user','65532:65532','--network','none',
+            '--mount',"type=volume,src=$script:signedVolume,dst=/signed,readonly",
+            '--mount',"type=volume,src=$script:connectorVolume,dst=/connector,readonly",
+            '--entrypoint','/bin/sh',$script:helper,'-c',
+            'test -s /signed/admission.key && test -s /connector/token && test "$(stat -c %a /signed/admission.key)" = 600 && test "$(stat -c %a /connector/token)" = 600') | Out-Null
     Assert-Empty-Intents
 }
 
 if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'Docker CLI missing from B:' }
-& $docker info --format '{{.ServerVersion}}' | Out-Null
-Assert-Exit 'Docker Linux Engine not ready; start Docker Desktop in interactive session'
+Invoke-GuardedDocker -Stage 'docker_engine_info' -Arguments @('info','--format','{{.ServerVersion}}') | Out-Null
 
 if ($Action -eq 'Status') {
+    Assert-ExpectedDockerDesktop
     foreach ($name in @($ingress, $connector)) {
         $data = Container $name
         if (-not $data) { Write-Output "CONTAINER=$name STATUS=absent"; continue }
         Assert-Isolated $data $name
-        $managed = $data.Config.Labels.'com.docker.compose.project' -ceq $project
+        $managed = Test-ExactManagedTransport $data $name
         Write-Output "CONTAINER=$name STATUS=$($data.State.Status) MANAGED=$managed IMAGE=$($data.Config.Image)"
     }
     Write-Output "VOLUMES_PRESENT=$(@((Volumes) | Where-Object { $_ -in @($signedVolume,$connectorVolume,$intentVolume) }).Count)/3"
@@ -191,14 +272,25 @@ if ($Action -eq 'Status') {
 if ($AdoptExistingTransport -and $Action -ne 'Install') {
     throw '-AdoptExistingTransport is only permitted for Install'
 }
+$lifecycleMutex = Enter-TransportLifecycleMutex
+try {
+Assert-ExpectedDockerDesktop
 $before = @(Volumes)
 if ($Action -eq 'Remove') {
+    $installedCount = 0
     foreach ($name in @($ingress, $connector)) {
         $data = Container $name
-        if ($data -and $data.Config.Labels.'com.docker.compose.project' -cne $project) {
+        if ($data -and -not (Test-ExactManagedTransport $data $name)) {
             throw "Refuse to remove unmanaged container: $name"
         }
+        if ($data) { $installedCount++ }
     }
+    if ($installedCount -eq 0) {
+        Write-Output "REMOVE=ALREADY_ABSENT PROJECT=$project VOLUMES_PRESERVED=$($before.Count)"
+        exit 0
+    }
+    # Refuse to retire an ingress with live private authorization intents.
+    Assert-Empty-Intents
     # Never delete unlisted same-project orphans as an implicit side effect.
     Invoke-Compose @('down')
     Assert-Preserved $before
@@ -210,11 +302,12 @@ if (-not $Commit) { throw "$Action requires a 40-character GitHub owner image SH
 Assert-Canonical-Source $Commit
 Assert-Pilot-Images $Commit
 $env:SITE_ARCHITECT_PG_IMAGE_SHA = $Commit
+Invoke-Compose @('config', '--quiet')
 
 if ($Action -eq 'Update') {
     foreach ($name in @($ingress, $connector)) {
         $data = Container $name
-        if (-not $data -or $data.Config.Labels.'com.docker.compose.project' -cne $project) {
+        if (-not $data -or -not (Test-ExactManagedTransport $data $name)) {
             throw "Update requires an installed Compose-managed transport: $name"
         }
     }
@@ -223,7 +316,7 @@ if ($Action -eq 'Update') {
     $unmanaged = @()
     foreach ($name in @($ingress, $connector)) {
         $data = Container $name
-        if ($data -and $data.Config.Labels.'com.docker.compose.project' -cne $project) {
+        if ($data -and -not (Test-ExactManagedTransport $data $name)) {
             Assert-Isolated $data $name
             $unmanaged += $name
         }
@@ -232,37 +325,76 @@ if ($Action -eq 'Update') {
         throw 'Unmanaged v2 pilot exists; explicit -AdoptExistingTransport required'
     }
     Install-Private-Volumes
-    $nets = @(& $docker network ls --format '{{.Name}}')
-    Assert-Exit 'list networks'
+    $networkResult = Invoke-GuardedDocker -Stage 'network_inventory' `
+        -Arguments @('network','ls','--format','{{.Name}}')
+    $nets = @($networkResult -split '\r?\n' | Where-Object { $_ -ne '' })
     if ($network -notin $nets) {
-        & $docker network create --driver bridge $network | Out-Null
-        Assert-Exit 'create private connector network'
+        Invoke-GuardedDocker -Stage 'create_private_network' -Mutating -TimeoutSeconds 25 `
+            -Arguments @('network','create','--driver','bridge',$network) | Out-Null
     }
 } else {
     throw 'Unknown transport action'
 }
 
-Invoke-Compose @('config', '--quiet')
+# Check the intent boundary immediately before the next destructive cutover.
+Assert-Empty-Intents
 if ($unmanaged.Count) {
     # Explicit one-time cutover after all prerequisites are checked. Never -v.
     foreach ($name in @($connector, $ingress)) {
         if ($name -in $unmanaged) {
-            & $docker rm -f $name | Out-Null
-            Assert-Exit "retire exact unmanaged transport container $name"
+            Invoke-GuardedDocker -Stage 'retire_unmanaged_transport' -Mutating -TimeoutSeconds 35 `
+                -Arguments @('rm','-f',$name) | Out-Null
         }
     }
 }
-$upArgs = @('up', '-d', '--no-build', '--pull', 'never')
-# Compose reconciles only changed image/config state and preserves volumes.
-Invoke-Compose $upArgs
-foreach ($name in @($ingress, $connector)) {
-    $data = Container $name
-    if (-not $data -or $data.State.Status -cne 'running' -or
-        $data.Config.Labels.'com.docker.compose.project' -cne $project) {
-        throw "Transport container failed readiness: $name"
+# A dependent cloudflared with network_mode:service:signed-ingress cannot
+# safely be reconciled together with an ingress whose container ID changes.
+# Bring up the exact ingress service first; only then repair the dependent
+# network namespace. On either failure, report UNKNOWN and require readback.
+Invoke-Compose @('up','-d','--no-deps','--no-build','--pull','never',
+    '--wait','--wait-timeout','60','signed-ingress')
+$ingressData = Container $ingress
+if (-not $ingressData -or $ingressData.State.Status -cne 'running' -or
+    -not (Test-ExactManagedTransport $ingressData $ingress) -or
+    $ingressData.State.Health.Status -cne 'healthy') {
+    throw 'NO_GO: signed ingress native healthcheck is not healthy; no authorization conclusion'
+}
+Assert-Isolated $ingressData $ingress
+# Guard the second, separately scoped phase against new private intents.
+Assert-Empty-Intents
+$connectorBefore = Container $connector
+if ($connectorBefore -and -not (Test-ExactManagedTransport $connectorBefore $connector)) {
+    throw 'Cloudflared ownership changed after ingress cutover; refuse replacement'
+}
+$upConnector = @('up','-d','--no-deps','--no-build','--pull','never',
+    '--wait','--wait-timeout','60')
+if ($connectorBefore -and
+    $connectorBefore.HostConfig.NetworkMode -cne ('container:' + $ingressData.Id)) {
+    # Old ingress namespace: this is the single justified scoped recreation.
+    $upConnector += '--force-recreate'
+}
+$upConnector += 'cloudflared'
+Invoke-Compose $upConnector
+$connectorData = Container $connector
+if (-not $connectorData -or $connectorData.State.Status -cne 'running' -or
+    -not (Test-ExactManagedTransport $connectorData $connector)) {
+    throw 'Cloudflared scoped Compose readback missing or not running'
+}
+Assert-CloudflaredIngressIdentity $ingressData $connectorData
+$targets = @(
+    [PSCustomObject]@{name=$ingress;data=$ingressData}
+    [PSCustomObject]@{name=$connector;data=$connectorData}
+)
+foreach ($target in $targets) {
+    Assert-Isolated $target.data $target.name
+    if ($target.name -ceq $ingress) {
+        Write-Output "SERVICE=HEALTHY NAME=$($target.name) ADMISSION=NOT_CHECKED"
+    } else {
+        Write-Output "SERVICE=RUNNING NAME=$($target.name) PROVIDER=NOT_VERIFIED"
     }
-    Assert-Isolated $data $name
-    Write-Output "SERVICE=PASS NAME=$name"
 }
 Assert-Preserved $before
 Write-Output "$Action=PASS SOURCE_SHA=$Commit PROJECT=$project SQL_GRANTS=NONE"
+} finally {
+    try { $lifecycleMutex.ReleaseMutex() } finally { $lifecycleMutex.Dispose() }
+}

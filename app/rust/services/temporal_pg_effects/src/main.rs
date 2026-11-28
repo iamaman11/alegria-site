@@ -648,6 +648,11 @@ async fn main() -> Result<()> {
     // credentials, live Temporal, and the experimental Worker enable flag.
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == std::ffi::OsStr::new("--healthcheck") {
+            anyhow::ensure!(args.next().is_none(), "unexpected healthcheck arguments");
+            operator_signed_ingress_v1::check_private_ingress_listener().await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--replay-history") {
             let path = args
                 .next()

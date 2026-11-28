@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-  Bounded, read-only Docker diagnostics and siteArchitect pilot status.
+  Bounded, read-only Docker diagnostics, pilot status and release plan.
 .DESCRIPTION
   Keeps the existing transport and pure-owner Compose lifecycles separate.
   Refuses to turn Docker health into a claim of SQL admission, user identity,
@@ -10,14 +10,16 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Doctor')][string]$Action = 'Status',
+    [ValidateSet('Status', 'Doctor', 'Plan')][string]$Action = 'Status',
     [ValidateSet('Text', 'Json')][string]$Format = 'Text',
     [string]$HomeOnB = 'B:\Alegria',
+    [string]$Commit,
     [ValidateRange(2, 30)][int]$TimeoutSeconds = 10
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
+. (Join-Path $PSScriptRoot 'windows_site_architect_plan.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
 $dockerPresent = Test-Path -LiteralPath $docker -PathType Leaf
@@ -40,12 +42,31 @@ function Assert-DiagnosticSuccess([object]$Result, [string]$Stage) {
 
 if ($Action -eq 'Doctor') {
     $checks = @()
+    $targetFailure = $null
+    $targetIdentity = $null
+    if ($dockerPresent) {
+        try {
+            # A healthy Docker CLI might point to somebody else's daemon.
+            # Resolve exact Windows B endpoint BEFORE any inventory check.
+            $targetIdentity = Assert-SiteArchitectLocalDockerTarget -Docker $docker -TimeoutSeconds $TimeoutSeconds
+        } catch {
+            $targetFailure = $_.Exception.Message
+        }
+    }
     $definitions = @(
         @{ name = 'engine_info'; args = @('info', '--format', '{{.ServerVersion}}') },
         @{ name = 'container_inventory'; args = @('ps', '--format', '{{.Names}}') },
         @{ name = 'volume_inventory'; args = @('volume', 'ls', '--format', '{{.Name}}') }
     )
-    foreach ($definition in $definitions) {
+    if ($targetFailure) {
+        $checks += [PSCustomObject]@{
+            name = 'exact_local_docker_target'; result = 'failed'
+            elapsed_ms = $null; timed_out = $targetFailure -match 'TIMEOUT'
+            exit_code = $null; count = $null
+        }
+    }
+    $probes = if ($targetFailure) { @() } else { $definitions }
+    foreach ($definition in $probes) {
         if (-not $dockerPresent) {
             $checks += [PSCustomObject]@{
                 name = $definition.name; result = 'cli_missing'; elapsed_ms = 0
@@ -71,7 +92,7 @@ if ($Action -eq 'Doctor') {
         # A hung or failed engine must not be queried a second time by Doctor.
         if ($outcome -ne 'pass') { break }
     }
-    $engineReady = $checks.Count -eq 3 -and
+    $engineReady = -not $targetFailure -and $checks.Count -eq 3 -and
         @($checks | Where-Object { $_.result -ne 'pass' }).Count -eq 0
     $report = [PSCustomObject]@{
         schema_revision = 1
@@ -80,6 +101,8 @@ if ($Action -eq 'Doctor') {
         local_checkout_sha = $sourceSha
         source_provenance = 'local_checkout_only_not_remote_attested'
         checks = $checks
+        docker_target = $targetIdentity
+        target_failure = $targetFailure
         operator_admission = 'not_checked'
         authenticated_principal = 'not_checked'
         temporal_history = 'not_checked'
@@ -101,6 +124,25 @@ if ($Action -eq 'Doctor') {
         Write-Output 'START_AUTHORIZATION=NOT_CHECKED READY_TO_START=FALSE'
     }
     if (-not $engineReady) { exit 2 }
+    exit 0
+}
+
+if ($Action -eq 'Plan') {
+    $plan = Invoke-SiteArchitectReadOnlyPlan -Docker $docker -RepoRoot $repoRoot `
+        -RequestedSha $Commit -TimeoutSeconds $TimeoutSeconds -LocalCheckoutSha $sourceSha
+    if ($Format -eq 'Json') {
+        $plan | ConvertTo-Json -Compress -Depth 8
+    } else {
+        Write-Output "DOCKER_CONTROL_PLAN=$($plan.status) REQUESTED_SHA=$Commit CHANGES=$($plan.replace_count)"
+        foreach ($component in $plan.components) {
+            Write-Output "CONTAINER=$($component.name) ACTION=$($component.action) REASON=$($component.reason)"
+        }
+        Write-Output 'SIGNED_PROVENANCE=UNVERIFIED SAFE_TO_APPLY=FALSE READY_TO_START=FALSE'
+        if ($plan.failure) { Write-Output "PLAN_FAILURE=$($plan.failure)" }
+    }
+    # Exit 0 means only a fully observed no-op. Pending replacements cannot
+    # be promoted from a read-only preview with unverified GitHub attestation.
+    if ($plan.status -ne 'plan_noop_readonly') { exit 2 }
     exit 0
 }
 

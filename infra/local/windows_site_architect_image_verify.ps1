@@ -32,10 +32,11 @@ function Read-SiteArchitect-Verified-ImageArchive {
     $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
     $owners = @('pg', 'orchestrator', 'acquisition', 'request-issuer', 'source-issuer')
     $revisionNumeric = $manifest.schema_revision -is [int] -or $manifest.schema_revision -is [long]
-    if (-not $revisionNumeric -or $manifest.schema_revision -ne 1 -or
+    if (-not $revisionNumeric -or $manifest.schema_revision -ne 2 -or
         $manifest.source_sha -cne $ExpectedSha -or $manifest.images -isnot [array] -or
         @($manifest.images).Count -ne $owners.Count -or
-        (@($manifest.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'images,schema_revision,source_sha') {
+        $manifest.archive_sha256 -cne $actualDigest -or
+        (@($manifest.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'archive_sha256,images,schema_revision,source_sha') {
         throw 'siteArchitect image manifest schema, source or owner count mismatch'
     }
     for ($i = 0; $i -lt $owners.Count; $i++) {

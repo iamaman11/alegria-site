@@ -30,11 +30,29 @@ After the source changes have passed PR CI and merged into `main`:
      -SourceSha '<40-character-main-SHA>' -RunId <GitHub-Actions-run-ID>
    ```
 
-The installer writes downloads only beneath `B:\Alegria\runtime`, checks
+The installer writes downloads only beneath `B:\Alegria\runtime` in a
+deterministic cache identified by release SHA and GitHub run ID. It checks
 the exact GitHub run and five owner identities, verifies archive checksum and
-GitHub attestation **before** `docker image load`, and verifies Docker image
-IDs, SHA labels and entrypoints **after** import. It never compiles code,
+the **exact workflow signer** for two GitHub attestations: the Docker archive
+and a signed schema-v2 manifest that binds its five image IDs to the exact
+archive SHA256. Both signatures are required before any `docker image load`;
+after import, image IDs, SHA labels and entrypoints are read back.
+A verified, unchanged import skips image load; a corrupt or interrupted cache
+is **NO-GO** pending operator inspection, never automatically deleted. Legacy
+unsigned/schema-v1 manifests are rejected for new imports; already installed
+historical Docker images are preserved. Before
+any Docker mutation it rejects alternate Docker contexts/host overrides and
+requires the physically verified Windows B `desktop-linux` named-pipe Linux
+Engine. Docker operations are bounded; an import timeout has an unknown effect
+and must not be retried blindly. It never compiles code,
 creates containers, changes Cloudflare policies or grants a Temporal Start.
+
+Current Compose pilot services require native `--healthcheck` support on the
+PostgreSQL ingress, Orchestrator and Acquisition images. Newly built images
+advertise `by.alegria.site-architect-healthcheck-v1=true`; historical images
+(including the previously imported pilot release) do not. **Do not promote
+legacy images under these Compose files.** Trigger a fresh attested GitHub
+build after the supporting code is accepted in `main`.
 
 Cutover of existing pilot containers is a separate guarded operation: inspect
 and preserve their current volumes, networks, identity binding, and secrets;
@@ -74,6 +92,14 @@ it does not delete any Docker volume, private key, database or backup. All
 operations use `--no-build --pull never` or read-only Docker queries. Windows
 never compiles or pulls a mutable native owner release.
 
+Native ingress readiness is a bounded probe of its private loopback TCP
+listener; Cloudflare Tunnel readiness and authenticated Access/SQL/Temporal
+admission require separate evidence. `cloudflared` has no fake healthcheck:
+its service depends on a healthy ingress, and the installer verifies that its
+network namespace points to the **current exact ingress container ID**. On
+an ingress replacement, a mismatched cloudflared namespace requires a scoped
+connector refresh and readback, never a broad orphan cleanup.
+
 This Compose stack intentionally has no SQL credentials, tenant grants,
 Temporal connection or published port. Its sole purpose is exercising
 Access → Worker → VPC Service → Tunnel → localhost ingress in **fail-closed**
@@ -106,6 +132,15 @@ pwsh -NoProfile -File infra/local/windows_site_architect_pure_owners.ps1 -Action
 pwsh -NoProfile -File infra/local/windows_site_architect_pure_owners.ps1 -Action Update -Commit '<40-hex-new-GitHub-image-SHA>'
 pwsh -NoProfile -File infra/local/windows_site_architect_pure_owners.ps1 -Action Remove
 ```
+
+The two pure owners expose native `--healthcheck` commands that validate
+approved local configuration/catalog and bounded TCP reachability of Temporal,
+not registration of task-queue pollers or a completed Workflow. Their Compose
+lifecycles use bounded `up --wait` and exact running/healthy readback. All
+mutating lifecycles serialize their own Compose project with a native Windows
+mutex and refuse ambiguous timeout outcomes. This does not create a cross-
+principal authorization lease: no external issuer, private intent or Temporal
+workflow may be presumed inactive simply because Docker is healthy.
 
 `Install` exports the exact three Acquisition v3 routes **from the native
 GitHub image itself** and provisions a per-source-SHA, root-owned, immutable

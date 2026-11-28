@@ -15,12 +15,50 @@ try {
         $owner = $owners[$i]
         [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + ([string]([char](98 + $i)) * 64))}
     })
-    $manifest = [ordered]@{schema_revision=1;source_sha=$source;images=$images}
+    $manifest = [ordered]@{
+        schema_revision = 2
+        source_sha = $source
+        archive_sha256 = $checksum
+        images = $images
+    }
     $path = Join-Path $root 'manifest.json'
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
 
     $ok = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
     if ($ok.Images.Count -ne 5) { throw 'Positive fixture did not pass' }
+
+    $manifest.schema_revision = 1
+    [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
+    try {
+        $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
+        throw 'Legacy unsigned manifest schema was accepted'
+    } catch {
+        if ($_.Exception.Message -eq 'Legacy unsigned manifest schema was accepted') { throw }
+    }
+    $manifest.schema_revision = 2
+
+    # Even if the detached SHA256 receipt remains valid, the sidecar must
+    # cryptographically identify these exact gzip archive bytes.
+    $manifest.archive_sha256 = 'f' * 64
+    [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
+    try {
+        $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
+        throw 'Different archive digest in identity manifest was accepted'
+    } catch {
+        if ($_.Exception.Message -eq 'Different archive digest in identity manifest was accepted') { throw }
+    }
+    $manifest.archive_sha256 = $checksum
+
+    $manifest.images[1].image_id = 'sha256:' + ('f' * 64)
+    [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
+    $modifiedSidecar = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
+    # Pure schema/hash parsing has no signature authority: this modified
+    # but structurally valid sidecar MUST be checked by independent signed
+    # manifest attestation in the installer even on the no-op path.
+    if ($modifiedSidecar.Images[1].image_id -cne ('sha256:' + ('f' * 64))) {
+        throw 'Adversarial sidecar image identity fixture was not exercised'
+    }
+    $manifest.images[1].image_id = 'sha256:' + ('c' * 64)
 
     $manifest.images[2].tag = 'wrong:tag'
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))

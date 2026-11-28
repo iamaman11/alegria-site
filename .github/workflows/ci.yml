@@ -3093,11 +3093,32 @@ jobs:
           done
           docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"
           (cd "$ARTIFACT_DIR" && sha256sum site-architect-images.tar.gz > site-architect-images.tar.gz.sha256)
+          # Bind the signed manifest's five exact image IDs to the exact
+          # signed tar.gz bytes, not just their common source commit.
+          ARCHIVE_SHA="$(cut -d ' ' -f1 "$ARTIFACT_DIR/site-architect-images.tar.gz.sha256")" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          manifest_path = Path(os.environ['ARTIFACT_DIR']) / 'manifest.json'
+          manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+          manifest['schema_revision'] = 2
+          manifest['archive_sha256'] = os.environ['ARCHIVE_SHA']
+          manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+          PY
 
       - name: Attest exact image archive provenance
         uses: actions/attest@v4
         with:
           subject-path: ${{ runner.temp }}/site-architect-image-artifact/site-architect-images.tar.gz
+
+      # The sidecar maps the five owner names/tags to image IDs. Its bytes
+      # must be independently signed before Windows may trust an already
+      # installed tag and skip docker load (strict no-op).
+      - name: Attest exact siteArchitect image identity manifest
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-image-artifact/manifest.json
 
       - name: Upload attested siteArchitect runtime images
         uses: actions/upload-artifact@v7

@@ -52,6 +52,8 @@ single **read-only** entrypoint from an exact GitHub checkout on Windows B:
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Doctor -Format Json
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status -Format Json
+pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Plan `
+  -Commit '<40-hex-imported-GitHub-owner-image-SHA>' -Format Json
 ```
 
 `Doctor` performs only three bounded read-only Docker Engine checks (`info`,
@@ -65,6 +67,17 @@ answered; it is **not** a siteArchitect or authorization readiness claim.
 queries with the same process-tree timeout mechanism; a hung status exits
 without invoking any installer.
 
+`Plan` is a **read-only preview**, not a deployment authorization. It checks the
+exact Windows B Docker Desktop Linux Engine context, desired Compose hashes,
+existing container ownership/confinement, current health, imported image
+identities and versioned native healthcheck capability. It lists only the
+four scoped pilot services as `no_op`, `replace`, or `blocked`; if ingress
+changes, its cloudflared namespace must be refreshed too. The output always
+sets `safe_to_apply=false` and `ready_to_start=false`: local tags and labels
+are **not** proof of signed GitHub provenance or SQL/Access/Temporal admission.
+Do not run Install/Update automatically on a Plan result. The binding of an
+approved plan to a particular mutating operation remains open in issue #107.
+
 The command checks both native pilot Compose lifecycles and reports four
 container states, running Docker count and preserved-volume count. Its schema
 explicitly marks user identity, SQL grants and Temporal History as `not_checked`:
@@ -77,9 +90,16 @@ owner Install/Update/Remove remain separately guarded workflows in
 Native transport and pure-owner `Update` now use Compose reconciliation for
 **changed image/config only**: they do not force-recreate unchanged services
 and do not silently remove project orphans. `Remove` remains scoped to the
-known Compose services and preserves all external volumes. A failed Docker
-operation is *not* grounds for blindly replaying an Install or Update; inspect
-the observed state first. Design and outstanding acceptance criteria are
+known Compose services and preserves all external volumes. The native pilot
+images must include `by.alegria.site-architect-healthcheck-v1=true` to run
+the new Compose healthchecks: **historical imported images do not have this
+capability and cannot be started under the new Compose files**. New images
+must be built and attested on GitHub; Windows never recompiles them. Docker
+write operations are bounded and serialized by project; a timeout means
+`TIMEOUT_UNKNOWN_EFFECT`, requiring readback and human reconciliation, not a
+blind retry. The guarded installers refuse remote Docker contexts or `DOCKER_*`
+target overrides. A failed Docker operation is *not* grounds for blindly
+replaying an Install or Update. Design and outstanding acceptance criteria are
 tracked in [Docker CONTROL issue #107](https://github.com/iamaman11/alegria-site/issues/107).
 
 Use a clean `git` checkout of the **current main** on `B:`. Supply the SHA
