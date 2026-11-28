@@ -247,6 +247,9 @@ ACQUISITION_SOURCE_ISSUER_JSON_BOUNDARIES = frozenset({
 PURE_OWNER_LOCAL_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/acquisition/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_acquisition_pure/src/main.rs",
+    # Deliberately isolated, offline ACQ-01 pilot fixture serialization only;
+    # no SQL grant or Temporal Start is reachable from this JSON boundary.
+    "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
     # SEO and Truth owner-local typed DTO/descriptor adapters and opt-in
     # Temporal wire fixtures. No sibling business policy or protocol modules
     # gain permission to parse untrusted JSON.

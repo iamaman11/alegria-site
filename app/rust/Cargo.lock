@@ -5470,6 +5470,7 @@ dependencies = [
  "acquisition",
  "anyhow",
  "operation_protocol",
+ "serde",
  "serde_json",
  "temporalio-client",
  "temporalio-common",
@@ -5478,6 +5479,7 @@ dependencies = [
  "temporalio-workflow",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

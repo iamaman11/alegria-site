@@ -122,3 +122,32 @@ preserves all Docker volumes, Temporal History and database data.
 issuing one-use approvals/grants, accepting a remote MCP user login, performing
 Temporal Start, or claiming more than the three compiled Acquisition routes
 as ready. Those are separate, physical acceptance gates for issue #94.
+
+## Bounded, offline ACQ-01 acceptance fixture (not a Start)
+
+The native Acquisition binary also accepts
+`--export-pilot-classify-fixture-v1 <private-input-json>` with
+`WORKER_BUILD_ID=<exact attested source SHA>`. This is an offline,
+provider-free **authoring** command. It returns a typed/sealed V6 one-node
+run, exact source snapshot, per-run hashes, the distinct source/request
+issuer intents, private operator intent, and canonical operator-owned
+catalog bytes. It creates **no** SQL roles, approvals, grants, Temporal
+Workflow, HTTP request or signed OAuth proof. It can never authorize itself.
+
+Its strictly bounded JSON input has schema revision 1 and requires
+`context_key` (`sitearch-pilot-*`), `source_page_id` (an already captured
+row in isolated pilot PostgreSQL), `source_record_id`, `run_id`, `request_id`,
+`authorization_event_id` (all separate canonical nonnil UUIDs), and
+`expires_at_unix_seconds` (within ten minutes). Tenant is **always**
+`site-architect-pilot`; source content and its `.example.test` URL are
+compiled synthetic fixtures; the installed operation is exclusively
+`acquisition.classify_source_page@1`; resource limits permit zero external
+effects, zero provider requests and zero spend. Inputs with unknown fields,
+stale expiry, alternate tenant/context or unpinned build are rejected.
+
+The operator must still independently create the synthetic source row,
+tenant ownership, separate least-privilege SQL identities, trusted catalog
+and exact one-use approval/issuer records, read back the real Access subject,
+and confirm server Temporal History/receipt. Do not treat the fixture's own
+hashes or successful export as independent authorization evidence. Production
+and real-source Start remain **NO-GO**.
