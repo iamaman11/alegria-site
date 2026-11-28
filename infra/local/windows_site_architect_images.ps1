@@ -16,12 +16,18 @@ $downloadRoot = 'B:\Alegria\runtime\site-architect-releases'
 if ($SourceSha -cnotmatch '^[a-f0-9]{40}$' -or $RunId -le 0) {
     throw 'An exact source SHA and positive Actions run ID are required'
 }
-foreach ($command in @('gh', 'docker', 'git')) {
+foreach ($command in @('gh', 'git')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
         throw "Required native installer CLI is missing: $command"
     }
 }
-$docker = (Get-Command docker -CommandType Application).Source
+# Windows B exposes both docker.exe and a docker shim through PATH. Selecting
+# Get-Command docker returns an Object[] and breaks the bounded process API.
+# Pin the same exact native Docker Desktop CLI as CONTROL and both lifecycles.
+$docker = 'B:\Alegria\docker\app\resources\bin\docker.exe'
+if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) {
+    throw 'Required approved Windows B Docker Desktop CLI is missing'
+}
 $dockerContext = 'desktop-linux'
 
 function Invoke-BoundedImageDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15) {

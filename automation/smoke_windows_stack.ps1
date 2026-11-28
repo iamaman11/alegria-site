@@ -389,6 +389,10 @@ foreach ($required in @('by.alegria.site-architect-healthcheck-v1',
 # The image import path must verify the *run, archive and exact IDs* even on
 # the no-op path. No Windows compilation, untrusted source or automatic retry.
 $imageSource = [System.IO.File]::ReadAllText($imagesPath)
+if (-not $imageSource.Contains('B:\Alegria\docker\app\resources\bin\docker.exe') -or
+    $imageSource.Contains('(Get-Command docker -CommandType Application).Source')) {
+    throw 'SiteArchitect image importer must pin one approved Windows B Docker executable, never a PATH array'
+}
 foreach ($required in @('Read-SiteArchitect-Verified-ImageArchive',
         'gh attestation verify', '--signer-workflow', '--deny-self-hosted-runners',
         '.github/workflows/ci.yml', 'merge-base --is-ancestor',
