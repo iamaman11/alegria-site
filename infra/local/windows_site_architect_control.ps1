@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-  One read-only status entrypoint for the independently deployed siteArchitect pilot.
+  Bounded, read-only Docker diagnostics and siteArchitect pilot status.
 .DESCRIPTION
   Keeps the existing transport and pure-owner Compose lifecycles separate.
   Refuses to turn Docker health into a claim of SQL admission, user identity,
@@ -10,23 +10,98 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status')][string]$Action = 'Status',
+    [ValidateSet('Status', 'Doctor')][string]$Action = 'Status',
     [ValidateSet('Text', 'Json')][string]$Format = 'Text',
-    [string]$HomeOnB = 'B:\Alegria'
+    [string]$HomeOnB = 'B:\Alegria',
+    [ValidateRange(2, 30)][int]$TimeoutSeconds = 10
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
-if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) {
-    throw 'siteArchitect status requires the native Docker CLI on B:'
+$dockerPresent = Test-Path -LiteralPath $docker -PathType Leaf
+$sourceSha = 'unavailable'
+if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+    $candidate = (& git -C $repoRoot rev-parse HEAD | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $candidate -cmatch '^[a-f0-9]{40}$') {
+        $sourceSha = $candidate
+    }
 }
-if (-not (Get-Command 'git' -ErrorAction SilentlyContinue)) {
-    throw 'siteArchitect status requires Git for local source identity'
+
+function Invoke-BoundedDocker([string[]]$Arguments) {
+    return Invoke-BoundedSiteArchitectProcess -Executable $docker `
+        -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
 }
-$sourceSha = (& git -C $repoRoot rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $sourceSha -cnotmatch '^[a-f0-9]{40}$') {
-    throw 'Cannot identify the checked-out siteArchitect source revision'
+function Assert-DiagnosticSuccess([object]$Result, [string]$Stage) {
+    if ($Result.timed_out) { throw "Docker CONTROL timeout at $Stage; state unknown, no automatic retry" }
+    if ($Result.exit_code -ne 0) { throw "Docker CONTROL failed at $Stage ($($Result.error_kind); exit $($Result.exit_code))" }
+}
+
+if ($Action -eq 'Doctor') {
+    $checks = @()
+    $definitions = @(
+        @{ name = 'engine_info'; args = @('info', '--format', '{{.ServerVersion}}') },
+        @{ name = 'container_inventory'; args = @('ps', '--format', '{{.Names}}') },
+        @{ name = 'volume_inventory'; args = @('volume', 'ls', '--format', '{{.Name}}') }
+    )
+    foreach ($definition in $definitions) {
+        if (-not $dockerPresent) {
+            $checks += [PSCustomObject]@{
+                name = $definition.name; result = 'cli_missing'; elapsed_ms = 0
+                timed_out = $false; exit_code = $null; count = $null
+            }
+            continue
+        }
+        $observed = Invoke-BoundedDocker -Arguments $definition.args
+        $outcome = if ($observed.timed_out) { 'timeout' }
+            elseif ($observed.exit_code -eq 0) { 'pass' }
+            else { 'failed' }
+        $count = if ($outcome -eq 'pass' -and $definition.name -ne 'engine_info') {
+            @($observed.stdout -split '\r?\n' | Where-Object { $_ -ne '' }).Count
+        } else { $null }
+        $checks += [PSCustomObject]@{
+            name = $definition.name
+            result = $outcome
+            elapsed_ms = $observed.elapsed_ms
+            timed_out = $observed.timed_out
+            exit_code = $observed.exit_code
+            count = $count
+        }
+        # A hung or failed engine must not be queried a second time by Doctor.
+        if ($outcome -ne 'pass') { break }
+    }
+    $engineReady = $checks.Count -eq 3 -and
+        @($checks | Where-Object { $_.result -ne 'pass' }).Count -eq 0
+    $report = [PSCustomObject]@{
+        schema_revision = 1
+        action = 'doctor'
+        status = if ($engineReady) { 'docker_engine_responding_admission_unverified' } else { 'docker_engine_no_go' }
+        local_checkout_sha = $sourceSha
+        source_provenance = 'local_checkout_only_not_remote_attested'
+        checks = $checks
+        operator_admission = 'not_checked'
+        authenticated_principal = 'not_checked'
+        temporal_history = 'not_checked'
+        provider_connectivity = 'not_checked'
+        ready_to_start = $false
+        next_action = if ($engineReady) {
+            'Run Status, then independently verify SQL/Access/Temporal admission before any pilot action.'
+        } else {
+            'Investigate Docker Desktop locally. A timeout means unknown state: do not replay Install or Update.'
+        }
+    }
+    if ($Format -eq 'Json') {
+        $report | ConvertTo-Json -Depth 8 -Compress
+    } else {
+        Write-Output "DOCKER_CONTROL=$($report.status) CHECKOUT_SHA=$sourceSha"
+        foreach ($check in $checks) {
+            Write-Output "CHECK=$($check.name) RESULT=$($check.result) LATENCY_MS=$($check.elapsed_ms) COUNT=$($check.count)"
+        }
+        Write-Output 'START_AUTHORIZATION=NOT_CHECKED READY_TO_START=FALSE'
+    }
+    if (-not $engineReady) { exit 2 }
+    exit 0
 }
 
 function Invoke-ReadOnly-ComponentStatus([string]$ScriptName) {
@@ -34,63 +109,96 @@ function Invoke-ReadOnly-ComponentStatus([string]$ScriptName) {
     if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
         throw "Missing native siteArchitect lifecycle: $ScriptName"
     }
-    $lines = @(& pwsh -NoProfile -File $scriptPath -Action Status -HomeOnB $HomeOnB)
-    if ($LASTEXITCODE -ne 0) {
-        throw "Native siteArchitect status failed: $ScriptName"
-    }
-    return $lines
+    $child = Invoke-BoundedSiteArchitectProcess -Executable (Get-Process -Id $PID).Path `
+        -Arguments @('-NoProfile', '-NonInteractive', '-File', $scriptPath, '-Action', 'Status', '-HomeOnB', $HomeOnB) `
+        -TimeoutSeconds ([Math]::Min(120, $TimeoutSeconds * 2))
+    Assert-DiagnosticSuccess $child "component status: $ScriptName"
+    return @($child.stdout -split '\r?\n' | Where-Object { $_ -ne '' })
 }
 
-$transport = @(Invoke-ReadOnly-ComponentStatus 'windows_site_architect_transport.ps1')
-$owners = @(Invoke-ReadOnly-ComponentStatus 'windows_site_architect_pure_owners.ps1')
-$containers = @()
-foreach ($line in @($transport) + @($owners)) {
-    if ($line -notmatch '^CONTAINER=') { continue }
-    $matched = $line -match '^CONTAINER=(?<name>[a-zA-Z0-9_.-]+) STATUS=(?<status>[a-z]+)(?: MANAGED=(?<managed>True|False) IMAGE=(?<image>[^\s]+))?$'
-    if (-not $matched) {
-        throw 'Unexpected native siteArchitect container status format'
+try {
+    if (-not $dockerPresent) { throw 'siteArchitect status requires the native Docker CLI on B:' }
+    if ($sourceSha -eq 'unavailable') { throw 'Cannot identify the checked-out siteArchitect source revision' }
+    $transport = @(Invoke-ReadOnly-ComponentStatus 'windows_site_architect_transport.ps1')
+    $owners = @(Invoke-ReadOnly-ComponentStatus 'windows_site_architect_pure_owners.ps1')
+    $containers = @()
+    foreach ($line in @($transport) + @($owners)) {
+        if ($line -notmatch '^CONTAINER=') { continue }
+        $matched = $line -match '^CONTAINER=(?<name>[a-zA-Z0-9_.-]+) STATUS=(?<status>[a-z]+)(?: MANAGED=(?<managed>True|False) IMAGE=(?<image>[^\s]+))?$'
+        if (-not $matched) {
+            throw 'Unexpected native siteArchitect container status format'
+        }
+        $containers += [PSCustomObject]@{
+            name = $Matches.name
+            state = $Matches.status
+            compose_managed = $Matches.managed -ceq 'True'
+            image = if ($Matches.ContainsKey('image')) { $Matches.image } else { $null }
+        }
     }
-    $containers += [PSCustomObject]@{
-        name = $Matches.name
-        state = $Matches.status
-        compose_managed = $Matches.managed -ceq 'True'
-        image = if ($Matches.ContainsKey('image')) { $Matches.image } else { $null }
+    if ($containers.Count -ne 4 -or @($containers.name | Sort-Object -Unique).Count -ne 4) {
+        throw 'Expected four distinct pilot transport and pure-owner containers in native status'
     }
-}
-if ($containers.Count -ne 4 -or @($containers.name | Sort-Object -Unique).Count -ne 4) {
-    throw 'Expected four distinct pilot transport and pure-owner containers in native status'
-}
-$running = @(& $docker ps --format '{{.Names}}')
-if ($LASTEXITCODE -ne 0) { throw 'Cannot read Docker running container inventory' }
-$volumes = @(& $docker volume ls --format '{{.Name}}')
-if ($LASTEXITCODE -ne 0) { throw 'Cannot read Docker volume inventory' }
-$allHealthy = @($containers | Where-Object {
-    $_.state -cne 'running' -or -not $_.compose_managed
-}).Count -eq 0
+    $runningResult = Invoke-BoundedDocker -Arguments @('ps', '--format', '{{.Names}}')
+    Assert-DiagnosticSuccess $runningResult 'running container inventory'
+    $running = @($runningResult.stdout -split '\r?\n' | Where-Object { $_ -ne '' })
+    $volumesResult = Invoke-BoundedDocker -Arguments @('volume', 'ls', '--format', '{{.Name}}')
+    Assert-DiagnosticSuccess $volumesResult 'volume inventory'
+    $volumes = @($volumesResult.stdout -split '\r?\n' | Where-Object { $_ -ne '' })
+    $allHealthy = @($containers | Where-Object {
+        $_.state -cne 'running' -or -not $_.compose_managed
+    }).Count -eq 0
 
-$report = [PSCustomObject]@{
-    schema_revision = 1
-    action = 'status'
-    status = if ($allHealthy) { 'containers_running_admission_unverified' } else { 'pilot_containers_not_ready' }
-    local_checkout_sha = $sourceSha
-    source_provenance = 'local_checkout_only_not_remote_attested'
-    running_docker_containers = $running.Count
-    docker_volumes_present = $volumes.Count
-    components = $containers
-    operator_admission = 'not_checked'
-    authenticated_principal = 'not_checked'
-    temporal_history = 'not_checked'
-    provider_connectivity = 'not_checked'
-    ready_to_start = $false
-    next_action = 'Obtain independent SQL/Access/owner evidence and server Temporal History before asserting a runnable siteArchitect operation.'
-}
-if ($Format -eq 'Json') {
-    $report | ConvertTo-Json -Depth 8 -Compress
-} else {
-    Write-Output "SITE_ARCHITECT_CONTROL_STATUS=$($report.status) CHECKOUT_SHA=$sourceSha RUNNING=$($running.Count) VOLUMES=$($volumes.Count)"
-    foreach ($component in $containers) {
-        Write-Output "CONTAINER=$($component.name) STATUS=$($component.state) MANAGED=$($component.compose_managed) IMAGE=$($component.image)"
+    $report = [PSCustomObject]@{
+        schema_revision = 1
+        action = 'status'
+        status = if ($allHealthy) { 'containers_running_admission_unverified' } else { 'pilot_containers_not_ready' }
+        local_checkout_sha = $sourceSha
+        source_provenance = 'local_checkout_only_not_remote_attested'
+        running_docker_containers = $running.Count
+        docker_volumes_present = $volumes.Count
+        components = $containers
+        operator_admission = 'not_checked'
+        authenticated_principal = 'not_checked'
+        temporal_history = 'not_checked'
+        provider_connectivity = 'not_checked'
+        ready_to_start = $false
+        next_action = 'Obtain independent SQL/Access/owner evidence and server Temporal History before asserting a runnable siteArchitect operation.'
     }
-    Write-Output 'START_AUTHORIZATION=NOT_CHECKED READY_TO_START=FALSE'
+    if ($Format -eq 'Json') {
+        $report | ConvertTo-Json -Depth 8 -Compress
+    } else {
+        Write-Output "SITE_ARCHITECT_CONTROL_STATUS=$($report.status) CHECKOUT_SHA=$sourceSha RUNNING=$($running.Count) VOLUMES=$($volumes.Count)"
+        foreach ($component in $containers) {
+            Write-Output "CONTAINER=$($component.name) STATUS=$($component.state) MANAGED=$($component.compose_managed) IMAGE=$($component.image)"
+        }
+        Write-Output 'START_AUTHORIZATION=NOT_CHECKED READY_TO_START=FALSE'
+    }
+    if (-not $allHealthy) { exit 2 }
+} catch {
+    # Even a timed-out component remains a deterministic machine-readable
+    # NO_GO. Never report four healthy containers from a partial inventory.
+    $report = [PSCustomObject]@{
+        schema_revision = 1
+        action = 'status'
+        status = 'docker_status_no_go'
+        local_checkout_sha = $sourceSha
+        source_provenance = 'local_checkout_only_not_remote_attested'
+        running_docker_containers = $null
+        docker_volumes_present = $null
+        components = @()
+        failure = $_.Exception.Message
+        operator_admission = 'not_checked'
+        authenticated_principal = 'not_checked'
+        temporal_history = 'not_checked'
+        provider_connectivity = 'not_checked'
+        ready_to_start = $false
+        next_action = 'Run Doctor and reconcile observed Docker state before any Install or Update.'
+    }
+    if ($Format -eq 'Json') {
+        $report | ConvertTo-Json -Depth 8 -Compress
+    } else {
+        Write-Output "SITE_ARCHITECT_CONTROL_STATUS=docker_status_no_go FAILURE=$($report.failure)"
+        Write-Output 'START_AUTHORIZATION=NOT_CHECKED READY_TO_START=FALSE'
+    }
+    exit 2
 }
-if (-not $allHealthy) { exit 2 }

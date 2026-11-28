@@ -146,6 +146,21 @@ class ImpactFixtures(unittest.TestCase):
         unknown = self.impact("infra/local/new_site_architect_control.ps1")
         self.assertEqual(unknown["scope"], "full")
 
+    def test_site_architect_pilot_operators_have_offline_windows_owner(self) -> None:
+        for path in (
+            "infra/local/windows_site_architect_process.ps1",
+            "infra/local/windows_site_architect_transport.ps1",
+            "infra/local/windows_site_architect_pure_owners.ps1",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertEqual(report["scope"], "none")
+                self.assertEqual(set(report["selected_ci_jobs"]), {
+                    "verify", "windows-operator-smoke",
+                })
+                self.assertFalse(report["selected_suites"])
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+
     def test_pr104_acquisition_and_reviewed_policy_edits_keep_all_live_suites(self) -> None:
         """Reproduce the seven-file PR #104 shape, including the real lock delta.
 

@@ -43,15 +43,27 @@ The five siteArchitect native-owner release images are imported independently
 with `windows_site_architect_images.ps1`; importing them is not permission to
 start protected pilot effects or alter Cloudflare policies.
 
-### One safe siteArchitect pilot status view
+### One safe siteArchitect pilot Docker CONTROL view
 
 For the separate Cloudflare transport and Temporal pure-owner pilot, use a
-single **read-only** command from an exact GitHub checkout on Windows B:
+single **read-only** entrypoint from an exact GitHub checkout on Windows B:
 
 ```powershell
+pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Doctor -Format Json
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status -Format Json
 ```
+
+`Doctor` performs only three bounded read-only Docker Engine checks (`info`,
+`ps`, `volume ls`); JSON includes latency, timeout, command result and inventory
+counts. The default limit is 10 seconds **per check** (configurable via
+`-TimeoutSeconds 2..30`). It stops on the first failed/hung Docker call, returns
+`docker_engine_no_go` and exit code 2, and never automatically retries a call
+whose effects are unknown. A healthy Doctor means only that the Docker API
+answered; it is **not** a siteArchitect or authorization readiness claim.
+`Status` bounds its two child status readers and its direct Docker inventory
+queries with the same process-tree timeout mechanism; a hung status exits
+without invoking any installer.
 
 The command checks both native pilot Compose lifecycles and reports four
 container states, running Docker count and preserved-volume count. Its schema
@@ -61,6 +73,14 @@ This status reader never installs images, starts a Workflow, manages grants,
 changes container state or reads credentials. Image import, transport and pure
 owner Install/Update/Remove remain separately guarded workflows in
 `infra/site_architect/README.md`; never collapse their security principals.
+
+Native transport and pure-owner `Update` now use Compose reconciliation for
+**changed image/config only**: they do not force-recreate unchanged services
+and do not silently remove project orphans. `Remove` remains scoped to the
+known Compose services and preserves all external volumes. A failed Docker
+operation is *not* grounds for blindly replaying an Install or Update; inspect
+the observed state first. Design and outstanding acceptance criteria are
+tracked in [Docker CONTROL issue #107](https://github.com/iamaman11/alegria-site/issues/107).
 
 Use a clean `git` checkout of the **current main** on `B:`. Supply the SHA
 of the most recent *certified Worker image release* to `-Commit`; it may be an

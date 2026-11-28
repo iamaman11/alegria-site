@@ -137,6 +137,11 @@ CI_ONLY_VERIFY_FILES = {
     # Exact read-only native operator entrypoint. Its parser is exercised by
     # windows-operator-smoke, not by live Docker/credential access in PR CI.
     "infra/local/windows_site_architect_control.ps1",
+    # Read-only, process-tree-bounded CLI diagnostics and two standalone
+    # pilot Compose operators; tested by the Windows offline operator smoke.
+    "infra/local/windows_site_architect_process.ps1",
+    "infra/local/windows_site_architect_transport.ps1",
+    "infra/local/windows_site_architect_pure_owners.ps1",
     "automation/smoke_windows_stack.ps1",
 } | PHYSICAL_STUDY_ONLY_FILES
 
@@ -169,6 +174,9 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "infra/local/windows_staging.ps1",
     "infra/local/windows_stack.ps1",
     "infra/local/windows_site_architect_control.ps1",
+    "infra/local/windows_site_architect_process.ps1",
+    "infra/local/windows_site_architect_transport.ps1",
+    "infra/local/windows_site_architect_pure_owners.ps1",
     "docs/ci-fast-path.md",
     "docs/ARCHITECTURE_BOUNDARIES.md",
 }) | WORKER_NONDELIVERY_FILES | AUTOMATION_SOURCE_DOCUMENTS | PHYSICAL_STUDY_ONLY_FILES
@@ -1434,7 +1442,11 @@ def ci_jobs_for_change(
            path.startswith("infra/qdrant/") or path.startswith("infra/neo4j/") for path in changed):
         require("stack-storage-graph", "storage/graph Compose deployment configuration")
 
-    if any(path in {"infra/local/windows_stack.ps1", "infra/local/windows_site_architect_control.ps1"} or
+    if any(path in {"infra/local/windows_stack.ps1",
+                    "infra/local/windows_site_architect_control.ps1",
+                    "infra/local/windows_site_architect_process.ps1",
+                    "infra/local/windows_site_architect_transport.ps1",
+                    "infra/local/windows_site_architect_pure_owners.ps1"} or
            path.startswith("automation/") and path.endswith(".ps1") or
            path.startswith("automation/check_windows_") for path in changed):
         require("windows-operator-smoke", "native Windows operator contract")

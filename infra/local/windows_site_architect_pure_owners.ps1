@@ -198,7 +198,8 @@ if ($Action -eq 'Remove') {
     $env:SITE_ARCHITECT_OWNER_CATALOG_VOLUME = 'alegria_site_architect_catalog_pilot_' + $Matches[1]
     Assert-Pilot-Namespace
     Assert-No-Open-Workflows
-    Invoke-Compose @('down', '--remove-orphans')
+    # Preserve unrelated orphans even if they share this Compose project label.
+    Invoke-Compose @('down')
     Assert-Preserved $before
     Write-Output "REMOVE=PASS PROJECT=$project VOLUMES_PRESERVED=$($before.Count)"
     exit 0
@@ -239,8 +240,8 @@ foreach ($name in @($orchestrator, $acquisition)) {
         Assert-Exit "remove exact previously unlabelled pilot owner $name"
     }
 }
-$up = @('up','-d','--no-build','--pull','never','--remove-orphans')
-if ($Action -eq 'Update') { $up += '--force-recreate' }
+$up = @('up','-d','--no-build','--pull','never')
+# No forced restart when the already attested image and config are unchanged.
 Invoke-Compose $up
 foreach ($name in @($acquisition, $orchestrator)) {
     $data = Container $name

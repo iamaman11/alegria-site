@@ -3,7 +3,7 @@
 Repeatable, transport-only Windows B siteArchitect pilot lifecycle:
   Status  - read exact two containers, with no changes
   Install - stage three NEW private volumes and bring up GitHub-built ingress/tunnel
-  Update  - recreate only these two containers with a verified GitHub image
+  Update  - reconcile changed images/config only; leave unchanged containers alone
   Remove  - remove only these two containers; preserve every volume and backup
 
 No Windows builds, SQL grants, Temporal Starts, Access policy changes or secret
@@ -199,7 +199,8 @@ if ($Action -eq 'Remove') {
             throw "Refuse to remove unmanaged container: $name"
         }
     }
-    Invoke-Compose @('down', '--remove-orphans')
+    # Never delete unlisted same-project orphans as an implicit side effect.
+    Invoke-Compose @('down')
     Assert-Preserved $before
     Write-Output "REMOVE=PASS PROJECT=$project VOLUMES_PRESERVED=$($before.Count)"
     exit 0
@@ -251,8 +252,8 @@ if ($unmanaged.Count) {
         }
     }
 }
-$upArgs = @('up', '-d', '--no-build', '--pull', 'never', '--remove-orphans')
-if ($Action -eq 'Update') { $upArgs += '--force-recreate' }
+$upArgs = @('up', '-d', '--no-build', '--pull', 'never')
+# Compose reconciles only changed image/config state and preserves volumes.
 Invoke-Compose $upArgs
 foreach ($name in @($ingress, $connector)) {
     $data = Container $name
