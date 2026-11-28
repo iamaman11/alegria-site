@@ -171,8 +171,11 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/ci_fast_verify.sh",
     "automation/run_rust_owned_check.sh",
     "automation/check_windows_staging_rollback.py",
+    "automation/smoke_windows_stack.ps1",
     "infra/local/windows_staging.ps1",
     "infra/local/windows_stack.ps1",
+    # Operator runbook text is never an input to the Linux Worker image.
+    "infra/local/README.md",
     "infra/local/windows_site_architect_control.ps1",
     "infra/local/windows_site_architect_process.ps1",
     "infra/local/windows_site_architect_transport.ps1",

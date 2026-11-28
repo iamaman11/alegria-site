@@ -161,6 +161,20 @@ class ImpactFixtures(unittest.TestCase):
                 self.assertFalse(report["selected_suites"])
                 self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
 
+    def test_docker_control_pr_is_operator_only_without_worker_rebuild(self) -> None:
+        paths = [
+            "automation/check_ci_impact.py",
+            "automation/ci_impact.py",
+            "automation/smoke_windows_stack.ps1",
+            "infra/local/README.md",
+            "infra/local/windows_site_architect_control.ps1",
+            "infra/local/windows_site_architect_process.ps1",
+            "infra/local/windows_site_architect_pure_owners.ps1",
+            "infra/local/windows_site_architect_transport.ps1",
+        ]
+        report = self.impact(*paths)
+        self.assertFalse(worker_release_decision(report, paths, manual=False)["worker_required"])
+
     def test_pr104_acquisition_and_reviewed_policy_edits_keep_all_live_suites(self) -> None:
         """Reproduce the seven-file PR #104 shape, including the real lock delta.
 
