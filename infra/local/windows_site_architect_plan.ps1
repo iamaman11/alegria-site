@@ -131,7 +131,7 @@ function Read-SiteArchitectPlanComposeHashes {
     # make a no-op claim dependent on exact desired config, not tag alone.
     $stdout = Invoke-SiteArchitectPlanDocker -Docker $Docker -TimeoutSeconds $TimeoutSeconds `
         -Stage "compose_config_hash_$Project" -Arguments @('compose', '-p', $Project,
-            '--project-directory', $RepoRoot, '-f', $ComposeFile, 'config', '--hash')
+            '--project-directory', $RepoRoot, '-f', $ComposeFile, 'config', '--hash', '*')
     $hashes = @{}
     foreach ($line in @($stdout -split '\r?\n' | Where-Object { $_ -ne '' })) {
         if ($line -cnotmatch '^(?<service>[a-z0-9][a-z0-9_-]*)\s+(?<hash>[a-f0-9]{64})$') {
