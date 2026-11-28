@@ -2392,8 +2392,11 @@ jobs:
 
           commit = fetch(f"commits/{merge_sha}")
           parents = [parent["sha"] for parent in commit["parents"]]
-          require(len(parents) == 2, "main commit must be a two-parent GitHub PR merge")
-          source_sha = parents[1]
+          # GitHub offers two accepted PR integration shapes: a two-parent
+          # merge commit or a one-parent squash commit. In the latter case the
+          # source head is NOT a parent: only GitHub's merged PR association
+          # may supply it. A direct push cannot invent that association.
+          require(len(parents) in (1, 2), "main commit must be a GitHub PR merge or squash")
           # GitHub may index the commit->PR association a few seconds after
           # the main push. Do not weaken provenance: retry this single lookup
           # for up to 30 seconds and still fail closed on a missing/mismatched PR.
@@ -2402,12 +2405,15 @@ jobs:
               matches = [
                   pr for pr in pull_requests
                   if pr["merged_at"] and pr["merge_commit_sha"] == merge_sha
-                  and pr["head"]["sha"] == source_sha and pr["base"]["ref"] == "main"
+                  and pr["base"]["ref"] == "main"
+                  and pr["base"]["sha"] == parents[0]
+                  and (len(parents) == 1 or pr["head"]["sha"] == parents[1])
               ]
               if len(matches) == 1 or attempt == 10:
                   break
               time.sleep(3)
           require(len(matches) == 1, "merge commit does not match one accepted PR head")
+          source_sha = matches[0]["head"]["sha"]
           merge_tree = fetch(f"git/commits/{merge_sha}")["tree"]["sha"]
           source_tree = fetch(f"git/commits/{source_sha}")["tree"]["sha"]
           require(merge_tree == source_tree, "merge tree differs from fully tested PR source tree")
