@@ -98,7 +98,11 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
                  accepted_run: bool = True,
                  scoped_matrix: bool = False,
                  scoped_matrix_name: str | None = None,
-                 omit_matrix_owner: str | None = None) -> tuple[bool, str, set[str]]:
+                 omit_matrix_owner: str | None = None,
+                 squash: bool = False,
+                 wrong_pr_base: bool = False,
+                 wrong_pr_head: bool = False,
+                 no_parents: bool = False) -> tuple[bool, str, set[str]]:
     calls: set[str] = set()
     jobs = [{"name": name, "conclusion": "skipped" if name == skipped_job else "success"}
             for name in JOBS if name != omit_job
@@ -110,10 +114,14 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
                           else f"{name} ({scoped_matrix_name})"), "conclusion": "skipped"}
                  for name in E2E_RUNNER_PARTITIONS]
     responses = {
-        f"commits/{MERGE}": {"parents": [{"sha": BASE}, {"sha": SOURCE}]},
+        f"commits/{MERGE}": {"parents": ([] if no_parents else
+                                         [{"sha": BASE}] if squash else
+                                         [{"sha": BASE}, {"sha": SOURCE}])},
         f"commits/{MERGE}/pulls": [{"merged_at": "2026-11-20T21:00:00Z",
-                                      "merge_commit_sha": MERGE, "head": {"sha": SOURCE},
-                                      "base": {"ref": "main"}, "number": 38}],
+                                      "merge_commit_sha": MERGE,
+                                      "head": {"sha": "w" * 40 if wrong_pr_head else SOURCE},
+                                      "base": {"ref": "main", "sha": "x" * 40 if wrong_pr_base else BASE},
+                                      "number": 38}],
         f"git/commits/{MERGE}": {"tree": {"sha": "a" * 40}},
         f"git/commits/{SOURCE}": {"tree": {"sha": ("a" if equal_tree else "c") * 40}},
         f"actions/runs?head_sha={SOURCE}&per_page=100": {"workflow_runs": ([{
@@ -178,6 +186,26 @@ class MainMergeProvenanceTests(unittest.TestCase):
         self.assertIn("CI_GATE=PASS", message)
         self.assertIn(f"git/commits/{MERGE}", calls)
         self.assertIn(f"git/commits/{SOURCE}", calls)
+
+    def test_exact_github_squash_is_accepted_with_its_independent_tested_head(self) -> None:
+        ok, message, calls = execute_gate(squash=True)
+        self.assertTrue(ok, message)
+        self.assertIn(f"git/commits/{SOURCE}", calls)
+        self.assertIn(f"actions/runs?head_sha={SOURCE}&per_page=100", calls)
+
+    def test_squash_rejects_unproven_or_wrong_base_and_mismatched_tree(self) -> None:
+        for params in (
+            {"squash": True, "missing_pr": True},
+            {"squash": True, "wrong_pr_base": True},
+            {"squash": True, "equal_tree": False},
+            {"squash": True, "accepted_run": False},
+            {"squash": True, "no_parents": True},
+            {"wrong_pr_base": True},
+            {"wrong_pr_head": True},
+        ):
+            with self.subTest(params=params):
+                ok, message, _ = execute_gate(**params)
+                self.assertFalse(ok, message)
 
     def test_different_merge_tree_rejects_previous_pr_proof(self) -> None:
         ok, message, _ = execute_gate(equal_tree=False)
