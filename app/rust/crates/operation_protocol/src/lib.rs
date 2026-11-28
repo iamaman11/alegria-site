@@ -27,8 +27,9 @@ pub mod owner_validation;
 pub mod signed_mcp_admission_v1;
 pub use dag_machine::{GenericDagError, OperationDagMachine, OperationDagReceiptV1};
 pub use dag_read_trace::{
-    OperationDagReadStepV1, OperationDagReadTraceV1, DAG_READ_MAX_REPLY_BYTES,
-    DAG_READ_TRACE_SCHEMA_REVISION_V1,
+    OperationDagReadChildPhaseV2, OperationDagReadEffectAttestationV2, OperationDagReadStepV1,
+    OperationDagReadStepV2, OperationDagReadTraceV1, OperationDagReadTraceV2,
+    DAG_READ_MAX_REPLY_BYTES, DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
 };
 pub use effect_child_v4::{
     canonical_effect_dispatch_input_bytes, checked_execution_key, BoundEffectInputV4,

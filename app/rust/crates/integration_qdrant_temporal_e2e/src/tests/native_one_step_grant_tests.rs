@@ -295,6 +295,21 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     .unwrap();
     assert!(!issuer_raw_usage && source_raw_usage,
         "grant issuer must inspect raw DML ACL by catalog OID without raw schema USAGE");
+    let source_raw_acl: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege($1::name,'raw.pages','SELECT'),
+                has_table_privilege($1::name,'raw.pages','INSERT'),
+                has_table_privilege($1::name,'raw.pages','UPDATE'),
+                has_table_privilege($1::name,'raw.pages','DELETE'),
+                has_table_privilege($1::name,'raw.pages','TRUNCATE')",
+    )
+    .bind(&source_role)
+    .fetch_one(&pg.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        source_raw_acl, (true, false, false, false, false),
+        "source issuer must read captured raw HTML without write, delete, or truncate authority"
+    );
     let (status_select, status_insert, status_update, status_reserve,
         status_unknown, status_confirm): (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT has_table_privilege($1::name,
@@ -321,6 +336,42 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         && !status_reserve && !status_unknown && !status_confirm,
         "private status login must be SELECT-only and unable to reserve, mutate or confirm Start");
     assert_ne!(status_role, operator_role, "status reader must not reuse the reserver SQL LOGIN");
+    // A successful end-to-end test must not hide a privileged all-in-one
+    // operator. Every authority has exactly one SQL write responsibility;
+    // membership and inherited privileges may not silently combine them.
+    for (role, expected_writes) in [
+        (&business_role, [true, false, false, false]),
+        (&source_role, [false, true, false, false]),
+        (&approver_role, [false, false, true, false]),
+        (&issuer_role, [false, false, false, true]),
+        (&operator_role, [false, false, false, false]),
+        (&reader_role, [false, false, false, false]),
+        (&status_role, [false, false, false, false]),
+    ] {
+        let actual: (bool, bool, bool, bool, bool) = sqlx::query_as(
+            "SELECT has_table_privilege($1::name,
+                        'pipeline.operation_dag_business_runs_v1','INSERT'),
+                    has_table_privilege($1::name,
+                        'pipeline.operation_dag_external_source_attestations_v1','INSERT'),
+                    has_table_privilege($1::name,
+                        'pipeline.operation_dag_one_step_request_approvals_v1','INSERT'),
+                    has_table_privilege($1::name,
+                        'pipeline.operation_dag_one_step_request_grants_v1','INSERT'),
+                    EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                            WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles
+                                              WHERE rolname=$1::text))",
+        )
+        .bind(role)
+        .fetch_one(&pg.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            [actual.0, actual.1, actual.2, actual.3],
+            expected_writes,
+            "SQL role {role} must not gain another authority's write capability"
+        );
+        assert!(!actual.4, "SQL role {role} must remain membership-free");
+    }
     let prefix = "postgres://postgres:postgres_password@";
     assert!(pg.database_url.starts_with(prefix));
     let role_dsn = |role: &str| pg.database_url.replacen(
@@ -412,18 +463,101 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let limits_path = private.request("one-use-operator-max-limits", &serde_json::to_string(&maximum_limits).unwrap());
     let deadline = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 240;
+    let run_source_issuer = |intent_path: &std::path::Path| {
+        Command::new(binary("INTEGRATION_ACQUISITION_SOURCE_ISSUER_BIN"))
+            .arg("--issue-source-v1").arg(intent_path)
+            .env("ALEGRIA_ENABLE_ACQUISITION_SOURCE_ISSUER_V1", "true")
+            .env("ACQUISITION_SOURCE_ISSUER_DATABASE_URL_FILE", &source_dsn)
+            .env_remove("DATABASE_URL")
+            .output().expect("independent immutable source issuer binary")
+    };
+    // An authentic sealed plan and provenance label are NOT raw source proof.
+    // Keep the plan hash/route valid and forge a *type-correct* Acquisition
+    // DTO instead of corrupting JSON; the issuer must independently rederive
+    // the exact bytes from the real captured page before creating evidence.
+    let mut forged_typed = strict.clone();
+    forged_typed.title.push_str(" (forged title)");
+    let forged_payload = serde_json::to_vec(&forged_typed).unwrap();
+    assert_ne!(forged_payload, run.admitted[&"source".into()].payload);
+    assert!(serde_json::from_slice::<ClassifySourcePageInput>(&forged_payload).is_ok(),
+        "negative fixture must remain valid strict Acquisition JSON");
+    let mut forged_run = run.clone();
+    forged_run.admitted.get_mut(&"source".into()).unwrap().payload = forged_payload;
+    assert_eq!(forged_run.plan.hash, run.plan.hash,
+        "typed payload forgery must leave the canonical sealed plan untouched");
+    forged_run.plan.validate(routes.catalog()).unwrap();
+    routes.validate_run_routes(&forged_run).unwrap();
+    let forged_intent = private.request(
+        "forged-source-payload",
+        &serde_json::to_string(&SourceIssuerIntent {
+            schema_revision: 1, run: &forged_run, context_key: &context,
+            source_page_id, expires_at_unix_seconds: deadline as i64,
+        }).unwrap(),
+    );
+    assert!(!run_source_issuer(&forged_intent).status.success(),
+        "type-correct forged title under the same sealed plan and page ID must not produce a source attestation");
+    // The same .test content captured for another tenant remains foreign,
+    // even if the caller knows that page's ID and has a valid plan hash.
+    let foreign_url = format!("https://ci-foreign-{request_id}.example.test/approved-directory");
+    let foreign_page_id: i64 = sqlx::query_scalar(
+        "INSERT INTO raw.pages
+            (url,final_url,domain,dtype,tenant_id,status_code,content_type,
+             raw_html,raw_html_bytes,content_hash)
+         VALUES ($1,$1,'ci-foreign.example.test','government',
+                 'ci-foreign-tenant',200,'text/html',$2,$3,$4) RETURNING id",
+    )
+    .bind(&foreign_url).bind(raw_html)
+    .bind(i32::try_from(raw_html.len()).unwrap())
+    .bind(owner_content_hash(raw_html.as_bytes()))
+    .fetch_one(&pg.pool).await.unwrap();
+    let foreign_transformed = classify_source_page_payload_from_pinned_html_v1(
+        &CapturedHtmlPageV1 {
+            page_id: foreign_page_id,
+            url: foreign_url.clone(), final_url: Some(foreign_url),
+            content_type: Some("text/html".into()), status_code: Some(200),
+            raw_html: Some(raw_html.into()),
+            raw_html_bytes: Some(i32::try_from(raw_html.len()).unwrap()),
+            content_hash: Some(owner_content_hash(raw_html.as_bytes())),
+        },
+    ).unwrap();
+    let mut foreign_run = run.clone();
+    foreign_run.admitted.get_mut(&"source".into()).unwrap().payload =
+        foreign_transformed.payload;
+    let foreign_intent = private.request(
+        "foreign-tenant-source-page",
+        &serde_json::to_string(&SourceIssuerIntent {
+            schema_revision: 1, run: &foreign_run, context_key: &context,
+            source_page_id: foreign_page_id,
+            expires_at_unix_seconds: deadline as i64,
+        }).unwrap(),
+    );
+    assert!(!run_source_issuer(&foreign_intent).status.success(),
+        "a separately authenticated tenant may not attest a foreign page");
+    let premature_attestation_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pipeline.operation_dag_external_source_attestations_v1
+         WHERE record_id=$1",
+    ).bind(record_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(premature_attestation_count, 0,
+        "failed source attempts must not mint a durable attestation");
     let source_intent = private.request("source-from-real-raw-html", &serde_json::to_string(
         &SourceIssuerIntent { schema_revision: 1, run: &run, context_key: &context,
             source_page_id, expires_at_unix_seconds: deadline as i64 },
     ).unwrap());
-    let issue_source = Command::new(binary("INTEGRATION_ACQUISITION_SOURCE_ISSUER_BIN"))
-        .arg("--issue-source-v1").arg(&source_intent)
-        .env("ALEGRIA_ENABLE_ACQUISITION_SOURCE_ISSUER_V1", "true")
-        .env("ACQUISITION_SOURCE_ISSUER_DATABASE_URL_FILE", &source_dsn)
-        .env_remove("DATABASE_URL")
-        .output().expect("independent immutable source issuer binary");
+    let issue_source = run_source_issuer(&source_intent);
     assert!(issue_source.status.success(), "source issuance failed: stdout={} stderr={}",
         String::from_utf8_lossy(&issue_source.stdout), String::from_utf8_lossy(&issue_source.stderr));
+    let issued_source: (String, String, i64, String) = sqlx::query_as(
+        "SELECT issued_by::text, tenant_id, source_page_id, payload_hash
+         FROM pipeline.operation_dag_external_source_attestations_v1
+         WHERE record_id=$1 AND run_id=$2",
+    ).bind(record_id).bind(run_uuid).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(issued_source.0, source_role,
+        "the source proof must be issued by the distinct source SQL LOGIN");
+    assert_eq!(issued_source.1, tenant);
+    assert_eq!(issued_source.2, source_page_id);
+    assert_eq!(issued_source.3,
+        owner_content_hash(&run.admitted[&"source".into()].payload),
+        "source proof must pin independently derived typed payload bytes");
 
     let request_intent = private.request("approved-user-request", &serde_json::to_string(
         &RequestIssuerIntent { schema_revision: 1, request_id, authorization_event_id,
@@ -441,9 +575,13 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         String::from_utf8_lossy(&issue_request.stdout), String::from_utf8_lossy(&issue_request.stderr));
     let issued: serde_json::Value = serde_json::from_slice(&issue_request.stdout).unwrap();
     assert_eq!(issued["status"], "one_step_request_issued_not_started");
-    let (grant_state, actual_issuer, actual_approver): (String, String, String) =
+    let (grant_state, actual_issuer, actual_approver, effect_cap, provider_cap, charge_cap):
+        (String, String, String, i64, i64, i64) =
         sqlx::query_as(
-            "SELECT g.state, g.issued_by::text, a.approved_by::text
+            "SELECT g.state, g.issued_by::text, a.approved_by::text,
+                    (g.limits->>'max_effect_dispatches')::bigint,
+                    (g.limits->>'max_provider_requests')::bigint,
+                    (g.limits->>'max_charge_minor_units')::bigint
              FROM pipeline.operation_dag_one_step_request_grants_v1 g
              JOIN pipeline.operation_dag_one_step_request_approvals_v1 a
                ON a.authorization_event_id=g.authorization_event_id
@@ -458,6 +596,8 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     assert_eq!(actual_approver, approver_role);
     assert_ne!(actual_issuer, actual_approver,
         "SQL grant issuance and user approval require different LOGINs");
+    assert_eq!((effect_cap, provider_cap, charge_cap), (0, 0, 0),
+        "persisted authorization must forbid effect dispatch, paid providers, and charge");
 
     // Status is a third, independently bound SELECT-only SQL LOGIN, distinct
     // from both issuer and Start reserver. The opaque UUID cannot reserve or
@@ -624,11 +764,22 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
                 if attributes.workflow_id.starts_with(prefix)
         )).count(), 1, "exactly one independent native owner child {prefix}");
     }
+    assert_eq!(events.iter().filter(|event| matches!(
+        &event.attributes,
+        Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_))
+    )).count(), 2,
+        "the parent must have two server-observed completed children: validation then operation");
     let final_state: String = sqlx::query_scalar(
         "SELECT state FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1",
     ).bind(request_id).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(final_state, "start_outcome_unknown",
         "without an independent History/governance issuer the Start cannot mark itself confirmed");
+    let actual_reserver: String = sqlx::query_scalar(
+        "SELECT reserved_by::text FROM pipeline.operation_dag_one_step_request_grants_v1
+         WHERE request_id=$1",
+    ).bind(request_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(actual_reserver, operator_role,
+        "a verified native Start reservation must belong to the distinct operator SQL LOGIN");
     let after_start = read_grant_as("ci-authenticated-user");
     assert!(after_start.status.success(), "status reader rejected a consumed grant: stdout={} stderr={}",
         String::from_utf8_lossy(&after_start.stdout), String::from_utf8_lossy(&after_start.stderr));
@@ -786,6 +937,11 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
                     if a.workflow_id.starts_with(prefix)
             )).count(), 1, "{index}: one native {prefix} child in server History");
         }
+        assert_eq!(history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_))
+        )).count(), 2,
+            "{index}: both owner ValidateOnly and operation must complete in actual History");
         let grant_state: String = sqlx::query_scalar(
             "SELECT state FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1",
         ).bind(pure_request_id).fetch_one(&pg.pool).await.unwrap();

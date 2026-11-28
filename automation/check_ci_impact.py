@@ -131,6 +131,64 @@ class ImpactFixtures(unittest.TestCase):
         decision = worker_release_decision(report, [path], manual=False)
         self.assertFalse(decision["worker_required"])
 
+    def test_site_architect_control_is_a_native_parser_only_input(self) -> None:
+        path = "infra/local/windows_site_architect_control.ps1"
+        report = self.impact(path)
+        self.assertEqual(report["scope"], "none")
+        self.assertEqual(set(report["selected_ci_jobs"]), {
+            "verify", "windows-operator-smoke",
+        })
+        self.assertFalse(report["selected_suites"])
+        decision = worker_release_decision(report, [path], manual=False)
+        self.assertFalse(decision["worker_required"])
+        # An unreviewed neighboring operator script must not inherit the
+        # exact parser-backed exemption and silently lose a required owner.
+        unknown = self.impact("infra/local/new_site_architect_control.ps1")
+        self.assertEqual(unknown["scope"], "full")
+
+    def test_pr104_acquisition_and_reviewed_policy_edits_keep_all_live_suites(self) -> None:
+        """Reproduce the seven-file PR #104 shape, including the real lock delta.
+
+        The separate pure-owner binary is an isolated leaf; the exact known
+        JSON policy/checker and operator README must not turn it into a global
+        Cargo rebuild, but all three real Temporal E2E suites stay mandatory.
+        """
+        leaf = "temporal_acquisition_pure"
+        owners = {**self.owners, "app/rust/services/temporal_acquisition_pure": leaf}
+        reverse = {**self.reverse, leaf: set()}
+        before = self.lock((leaf, "0.1.0", ("serde_json 1.0.0",)),
+                           ("serde_json", "1.0.0", ()),
+                           ("serde", "1.0.0", ()),
+                           ("uuid", "1.0.0", ()))
+        after = self.lock((leaf, "0.1.0", ("serde 1.0.0", "serde_json 1.0.0", "uuid 1.0.0")),
+                          ("serde_json", "1.0.0", ()),
+                          ("serde", "1.0.0", ()),
+                          ("uuid", "1.0.0", ()))
+        paths = [
+            "app/rust/Cargo.lock",
+            "app/rust/services/temporal_acquisition_pure/Cargo.toml",
+            "app/rust/services/temporal_acquisition_pure/src/main.rs",
+            "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
+            "automation/check_json_boundary_policy.py",
+            "automation/check_json_boundary_policy_tests.py",
+            "infra/site_architect/README.md",
+        ]
+        report = analyze(paths, owners, reverse, head="HEAD", base="BASE",
+                         lock_snapshots=(before, after))
+        self.assertEqual(report["scope"], "scoped")
+        self.assertFalse(report["full_scope_reasons"])
+        self.assertEqual(report["affected_crates"], [leaf])
+        self.assertEqual(set(report["selected_suites"]), {
+            "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",
+        })
+        self.assertEqual(set(report["selected_ci_jobs"]), {
+            "architecture-and-rust", "rust-security", "verify",
+        })
+        self.assertEqual(
+            {name for name, _ in suite_commands_by_ci_job(report)["architecture-and-rust"]},
+            set(report["selected_suites"]),
+        )
+
     def test_shared_real_provider_fixtures_fail_closed_across_both_e2e_crates(self) -> None:
         report = self.impact("app/rust/crates/integration_data_fixtures/src/postgres.rs")
         self.assertEqual(report["scope"], "full")
@@ -1518,6 +1576,8 @@ class ImpactFixtures(unittest.TestCase):
             "automation/check_ci_workflow_contract.py",
             "automation/check_expert_core_activation_contract.py",
             "automation/report_sccache_failures.py",
+            "automation/check_json_boundary_policy.py",
+            "automation/check_json_boundary_policy_tests.py",
             "automation/measure_owner_rebuild.py",
             "automation/check_owner_rebuild.py",
         ):
@@ -1587,6 +1647,30 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("verify", result["selected_ci_jobs"])
         self.assertNotIn("stack-storage-graph", result["selected_ci_jobs"])
 
+    def test_reviewed_json_boundary_checkers_do_not_hide_live_owner_or_unknown_inputs(self) -> None:
+        checker_paths = (
+            "automation/check_json_boundary_policy.py",
+            "automation/check_json_boundary_policy_tests.py",
+        )
+        checked = self.impact(*checker_paths)
+        self.assertEqual(checked["scope"], "none")
+        self.assertEqual(checked["selected_ci_jobs"], ["verify"])
+        # A real Temporal owner still selects its physical restart/History
+        # suites. The checker merely adds fast source-policy acceptance.
+        live = self.impact(*checker_paths, "app/rust/services/temporal/src/main.rs")
+        self.assertEqual(live["scope"], "scoped")
+        self.assertIn("temporal_restart", live["selected_suites"])
+        self.assertIn("windows-operator-smoke", live["selected_ci_jobs"])
+        self.assertIn("verify", live["selected_ci_jobs"])
+        self.assertIn("architecture-and-rust", live["selected_ci_jobs"])
+        # Arbitrary CI automation remains full, and cannot piggyback on an
+        # exact safe checker allowlist to conceal a changed workflow gate.
+        for unknown in ("automation/new_json_policy_driver.py", ".github/workflows/ci.yml"):
+            with self.subTest(unknown=unknown):
+                result = self.impact(*checker_paths, unknown)
+                self.assertEqual(result["scope"], "full")
+                self.assertEqual(set(result["selected_ci_jobs"]), NONTRUTH_FULL_CI_OWNERS)
+
     def test_unknown_file_is_full_scope(self) -> None:
         self.assertEqual(self.impact("unmapped/thing.txt")["analysis"], "full")
 
@@ -1612,6 +1696,7 @@ class ImpactFixtures(unittest.TestCase):
             "automation/OPS_CANONICALS.md",
             "automation/PROJECT_NAVIGATION_MAP.md",
             "automation/README.md",
+            "infra/site_architect/README.md",
         ):
             with self.subTest(path=path):
                 result = self.impact(path)

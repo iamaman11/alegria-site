@@ -2217,6 +2217,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Parse siteArchitect pilot operator scripts without executing them
+        shell: pwsh
+        run: |
+          foreach ($relativePath in @(
+            'infra/local/windows_site_architect_control.ps1',
+            'infra/local/windows_site_architect_pilot_acceptance.ps1'
+          )) {
+            $scriptPath = (Resolve-Path -LiteralPath $relativePath).Path
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Error $_.Message }
+              throw "siteArchitect pilot operator script has PowerShell syntax errors: $relativePath"
+            }
+          }
+
       - name: Run native Windows-only staging regression
         shell: pwsh
         run: |

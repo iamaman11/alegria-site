@@ -22,7 +22,8 @@ rg -n 'имя_операции|публичный_тип|reason_code' app/rust
 | VERIFIED evidence, HITL, Truth intake | `truth_domain` |
 | Структура страниц, редакция, QA, ссылки, восстановление, approval | `seo_domain` |
 | Композиция нескольких решений, эффекты через typed ports | `seo_application` |
-| PostgreSQL, Qdrant, Neo4j, LLM, HTTP, Outbox delivery | `infrastructure::adapters` |
+| PostgreSQL, Qdrant, Neo4j, LLM, HTTP, Outbox delivery в историческом site workflow | `infrastructure::adapters` и выделенные capability/owner crates |
+| Новый siteArchitect action с внешним эффектом | собственный независимый native owner через Temporal Child, **не** прямой вызов другого владельца |
 | Внешние protobuf входы/выходы существующего шага | `seo_steps` wire mapper и Temporal activity |
 | Длительные вызовы, retry, signal, replay, регистрация | Temporal workflow/worker |
 | Общие значения без предметной политики | `primitives` или существующий `runtime_models` |
@@ -47,18 +48,41 @@ rg -n 'имя_операции|публичный_тип|reason_code' app/rust
 изменить доменный модуль и его реальные вызовы. Никаких обязательных десяти
 пустых этапов нет.
 
+### Новый siteArchitect action — один проверяемый вертикальный контракт
+
+Новый инструмент не добавляет условие в generic DAG и не создаёт альтернативный
+исполнитель. Владелец публикует **одно** версионированное
+`operation_id@revision`, реальные Rust `Input`/`Output`/`Failure` DTO,
+полные структурные V3-дескрипторы, эффекты, idempotency/invalidates и
+owner-issued `ValidateOnly` Child. Оператор устанавливает trusted catalog
+вне пользовательского recipe; `operation_protocol` выполняет центральную
+проверку типа каждого producer→consumer ребра. Затем один
+`AlegriaOperationDagV2Workflow` используется и для одного узла, и для
+произвольной допустимой группы.
+
+До отдельно подтверждённого реального владельца, tenant/source допуска,
+одноразового разрешения, Temporal History и независимого receipt UI/MCP
+показывают `not_ready`, даже если DTO/план прошли локальную проверку.
+Контракт из проектной матрицы #94 не становится исполняемым по имени.
+Нельзя отправлять SQL/HTTP/provider вызов из authoring CLI/MCP в обход Child.
+
 ## 3. Проверяйте поведение и последствия
 
 ```bash
 python3 automation/dev_rust_feedback.py --base HEAD
 python3 automation/check_ci_impact.py
 python3 automation/check_module_boundaries.py
+python3 automation/check_rust_adapter_boundaries.py
 ```
 
 `dev_rust_feedback.py` включает локальные правки и даёт Cargo scope; для
 committed diff можно указать `--base HEAD~1`. Не путайте это с доказательством
 GitHub exact-head CI. Перед PR нужен `cargo fmt --all -- --check`; CI сам
 выбирает `cargo test` и реальные suite по `automation/ci_impact.py`.
+В Rust boundary guard `DAG_GENERIC_PARENT_STATIC_DEFAULT_CLOSURE=PASS`
+гарантирует только provider-neutral Cargo source graph default generic
+orchestrator. `DAG_GENERIC_PARENT_PHYSICAL_ISOLATION=RUSTC_AB_PENDING`
+означает, что отдельный точный rustc A/B proof ещё не выполнен.
 
 Минимальная приёмка в PR:
 

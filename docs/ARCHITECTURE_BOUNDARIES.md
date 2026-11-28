@@ -44,6 +44,43 @@ Temporal-приёмки. Возвращать удалённую фиктивн�
 явные prerequisites; её можно повторно применить в другом сценарии без
 копирования алгоритма из Temporal или SQL-адаптера.
 
+### Единый маршрут нового siteArchitect и изоляция исторического исполнения
+
+Для **новых** индивидуальных действий и произвольно составляемых сценариев
+siteArchitect единственный путь исполнения — `OperationDagRunV6` и
+`AlegriaOperationDagV2Workflow` в отдельном `temporal_orchestrator`.
+Этот Workflow проверяет весь типизированный план, затем вызывает независимые
+owner `ValidateOnly` Child Workflows и только после их успешных receipts —
+owner Child Workflows, не обращаясь напрямую к PostgreSQL, Qdrant, Neo4j или
+внешним провайдерам. Составление `SiteRecipe` и локальная предварительная
+проверка не являются альтернативным исполнителем и не дают права на Start.
+
+| Обязанность | Разрешённая точка нового siteArchitect |
+| --- | --- |
+| Типизированный протокол, DAG, план/эффекты/артефакты | `operation_protocol` |
+| Owner-issued Input/Output/Failure DTO и structural V3 pin | независимый владелец операции |
+| Доверенные маршруты, контракты и pinned build | неизменяемый `trusted_owner_catalog` |
+| Порядок и параллельные Child Workflows | `temporal_orchestrator`, generic V2 |
+| PostgreSQL/Qdrant/HTTP, tenant и durable receipt | отдельно уполномоченные owners/operators |
+| Каталог, пользовательские проверки и диагностика | `seo_application::site_architect` + CLI/MCP, без исполнения |
+
+`seo_application::scenario`, `services/temporal` и
+`runtime_composition::adapters` продолжают обслуживать более ранние
+сценарии/публикацию и их действующие typed ports; это **не** ещё один
+siteArchitect user-DAG runner. Отдельные опции
+`temporal_orchestrator/legacy-workflows` и `legacy-qdrant-v1` сохраняют
+исторические Temporal Histories, но не включены в production generic default
+build. Их удаление допустимо только после независимой replay/drain приёмки,
+не по факту успешной новой установки.
+
+`automation/check_rust_adapter_boundaries.py` проверяет точные локальные
+Cargo-рёбра generic default: только `operation_protocol` и
+`trusted_owner_catalog`; исторические `seo_application` и
+`qdrant_contracts` строго optional. Вывод
+`DAG_GENERIC_PARENT_STATIC_DEFAULT_CLOSURE=PASS` подтверждает исходники,
+**не** реальный rustc A/B замер бинарников и времени. Пока не получены
+физические A/B evidence, `RUSTC_AB_PENDING` остаётся открытым критерием.
+
 Спорные границы между предметным решением, Activity/CLI и внешним эффектом,
 включая прямые provider writes вне штатной Outbox-доставки, рассмотрены в
 [`ISSUE94_OPERATION_BOUNDARY_DECISIONS.md`](ISSUE94_OPERATION_BOUNDARY_DECISIONS.md).

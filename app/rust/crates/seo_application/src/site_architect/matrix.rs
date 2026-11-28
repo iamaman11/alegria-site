@@ -71,10 +71,20 @@ pub enum ContractStatus {
     InstalledContract,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatrixNextActionV1 {
+    ImplementOwnerDto,
+    InstallTrustedOwnerContract,
+    InspectInstalledOperation,
+}
+
 #[derive(Debug, Serialize)]
 pub struct MatrixOperation {
     pub operation: OperationRef,
     pub status: ContractStatus,
+    pub next_action_code: MatrixNextActionV1,
+    pub next_action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declaration: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,9 +157,25 @@ pub fn operation_matrix(tools: &[ToolDescription]) -> Result<OperationMatrix, Ma
                         plan.proposed_ports.get(key).cloned(),
                     )
                 };
+                let (next_action_code, next_action) = match &status {
+                    ContractStatus::Planned => (
+                        MatrixNextActionV1::ImplementOwnerDto,
+                        "Implement the owner's versioned Input, Output and Failure DTOs before claiming a runnable operation.",
+                    ),
+                    ContractStatus::SourceDeclared => (
+                        MatrixNextActionV1::InstallTrustedOwnerContract,
+                        "Install and independently verify the exact owner-issued contract and runtime route; a source declaration is not execution readiness.",
+                    ),
+                    ContractStatus::InstalledContract => (
+                        MatrixNextActionV1::InspectInstalledOperation,
+                        "Inspect this exact installed operation and its independent authorization gates before any Temporal Start.",
+                    ),
+                };
                 MatrixOperation {
                     operation: operation.clone(),
                     status,
+                    next_action_code,
+                    next_action,
                     declaration: declaration.cloned(),
                     proposed_ports,
                 }

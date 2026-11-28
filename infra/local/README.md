@@ -43,6 +43,25 @@ The five siteArchitect native-owner release images are imported independently
 with `windows_site_architect_images.ps1`; importing them is not permission to
 start protected pilot effects or alter Cloudflare policies.
 
+### One safe siteArchitect pilot status view
+
+For the separate Cloudflare transport and Temporal pure-owner pilot, use a
+single **read-only** command from an exact GitHub checkout on Windows B:
+
+```powershell
+pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status
+pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status -Format Json
+```
+
+The command checks both native pilot Compose lifecycles and reports four
+container states, running Docker count and preserved-volume count. Its schema
+explicitly marks user identity, SQL grants and Temporal History as `not_checked`:
+**running containers are not an authorization or a verified site operation**.
+This status reader never installs images, starts a Workflow, manages grants,
+changes container state or reads credentials. Image import, transport and pure
+owner Install/Update/Remove remain separately guarded workflows in
+`infra/site_architect/README.md`; never collapse their security principals.
+
 Use a clean `git` checkout of the **current main** on `B:`. Supply the SHA
 of the most recent *certified Worker image release* to `-Commit`; it may be an
 ancestor of main when later commits only change operator scripts or docs.
