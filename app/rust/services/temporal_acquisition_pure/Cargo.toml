@@ -14,5 +14,7 @@ temporalio-workflow = { workspace = true }
 temporalio-common = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+uuid = { workspace = true }
 url = { workspace = true }
