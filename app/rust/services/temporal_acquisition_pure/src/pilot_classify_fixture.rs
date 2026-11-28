@@ -16,10 +16,9 @@ use acquisition::trusted_source_transform_v1::{
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_content_hash,
-    preflight_unadmitted_single_operation_v2_start, AdmittedArtifactV1,
-    ArtifactBinding, ExecutionPlan, ExternalArtifact, OneStepResourceLimitsV1,
-    Operation, OperationDagRunV6, OperationNode, OwnerCommandWireV1,
-    PlanHash, RunScope, SiteArchitectExpectedStartV1,
+    preflight_unadmitted_single_operation_v2_start, AdmittedArtifactV1, ArtifactBinding,
+    ExecutionPlan, ExternalArtifact, OneStepResourceLimitsV1, Operation, OperationDagRunV6,
+    OperationNode, OwnerCommandWireV1, PlanHash, RunScope, SiteArchitectExpectedStartV1,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
@@ -29,8 +28,7 @@ use uuid::Uuid;
 use super::trusted_owner_catalog;
 
 const PILOT_TENANT: &str = "site-architect-pilot";
-const PILOT_SOURCE_URL: &str =
-    "https://ci-native-source.example.test/approved-directory";
+const PILOT_SOURCE_URL: &str = "https://ci-native-source.example.test/approved-directory";
 const PILOT_RAW_HTML: &str = "<html><head><title>Approved directory</title></head><body><main><p>Locations and requirements</p></main></body></html>";
 const MAX_INPUT_BYTES: u64 = 4096;
 
@@ -49,21 +47,26 @@ struct PilotFixtureParametersV1 {
 
 fn checked_uuid(value: &str) -> Result<()> {
     let id = Uuid::parse_str(value).context("pilot fixture requires a UUID")?;
-    ensure!(!id.is_nil() && id.to_string() == value, "noncanonical pilot UUID");
+    ensure!(
+        !id.is_nil() && id.to_string() == value,
+        "noncanonical pilot UUID"
+    );
     Ok(())
 }
 
 fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<serde_json::Value> {
-    ensure!(parameters.schema_revision == 1, "wrong pilot fixture schema");
+    ensure!(
+        parameters.schema_revision == 1,
+        "wrong pilot fixture schema"
+    );
     ensure!(parameters.source_page_id > 0, "invalid captured page ID");
     ensure!(
         parameters.context_key.starts_with("sitearch-pilot-")
             && parameters.context_key.len() <= 128
-            && parameters.context_key.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || byte == b'-'
-            }),
+            && parameters
+                .context_key
+                .bytes()
+                .all(|byte| { byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' }),
         "pilot context is not a restricted synthetic context"
     );
     for id in [
@@ -81,8 +84,7 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
     );
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
     ensure!(
-        parameters.expires_at_unix_seconds > now
-            && parameters.expires_at_unix_seconds <= now + 600,
+        parameters.expires_at_unix_seconds > now && parameters.expires_at_unix_seconds <= now + 600,
         "pilot fixture expires within ten minutes"
     );
 
@@ -165,12 +167,16 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
     let expected = SiteArchitectExpectedStartV1 {
         schema_revision: SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
         plan_hash: run.plan.hash.clone(),
-        command_hashes: run.owner_commands.iter().map(|(id, wire)| {
-            (id.clone(), owner_content_hash(&wire.command_bytes))
-        }).collect(),
-        source_payload_hashes: run.admitted.iter().map(|(id, artifact)| {
-            (id.clone(), owner_content_hash(&artifact.payload))
-        }).collect(),
+        command_hashes: run
+            .owner_commands
+            .iter()
+            .map(|(id, wire)| (id.clone(), owner_content_hash(&wire.command_bytes)))
+            .collect(),
+        source_payload_hashes: run
+            .admitted
+            .iter()
+            .map(|(id, artifact)| (id.clone(), owner_content_hash(&artifact.payload)))
+            .collect(),
     };
     preflight_unadmitted_single_operation_v2_start(&run, &routes, &expected)?;
     let limits = OneStepResourceLimitsV1 {
@@ -252,9 +258,14 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
 
 pub(super) fn export_pilot_fixture(path: &Path, build_id: &str) -> Result<serde_json::Value> {
     let file = std::fs::File::open(path).context("pilot fixture input is not readable")?;
-    let bytes = file.take(MAX_INPUT_BYTES + 1).bytes()
+    let bytes = file
+        .take(MAX_INPUT_BYTES + 1)
+        .bytes()
         .collect::<std::io::Result<Vec<_>>>()?;
-    ensure!(bytes.len() as u64 <= MAX_INPUT_BYTES, "pilot fixture input too large");
+    ensure!(
+        bytes.len() as u64 <= MAX_INPUT_BYTES,
+        "pilot fixture input too large"
+    );
     let parameters: PilotFixtureParametersV1 = serde_json::from_slice(&bytes)?;
     generate(&parameters, build_id)
 }
@@ -273,24 +284,41 @@ mod tests {
             request_id: Uuid::new_v4().to_string(),
             authorization_event_id: Uuid::new_v4().to_string(),
             expires_at_unix_seconds: i64::try_from(
-                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
-            ).unwrap() + 300,
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            )
+            .unwrap()
+                + 300,
         }
     }
 
     #[test]
     fn fixture_is_native_typed_zero_effect_and_never_an_authorization() {
         let document = generate(&params(), &"a".repeat(40)).unwrap();
-        assert_eq!(document["status"], "synthetic_fixture_not_authorized_not_started");
-        assert_eq!(document["operation"]["id"], "acquisition.classify_source_page");
+        assert_eq!(
+            document["status"],
+            "synthetic_fixture_not_authorized_not_started"
+        );
+        assert_eq!(
+            document["operation"]["id"],
+            "acquisition.classify_source_page"
+        );
         assert_eq!(document["resource_limits"]["max_provider_requests"], 0);
         assert_eq!(document["resource_limits"]["max_effect_dispatches"], 0);
         assert_eq!(document["resource_limits"]["max_charge_minor_units"], 0);
-        assert_eq!(document["run"]["plan"]["allowed_effects"], serde_json::json!([]));
+        assert_eq!(
+            document["run"]["plan"]["allowed_effects"],
+            serde_json::json!([])
+        );
         assert_eq!(document["source_snapshot"]["url"], PILOT_SOURCE_URL);
         assert_eq!(document["source_issuer_intent"]["run"], document["run"]);
         assert_eq!(document["request_issuer_intent"]["run"], document["run"]);
-        assert_eq!(document["private_start_intent"]["intent"]["run"], document["run"]);
+        assert_eq!(
+            document["private_start_intent"]["intent"]["run"],
+            document["run"]
+        );
     }
 
     #[test]

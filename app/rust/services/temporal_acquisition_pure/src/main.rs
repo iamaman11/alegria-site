@@ -334,10 +334,8 @@ async fn main() -> Result<()> {
             let path = args.next().context("missing pilot fixture input file")?;
             ensure!(args.next().is_none(), "unexpected pilot fixture arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
-            let document = pilot_classify_fixture::export_pilot_fixture(
-                Path::new(&path),
-                &build_id,
-            )?;
+            let document =
+                pilot_classify_fixture::export_pilot_fixture(Path::new(&path), &build_id)?;
             println!("{document}");
             return Ok(());
         }
