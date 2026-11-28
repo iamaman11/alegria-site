@@ -233,10 +233,7 @@ fn remote_owner_settings_need_validate_only_and_new_settings_change_digest() {
     assert!(!visible.contains("east"));
     assert!(!visible.contains("west"));
     let structured = serde_json::to_value(&first).unwrap();
-    assert_eq!(
-        structured["authoring_stage"],
-        "schema_shape_checked_only"
-    );
+    assert_eq!(structured["authoring_stage"], "schema_shape_checked_only");
     assert_eq!(
         structured["execution_readiness"]["next_action_code"],
         "obtain_independent_owner_validation"
