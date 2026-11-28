@@ -11,12 +11,14 @@ use operation_protocol::{OPERATION_DAG_PARENT_QUEUE, OPERATION_DAG_PARENT_QUEUE_
 #[cfg(feature = "legacy-qdrant-v1")]
 use qdrant_contracts::QDRANT_DAG_PARENT_QUEUE_V1;
 use std::env;
+use std::time::Duration;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions};
 use temporalio_common::worker::{
     VersioningBehavior, WorkerDeploymentOptions, WorkerDeploymentVersion,
 };
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
+use tokio::{net::TcpStream, time::timeout};
 use url::Url;
 
 // Required by native Temporal proc-macro expansions.
@@ -277,12 +279,44 @@ fn build_worker_options(config: &LiveConfig) -> Result<WorkerOptions> {
     Ok(options)
 }
 
+/// Read-only Docker health probe. A valid local catalog and reachable
+/// Temporal TCP endpoint do NOT prove registered pollers, History, SQL,
+/// operator admission or a runnable business operation.
+async fn check_orchestrator_dependency_health() -> Result<()> {
+    let config = checked_live_config(|name| env::var(name).ok())?;
+    if matches!(
+        config.mode,
+        OrchestratorMode::OperationDagV1 | OrchestratorMode::OperationDagV2Validated
+    ) {
+        let path = env::var("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
+            .context("generic DAG health requires installed trusted route catalog")?;
+        owner_catalog::load_trusted_owner_catalog(std::path::Path::new(&path))?;
+    }
+    let url = Url::parse(&config.temporal_url)?;
+    let host = url.host_str().context("Temporal URL host missing")?;
+    let port = url
+        .port_or_known_default()
+        .context("Temporal URL port missing")?;
+    timeout(
+        Duration::from_millis(1500),
+        TcpStream::connect((host, port)),
+    )
+    .await
+    .context("Temporal TCP probe timed out")??;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Replay happens before opt-in config, network, runtime or subscriber.
     // A replay-only invocation must not require provider secrets or database.
     let mut args = env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == std::ffi::OsStr::new("--healthcheck") {
+            anyhow::ensure!(args.next().is_none(), "unexpected healthcheck arguments");
+            check_orchestrator_dependency_health().await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--replay-history")
             || argument == std::ffi::OsStr::new("--replay-pure-v4-history")
             || argument == std::ffi::OsStr::new("--replay-pure-v5-history")

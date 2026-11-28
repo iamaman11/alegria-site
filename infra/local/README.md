@@ -43,15 +43,40 @@ The five siteArchitect native-owner release images are imported independently
 with `windows_site_architect_images.ps1`; importing them is not permission to
 start protected pilot effects or alter Cloudflare policies.
 
-### One safe siteArchitect pilot status view
+### One safe siteArchitect pilot Docker CONTROL view
 
 For the separate Cloudflare transport and Temporal pure-owner pilot, use a
-single **read-only** command from an exact GitHub checkout on Windows B:
+single **read-only** entrypoint from an exact GitHub checkout on Windows B:
 
 ```powershell
+pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Doctor -Format Json
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status
 pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Status -Format Json
+pwsh -NoProfile -File infra/local/windows_site_architect_control.ps1 -Action Plan `
+  -Commit '<40-hex-imported-GitHub-owner-image-SHA>' -Format Json
 ```
+
+`Doctor` performs only three bounded read-only Docker Engine checks (`info`,
+`ps`, `volume ls`); JSON includes latency, timeout, command result and inventory
+counts. The default limit is 10 seconds **per check** (configurable via
+`-TimeoutSeconds 2..30`). It stops on the first failed/hung Docker call, returns
+`docker_engine_no_go` and exit code 2, and never automatically retries a call
+whose effects are unknown. A healthy Doctor means only that the Docker API
+answered; it is **not** a siteArchitect or authorization readiness claim.
+`Status` bounds its two child status readers and its direct Docker inventory
+queries with the same process-tree timeout mechanism; a hung status exits
+without invoking any installer.
+
+`Plan` is a **read-only preview**, not a deployment authorization. It checks the
+exact Windows B Docker Desktop Linux Engine context, desired Compose hashes,
+existing container ownership/confinement, current health, imported image
+identities and versioned native healthcheck capability. It lists only the
+four scoped pilot services as `no_op`, `replace`, or `blocked`; if ingress
+changes, its cloudflared namespace must be refreshed too. The output always
+sets `safe_to_apply=false` and `ready_to_start=false`: local tags and labels
+are **not** proof of signed GitHub provenance or SQL/Access/Temporal admission.
+Do not run Install/Update automatically on a Plan result. The binding of an
+approved plan to a particular mutating operation remains open in issue #107.
 
 The command checks both native pilot Compose lifecycles and reports four
 container states, running Docker count and preserved-volume count. Its schema
@@ -61,6 +86,21 @@ This status reader never installs images, starts a Workflow, manages grants,
 changes container state or reads credentials. Image import, transport and pure
 owner Install/Update/Remove remain separately guarded workflows in
 `infra/site_architect/README.md`; never collapse their security principals.
+
+Native transport and pure-owner `Update` now use Compose reconciliation for
+**changed image/config only**: they do not force-recreate unchanged services
+and do not silently remove project orphans. `Remove` remains scoped to the
+known Compose services and preserves all external volumes. The native pilot
+images must include `by.alegria.site-architect-healthcheck-v1=true` to run
+the new Compose healthchecks: **historical imported images do not have this
+capability and cannot be started under the new Compose files**. New images
+must be built and attested on GitHub; Windows never recompiles them. Docker
+write operations are bounded and serialized by project; a timeout means
+`TIMEOUT_UNKNOWN_EFFECT`, requiring readback and human reconciliation, not a
+blind retry. The guarded installers refuse remote Docker contexts or `DOCKER_*`
+target overrides. A failed Docker operation is *not* grounds for blindly
+replaying an Install or Update. Design and outstanding acceptance criteria are
+tracked in [Docker CONTROL issue #107](https://github.com/iamaman11/alegria-site/issues/107).
 
 Use a clean `git` checkout of the **current main** on `B:`. Supply the SHA
 of the most recent *certified Worker image release* to `-Commit`; it may be an

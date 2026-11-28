@@ -27,14 +27,17 @@ USER 65532:65532
 
 FROM runtime AS pg
 COPY --from=builder /app/app/rust/target/release/temporal_pg_effects /usr/local/bin/temporal_pg_effects
+LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_pg_effects"]
 
 FROM runtime AS orchestrator
 COPY --from=builder /app/app/rust/target/release/temporal_orchestrator /usr/local/bin/temporal_orchestrator
+LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_orchestrator"]
 
 FROM runtime AS acquisition
 COPY --from=builder /app/app/rust/target/release/temporal_acquisition_pure /usr/local/bin/temporal_acquisition_pure
+LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_acquisition_pure"]
 
 FROM runtime AS request-issuer

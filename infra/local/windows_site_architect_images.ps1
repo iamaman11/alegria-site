@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows_site_architect_image_verify.ps1')
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 
 $repo = 'iamaman11/alegria-site'
 $downloadRoot = 'B:\Alegria\runtime\site-architect-releases'
@@ -20,64 +21,54 @@ foreach ($command in @('gh', 'docker', 'git')) {
         throw "Required native installer CLI is missing: $command"
     }
 }
+$docker = (Get-Command docker -CommandType Application).Source
+$dockerContext = 'desktop-linux'
 
-# Install scripts themselves must come from this exact accepted source, not
-# from an arbitrary local checkout or an edited Windows copy.
-$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$checkoutSha = (& git -C $repoRoot rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $checkoutSha -cne $SourceSha) {
-    throw 'Windows installer source checkout is not the accepted GitHub commit'
+function Invoke-BoundedImageDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15) {
+    return Invoke-BoundedSiteArchitectProcess -Executable $docker `
+        -Arguments (@('--context', $script:dockerContext) + $Arguments) -TimeoutSeconds $TimeoutSeconds
 }
-$installerFiles = @('infra/local/windows_site_architect_images.ps1',
-    'infra/local/windows_site_architect_image_verify.ps1')
-$modified = & git -C $repoRoot status --porcelain -- @installerFiles
-if ($LASTEXITCODE -ne 0 -or ($modified | Out-String).Trim().Length -ne 0) {
-    throw 'Windows installer source files are modified or untracked'
-}
-
-$rawRun = & gh run view $RunId -R $repo --json 'databaseId,headSha,headBranch,event,conclusion,jobs'
-if ($LASTEXITCODE -ne 0) { throw 'Cannot verify canonical GitHub Actions run' }
-$run = ($rawRun | Out-String) | ConvertFrom-Json
-$packageJob = @($run.jobs | Where-Object {
-    $_.name -eq 'package-site-architect' -and $_.conclusion -eq 'success'
-})
-if ($run.headSha -cne $SourceSha -or $run.headBranch -cne 'main' -or
-    $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success' -or
-    $packageJob.Count -ne 1) {
-    throw 'siteArchitect image release is not a successful accepted-main packaging run'
-}
-
-if (-not (Test-Path -LiteralPath 'B:\Alegria\runtime' -PathType Container)) {
-    throw 'Required Alegria B: runtime directory is unavailable'
-}
-$destination = Join-Path $downloadRoot ($SourceSha + '-' + $RunId + '-' + [guid]::NewGuid().ToString('n'))
-$null = New-Item -ItemType Directory -Path $destination -Force
-$artifactName = 'site-architect-images-' + $SourceSha
-& gh run download $RunId -R $repo -n $artifactName -D $destination
-if ($LASTEXITCODE -ne 0) { throw 'Cannot download exact GitHub siteArchitect image artifact' }
-
-$receipt = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $destination -ExpectedSha $SourceSha
-& gh attestation verify $receipt.Archive -R $repo | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'GitHub image archive provenance attestation failed' }
-
-# Never replace an existing exact-source image tag with a different image ID.
-& docker info --format '{{.ServerVersion}}' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Docker Engine is not ready for image import' }
-foreach ($image in $receipt.Images) {
-    $known = $null
-    try {
-        $probe = & docker image inspect $image.tag --format '{{.Id}}' 2>$null
-        if ($LASTEXITCODE -eq 0) { $known = ($probe | Out-String).Trim() }
-    } catch {
-        # A fresh release tag is expected to be absent before docker load.
+function Assert-ImageDocker([object]$Probe, [string]$Stage) {
+    if ($Probe.timed_out) {
+        throw "TIMEOUT_UNKNOWN_EFFECT: Docker $Stage did not finish; reconcile image identities before retrying"
     }
-    if ($known -and $known -cne $image.image_id) {
-        throw "Existing immutable tag conflicts with attested release: $($image.owner)"
+    if ($Probe.exit_code -ne 0) { throw "Docker $Stage failed; no automatic retry" }
+}
+function Assert-ExpectedDockerDesktop {
+    foreach ($override in @('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG')) {
+        if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($override))) {
+            throw "Refuse Docker image import with environment override: $override"
+        }
+    }
+    # Observed physical Windows B invariant: Docker Desktop Hyper-V Linux
+    # engine is accessible through this exact local named pipe. Never switch
+    # context automatically and never load an attested archive into a remote.
+    $current = Invoke-BoundedSiteArchitectProcess -Executable $docker `
+        -Arguments @('context', 'show') -TimeoutSeconds 15
+    Assert-ImageDocker $current 'active Docker context'
+    if ($current.stdout.Trim() -cne $script:dockerContext) {
+        throw 'Docker context is not the approved Windows B desktop-linux context'
+    }
+    $endpoint = Invoke-BoundedSiteArchitectProcess -Executable $docker `
+        -Arguments @('context', 'inspect', $script:dockerContext, '--format', '{{.Endpoints.docker.Host}}') `
+        -TimeoutSeconds 15
+    Assert-ImageDocker $endpoint 'Docker context endpoint'
+    if ($endpoint.stdout.Trim() -cne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
+        throw 'Docker context does not target the approved local Docker Desktop Linux Engine pipe'
+    }
+    $engine = Invoke-BoundedImageDocker -Arguments @('info', '--format',
+        '{{.Name}}|{{.OSType}}|{{.OperatingSystem}}')
+    Assert-ImageDocker $engine 'approved Docker Engine identity'
+    if ($engine.stdout.Trim() -cne 'docker-desktop|linux|Docker Desktop') {
+        throw 'Docker Engine is not the observed Windows B Docker Desktop Linux engine'
     }
 }
-
-& docker image load --input $receipt.Archive | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Docker failed to import the attested release archive' }
+function Read-InstalledTags {
+    $inventory = Invoke-BoundedImageDocker -Arguments @('image', 'ls',
+        '--format', '{{.Repository}}:{{.Tag}}')
+    Assert-ImageDocker $inventory 'image tag inventory'
+    return @($inventory.stdout -split '\r?\n' | Where-Object { $_ -ne '' })
+}
 
 $entrypoints = @{
     pg = 'temporal_pg_effects'
@@ -86,14 +77,166 @@ $entrypoints = @{
     'request-issuer' = 'one_step_request_issuer'
     'source-issuer' = 'acquisition_source_issuer'
 }
-foreach ($image in $receipt.Images) {
-    $actualId = (& docker image inspect $image.tag --format '{{.Id}}' | Out-String).Trim()
-    $actualSha = (& docker image inspect $image.tag --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' | Out-String).Trim()
-    $entrypointJson = (& docker image inspect $image.tag --format '{{json .Config.Entrypoint}}' | Out-String).Trim()
-    $entrypoint = @(ConvertFrom-Json -InputObject $entrypointJson)
-    if ($LASTEXITCODE -ne 0 -or $actualId -cne $image.image_id -or $actualSha -cne $SourceSha -or
-        @($entrypoint).Count -ne 1 -or $entrypoint[0] -cne ('/usr/local/bin/' + $entrypoints[$image.owner])) {
-        throw "Imported siteArchitect image failed immutable ID/source verification: $($image.owner)"
+$healthcheckOwners = @('pg', 'orchestrator', 'acquisition')
+$healthcheckCapable = @{}
+function Read-InstalledImage([object]$ExpectedImage, [string]$ExpectedSha) {
+    # One bounded native inspect per tag: image ID, provenance and entrypoint
+    # are checked together. Do not expose labels or image environment in logs.
+    if ($ExpectedImage.tag -notin $script:installedTags) { return $false }
+    $inspection = Invoke-BoundedImageDocker -Arguments @('image', 'inspect', $ExpectedImage.tag,
+        '--format', '{{.Id}}|{{index .Config.Labels "by.alegria.source-head-sha"}}|{{json .Config.Entrypoint}}|{{index .Config.Labels "by.alegria.site-architect-healthcheck-v1"}}')
+    Assert-ImageDocker $inspection "inspect $($ExpectedImage.owner)"
+    $parts = $inspection.stdout.Trim() -split '\|', 4
+    if ($parts.Count -ne 4) { throw "Invalid installed image identity: $($ExpectedImage.owner)" }
+    $entrypoint = @(ConvertFrom-Json -InputObject $parts[2])
+    if ($parts[0] -cne $ExpectedImage.image_id -or $parts[1] -cne $ExpectedSha -or
+        $entrypoint.Count -ne 1 -or
+        $entrypoint[0] -cne ('/usr/local/bin/' + $script:entrypoints[$ExpectedImage.owner])) {
+        throw "Existing immutable tag conflicts with attested release: $($ExpectedImage.owner)"
+    }
+    if ($ExpectedImage.owner -in $script:healthcheckOwners) {
+        $script:healthcheckCapable[$ExpectedImage.owner] = $parts[3] -ceq 'true'
+    }
+    return $true
+}
+function Get-HealthcheckCapability {
+    if (@($script:healthcheckOwners | Where-Object { $script:healthcheckCapable[$_] -ne $true }).Count) {
+        return 'LEGACY_NO_GO'
+    }
+    return 'HEALTHCHECK_V1'
+}
+
+# Install scripts themselves must come from this exact accepted source, not
+# from an arbitrary local checkout or an edited Windows copy.
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$checkoutSha = (& git -C $repoRoot rev-parse HEAD | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $checkoutSha -cnotmatch '^[a-f0-9]{40}$') {
+    throw 'Cannot identify Windows installer source checkout'
+}
+$installerFiles = @('infra/local/windows_site_architect_images.ps1',
+    'infra/local/windows_site_architect_image_verify.ps1',
+    'infra/local/windows_site_architect_process.ps1')
+$modified = & git -C $repoRoot status --porcelain -- @installerFiles
+if ($LASTEXITCODE -ne 0 -or ($modified | Out-String).Trim().Length -ne 0) {
+    throw 'Windows installer source files are modified or untracked'
+}
+$remoteMain = (& gh api 'repos/iamaman11/alegria-site/commits/main' --jq .sha | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $checkoutSha -cne $remoteMain) {
+    throw 'Windows installer must be the exact canonical GitHub main checkout'
+}
+& git -C $repoRoot merge-base --is-ancestor $SourceSha $checkoutSha
+if ($LASTEXITCODE -ne 0) {
+    throw 'GitHub image source SHA must be an accepted ancestor of canonical main'
+}
+
+$rawRun = & gh run view $RunId -R $repo --json 'databaseId,headSha,headBranch,event,conclusion,workflowName,jobs'
+if ($LASTEXITCODE -ne 0) { throw 'Cannot verify canonical GitHub Actions run' }
+$run = ($rawRun | Out-String) | ConvertFrom-Json
+$packageJob = @($run.jobs | Where-Object {
+    $_.name -eq 'package-site-architect' -and $_.conclusion -eq 'success'
+})
+if ($run.databaseId -ne $RunId -or $run.headSha -cne $SourceSha -or $run.headBranch -cne 'main' -or
+    $run.workflowName -cne 'ci' -or
+    $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success' -or
+    $packageJob.Count -ne 1) {
+    throw 'siteArchitect image release is not a successful accepted-main packaging run'
+}
+
+if (-not (Test-Path -LiteralPath 'B:\Alegria\runtime' -PathType Container)) {
+    throw 'Required Alegria B: runtime directory is unavailable'
+}
+Assert-ExpectedDockerDesktop
+$importMutex = $null
+$importLockHeld = $false
+try {
+    # One native cross-session writer for the Windows B image store. The
+    # Global mutex creates no lock files or temporary Docker containers.
+    $importMutex = [System.Threading.Mutex]::new($false, 'Global\AlegriaSiteArchitectImageImport')
+    try {
+        $importLockHeld = $importMutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        # .NET grants ownership to the observer, but the previous docker load
+        # could have had unknown daemon-side effects. Do not replay it.
+        $importLockHeld = $true
+        throw 'UNKNOWN_NO_RETRY: previous GitHub image import abandoned the Windows B mutex; reconcile installed IDs first'
+    }
+    if (-not $importLockHeld) {
+        throw 'LIFECYCLE_BUSY: another Windows B image import owns the global mutex'
+    }
+
+if (-not (Test-Path -LiteralPath $downloadRoot -PathType Container)) {
+    $null = New-Item -ItemType Directory -Path $downloadRoot -ErrorAction Stop
+}
+# Fixed-key cache is scoped to the fully qualified accepted GitHub release.
+# A retry must not silently create yet another multi-gigabyte tar.gz. Existing
+# cache bytes are untrusted until re-hashed and re-attested on EVERY invocation; incomplete or
+# modified cache is NO_GO until an operator inspects it (never auto-delete).
+$destination = Join-Path $downloadRoot ($SourceSha + '-' + $RunId)
+$cached = Test-Path -LiteralPath $destination -PathType Container
+if (-not $cached) {
+    if (Test-Path -LiteralPath $destination) {
+        throw 'GitHub release cache path exists but is not a directory'
+    }
+    $null = New-Item -ItemType Directory -Path $destination -ErrorAction Stop
+    $artifactName = 'site-architect-images-' + $SourceSha
+    & gh run download $RunId -R $repo -n $artifactName -D $destination
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Cannot download exact GitHub siteArchitect image artifact; inspect incomplete release cache before retry'
     }
 }
-Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=PASS SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$($receipt.Images.Count) PATH=$destination"
+
+$receipt = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $destination -ExpectedSha $SourceSha
+$attestation = & gh attestation verify $receipt.Archive -R $repo `
+    --signer-workflow "$repo/.github/workflows/ci.yml" `
+    --source-digest $SourceSha --source-ref 'refs/heads/main' `
+    --deny-self-hosted-runners --format json
+if ($LASTEXITCODE -ne 0) { throw 'GitHub image archive provenance attestation failed' }
+if (-not @((($attestation | Out-String) | ConvertFrom-Json)).Count) {
+    throw 'GitHub image archive has no verified workflow attestation'
+}
+$manifestPath = Join-Path $destination 'manifest.json'
+$manifestAttestation = & gh attestation verify $manifestPath -R $repo `
+    --signer-workflow "$repo/.github/workflows/ci.yml" `
+    --source-digest $SourceSha --source-ref 'refs/heads/main' `
+    --deny-self-hosted-runners --format json
+if ($LASTEXITCODE -ne 0) {
+    throw 'SiteArchitect image identity manifest has no signed GitHub workflow provenance; repackage accepted main'
+}
+if (-not @((($manifestAttestation | Out-String) | ConvertFrom-Json)).Count) {
+    throw 'SiteArchitect image identity manifest attestation is empty; refuse image import'
+}
+
+# Never replace an existing exact-source image tag with a different image ID.
+$installedTags = @(Read-InstalledTags)
+$alreadyImported = 0
+foreach ($image in $receipt.Images) {
+    if (Read-InstalledImage -ExpectedImage $image -ExpectedSha $SourceSha) { $alreadyImported++ }
+}
+if ($alreadyImported -eq $receipt.Images.Count) {
+    # Reapplying an exact accepted GitHub release is a strict container-safe
+    # no-op after verifying all five local IDs, labels and binaries.
+    $capability = Get-HealthcheckCapability
+    Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=UNCHANGED SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$alreadyImported HEALTHCHECK_CAPABILITY=$capability PILOT_ADMISSION=NOT_CHECKED CACHE_REUSED=$cached PATH=$destination"
+} else {
+    # docker load is deliberately bounded; a timeout means unknown image-store
+    # effect, so this installer refuses an automatic replay.
+    $load = Invoke-BoundedImageDocker -Arguments @('image', 'load', '--input', $receipt.Archive) -TimeoutSeconds 120
+    Assert-ImageDocker $load 'attested image import'
+
+    $installedTags = @(Read-InstalledTags)
+    foreach ($image in $receipt.Images) {
+        if (-not (Read-InstalledImage -ExpectedImage $image -ExpectedSha $SourceSha)) {
+            throw "Imported siteArchitect image failed immutable ID/source verification: $($image.owner)"
+        }
+    }
+    $capability = Get-HealthcheckCapability
+    # Archival import of pre-healthcheck images is allowed, but those artifacts
+    # MUST be rejected by pilot Plan/Install/Update before new Compose activation.
+    Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=PASS SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$($receipt.Images.Count) HEALTHCHECK_CAPABILITY=$capability PILOT_ADMISSION=NOT_CHECKED CACHE_REUSED=$cached PATH=$destination"
+}
+} finally {
+    if ($null -ne $importMutex) {
+        if ($importLockHeld) { $importMutex.ReleaseMutex() }
+        $importMutex.Dispose()
+    }
+}

@@ -6,6 +6,7 @@ use std::{
     env,
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{ensure, Context, Result};
@@ -19,7 +20,11 @@ use axum::{
 };
 use operation_protocol::SignedOneStepAdmissionV1;
 use serde::Serialize;
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::timeout,
+};
 use uuid::Uuid;
 
 use super::{operator_dag_governance, operator_single_step_start_v2};
@@ -212,6 +217,24 @@ pub(super) async fn serve_private_ingress() -> Result<()> {
             .with_state(state),
     )
     .await?;
+    Ok(())
+}
+
+/// A side-effect-free readiness signal for the local TCP listener only.
+/// It never reads signing secrets, accepts a signed intent, requests an HTTP
+/// operation or asserts Access/SQL/Temporal operator authorization.
+pub(super) async fn check_private_ingress_listener() -> Result<()> {
+    ensure!(
+        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
+        "private signed ingress health disabled"
+    );
+    let port = checked_port(&env::var(PORT_ENV).context("missing private ingress port")?)?;
+    timeout(
+        Duration::from_millis(1200),
+        TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+    )
+    .await
+    .context("private ingress TCP listener probe timed out")??;
     Ok(())
 }
 

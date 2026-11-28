@@ -10,6 +10,14 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    # Native probe checks exact opt-in/catalog and Temporal TCP reachability,
+    # not task-queue polling, SQL admission, or any business Workflow.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/temporal_acquisition_pure", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     environment:
       ALEGRIA_ENABLE_ACQUISITION_PURE_OWNER_V1: "true"
       WORKER_BUILD_ID: ${SITE_ARCHITECT_OWNER_IMAGE_SHA:?Attested GitHub SHA required}
@@ -26,6 +34,12 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/temporal_orchestrator", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     environment:
       ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION: "true"
       WORKER_BUILD_ID: ${SITE_ARCHITECT_OWNER_IMAGE_SHA:?Attested GitHub SHA required}

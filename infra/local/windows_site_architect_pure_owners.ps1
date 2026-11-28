@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $compose = Join-Path $root 'infra\site_architect\compose.pure-owners-pilot.yml'
@@ -26,23 +27,94 @@ $acquisition = 'alegria_site_architect_acquisition_pilot_v1'
 $orchestrator = 'alegria_site_architect_orchestrator_pilot_v1'
 $composeArgs = @('compose', '-p', $project, '--project-directory', $root, '-f', $compose)
 
-function Assert-Exit([string]$Step) {
-    if ($LASTEXITCODE -ne 0) { throw "$Step failed (exit $LASTEXITCODE)" }
+function Assert-Exit([string]$Stage) {
+    # Only git/gh use this legacy native exit check. Docker is always bounded.
+    if ($LASTEXITCODE -ne 0) { throw "$Stage failed (exit $LASTEXITCODE)" }
+}
+function Invoke-GuardedDocker {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Stage,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [ValidateRange(1, 120)][int]$TimeoutSeconds = 12,
+        [switch]$Mutating,
+        [switch]$AllowMissing,
+        [string]$StandardInput
+    )
+    $invocation = @{
+        Executable = $docker; Arguments = $Arguments; TimeoutSeconds = $TimeoutSeconds
+    }
+    if ($PSBoundParameters.ContainsKey('StandardInput')) { $invocation.StandardInput = $StandardInput }
+    $result = Invoke-BoundedSiteArchitectProcess @invocation
+    if ($result.timed_out -or $result.error_kind -eq 'process_failed_unknown_effect') {
+        $classification = if ($Mutating) { 'TIMEOUT_UNKNOWN_EFFECT' } else { 'DOCKER_READ_TIMEOUT' }
+        throw "$classification STAGE=$Stage. Inspect exact Docker state; do not replay the operation."
+    }
+    if ($result.exit_code -ne 0) {
+        if ($AllowMissing -and $result.exit_code -eq 1 -and
+            $result.stderr -match 'No such (object|container)') { return $null }
+        $classification = if ($Mutating) { 'MUTATION_RESULT_UNVERIFIED' } else { 'DOCKER_NO_GO' }
+        throw "$classification STAGE=$Stage EXIT_CODE=$($result.exit_code). Inspect state; do not replay."
+    }
+    return $result.stdout.TrimEnd()
 }
 function Invoke-Compose([string[]]$Arguments) {
-    # Routine Docker Compose progress is stderr, not a failed PowerShell job.
-    & $docker @script:composeArgs @Arguments 2>$null
-    Assert-Exit "compose $($Arguments[0])"
+    $mutating = $Arguments[0] -ne 'config'
+    $deadline = if ($mutating) { 90 } else { 12 }
+    Invoke-GuardedDocker -Stage "compose_$($Arguments[0])" -Mutating:$mutating `
+        -Arguments @($script:composeArgs + $Arguments) -TimeoutSeconds $deadline | Out-Null
+}
+function Assert-ExpectedDockerDesktop {
+    foreach ($variable in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG',
+            'DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
+        if ([Environment]::GetEnvironmentVariable($variable)) {
+            throw "DOCKER_TARGET_NO_GO: unexpected $variable override; no mutation"
+        }
+    }
+    $context = Invoke-GuardedDocker -Stage 'docker_context_show' `
+        -Arguments @('context','show')
+    $endpoint = Invoke-GuardedDocker -Stage 'docker_context_endpoint' `
+        -Arguments @('context','inspect','--format','{{.Endpoints.docker.Host}}')
+    $identity = Invoke-GuardedDocker -Stage 'docker_engine_identity' `
+        -Arguments @('info','--format','{{.Name}}|{{.OSType}}|{{.OperatingSystem}}')
+    if ($context -cne 'desktop-linux' -or
+        $endpoint -cne 'npipe:////./pipe/dockerDesktopLinuxEngine' -or
+        $identity -cne 'docker-desktop|linux|Docker Desktop') {
+        throw 'DOCKER_TARGET_NO_GO: expected exact Windows B Docker Desktop Linux Engine; no mutation'
+    }
 }
 function Container([string]$Name) {
-    $json = & $docker inspect $Name --format '{{json .}}' 2>$null
-    if ($LASTEXITCODE -ne 0) { return $null }
-    return (($json | Out-String) | ConvertFrom-Json)
+    $json = Invoke-GuardedDocker -Stage "inspect_container_$Name" `
+        -Arguments @('container','inspect',$Name,'--format','{{json .}}') -AllowMissing
+    if (-not $json) { return $null }
+    return ($json | ConvertFrom-Json)
 }
 function Volumes {
-    $all = @(& $docker volume ls --format '{{.Name}}')
-    Assert-Exit 'list volumes'
-    return $all
+    $all = Invoke-GuardedDocker -Stage 'volume_inventory' `
+        -Arguments @('volume','ls','--format','{{.Name}}')
+    return @($all -split '\r?\n' | Where-Object { $_ -ne '' })
+}
+function Test-ExactManagedOwner([object]$Data, [string]$Name) {
+    $service = if ($Name -ceq $script:acquisition) { 'acquisition' }
+        elseif ($Name -ceq $script:orchestrator) { 'orchestrator' }
+        else { throw "Unknown native owner: $Name" }
+    return $Data.Config.Labels.'com.docker.compose.project' -ceq $script:project -and
+        $Data.Config.Labels.'com.docker.compose.service' -ceq $service -and
+        $Data.Config.Labels.'com.docker.compose.oneoff' -ieq 'false'
+}
+function Enter-OwnerLifecycleMutex {
+    $mutex = [System.Threading.Mutex]::new($false, 'Global\AlegriaSiteArchitectOwnersLifecycle')
+    try {
+        if (-not $mutex.WaitOne(0)) { throw 'LIFECYCLE_BUSY: owner Install/Update/Remove already running' }
+    } catch [System.Threading.AbandonedMutexException] {
+        try { $mutex.ReleaseMutex() } catch {}
+        $mutex.Dispose()
+        throw 'LIFECYCLE_UNKNOWN_PREVIOUS_EFFECT: inspect exact owner state before retry'
+    } catch {
+        $mutex.Dispose()
+        throw
+    }
+    return $mutex
 }
 function Assert-Preserved([string[]]$Before) {
     $current = @(Volumes)
@@ -59,11 +131,11 @@ function Assert-Confined([object]$Data, [string]$Name) {
     }
 }
 function Assert-Pilot-Namespace {
-    $raw = @(& $docker run --rm --network $script:network --entrypoint temporal `
-        $script:helper operator namespace describe --address temporal-server:7233 `
-        --namespace $script:namespace --output json 2>$null)
-    Assert-Exit 'inspect dedicated Temporal namespace'
-    $response = (($raw -join [Environment]::NewLine) | ConvertFrom-Json)
+    $raw = Invoke-GuardedDocker -Stage 'temporal_namespace_preflight' -Mutating -TimeoutSeconds 40 `
+        -Arguments @('run','--rm','--network',$script:network,'--entrypoint','temporal',
+            $script:helper,'operator','namespace','describe','--address','temporal-server:7233',
+            '--namespace',$script:namespace,'--output','json')
+    $response = ($raw | ConvertFrom-Json)
     if ($response.namespaceInfo.name -cne $script:namespace -or
         $response.namespaceInfo.state -cne 'NAMESPACE_STATE_REGISTERED' -or
         $response.config.workflowExecutionRetentionTtl -cne '86400s') {
@@ -71,12 +143,12 @@ function Assert-Pilot-Namespace {
     }
 }
 function Assert-No-Open-Workflows {
-    $raw = @(& $docker run --rm --network $script:network --entrypoint temporal `
-        $script:helper workflow list --address temporal-server:7233 `
-        --namespace $script:namespace --query 'ExecutionStatus="Running"' `
-        --output json --limit 100 2>$null)
-    Assert-Exit 'inspect live pilot Temporal workflows'
-    $found = @(($raw -join [Environment]::NewLine) | ConvertFrom-Json)
+    $raw = Invoke-GuardedDocker -Stage 'temporal_running_workflow_preflight' -Mutating -TimeoutSeconds 40 `
+        -Arguments @('run','--rm','--network',$script:network,'--entrypoint','temporal',
+            $script:helper,'workflow','list','--address','temporal-server:7233',
+            '--namespace',$script:namespace,'--query','ExecutionStatus="Running"',
+            '--output','json','--limit','100')
+    $found = @(($raw | ConvertFrom-Json))
     if ($found.Count) { throw 'Pilot Temporal has running Workflows; refuse cutover' }
 }
 function Assert-Canonical-Source([string]$SourceSha) {
@@ -89,6 +161,7 @@ function Assert-Canonical-Source([string]$SourceSha) {
     Assert-Exit 'local installer revision'
     $dirty = & git -C $root status --porcelain -- `
         'infra/local/windows_site_architect_pure_owners.ps1' `
+        'infra/local/windows_site_architect_process.ps1' `
         'infra/site_architect/compose.pure-owners-pilot.yml'
     Assert-Exit 'installer source status'
     if (($dirty | Out-String).Trim()) { throw 'Owner installer has uncommitted edits' }
@@ -101,27 +174,32 @@ function Assert-Canonical-Source([string]$SourceSha) {
 function Assert-Owner-Images([string]$SourceSha) {
     foreach ($owner in @('acquisition','orchestrator')) {
         $image = 'alegria-site-architect-' + $owner + ':' + $SourceSha
-        $label = (& $docker image inspect $image `
-            --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' | Out-String).Trim()
-        Assert-Exit "inspect imported $owner image"
+        $label = Invoke-GuardedDocker -Stage "image_provenance_$owner" `
+            -Arguments @('image','inspect',$image,'--format',
+                '{{index .Config.Labels "by.alegria.source-head-sha"}}')
         if ($label -cne $SourceSha) { throw "Wrong attested source for $owner" }
-        $entry = (& $docker image inspect $image --format '{{json .Config.Entrypoint}}' | Out-String).Trim()
-        Assert-Exit "inspect $owner entrypoint"
+        $healthContract = Invoke-GuardedDocker -Stage "image_health_contract_$owner" `
+            -Arguments @('image','inspect',$image,'--format',
+                '{{index .Config.Labels "by.alegria.site-architect-healthcheck-v1"}}')
+        if ($healthContract -cne 'true') {
+            throw "NO_GO: $owner image lacks native healthcheck-v1; use a new GitHub-built release"
+        }
+        $entry = Invoke-GuardedDocker -Stage "image_entrypoint_$owner" `
+            -Arguments @('image','inspect',$image,'--format','{{json .Config.Entrypoint}}')
         $expected = if ($owner -eq 'acquisition') { '["/usr/local/bin/temporal_acquisition_pure"]' }
             else { '["/usr/local/bin/temporal_orchestrator"]' }
         if ($entry -cne $expected) { throw "Unexpected owner binary $owner" }
     }
-    & $docker image inspect $script:helper --format '{{.Id}}' | Out-Null
-    Assert-Exit 'pinned Temporal administrative helper must already be installed'
+    Invoke-GuardedDocker -Stage 'temporal_admin_helper_image' `
+        -Arguments @('image','inspect',$script:helper,'--format','{{.Id}}') | Out-Null
 }
 function Assert-Trusted-Catalog([string]$SourceSha) {
     $script:catalogVolume = 'alegria_site_architect_catalog_pilot_' + $SourceSha
     $image = 'alegria-site-architect-acquisition:' + $SourceSha
-    $export = @(& $docker run --rm --network none --read-only --cap-drop ALL `
-        --security-opt no-new-privileges --env ('WORKER_BUILD_ID=' + $SourceSha) `
-        $image --export-trusted-catalog-v3)
-    Assert-Exit 'export compiled native Acquisition catalog'
-    $json = $export -join [Environment]::NewLine
+    $json = Invoke-GuardedDocker -Stage 'export_trusted_catalog' -Mutating -TimeoutSeconds 40 `
+        -Arguments @('run','--rm','--network','none','--read-only','--cap-drop','ALL',
+            '--security-opt','no-new-privileges','--env',('WORKER_BUILD_ID=' + $SourceSha),
+            $image,'--export-trusted-catalog-v3')
     $document = $json | ConvertFrom-Json
     $expectedIds = @('acquisition.classify_source_page', 'acquisition.evaluate_dom_blocks',
         'acquisition.prepare_entity_span_input')
@@ -142,33 +220,34 @@ function Assert-Trusted-Catalog([string]$SourceSha) {
             [Text.Encoding]::UTF8.GetBytes($json.Trim()))).ToLowerInvariant()
     $existing = @(Volumes)
     if ($script:catalogVolume -notin $existing) {
-        & $docker volume create --name $script:catalogVolume | Out-Null
-        Assert-Exit 'create versioned immutable catalog volume'
-        $export | & $docker run --rm -i --user '0:0' --network none `
-            --mount "type=volume,src=$script:catalogVolume,dst=/etc/alegria" `
-            --entrypoint /bin/sh $script:helper -c `
-            'set -eu; umask 077; test ! -e /etc/alegria/acquisition-catalog.json; cat > /etc/alegria/acquisition-catalog.json; chown 0:0 /etc/alegria /etc/alegria/acquisition-catalog.json; chmod 755 /etc/alegria; chmod 444 /etc/alegria/acquisition-catalog.json'
-        Assert-Exit 'install root-owned immutable catalog'
+        Invoke-GuardedDocker -Stage 'create_catalog_volume' -Mutating -TimeoutSeconds 25 `
+            -Arguments @('volume','create','--name',$script:catalogVolume) | Out-Null
+        Invoke-GuardedDocker -Stage 'write_immutable_catalog' -Mutating -TimeoutSeconds 40 `
+            -Arguments @('run','--rm','-i','--user','0:0','--network','none',
+                '--mount',"type=volume,src=$script:catalogVolume,dst=/etc/alegria",
+                '--entrypoint','/bin/sh',$script:helper,'-c',
+                'set -eu; umask 077; test ! -e /etc/alegria/acquisition-catalog.json; cat > /etc/alegria/acquisition-catalog.json; chown 0:0 /etc/alegria /etc/alegria/acquisition-catalog.json; chmod 755 /etc/alegria; chmod 444 /etc/alegria/acquisition-catalog.json') `
+            -StandardInput ($json + [Environment]::NewLine) | Out-Null
     }
-    $onDisk = (& $docker run --rm --user '0:0' --network none `
-        --mount "type=volume,src=$script:catalogVolume,dst=/etc/alegria,readonly" `
-        --entrypoint /bin/sh $script:helper -c `
-        'set -eu; test "$(stat -c "%a|%u:%g" /etc/alegria)" = "755|0:0"; test "$(stat -c "%a|%u:%g" /etc/alegria/acquisition-catalog.json)" = "444|0:0"; tr -d "\r\n" < /etc/alegria/acquisition-catalog.json | sha256sum | cut -d " " -f1' | Out-String).Trim()
-    Assert-Exit 'verify immutable catalog ownership and digest'
+    $onDisk = Invoke-GuardedDocker -Stage 'verify_catalog_sha256' -Mutating -TimeoutSeconds 35 `
+        -Arguments @('run','--rm','--user','0:0','--network','none',
+            '--mount',"type=volume,src=$script:catalogVolume,dst=/etc/alegria,readonly",
+            '--entrypoint','/bin/sh',$script:helper,'-c',
+            'set -eu; test "$(stat -c "%a|%u:%g" /etc/alegria)" = "755|0:0"; test "$(stat -c "%a|%u:%g" /etc/alegria/acquisition-catalog.json)" = "444|0:0"; tr -d "\r\n" < /etc/alegria/acquisition-catalog.json | sha256sum | cut -d " " -f1')
     if ($onDisk -cne $expectedHash) { throw 'Installed trusted catalog differs from GitHub native export' }
     Write-Output "CATALOG=PASS SOURCE_SHA=$SourceSha ENTRIES=3"
 }
 
 if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'Docker CLI absent from B:' }
-& $docker info --format '{{.ServerVersion}}' | Out-Null
-Assert-Exit 'Docker Engine readiness'
+Invoke-GuardedDocker -Stage 'docker_engine_info' -Arguments @('info','--format','{{.ServerVersion}}') | Out-Null
 
 if ($Action -eq 'Status') {
+    Assert-ExpectedDockerDesktop
     foreach ($name in @($acquisition, $orchestrator)) {
         $data = Container $name
         if (-not $data) { Write-Output "CONTAINER=$name STATUS=absent"; continue }
         Assert-Confined $data $name
-        $managed = $data.Config.Labels.'com.docker.compose.project' -ceq $project
+        $managed = Test-ExactManagedOwner $data $name
         Write-Output "CONTAINER=$name STATUS=$($data.State.Status) MANAGED=$managed IMAGE=$($data.Config.Image)"
     }
     Write-Output 'SQL_GRANTS=NOT_PROVISIONED_BY_PURE_OWNERS'
@@ -177,12 +256,15 @@ if ($Action -eq 'Status') {
 if ($AdoptExistingOwners -and $Action -ne 'Install') {
     throw '-AdoptExistingOwners applies only to Install'
 }
+$lifecycleMutex = Enter-OwnerLifecycleMutex
+try {
+Assert-ExpectedDockerDesktop
 $before = @(Volumes)
 if ($Action -eq 'Remove') {
     $installed = $null
     foreach ($name in @($acquisition, $orchestrator)) {
         $data = Container $name
-        if ($data -and $data.Config.Labels.'com.docker.compose.project' -cne $project) {
+        if ($data -and -not (Test-ExactManagedOwner $data $name)) {
             throw "Refuse to remove an unmanaged native owner: $name"
         }
         if ($data) { $installed = $data }
@@ -198,7 +280,8 @@ if ($Action -eq 'Remove') {
     $env:SITE_ARCHITECT_OWNER_CATALOG_VOLUME = 'alegria_site_architect_catalog_pilot_' + $Matches[1]
     Assert-Pilot-Namespace
     Assert-No-Open-Workflows
-    Invoke-Compose @('down', '--remove-orphans')
+    # Preserve unrelated orphans even if they share this Compose project label.
+    Invoke-Compose @('down')
     Assert-Preserved $before
     Write-Output "REMOVE=PASS PROJECT=$project VOLUMES_PRESERVED=$($before.Count)"
     exit 0
@@ -209,20 +292,21 @@ Assert-Canonical-Source $Commit
 Assert-Owner-Images $Commit
 $env:SITE_ARCHITECT_OWNER_IMAGE_SHA = $Commit
 $env:SITE_ARCHITECT_OWNER_CATALOG_VOLUME = 'alegria_site_architect_catalog_pilot_' + $Commit
+Invoke-Compose @('config', '--quiet')
 
 Assert-Pilot-Namespace
-$net = ((& $docker network inspect $network --format '{{.Internal}}' | Out-String).Trim())
-Assert-Exit 'inspect isolated Temporal network'
+$net = Invoke-GuardedDocker -Stage 'isolated_temporal_network' `
+    -Arguments @('network','inspect',$network,'--format','{{.Internal}}')
 if ($net -cne 'true') { throw 'Owner network must be internal and not exposed to providers' }
 
 $unmanaged = @()
 foreach ($name in @($acquisition, $orchestrator)) {
     $data = Container $name
     if ($Action -eq 'Update' -and
-        (-not $data -or $data.Config.Labels.'com.docker.compose.project' -cne $project)) {
+        (-not $data -or -not (Test-ExactManagedOwner $data $name))) {
         throw "Update requires a fully Compose-managed native owner: $name"
     }
-    if ($data -and $data.Config.Labels.'com.docker.compose.project' -cne $project) {
+    if ($data -and -not (Test-ExactManagedOwner $data $name)) {
         Assert-Confined $data $name
         $unmanaged += $name
     }
@@ -232,24 +316,30 @@ if ($unmanaged.Count -and -not $AdoptExistingOwners) {
 }
 if ($Action -eq 'Update' -or $unmanaged.Count) { Assert-No-Open-Workflows }
 Assert-Trusted-Catalog $Commit
-Invoke-Compose @('config', '--quiet')
+# A native mutex prevents overlapping installer commands, not independent
+# Temporal starters. Read live workflows again before any container removal.
+Assert-No-Open-Workflows
 foreach ($name in @($orchestrator, $acquisition)) {
     if ($name -in $unmanaged) {
-        & $docker rm -f $name | Out-Null
-        Assert-Exit "remove exact previously unlabelled pilot owner $name"
+        Invoke-GuardedDocker -Stage 'retire_unmanaged_native_owner' -Mutating -TimeoutSeconds 35 `
+            -Arguments @('rm','-f',$name) | Out-Null
     }
 }
-$up = @('up','-d','--no-build','--pull','never','--remove-orphans')
-if ($Action -eq 'Update') { $up += '--force-recreate' }
+$up = @('up','-d','--no-build','--pull','never','--wait','--wait-timeout','60')
+# No forced restart when the already attested image and config are unchanged.
 Invoke-Compose $up
 foreach ($name in @($acquisition, $orchestrator)) {
     $data = Container $name
     if (-not $data -or $data.State.Status -cne 'running' -or
-        $data.Config.Labels.'com.docker.compose.project' -cne $project) {
+        -not (Test-ExactManagedOwner $data $name) -or
+        $data.State.Health.Status -cne 'healthy') {
         throw "Native owner failed to start as managed Compose service: $name"
     }
     Assert-Confined $data $name
-    Write-Output "SERVICE=PASS NAME=$name"
+    Write-Output "SERVICE=HEALTHY NAME=$name ADMISSION=NOT_CHECKED"
 }
 Assert-Preserved $before
 Write-Output "$Action=PASS PROJECT=$project SOURCE_SHA=$Commit SQL_GRANTS=NONE"
+} finally {
+    try { $lifecycleMutex.ReleaseMutex() } finally { $lifecycleMutex.Dispose() }
+}

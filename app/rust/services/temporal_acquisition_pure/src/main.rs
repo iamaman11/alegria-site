@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use acquisition::operation_owner_schema_json::{
     acquisition_owner_schemas, execute_acquisition_pure, validate_acquisition_pure_input,
@@ -32,6 +33,7 @@ use temporalio_sdk::{
     ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext, WorkflowContextView,
     WorkflowResult, WorkflowTermination,
 };
+use tokio::{net::TcpStream, time::timeout};
 use url::Url;
 
 mod pilot_classify_fixture_json;
@@ -281,6 +283,36 @@ async fn connect_client(endpoint: &str, namespace: &str) -> Result<Client> {
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
+/// Docker container liveness/dependency probe only: validates the same
+/// opt-in, exact queue and compiled catalog as startup, then requires that
+/// Temporal accepts a TCP connection. It never registers a worker, starts a
+/// Workflow, probes SQL or claims task-queue registration/admission.
+async fn check_owner_dependency_health() -> Result<()> {
+    ensure!(
+        std::env::var(OWNER_LIVE_OPT_IN).as_deref() == Ok("true"),
+        "Acquisition owner health requires explicit opt-in"
+    );
+    if let Ok(queue) = std::env::var("TEMPORAL_ACQUISITION_OWNER_QUEUE") {
+        ensure!(queue == OWNER_QUEUE_V1, "untrusted Acquisition Task Queue");
+    }
+    let source = std::env::var("WORKER_BUILD_ID")?;
+    trusted_owner_catalog(&source)?;
+    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
+    ensure!(!namespace.is_empty() && namespace.trim() == namespace);
+    let url = Url::parse(&std::env::var("TEMPORAL_URL")?)?;
+    let host = url.host_str().context("Temporal URL host missing")?;
+    let port = url
+        .port_or_known_default()
+        .context("Temporal URL port missing")?;
+    timeout(
+        Duration::from_millis(1500),
+        TcpStream::connect((host, port)),
+    )
+    .await
+    .context("Temporal TCP probe timed out")??;
+    Ok(())
+}
+
 async fn run_worker() -> Result<()> {
     ensure!(
         std::env::var(OWNER_LIVE_OPT_IN).as_deref() == Ok("true"),
@@ -330,6 +362,11 @@ async fn replay_history(path: &Path) -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == "--healthcheck" {
+            ensure!(args.next().is_none(), "unexpected healthcheck arguments");
+            check_owner_dependency_health().await?;
+            return Ok(());
+        }
         if argument == "--export-pilot-classify-fixture-v1" {
             let path = args.next().context("missing pilot fixture input file")?;
             ensure!(args.next().is_none(), "unexpected pilot fixture arguments");

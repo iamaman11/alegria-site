@@ -146,6 +146,54 @@ class ImpactFixtures(unittest.TestCase):
         unknown = self.impact("infra/local/new_site_architect_control.ps1")
         self.assertEqual(unknown["scope"], "full")
 
+    def test_site_architect_pilot_operators_have_offline_windows_owner(self) -> None:
+        for path in (
+            "infra/local/windows_site_architect_plan.ps1",
+            "infra/local/windows_site_architect_images.ps1",
+            "infra/local/windows_site_architect_image_verify.ps1",
+            "infra/local/windows_site_architect_process.ps1",
+            "infra/local/windows_site_architect_transport.ps1",
+            "infra/local/windows_site_architect_pure_owners.ps1",
+            "automation/smoke_windows_site_architect_image_artifact.ps1",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertEqual(report["scope"], "none")
+                self.assertEqual(set(report["selected_ci_jobs"]), {
+                    "verify", "windows-operator-smoke",
+                })
+                self.assertFalse(report["selected_suites"])
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+
+    def test_site_architect_pilot_compose_avoids_unrelated_worker_image(self) -> None:
+        for path in (
+            "infra/site_architect/compose.transport-pilot.yml",
+            "infra/site_architect/compose.pure-owners-pilot.yml",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+
+    def test_docker_control_pr_is_operator_only_without_worker_rebuild(self) -> None:
+        paths = [
+            "automation/check_ci_impact.py",
+            "automation/ci_impact.py",
+            "automation/smoke_windows_stack.ps1",
+            "automation/smoke_windows_site_architect_image_artifact.ps1",
+            "infra/local/README.md",
+            "infra/local/windows_site_architect_control.ps1",
+            "infra/local/windows_site_architect_plan.ps1",
+            "infra/local/windows_site_architect_images.ps1",
+            "infra/local/windows_site_architect_image_verify.ps1",
+            "infra/local/windows_site_architect_process.ps1",
+            "infra/local/windows_site_architect_pure_owners.ps1",
+            "infra/local/windows_site_architect_transport.ps1",
+            "infra/site_architect/compose.transport-pilot.yml",
+            "infra/site_architect/compose.pure-owners-pilot.yml",
+        ]
+        report = self.impact(*paths)
+        self.assertFalse(worker_release_decision(report, paths, manual=False)["worker_required"])
+
     def test_pr104_acquisition_and_reviewed_policy_edits_keep_all_live_suites(self) -> None:
         """Reproduce the seven-file PR #104 shape, including the real lock delta.
 
