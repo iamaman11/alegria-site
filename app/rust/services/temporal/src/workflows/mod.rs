@@ -163,6 +163,7 @@ pub(crate) fn build_worker_options(
         .maybe_deployment_options(deployment_options)
         .register_activities(acts)
         .build();
+    opts.register_workflow_interceptors(vec![crate::metrics::workflow_metrics_interceptor()]);
     if env_flag("ALLOW_EXPERT_MIGRATION_WORKFLOWS") || profile.allows_all() {
         expert_decomposed_extraction::register(&mut opts)?;
         expert_extraction::register(&mut opts)?;

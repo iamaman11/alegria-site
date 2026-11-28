@@ -4,7 +4,6 @@ use temporalio_sdk::{
 };
 
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{db_opts, BasicWorkflowStatus};
 
@@ -24,10 +23,6 @@ pub(crate) fn register(opts: &mut WorkerOptions) -> anyhow::Result<()> {
 impl FreshnessCheckWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["FreshnessCheckWorkflow"])
-            .inc();
         ctx.state_mut(|s| s.phase = "check_data_freshness".to_string());
         let threshold = "24".to_string();
         let report: String = ctx
@@ -39,10 +34,6 @@ impl FreshnessCheckWorkflow {
             .await?;
         ctx.wait_condition(|s| !s.paused).await?;
         ctx.state_mut(|s| s.phase = "done".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["FreshnessCheckWorkflow"])
-            .inc();
         Ok(report)
     }
 

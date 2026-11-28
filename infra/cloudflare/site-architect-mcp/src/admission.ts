@@ -1,3 +1,6 @@
+import { admissionReplyV1Schema, type SignedOneStepAdmissionV1 } from "./wire.ts";
+export type { SignedOneStepAdmissionV1 } from "./wire.ts";
+
 // Pure admission transport boundary. Only an authenticated resource handler
 // may call this, with identity taken from verified OAuth props, never JSON.
 
@@ -10,12 +13,6 @@ const EXACT_SCOPE = "site_architect.run_one";
 const PRIVATE_ADMISSION_URL = "http://admission.internal/v1/one-step";
 const ATTESTATION_TTL_SECONDS = 30;
 const MAX_ADMISSION_REPLY_BYTES = 2048;
-const PRIVATE_REPLY_CODES = {
-  launch_blocked: "signed_remote_admission_not_verified",
-  request_reserved: "one_use_reserved_execution_unverified",
-  start_outcome_unknown: "operator_start_outcome_unconfirmed",
-} as const;
-
 export type StartReply = {
   status: "launch_blocked" | "request_reserved" | "start_outcome_unknown";
   code: string;
@@ -30,20 +27,6 @@ export interface VerifiedSubject {
   issuer: string;
   subject: string;
   resource: string;
-}
-
-/** Wire fields are sealed in this exact order, independently of JSON key order. */
-export interface SignedOneStepAdmissionV1 {
-  schema_revision: 1;
-  request_id: string;
-  issuer: string;
-  audience: string;
-  subject: string;
-  scope: typeof EXACT_SCOPE;
-  issued_at_unix_seconds: number;
-  expires_at_unix_seconds: number;
-  nonce: string;
-  signature_hex: string;
 }
 
 export function signedAdmissionMessage(input: Omit<SignedOneStepAdmissionV1, "signature_hex">): string {
@@ -114,18 +97,11 @@ export function validVerifiedSubject(subject: VerifiedSubject): boolean {
 // An admission response must be a small, sealed DTO. Unknown/error responses
 // are always ambiguous once a request was sent: never automatically replay.
 export function parseAdmissionReply(raw: unknown, requestId: string): StartReply {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  const parsed = admissionReplyV1Schema.safeParse(raw);
+  if (!parsed.success || parsed.data.request_id !== requestId) {
     return reply(requestId, "start_outcome_unknown", "unattested_admission_reply");
   }
-  const row = raw as Record<string, unknown>;
-  const status = row.status;
-  if (Object.keys(row).some((key) => !["schema_revision", "request_id", "status", "code"].includes(key))
-    || row.schema_revision !== 1 || row.request_id !== requestId
-    || (status !== "launch_blocked" && status !== "request_reserved" && status !== "start_outcome_unknown")
-    || row.code !== PRIVATE_REPLY_CODES[status]) {
-    return reply(requestId, "start_outcome_unknown", "unattested_admission_reply");
-  }
-  return reply(requestId, status, PRIVATE_REPLY_CODES[status]);
+  return reply(requestId, parsed.data.status, parsed.data.code);
 }
 
 // A private service can fail or be misconfigured. Never buffer an unbounded

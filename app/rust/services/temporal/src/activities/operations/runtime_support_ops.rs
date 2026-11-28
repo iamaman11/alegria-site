@@ -42,12 +42,7 @@ pub(crate) async fn check_data_freshness_impl(
         threshold_hours,
         stale_count: snapshot.stale_count,
         max_lag_hours: snapshot.max_lag_hours,
-        status: if snapshot.stale_count > 0 {
-            "stale"
-        } else {
-            "ok"
-        }
-        .to_string(),
+        status: snapshot.status().to_string(),
     };
 
     serde_json::to_string(&report).map_err(AlegriaActivities::classify_error)

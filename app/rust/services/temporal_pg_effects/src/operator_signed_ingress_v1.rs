@@ -18,8 +18,10 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use operation_protocol::SignedOneStepAdmissionV1;
-use serde::Serialize;
+use operation_protocol::{
+    signed_mcp_admission_v1::{IngressDispositionV1, IngressReplyV1},
+    SignedOneStepAdmissionV1,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Semaphore,
@@ -45,21 +47,8 @@ struct IngressState {
     start_permit: Arc<Semaphore>,
 }
 
-#[derive(Serialize)]
-struct IngressReply<'a> {
-    schema_revision: u16,
-    request_id: &'a str,
-    status: &'static str,
-    code: &'static str,
-}
-
-fn reply(request_id: &str, status: &'static str, code: &'static str, http: StatusCode) -> Response {
-    let payload = IngressReply {
-        schema_revision: 1,
-        request_id,
-        status,
-        code,
-    };
+fn reply(request_id: &str, disposition: IngressDispositionV1, http: StatusCode) -> Response {
+    let payload = IngressReplyV1::new(request_id, disposition);
     let mut response = (http, Json(payload)).into_response();
     response
         .headers_mut()
@@ -133,8 +122,7 @@ async fn post_admission(State(state): State<IngressState>, request: Request) -> 
     {
         return reply(
             NIL_REQUEST_ID,
-            "launch_blocked",
-            "untrusted_admission_request",
+            IngressDispositionV1::UntrustedRequest,
             StatusCode::BAD_REQUEST,
         );
     }
@@ -142,24 +130,21 @@ async fn post_admission(State(state): State<IngressState>, request: Request) -> 
     let Ok(bytes) = to_bytes(request.into_body(), MAX_PROOF_BYTES).await else {
         return reply(
             NIL_REQUEST_ID,
-            "launch_blocked",
-            "untrusted_admission_request",
+            IngressDispositionV1::UntrustedRequest,
             StatusCode::BAD_REQUEST,
         );
     };
     let Some(request_id) = request_id_from_proof(&bytes) else {
         return reply(
             NIL_REQUEST_ID,
-            "launch_blocked",
-            "untrusted_admission_request",
+            IngressDispositionV1::UntrustedRequest,
             StatusCode::BAD_REQUEST,
         );
     };
     let Ok(_permit) = state.start_permit.clone().try_acquire_owned() else {
         return reply(
             &request_id,
-            "launch_blocked",
-            "private_operator_busy",
+            IngressDispositionV1::OperatorBusy,
             StatusCode::SERVICE_UNAVAILABLE,
         );
     };
@@ -170,20 +155,17 @@ async fn post_admission(State(state): State<IngressState>, request: Request) -> 
     match operator_single_step_start_v2::admit_signed_one_step_bytes(&bytes, &intent_path).await {
         Err(_) => reply(
             &request_id,
-            "launch_blocked",
-            "signed_remote_admission_not_verified",
+            IngressDispositionV1::AdmissionDenied,
             StatusCode::OK,
         ),
         Ok(true) => reply(
             &request_id,
-            "request_reserved",
-            "one_use_reserved_execution_unverified",
+            IngressDispositionV1::RequestReserved,
             StatusCode::OK,
         ),
         Ok(false) => reply(
             &request_id,
-            "start_outcome_unknown",
-            "operator_start_outcome_unconfirmed",
+            IngressDispositionV1::OutcomeUnknown,
             StatusCode::OK,
         ),
     }

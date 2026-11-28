@@ -6,7 +6,8 @@
     "check": "cf workers types && tsc --noEmit",
     "test": "node --experimental-strip-types --test src/*.test.ts",
     "test:worker": "node --test test/worker-mcp.test.mjs",
-    "build": "cf deploy --dry-run"
+    "build": "cf deploy --dry-run",
+    "test:rust-contract": "node --experimental-strip-types --test test/rust-contract.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_DIR="${ROOT_DIR}/infra/backups/artifacts"
@@ -9,6 +10,6 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 FILE="${OUT_DIR}/business_${STAMP}.sql"
 
 docker exec -e PGPASSWORD=postgres_password alegria_postgres \
-  pg_dump -U postgres -d alegria --no-owner --no-privileges > "$FILE"
+  pg_dump -U postgres -d alegria > "$FILE"
 
 echo "$FILE"

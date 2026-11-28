@@ -1,0 +1,6 @@
+{
+  "pythonVersion": "3.11",
+  "typeCheckingMode": "strict",
+  "include": ["automation/gen_proto_contracts.py"],
+  "exclude": [".venv", "docs"]
+}
