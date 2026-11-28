@@ -352,6 +352,30 @@ try {
     }
     Remove-Variable ciDockerReplies -Scope Script -ErrorAction SilentlyContinue
 }
+# Native Docker Compose v2 treats --hash as a string-valued flag; omitting
+# its '*' selector fails on Windows B with "flag needs an argument: --hash".
+# Verify the actual argv contract and the exact two-service hash parser.
+$realHashPlanDocker = (Get-Command Invoke-SiteArchitectPlanDocker).ScriptBlock
+try {
+    function Invoke-SiteArchitectPlanDocker {
+        param([string]$Docker, [string[]]$Arguments, [int]$TimeoutSeconds,
+            [string]$Stage, [switch]$AllowMissing)
+        $script:ciHashArguments = @($Arguments)
+        return "acquisition $($script:planHash)`norchestrator $('d' * 64)"
+    }
+    $hashes = Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
+        -RepoRoot 'C:\ci-fixture' -Project 'alegria-site-architect-owners' `
+        -ComposeFile 'C:\ci-fixture\compose.yml' -TimeoutSeconds 2 `
+        -ExpectedServices @('acquisition', 'orchestrator')
+    if ($script:ciHashArguments[-2] -cne '--hash' -or
+        $script:ciHashArguments[-1] -cne '*' -or $hashes.Count -ne 2 -or
+        $hashes.acquisition -cne $planHash -or $hashes.orchestrator -cne ('d' * 64)) {
+        throw 'Docker Compose --hash must select all services and return exact per-service SHA256 values'
+    }
+} finally {
+    Set-Item Function:\Invoke-SiteArchitectPlanDocker -Value $realHashPlanDocker
+    Remove-Variable ciHashArguments -Scope Script -ErrorAction SilentlyContinue
+}
 Write-Output 'DOCKER_CONTROL_PURE_PLAN_CONTRACT=PASS'
 $planSource = [System.IO.File]::ReadAllText($planPath)
 foreach ($required in @('by.alegria.site-architect-healthcheck-v1',
@@ -365,6 +389,10 @@ foreach ($required in @('by.alegria.site-architect-healthcheck-v1',
 # The image import path must verify the *run, archive and exact IDs* even on
 # the no-op path. No Windows compilation, untrusted source or automatic retry.
 $imageSource = [System.IO.File]::ReadAllText($imagesPath)
+if (-not $imageSource.Contains('B:\Alegria\docker\app\resources\bin\docker.exe') -or
+    $imageSource.Contains('(Get-Command docker -CommandType Application).Source')) {
+    throw 'SiteArchitect image importer must pin one approved Windows B Docker executable, never a PATH array'
+}
 foreach ($required in @('Read-SiteArchitect-Verified-ImageArchive',
         'gh attestation verify', '--signer-workflow', '--deny-self-hosted-runners',
         '.github/workflows/ci.yml', 'merge-base --is-ancestor',
