@@ -208,7 +208,7 @@ fn catalog() -> SiteArchitectCatalog {
 
 #[test]
 fn product_matrix_joins_exact_revisions_and_keeps_proposals_out_of_execution() {
-    use super::matrix::{operation_matrix, ContractStatus};
+    use super::matrix::{operation_matrix, ContractStatus, MatrixNextActionV1};
     use crate::operation_adapter::semantic_extraction_owner_schemas;
 
     let registry = catalog();
@@ -248,8 +248,9 @@ fn product_matrix_joins_exact_revisions_and_keeps_proposals_out_of_execution() {
     );
 
     for row in &matrix.actions {
-        match row.status {
+        match &row.status {
             ContractStatus::Planned => {
+                assert_eq!(row.next_action_code, MatrixNextActionV1::ImplementOwnerDto);
                 let ports = row.proposed_ports.as_ref().unwrap();
                 assert!(!ports.inputs.is_empty() && !ports.outputs.is_empty());
                 for schema in ports.inputs.values().chain(ports.outputs.values()) {
@@ -258,13 +259,22 @@ fn product_matrix_joins_exact_revisions_and_keeps_proposals_out_of_execution() {
                 assert!(registry.catalog().contract(&row.operation).is_none());
             }
             ContractStatus::SourceDeclared => {
+                assert_eq!(
+                    row.next_action_code,
+                    MatrixNextActionV1::InstallTrustedOwnerContract
+                );
                 assert!(row.declaration.is_some() && row.proposed_ports.is_none());
             }
             ContractStatus::InstalledContract => {
+                assert_eq!(
+                    row.next_action_code,
+                    MatrixNextActionV1::InspectInstalledOperation
+                );
                 assert!(tools.iter().any(|tool| tool.operation == row.operation));
                 assert!(row.proposed_ports.is_none());
             }
         }
+        assert!(!row.next_action.is_empty());
     }
 }
 

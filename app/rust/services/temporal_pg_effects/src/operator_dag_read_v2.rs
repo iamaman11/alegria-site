@@ -20,12 +20,12 @@ use anyhow::{bail, ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, ArtifactBinding, ExecutionPlan, OperationDagMachine,
-    OperationDagReadStepV1, OperationDagReadTraceV1, OperationDagRunV6, OwnerResultV1,
-    OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
+    OperationDagReadChildPhaseV2, OperationDagReadEffectAttestationV2, OperationDagReadStepV1,
+    OperationDagReadStepV2, OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6,
+    OwnerResultV1, OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
     DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES, DAG_READ_TRACE_SCHEMA_REVISION_V1,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
-    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
-    OWNER_VALIDATION_CHILD_TYPE_V1,
+    DAG_READ_TRACE_SCHEMA_REVISION_V2, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sqlx::{PgPool, Row};
@@ -67,6 +67,10 @@ struct SafeRunInspection {
     result_blake3: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trace: Option<OperationDagReadTraceV1>,
+    /// Additive per-step server-observed phase and timing. The V1 `trace`
+    /// field and its immutable wire shape remain unchanged for old readers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_v2: Option<OperationDagReadTraceV2>,
     governance_currently_active: bool,
     temporal_history_attestation: &'static str,
     owner_receipt_attestation: &'static str,
@@ -442,7 +446,7 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
     let plan = run.plan.clone();
     let machine = OperationDagMachine::new_v2_with_owner_validation(&workflow_id, run, catalog)?;
     let (status, receipt_bytes, temporal_proof, next_action) = classify_server_result(&history)?;
-    let trace = if let Some(bytes) = receipt_bytes {
+    let (trace, trace_v2) = if let Some(bytes) = receipt_bytes {
         let reader = DagHistoryReader {
             client: &client,
             namespace: &namespace,
@@ -452,22 +456,29 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
                 run_id: temporal_run_id.clone(),
             },
         };
-        let trace = reader.attest_completed_dag(machine, &plan, bytes).await?;
+        let (trace, trace_v2) = reader.attest_completed_dag(machine, &plan, bytes).await?;
+        ensure!(
+            trace_v2.has_valid_shape(step_count),
+            "invalid V2 observed per-step trace"
+        );
         if step_count > 1 {
             ensure!(trace.has_valid_shape(step_count), "invalid V2 trace shape");
-            Some(trace)
+            (Some(trace), Some(trace_v2))
         } else {
-            None
+            // A single independently authorized action needs the same
+            // diagnostic phase/timing as a multi-step DAG, without changing
+            // the original V1 read response that omitted one-step traces.
+            (None, Some(trace_v2))
         }
     } else {
-        None
+        (None, None)
     };
     let owner_result_count = if receipt_bytes.is_some() {
         step_count
     } else {
         0
     };
-    Ok(SafeRunInspection {
+    let mut inspection = SafeRunInspection {
         operation: OPERATION,
         status,
         canonical_run_id: locator.canonical_run_id,
@@ -478,12 +489,24 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
         owner_result_count,
         result_blake3: receipt_bytes.map(owner_content_hash),
         trace,
+        trace_v2,
         governance_currently_active: governance_active,
         temporal_history_attestation: temporal_proof,
         owner_receipt_attestation: "not_independently_verified",
         source_authentication: "not_independently_attested",
         next_action,
-    })
+    };
+    // The V2 extension is best-effort *diagnostics*, never authorization.
+    // Preserve the old verified V1 reply when both views together exceed the
+    // existing 64-KiB socket/file budget; never truncate a JSON envelope.
+    if serde_json::to_vec(&inspection)?.len() >= DAG_READ_MAX_REPLY_BYTES {
+        inspection.trace_v2 = None;
+    }
+    ensure!(
+        serde_json::to_vec(&inspection)?.len() < DAG_READ_MAX_REPLY_BYTES,
+        "verified native V2 status exceeds existing reply budget"
+    );
+    Ok(inspection)
 }
 
 fn classify_server_result(
@@ -563,11 +586,52 @@ fn only_parent_event<'a, T>(
     Ok(matched)
 }
 
+/// Observed only from the already authenticated server parent History.
+/// Missing timestamps never become inferred durations. Malformed time fields
+/// or non-monotonic completed events fail closed instead of normalizing them.
+fn observed_child_window_millis(
+    history: &History,
+    started_id: i64,
+    completed_id: i64,
+) -> Result<Option<(i64, i64, u64)>> {
+    fn unix_millis(history: &History, event_id: i64) -> Result<Option<i64>> {
+        let event = history
+            .events
+            .iter()
+            .find(|event| event.event_id == event_id)
+            .context("independently matched parent Child event missing")?;
+        let Some(timestamp) = event.event_time.as_ref() else {
+            return Ok(None);
+        };
+        ensure!(
+            timestamp.seconds >= 0 && (0..1_000_000_000).contains(&timestamp.nanos),
+            "server Child event timestamp is invalid"
+        );
+        let millis = timestamp
+            .seconds
+            .checked_mul(1000)
+            .and_then(|millis| millis.checked_add(i64::from(timestamp.nanos / 1_000_000)))
+            .context("server Child timestamp overflow")?;
+        Ok(Some(millis))
+    }
+    match (
+        unix_millis(history, started_id)?,
+        unix_millis(history, completed_id)?,
+    ) {
+        (Some(start), Some(end)) => {
+            ensure!(end >= start, "nonmonotonic server Child completion time");
+            Ok(Some((start, end, u64::try_from(end - start)?)))
+        }
+        _ => Ok(None),
+    }
+}
+
 struct CompletedChild<T> {
     result: T,
     run_id: Uuid,
     initiated_at: i64,
     completed_at: i64,
+    observed_window_millis: Option<(i64, i64, u64)>,
 }
 
 struct DagHistoryReader<'a> {
@@ -699,6 +763,11 @@ impl DagHistoryReader<'_> {
             run_id,
             initiated_at,
             completed_at,
+            observed_window_millis: observed_child_window_millis(
+                self.history,
+                started_at,
+                completed_at,
+            )?,
         })
     }
 
@@ -707,7 +776,7 @@ impl DagHistoryReader<'_> {
         mut machine: OperationDagMachine,
         plan: &ExecutionPlan,
         receipt_bytes: &[u8],
-    ) -> Result<OperationDagReadTraceV1> {
+    ) -> Result<(OperationDagReadTraceV1, OperationDagReadTraceV2)> {
         let initiated_count = self
             .history
             .events
@@ -757,6 +826,7 @@ impl DagHistoryReader<'_> {
             .collect();
         let mut indices = BTreeMap::new();
         let mut steps = Vec::with_capacity(plan.nodes.len());
+        let mut steps_v2 = Vec::with_capacity(plan.nodes.len());
         while machine.next_instance().is_some() {
             let wave = machine.next_independent_owner_invocations(self.parent.clone())?;
             ensure!(!wave.is_empty(), "V2 DAG has no ready Child");
@@ -790,15 +860,29 @@ impl DagHistoryReader<'_> {
                     .into_iter()
                     .collect();
                 let receipt_blake3 = owner_content_hash(&child.result.receipt_bytes);
+                let observed_window = child.observed_window_millis;
                 machine.advance_owner_result(child.result)?;
                 indices.insert(dispatch.instance.clone(), steps.len());
-                steps.push(OperationDagReadStepV1 {
+                let step = OperationDagReadStepV1 {
                     operation: node.operation.clone(),
                     input_steps,
                     child_workflow_id: workflow_id,
                     child_run_id: child.run_id,
                     receipt_blake3,
+                };
+                steps_v2.push(OperationDagReadStepV2 {
+                    operation: step.operation.clone(),
+                    input_steps: step.input_steps.clone(),
+                    child_workflow_id: step.child_workflow_id.clone(),
+                    child_run_id: step.child_run_id,
+                    receipt_blake3: step.receipt_blake3.clone(),
+                    child_phase: OperationDagReadChildPhaseV2::ServerCompletedOwnerUnverified,
+                    observed_started_unix_millis: observed_window.map(|(started, _, _)| started),
+                    observed_completed_unix_millis: observed_window
+                        .map(|(_, completed, _)| completed),
+                    observed_duration_millis: observed_window.map(|(_, _, duration)| duration),
                 });
+                steps.push(step);
             }
         }
         // Reconstruct the entire typed receipt using the same reducer as the
@@ -808,10 +892,18 @@ impl DagHistoryReader<'_> {
             serde_json::to_vec(&machine.finish()?)?.as_slice() == receipt_bytes,
             "parent completion differs from the reconstructed DAG receipt"
         );
-        Ok(OperationDagReadTraceV1 {
-            schema_revision: DAG_READ_TRACE_SCHEMA_REVISION_V1,
-            steps,
-        })
+        Ok((
+            OperationDagReadTraceV1 {
+                schema_revision: DAG_READ_TRACE_SCHEMA_REVISION_V1,
+                steps,
+            },
+            OperationDagReadTraceV2 {
+                schema_revision: DAG_READ_TRACE_SCHEMA_REVISION_V2,
+                effect_receipt_attestation:
+                    OperationDagReadEffectAttestationV2::NotIndependentlyVerified,
+                steps: steps_v2,
+            },
+        ))
     }
 }
 
@@ -960,6 +1052,7 @@ mod tests {
             owner_result_count: 1,
             result_blake3: Some("c".repeat(64)),
             trace: None,
+            trace_v2: None,
             governance_currently_active: false,
             temporal_history_attestation:
                 "exact_server_parent_validation_and_effect_child_histories",
@@ -974,6 +1067,35 @@ mod tests {
         assert!(!json.contains("payload"));
         assert!(!json.contains("provider_success"));
         assert!(!json.contains("command_bytes"));
+    }
+
+    #[test]
+    fn only_genuine_server_child_timestamps_produce_bounded_observed_duration() {
+        let mut started = temporalio_common::protos::temporal::api::history::v1::HistoryEvent {
+            event_id: 2,
+            event_time: Some(Default::default()),
+            ..Default::default()
+        };
+        let mut completed = temporalio_common::protos::temporal::api::history::v1::HistoryEvent {
+            event_id: 3,
+            event_time: Some(Default::default()),
+            ..Default::default()
+        };
+        started.event_time.as_mut().unwrap().seconds = 1_700_000_000;
+        completed.event_time.as_mut().unwrap().seconds = 1_700_000_001;
+        completed.event_time.as_mut().unwrap().nanos = 250_000_000;
+        let mut history = History::from(vec![started, completed]);
+        assert_eq!(
+            observed_child_window_millis(&history, 2, 3).unwrap(),
+            Some((1_700_000_000_000, 1_700_000_001_250, 1_250))
+        );
+        history.events[1].event_time = None;
+        assert_eq!(observed_child_window_millis(&history, 2, 3).unwrap(), None);
+        history.events[1].event_time = Some(Default::default());
+        assert!(observed_child_window_millis(&history, 2, 3).is_err());
+        history.events[1].event_time.as_mut().unwrap().seconds = 1_700_000_002;
+        history.events[1].event_time.as_mut().unwrap().nanos = 1_000_000_000;
+        assert!(observed_child_window_millis(&history, 2, 3).is_err());
     }
 
     #[cfg(unix)]

@@ -9,7 +9,10 @@ use serde_json::json;
 
 use super::*;
 use crate::operation_adapter::semantic_extraction_registry;
-use crate::site_architect::{installed_semantic_operation_catalog, OperationGateV1};
+use crate::site_architect::{
+    installed_semantic_operation_catalog, OperationAuthoringStageV1, OperationGateV1,
+    OperationNextActionV1,
+};
 
 fn registry() -> SiteArchitectCatalog {
     installed_semantic_operation_catalog(
@@ -64,6 +67,10 @@ fn individual_operation_inspection_returns_exact_installed_metadata_without_exec
     assert_eq!(report.tool.owner, "semantic_extraction");
     assert!(report.tool.contract_hash.len() > 16);
     assert_eq!(report.status, "registered_operation_inspection_only");
+    assert_eq!(
+        report.authoring_stage,
+        OperationAuthoringStageV1::LocalParametersChecked
+    );
     assert_eq!(report.input_bindings, "not_checked");
     assert_eq!(report.owner_validate_only, "required_not_run");
     assert_eq!(report.operator_admission, "not_issued_by_inspection");
@@ -73,6 +80,11 @@ fn individual_operation_inspection_returns_exact_installed_metadata_without_exec
     assert_eq!(report.execution_readiness, report.tool.execution_readiness);
     assert_eq!(report.execution_readiness.schema_revision, 1);
     assert_eq!(report.execution_readiness.status, "catalog_preview_only");
+    assert_eq!(
+        report.execution_readiness.next_action_code,
+        OperationNextActionV1::BindTypedSource
+    );
+    assert_eq!(report.next_action, report.execution_readiness.next_action);
     assert_eq!(
         report.execution_readiness.parameter_contract,
         OperationGateV1::DefinitionInstalled
@@ -141,11 +153,19 @@ fn unknown_operations_and_missing_owner_schema_fail_closed() {
     register_remote_contract(&mut catalog);
     let report = inspect_operation(&catalog, &unknown, None).unwrap();
     assert!(report.tool.parameters.is_none());
+    assert_eq!(
+        report.authoring_stage,
+        OperationAuthoringStageV1::DefinitionInstalled
+    );
     assert_eq!(report.tool.readiness, "missing_parameter_schema");
     assert_eq!(report.executable_owner, "not_verified");
     assert_eq!(
         report.execution_readiness.parameter_contract,
         OperationGateV1::DefinitionMissing
+    );
+    assert_eq!(
+        report.execution_readiness.next_action_code,
+        OperationNextActionV1::InstallParameterSchema
     );
     assert_eq!(
         report.execution_readiness.provider_usage_and_budget_receipt,
@@ -185,12 +205,20 @@ fn remote_owner_settings_need_validate_only_and_new_settings_change_digest() {
     let first = inspect_operation(&catalog, &operation, Some(&east)).unwrap();
     let second = inspect_operation(&catalog, &operation, Some(&west)).unwrap();
     assert_eq!(first.tool.readiness, "requires_owner_admission");
+    assert_eq!(
+        first.authoring_stage,
+        OperationAuthoringStageV1::SchemaShapeCheckedOnly
+    );
     assert_eq!(first.owner_validate_only, "required_not_run");
     assert_eq!(first.operator_admission, "not_issued_by_inspection");
     assert_eq!(first.executable_owner, "not_verified");
     assert_eq!(
         first.execution_readiness.parameter_contract,
         OperationGateV1::IndependentOwnerValidationRequired
+    );
+    assert_eq!(
+        first.execution_readiness.next_action_code,
+        OperationNextActionV1::ObtainIndependentOwnerValidation
     );
     assert_eq!(
         first.execution_readiness.provider_usage_and_budget_receipt,
@@ -204,6 +232,16 @@ fn remote_owner_settings_need_validate_only_and_new_settings_change_digest() {
     let visible = serde_json::to_string(&first).unwrap();
     assert!(!visible.contains("east"));
     assert!(!visible.contains("west"));
+    let structured = serde_json::to_value(&first).unwrap();
+    assert_eq!(
+        structured["authoring_stage"],
+        "schema_shape_checked_only"
+    );
+    assert_eq!(
+        structured["execution_readiness"]["next_action_code"],
+        "obtain_independent_owner_validation"
+    );
+    assert_eq!(structured["execution"], "not_started");
     assert_eq!(
         first.checked_parameters.as_ref().unwrap().status,
         "schema_shape_checked_only"

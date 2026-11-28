@@ -50,6 +50,8 @@ struct McpOwnerRunReport {
     #[serde(default)]
     trace: Option<seo_application::site_architect::OperationDagReadTraceV1>,
     #[serde(default)]
+    trace_v2: Option<seo_application::site_architect::OperationDagReadTraceV2>,
+    #[serde(default)]
     governance_currently_active: Option<bool>,
     #[serde(default)]
     temporal_history_attestation: Option<String>,
@@ -300,13 +302,13 @@ fn mcp_site_architect_tools() -> Value {
     json!({"tools":[
         {
             "name":"site_architect_tools", "title":"Available siteArchitect operations",
-            "description":"Product action matrix by area and exact revision, plus installed owner contracts, typed ports, settings and readiness.",
+            "description":"Product action matrix by area and exact revision, installed owner contracts and typed next actions. Planned/source-declared/installed are distinct from owner validation, authorization or execution.",
             "inputSchema":mcp_object_schema(json!({}), &[]),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_operation", "title":"Inspect one installed operation",
-            "description":"Versioned ports, settings schema and local/owner-only validation status. No provider call or execution; settings never echoed.",
+            "description":"Versioned ports, settings schema, explicit authoring stage, launch gates and next action. Local or JSON shape checks cannot authorize a provider call; settings never echoed.",
             "inputSchema":mcp_object_schema(json!({
                 "operation":mcp_operation_schema(),
                 "parameters":{"type":"object","description":"Owner settings; omit to inspect only"}
@@ -321,7 +323,7 @@ fn mcp_site_architect_tools() -> Value {
         },
         {
             "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
-            "description":"Read by canonical UUID through the tenant-bound Unix operator. Completed V2 graphs include a bounded trace checked against server Temporal Histories.",
+            "description":"Read by canonical UUID through the tenant-bound Unix operator. Completed V2 graphs can include bounded per-step server-observed timings, never owner/provider receipt attestation or execution controls.",
             "inputSchema":mcp_object_schema(json!({
                 "canonical_run_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36}
             }), &["canonical_run_id"]),
@@ -458,6 +460,7 @@ fn mcp_operator_read_result(
         if report.code.as_deref() != Some("run_unavailable_or_untrusted")
             || report.canonical_run_id.is_some()
             || report.trace.is_some()
+            || report.trace_v2.is_some()
         {
             return None;
         }
@@ -535,6 +538,29 @@ fn mcp_operator_read_result(
         None if !requires_result || step_count == 1 => {}
         _ => return None,
     }
+    // V2 is purely observational and additive to the already verified V1
+    // identity/edge trace. Reject a self-consistent yet contradictory V2
+    // projection instead of giving two different answers for one native run.
+    match &report.trace_v2 {
+        Some(trace_v2)
+            if requires_result
+                && trace_v2.has_valid_shape(step_count)
+                && trace_v2
+                    .steps
+                    .iter()
+                    .all(|step| catalog.catalog().contract(&step.operation).is_some())
+                && report.trace.as_ref().is_none_or(|trace_v1| {
+                    trace_v1.steps.iter().zip(trace_v2.steps.iter()).all(|(v1, v2)| {
+                        v1.operation == v2.operation
+                            && v1.input_steps == v2.input_steps
+                            && v1.child_workflow_id == v2.child_workflow_id
+                            && v1.child_run_id == v2.child_run_id
+                            && v1.receipt_blake3 == v2.receipt_blake3
+                    })
+                }) => {}
+        None => {}
+        _ => return None,
+    }
     let mut result = json!({
         "status": report.status,
         "operation":"read_operation_dag_run_v2",
@@ -554,6 +580,11 @@ fn mcp_operator_read_result(
     });
     if let Some(trace) = report.trace {
         result["trace"] = json!(trace);
+    }
+    if let Some(trace_v2) = report.trace_v2 {
+        // These are observed Temporal server timings, not provider latency,
+        // billing, a Start authorization or independently checked receipts.
+        result["trace_v2"] = json!(trace_v2);
     }
     Some((result, false))
 }
@@ -1120,6 +1151,28 @@ mod site_architect_mcp_tests {
             5
         );
         let readiness = &replies[2]["result"]["structuredContent"]["launch_readiness"];
+        let report = &replies[2]["result"]["structuredContent"];
+        assert!(report["operations"].as_array().unwrap().iter().all(|operation| {
+            let readiness = &operation["execution_readiness"];
+            matches!(
+                readiness["next_action_code"].as_str(),
+                Some("bind_typed_source")
+                    | Some("install_parameter_schema")
+                    | Some("obtain_independent_owner_validation")
+                    | Some("verify_independent_runtime_admission")
+            ) && readiness["status"] == "catalog_preview_only"
+                && readiness["next_action"].as_str().is_some_and(|text| !text.is_empty())
+        }));
+        assert!(report["matrix"]["actions"].as_array().unwrap().iter().all(|action| {
+            let status = action["status"].as_str();
+            let next = action["next_action_code"].as_str();
+            matches!(
+                (status, next),
+                (Some("planned"), Some("implement_owner_dto"))
+                    | (Some("source_declared"), Some("install_trusted_owner_contract"))
+                    | (Some("installed_contract"), Some("inspect_installed_operation"))
+            )
+        }));
         assert_eq!(readiness["counts"]["installed_versioned_operations"], 5);
         assert_eq!(readiness["counts"]["user_start_verified_by_this_adapter"], 0);
         assert_eq!(readiness["mcp_start_exposed"], false);
@@ -1177,6 +1230,12 @@ mod site_architect_mcp_tests {
         assert_eq!(result["execution"], "not_started");
         assert_eq!(result["provider_connectivity"], "not_checked");
         assert_eq!(result["checked_parameters"]["verification"], "typed_local");
+        assert_eq!(result["authoring_stage"], "local_parameters_checked");
+        assert_eq!(result["execution_readiness"]["next_action_code"], "bind_typed_source");
+        assert_eq!(
+            result["next_action"],
+            result["execution_readiness"]["next_action"]
+        );
 
         let unknown = tool_call(
             "site_architect_operation",
@@ -1442,6 +1501,52 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
+    fn mcp_read_status_renders_bounded_server_observation_without_owner_attestation() {
+        let catalog = catalog();
+        let run_id = uuid::Uuid::new_v4();
+        let mut report = safe_owner_report(run_id);
+        let read = |value: &Value| {
+            mcp_operator_read_result(&serde_json::to_vec(value).unwrap(), run_id, &catalog)
+        };
+        report["trace_v2"] = json!({
+            "schema_revision":2,
+            "effect_receipt_attestation":"not_independently_verified",
+            "steps":[{
+                "operation":{"id":"semantic.entity_spans","revision":1},
+                "input_steps":[],
+                "child_workflow_id": format!("alegria-owner-operation-v2-{}", "a".repeat(64)),
+                "child_run_id":uuid::Uuid::new_v4(),
+                "receipt_blake3":"c".repeat(64),
+                "child_phase":"server_completed_owner_unverified",
+                "observed_started_unix_millis":1_700_000_000_000_i64,
+                "observed_completed_unix_millis":1_700_000_000_125_i64,
+                "observed_duration_millis":125,
+            }]
+        });
+        let (decoded, is_error) = read(&report).unwrap();
+        assert!(!is_error);
+        assert_eq!(decoded["trace_v2"], report["trace_v2"]);
+        assert_eq!(decoded["trace_v2"]["steps"][0]["observed_duration_millis"], 125);
+        assert_eq!(decoded["owner_receipt_attestation"], "not_independently_verified");
+        assert_eq!(decoded["source_authentication"], "not_independently_attested");
+        assert_eq!(decoded["execution_control"], "read_only_no_start_or_retry");
+
+        let mut contradictory = report.clone();
+        contradictory["trace_v2"]["steps"][0]["observed_duration_millis"] = json!(126);
+        assert!(read(&contradictory).is_none());
+        let mut unbounded_or_private = report.clone();
+        unbounded_or_private["trace_v2"]["steps"][0]["private_payload"] =
+            json!("SENTINEL-UNTRUSTED-DATA");
+        assert!(read(&unbounded_or_private).is_none());
+        let mut wrong_status = report;
+        wrong_status["status"] = json!("temporal_running");
+        wrong_status["owner_result_count"] = json!(0);
+        wrong_status["result_blake3"] = Value::Null;
+        wrong_status["temporal_history_attestation"] = json!("exact_server_parent_start_only");
+        assert!(read(&wrong_status).is_none());
+    }
+
+    #[test]
     fn mcp_read_status_requires_an_installed_and_ordered_trace_for_completed_dags() {
         let catalog = catalog();
         let run_id = uuid::Uuid::new_v4();
@@ -1474,6 +1579,25 @@ mod site_architect_mcp_tests {
         let (decoded, is_error) = read(&report).unwrap();
         assert!(!is_error);
         assert_eq!(decoded["trace"], report["trace"]);
+
+        let mut v2_steps = report["trace"]["steps"].as_array().unwrap().clone();
+        for step in &mut v2_steps {
+            step["child_phase"] = json!("server_completed_owner_unverified");
+            step["observed_started_unix_millis"] = json!(1_700_000_000_000_i64);
+            step["observed_completed_unix_millis"] = json!(1_700_000_000_100_i64);
+            step["observed_duration_millis"] = json!(100);
+        }
+        report["trace_v2"] = json!({
+            "schema_revision":2,
+            "effect_receipt_attestation":"not_independently_verified",
+            "steps":v2_steps,
+        });
+        assert_eq!(read(&report).unwrap().0["trace_v2"], report["trace_v2"]);
+
+        let mut conflicting_traces = report.clone();
+        conflicting_traces["trace_v2"]["steps"][1]["receipt_blake3"] =
+            json!("f".repeat(64));
+        assert!(read(&conflicting_traces).is_none());
 
         let mut wrong = report.clone();
         wrong["trace"]["steps"][1]["input_steps"] = json!([1]);

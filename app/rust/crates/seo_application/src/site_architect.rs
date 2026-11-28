@@ -13,8 +13,8 @@ use operation_protocol::{
     PortId, PLAN_SCHEMA_REVISION,
 };
 pub use operation_protocol::{
-    ExecutionPlan, OperationDagReadTraceV1, OperationDagReceiptV1, OperationRef, RunScope,
-    DAG_MAX_NODES, DAG_READ_MAX_REPLY_BYTES,
+    ExecutionPlan, OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagReceiptV1,
+    OperationRef, RunScope, DAG_MAX_NODES, DAG_READ_MAX_REPLY_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -39,8 +39,9 @@ pub use parameters_json::{
     RecipeParameters, SiteArchitectCatalog,
 };
 pub use readiness::{
-    summarize_local_execution_readiness, OperationExecutionReadinessV1, OperationGateV1,
-    OperationReadinessSummaryV1, OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1,
+    summarize_local_execution_readiness, OperationAuthoringStageV1, OperationExecutionReadinessV1,
+    OperationGateV1, OperationNextActionV1, OperationReadinessSummaryV1,
+    OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1,
 };
 pub use source_bridge::{
     bind_public_page_findings_v1, preview_serp_fetch_candidates_v1, PublicPageEvidenceInputV1,

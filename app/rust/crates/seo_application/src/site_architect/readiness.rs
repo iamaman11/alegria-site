@@ -28,12 +28,38 @@ pub enum OperationGateV1 {
     NotApplicable,
 }
 
+/// The first useful *authoring* action, not an execution permission. The
+/// remaining launch gates are still reported independently below: completing
+/// this action cannot promote an operation to `ready` or start Temporal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationNextActionV1 {
+    InstallParameterSchema,
+    BindTypedSource,
+    ObtainIndependentOwnerValidation,
+    VerifyIndependentRuntimeAdmission,
+}
+
+/// Authoring evidence is deliberately weaker than an owner ValidateOnly
+/// History. This prevents a local JSON check from being displayed as a
+/// successful executable operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationAuthoringStageV1 {
+    DefinitionInstalled,
+    LocalParametersChecked,
+    SchemaShapeCheckedOnly,
+}
+
 /// Derived ONLY from trusted locally installed contracts. An authoring caller
 /// cannot set either executable flag or inject its own runtime attestation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OperationExecutionReadinessV1 {
     pub schema_revision: u16,
     pub status: &'static str,
+    /// Stable machine-readable guidance shared by catalog, CLI and MCP.
+    pub next_action_code: OperationNextActionV1,
+    pub next_action: &'static str,
     pub parameter_contract: OperationGateV1,
     pub typed_output_contract: OperationGateV1,
     pub typed_failure_wire: OperationGateV1,
@@ -112,9 +138,29 @@ pub(crate) fn local_catalog_execution_readiness(
         Some(_) => OperationGateV1::IndependentOwnerValidationRequired,
     };
     let effectful = !contract.effects.is_empty() || contract.idempotency != IdempotencyPolicy::Pure;
+    let (next_action_code, next_action) = match parameter_contract {
+        OperationGateV1::DefinitionMissing => (
+            OperationNextActionV1::InstallParameterSchema,
+            "Install this owner's trusted parameter schema before configuring or executing it.",
+        ),
+        OperationGateV1::IndependentOwnerValidationRequired => (
+            OperationNextActionV1::ObtainIndependentOwnerValidation,
+            "Bind the exact typed inputs, then run the owner's independent ValidateOnly Child before requesting operator admission.",
+        ),
+        _ if !contract.inputs.is_empty() => (
+            OperationNextActionV1::BindTypedSource,
+            "Bind the exact input artifacts and check a one-step recipe with the existing V2 DAG validator. Independent owner admission is still required.",
+        ),
+        _ => (
+            OperationNextActionV1::VerifyIndependentRuntimeAdmission,
+            "Check a one-step recipe and obtain independent owner ValidateOnly, authenticated tenant authorization and one-use admission before any Temporal Start.",
+        ),
+    };
     OperationExecutionReadinessV1 {
         schema_revision: OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1,
         status: "catalog_preview_only",
+        next_action_code,
+        next_action,
         parameter_contract,
         typed_output_contract: OperationGateV1::DefinitionInstalled,
         typed_failure_wire: OperationGateV1::NotVerified,

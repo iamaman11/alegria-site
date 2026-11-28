@@ -64,6 +64,13 @@ def check() -> None:
     assert fast.count(history_transition_gate) == 1
     assert fast.index(history_transition_gate) < fast.index("  product)")
     assert fast.index(v3_topology_guard) < fast.index("  product)")
+    # The CI-only JSON security checker and its adversarial tests may be
+    # classified without Rust rebuilds ONLY while the mandatory fast verify
+    # owner continues executing both (including the real policy main()).
+    assert fast.count("python3 automation/check_json_boundary_policy_tests.py") == 1
+    assert fast.count("--run-json-boundary") == 1
+    consistency = (ROOT / "automation/check_expert_consistency.py").read_text(encoding="utf-8")
+    assert 'run_check(["python3", "automation/check_json_boundary_policy.py"]' in consistency
     # All acceptance/seed CI jobs live in one workflow: no competing CI runs.
     assert not (ROOT / ".github/workflows/ci-deep.yml").exists()
     assert not (ROOT / ".github/workflows/rust-cache-prime.yml").exists()
@@ -195,6 +202,19 @@ def check() -> None:
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
     assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1" in workflow
     assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1" in workflow
+    windows = workflow.split("  windows-operator-smoke:\n", 1)[1].split("  gate:\n", 1)[0]
+    # Native parser regression must not execute either operator entrypoint
+    # (both need B: Docker and authenticated external admission context).
+    assert "[System.Management.Automation.Language.Parser]::ParseFile($scriptPath" in windows
+    for script in (
+        "infra/local/windows_site_architect_control.ps1",
+        "infra/local/windows_site_architect_pilot_acceptance.ps1",
+    ):
+        assert script in windows
+        assert f"pwsh -NoProfile -NonInteractive -File {script}" not in windows
+    assert windows.index("Parse siteArchitect pilot operator scripts without executing them") < windows.index(
+        "Run native Windows-only staging regression"
+    )
     windows_installer = (ROOT / "infra/local/windows_site_architect_images.ps1").read_text(encoding="utf-8")
     assert "docker load" in windows_installer
     installer_commands = "\n".join(line for line in windows_installer.splitlines() if not line.lstrip().startswith("#"))

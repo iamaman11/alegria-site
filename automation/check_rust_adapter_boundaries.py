@@ -90,6 +90,19 @@ DAG_PROVIDER_CRATES = frozenset({
     "postgres_store", "graph_neo4j", "vector_qdrant", "qdrant_contracts",
     "qdrant_effects_core", "pg_runtime_ports", "runtime_composition", "infrastructure",
 })
+# The *default* generic parent is compiled from only these two local crates.
+# The two frozen replay packages remain optional and can be linked only in an
+# explicitly feature-selected historical build. Inspect exact paths, too:
+# otherwise an innocent-looking Cargo dependency alias could import a
+# provider crate while bypassing a name-only allowlist.
+GENERIC_PARENT_DEFAULT_LOCAL_EDGES = {
+    "operation_protocol": RUST_ROOT / "crates" / "operation_protocol" / "Cargo.toml",
+    "trusted_owner_catalog": RUST_ROOT / "crates" / "trusted_owner_catalog" / "Cargo.toml",
+}
+GENERIC_PARENT_LEGACY_LOCAL_EDGES = {
+    "qdrant_contracts": RUST_ROOT / "crates" / "qdrant_contracts" / "Cargo.toml",
+    "seo_application": RUST_ROOT / "crates" / "seo_application" / "Cargo.toml",
+}
 DAG_GENERIC_NEUTRAL_SOURCE = (
     RUST_ROOT / "crates" / "trusted_owner_catalog" / "src" / "lib.rs",
 )
@@ -448,6 +461,78 @@ def default_generic_parent_feature_failures(manifest: dict) -> list[str]:
     ]
 
 
+def generic_parent_default_local_edges_failures(
+    manifest: dict, root: Path = ORCHESTRATOR_MANIFEST,
+) -> list[str]:
+    """Pin the production parent to its two provider-neutral local packages.
+
+    Optional legacy dependencies are not default-build inputs, but the
+    all-features closure still includes them for safe historical replay.
+    This is a fail-closed Cargo *source* proof, not an A/B rustc timing result.
+    """
+    failures: list[str] = []
+    declared = manifest.get("dependencies", {})
+    if not isinstance(declared, dict):
+        return ["default generic Temporal parent dependencies must be a Cargo table"]
+    # A build dependency can embed provider SDKs even when the final worker
+    # exposes only the two approved normal deps. Likewise, reject path edges
+    # hidden under target/dev subtables instead of guessing their activation.
+    additional = [
+        (label, deps)
+        for label, deps in (
+            ("build-dependencies", manifest.get("build-dependencies", {})),
+            ("dev-dependencies", manifest.get("dev-dependencies", {})),
+        )
+    ]
+    for target, table in manifest.get("target", {}).items():
+        for label in ("dependencies", "build-dependencies", "dev-dependencies"):
+            additional.append((f"target.{target}.{label}", table.get(label, {})))
+    for label, deps in additional:
+        if not isinstance(deps, dict):
+            failures.append(f"default generic Temporal parent has invalid {label} table")
+            continue
+        for alias, spec in deps.items():
+            if isinstance(spec, dict) and "path" in spec:
+                failures.append(
+                    f"default generic Temporal parent adds unreviewed {label} local dependency `{alias}`"
+                )
+    expected = GENERIC_PARENT_DEFAULT_LOCAL_EDGES | GENERIC_PARENT_LEGACY_LOCAL_EDGES
+    found: set[str] = set()
+    for alias, spec in declared.items():
+        if not isinstance(spec, dict) or "path" not in spec:
+            continue
+        found.add(alias)
+        if alias not in expected:
+            failures.append(f"default generic Temporal parent adds unreviewed local dependency `{alias}`")
+            continue
+        if not isinstance(spec["path"], str):
+            failures.append(f"default generic Temporal parent has invalid local path for `{alias}`")
+            continue
+        actual = (root.parent / spec["path"] / "Cargo.toml").resolve()
+        if actual != expected[alias].resolve() or spec.get("package", alias) != alias:
+            failures.append(f"default generic Temporal parent redirects trusted dependency `{alias}`")
+        if alias in GENERIC_PARENT_DEFAULT_LOCAL_EDGES and spec.get("optional", False):
+            failures.append(f"default generic Temporal parent cannot make required `{alias}` optional")
+        if alias in GENERIC_PARENT_LEGACY_LOCAL_EDGES and spec.get("optional") is not True:
+            failures.append(f"default generic Temporal parent cannot link historical `{alias}` by default")
+    for missing in sorted(set(expected) - found):
+        failures.append(f"default generic Temporal parent is missing reviewed local dependency `{missing}`")
+    return failures
+
+
+def generic_parent_neutral_transitive_closure_failures(closure: set[str]) -> list[str]:
+    """Keep even indirect path dependencies out of the generic default DAG.
+
+    Pinning the orchestrator's *direct* edges is insufficient if a neutral
+    owner later imports a legacy/provider crate through another local package.
+    The approved closure is deliberately exact; widening it requires review.
+    """
+    return [
+        f"default generic Temporal parent transitively imports unreviewed local owner `{owner}`"
+        for owner in sorted(closure - set(GENERIC_PARENT_DEFAULT_LOCAL_EDGES))
+    ]
+
+
 def generic_dag_source_failures(source: Path, forbidden_crates: set[str]) -> list[str]:
     """Require all provider-specific Rust paths to stay in their owner source.
 
@@ -672,6 +757,12 @@ def main() -> int:
     try:
         orchestrator_manifest = tomllib.loads(ORCHESTRATOR_MANIFEST.read_text(encoding="utf-8"))
         violations.extend(default_generic_parent_feature_failures(orchestrator_manifest))
+        violations.extend(generic_parent_default_local_edges_failures(orchestrator_manifest))
+        generic_default_closure: set[str] = set()
+        for manifest in GENERIC_PARENT_DEFAULT_LOCAL_EDGES.values():
+            closure, _ = workspace_dependency_closure(manifest)
+            generic_default_closure.update(closure)
+        violations.extend(generic_parent_neutral_transitive_closure_failures(generic_default_closure))
         protocol_closure, _ = workspace_dependency_closure(OPERATION_PROTOCOL_MANIFEST)
         pg_owner_closure, _ = workspace_dependency_closure(PG_OWNER_MANIFEST)
         qdrant_owner_closure, _ = workspace_dependency_closure(QDRANT_OWNER_MANIFEST)
@@ -787,6 +878,7 @@ def main() -> int:
     orchestrator_closure, _ = workspace_dependency_closure(ORCHESTRATOR_MANIFEST)
     legacy_provider_crates = sorted(orchestrator_closure & DAG_PROVIDER_CRATES)
     print("RUST_ADAPTER_BOUNDARY: OK")
+    print("DAG_GENERIC_PARENT_STATIC_DEFAULT_CLOSURE=PASS local_owners=operation_protocol,trusted_owner_catalog legacy_optional=true")
     if legacy_provider_crates:
         orchestrator_manifest = tomllib.loads(ORCHESTRATOR_MANIFEST.read_text(encoding="utf-8"))
         default_enabled = "legacy-qdrant-v1" in orchestrator_manifest["features"].get("default", [])

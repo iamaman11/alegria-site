@@ -6,8 +6,8 @@ use operation_protocol::OperationRef;
 use serde::Serialize;
 
 use super::{
-    describe_tools, OperationExecutionReadinessV1, RecipeParameters, SiteArchitectCatalog,
-    SiteArchitectError, ToolDescription,
+    describe_tools, OperationAuthoringStageV1, OperationExecutionReadinessV1, RecipeParameters,
+    SiteArchitectCatalog, SiteArchitectError, ToolDescription,
 };
 
 /// A digest of the installed owner's typed parameter check, never a copy of
@@ -26,6 +26,7 @@ pub struct CheckedOperationParameters {
 pub struct OperationInspection {
     pub status: &'static str,
     pub tool: ToolDescription,
+    pub authoring_stage: OperationAuthoringStageV1,
     /// Matches the catalog's trusted local launch gates exactly; supplying
     /// parameters can never elevate this to execution readiness.
     pub execution_readiness: OperationExecutionReadinessV1,
@@ -69,17 +70,19 @@ pub fn inspect_operation(
         })
         .transpose()?;
 
-    let missing_schema = tool.parameters.is_none();
-    let needs_owner_validation = tool
-        .parameters
-        .as_ref()
-        .is_some_and(|parameters| parameters.verification == "requires_owner_validate_only");
-    let has_effects = !tool.effects.is_empty();
-
     let execution_readiness = tool.execution_readiness.clone();
+    let authoring_stage = match checked_parameters.as_ref() {
+        None => OperationAuthoringStageV1::DefinitionInstalled,
+        Some(parameters) if parameters.verification == "typed_local" => {
+            OperationAuthoringStageV1::LocalParametersChecked
+        }
+        Some(_) => OperationAuthoringStageV1::SchemaShapeCheckedOnly,
+    };
+    let next_action = execution_readiness.next_action;
     Ok(OperationInspection {
         status: "registered_operation_inspection_only",
         tool,
+        authoring_stage,
         execution_readiness,
         checked_parameters,
         input_bindings: "not_checked",
@@ -90,15 +93,7 @@ pub fn inspect_operation(
         executable_owner: "not_verified",
         provider_connectivity: "not_checked",
         execution: "not_started",
-        next_action: if missing_schema {
-            "Install this owner's trusted parameter schema before configuring or executing it."
-        } else if needs_owner_validation {
-            "Validate parameters with the owner's real ValidateOnly Child, bind the exact typed inputs, then obtain independent admission before execution."
-        } else if has_effects {
-            "Bind inputs, check a one-step V2 recipe, and obtain independent owner admission before execution."
-        } else {
-            "Bind the exact input artifacts and check a one-step recipe with the existing V2 DAG validator."
-        },
+        next_action,
     })
 }
 

@@ -151,3 +151,141 @@ and exact one-use approval/issuer records, read back the real Access subject,
 and confirm server Temporal History/receipt. Do not treat the fixture's own
 hashes or successful export as independent authorization evidence. Production
 and real-source Start remain **NO-GO**.
+
+## ACQ-01 Windows B: operator-prepared, seven-owner physical admission
+
+The repeatable preparation command is separate from container lifecycle,
+Cloudflare login, SQL authorization and the native Temporal Start. It runs
+only on **Windows B** against previously imported GitHub-native images. `Plan`
+performs no writes; `ExportFixture` writes one synthetic private JSON file
+and cannot create/refresh a grant or start a Workflow.
+
+```powershell
+$sha = '<accepted-full-40-hex-GitHub-image-SHA>'
+pwsh -NoProfile -File infra/local/windows_site_architect_pilot_acceptance.ps1 `
+  -Action Plan -SourceSha $sha
+```
+
+The script checks that the running Acquisition container uses the exact
+attested SHA, is managed by the dedicated owner Compose project, and has a
+read-only root, no capabilities/ports and an internal-only network. Existing
+SQL roles or a fixture do **not** by themselves make this a `GO`. A Plan
+failure does not install, remove or restart anything.
+
+An independent operator first provisions the directory
+`B:\Alegria\runtime\site-architect-pilot` with inheritance **disabled** and
+read/write access only for the operator, Windows Administrators and SYSTEM;
+the exporter refuses a broadly readable or inherited ACL and refuses links.
+The input and output must be direct `.json` children of this folder. No
+password, Access token or private HMAC key belongs in this fixture input.
+After the DBA has reserved/recorded a positive, unique `raw.pages.id`,
+the operator creates an input using four *different* new canonical UUIDs:
+
+```powershell
+$dir = 'B:\Alegria\runtime\site-architect-pilot' # independently ACL-protected
+$input = Join-Path $dir 'acq01-input.json'
+$output = Join-Path $dir 'acq01-offline.json'
+$reservedPageId = [int64](Read-Host 'DBA-reserved positive raw.pages.id')
+$parameters = [ordered]@{
+  schema_revision = 1
+  context_key = 'sitearch-pilot-acq-01'
+  source_page_id = $reservedPageId
+  source_record_id = [guid]::NewGuid().ToString()
+  run_id = [guid]::NewGuid().ToString()
+  request_id = [guid]::NewGuid().ToString()
+  authorization_event_id = [guid]::NewGuid().ToString()
+  expires_at_unix_seconds = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 300
+}
+$parameters | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $input -NoNewline
+pwsh -NoProfile -File infra/local/windows_site_architect_pilot_acceptance.ps1 `
+  -Action ExportFixture -SourceSha $sha -InputPath $input -OutputPath $output
+```
+
+The native Acquisition binary runs once with `--network none`, read-only
+filesystem and no extra capabilities. The output contains separate source
+and request issuer intents, a native canonical operator catalog, and a
+*private candidate Start intent*. All are **unsigned, unapproved and
+unstarted**. Repeating the identical command for the same output is a
+no-op; different contents at the same path are refused. The example expires
+in **five minutes** (the native upper bound is ten minutes). If that expiry
+has elapsed, create a **new** set of identifiers and filename; never
+reuse an expired authorization or overwrite an existing private intent.
+
+### Independent DBA provisioning (manual, never triggered by the fixture)
+
+The DBA reviews the isolated pilot database and applied native admission
+migrations first, then executes exactly the checked-in
+`infra/site_architect/pilot_seven_principals.sql` under a **separate DBA
+superuser LOGIN**, in one transaction, from a controlled PostgreSQL client:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -1 -d alegria \
+  -f infra/site_architect/pilot_seven_principals.sql
+```
+
+This repeatable SQL template checks its database/migrations, creates **seven
+distinct roles as `NOLOGIN`, with `PASSWORD NULL`**, binds them immutably
+to `site-architect-pilot`, grants only role-specific permissions, and
+checks for inherited/membership/cross-authority privileges. It does not
+provision credentials. The DBA must separately enable each LOGIN using a
+different secret or independent client certificate, securely distributing
+only its own credential to each owner. Privileges must be re-audited after
+the LOGIN setup. Never put seven DSNs into one process, script, fixture,
+environment file, container or shared secret volume.
+
+Repeated execution recognizes only the original DB role **OIDs** recorded
+in the DBA-owned `pipeline.site_architect_pilot_role_provision_v1` marker.
+An existing same-name role without this marker, a dropped/recreated role,
+or a role with unexpected table, column-level or authorization-function
+rights causes a hard failure and transaction rollback. The template never
+silently adopts an earlier role or strips suspicious ACLs. A DBA must
+investigate any collision and explicitly drain/reconcile it outside this
+bootstrap; preserving an unsafe role is **NO-GO**.
+
+| SQL LOGIN | Allowed authority | May **not** do |
+| --- | --- | --- |
+| `sa_pilot_business` | Insert exact DBA-bound business run | Approve request or attest source |
+| `sa_pilot_source` | Select `raw.pages`, attest independently checked source and revoke its own attestation | Change raw HTML or issue request grant |
+| `sa_pilot_approver` | Insert independently authenticated human approval | Issue grant or reserve Start |
+| `sa_pilot_request_issuer` | Read approval, issue one-use grant | Access raw source, approve or Start |
+| `sa_pilot_operator` | Reserve/mark unknown/confirm exact one-use Start | Issue grant or human approval |
+| `sa_pilot_reader` | Select approved business run and source attestation | Reserve or issue any authority |
+| `sa_pilot_status` | Select grant state only | Reserve, mark unknown, confirm or edit grant |
+
+Separately, the DBA establishes `kb.visa_contexts` and the immutable
+`pipeline.tenant_context_ownership` binding for a unique synthetic
+`sitearch-pilot-*` key. The DBA reserves the raw page ID and, after checking
+the approved synthetic `.example.test` URL, compiled HTML, raw byte count,
+BLAKE3 digest and tenant, inserts an **actual** tenant-scoped `raw.pages`
+row. The output's `source_snapshot` supplies expected *data bytes* for
+comparison; it is **never** source authority by itself. A different SQL
+LOGIN (`sa_pilot_source`) must read this existing row through tenant RLS,
+re-derive the exact typed payload and issue the native attestation with
+`--issue-source-v1`; forged/missing/foreign-tenant raw pages must fail.
+
+The DBA must independently review the live Cloudflare Access application,
+its preserved policies and actual authenticated subject, then explicitly
+install one principal policy for `sa_pilot_approver` and a separate Start
+principal policy for `sa_pilot_operator`, each pinned to tenant, context,
+verified principal, immutable policy ID and zero-provider limits. The
+principal is **not** inferred from an arbitrary JSON `principal_id` or
+an unsigned fixture. A human approver, authenticated to the *approver*
+SQL LOGIN and verified Access subject, records a specific one-use approval.
+Only then may the **different** request-issuer binary use
+`--issue-request-v1` with its own DSN-file and exact GitHub-derived trusted
+catalog. The expected initial grant state is `unclaimed`, not running.
+
+Finally, an independently credentialed read-only status principal checks
+the grant and a separately keyed signed ingress verifies the actual Access
+subject. Only the dedicated `sa_pilot_operator` can atomically reserve the
+single request against the pinned run/plan/hash and native V2 queue. The
+durable row's `reserved_by` must be the operator SQL LOGIN; it enters
+`start_outcome_unknown` until independently checked native Temporal History
+and governance evidence permit a confirmation. The grant itself must pin
+zero effect dispatches, zero provider requests and zero charge. A replay
+must not reserve or Start a second Workflow.
+**No operator Start is performed by these bootstrap scripts.** A later,
+explicit live acceptance must check native parent/Acquisition Child Temporal
+Histories, the durable PostgreSQL receipt, one-use replay refusal, and
+unknown-outcome behavior. Readiness from transport health, image import,
+offline fixture export or SQL role existence alone is always **NO-GO**.

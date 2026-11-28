@@ -88,6 +88,9 @@ AUTOMATION_SOURCE_DOCUMENTS = frozenset({
     "automation/OPS_CANONICALS.md",
     "automation/PROJECT_NAVIGATION_MAP.md",
     "automation/README.md",
+    # Installed siteArchitect procedure, not a Docker image or Rust source.
+    # Its exact file remains checked by the mandatory fast source-policy gate.
+    "infra/site_architect/README.md",
 })
 
 # Non-Rust inputs with a known downstream image. Do not make every release
@@ -124,7 +127,16 @@ CI_ONLY_VERIFY_FILES = {
     "automation/check_ci_workflow_contract.py",
     "automation/check_expert_core_activation_contract.py",
     "automation/report_sccache_failures.py",
+    # The Rust JSON-boundary rule and its negative tests are BOTH exercised
+    # by the fast `verify` integration phase. Changing these checker sources
+    # cannot affect a compiled owner, provider fixture, or Temporal History;
+    # all unknown automation drivers remain fail-closed/full.
+    "automation/check_json_boundary_policy.py",
+    "automation/check_json_boundary_policy_tests.py",
     "infra/local/windows_stack.ps1",
+    # Exact read-only native operator entrypoint. Its parser is exercised by
+    # windows-operator-smoke, not by live Docker/credential access in PR CI.
+    "infra/local/windows_site_architect_control.ps1",
     "automation/smoke_windows_stack.ps1",
 } | PHYSICAL_STUDY_ONLY_FILES
 
@@ -156,6 +168,7 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/check_windows_staging_rollback.py",
     "infra/local/windows_staging.ps1",
     "infra/local/windows_stack.ps1",
+    "infra/local/windows_site_architect_control.ps1",
     "docs/ci-fast-path.md",
     "docs/ARCHITECTURE_BOUNDARIES.md",
 }) | WORKER_NONDELIVERY_FILES | AUTOMATION_SOURCE_DOCUMENTS | PHYSICAL_STUDY_ONLY_FILES
@@ -1421,7 +1434,7 @@ def ci_jobs_for_change(
            path.startswith("infra/qdrant/") or path.startswith("infra/neo4j/") for path in changed):
         require("stack-storage-graph", "storage/graph Compose deployment configuration")
 
-    if any(path in {"infra/local/windows_stack.ps1"} or
+    if any(path in {"infra/local/windows_stack.ps1", "infra/local/windows_site_architect_control.ps1"} or
            path.startswith("automation/") and path.endswith(".ps1") or
            path.startswith("automation/check_windows_") for path in changed):
         require("windows-operator-smoke", "native Windows operator contract")

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import tomllib
 import unittest
@@ -23,6 +24,7 @@ from check_rust_adapter_boundaries import (
     WEB_FETCH_OWNER_MANIFEST,
     WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES,
     OUTBOX_MANIFEST,
+    ORCHESTRATOR_MANIFEST,
     PG_E2E_DIR,
     PG_E2E_SRC,
     PG_E2E_TEMPORAL_SDKS,
@@ -43,9 +45,80 @@ from check_rust_adapter_boundaries import (
     qdrant_e2e_direct_temporal_sdk_allowed,
     qdrant_runtime_direct_temporal_sdk_allowed,
     provider_delivery_closure_failures,
+    default_generic_parent_feature_failures,
+    generic_parent_default_local_edges_failures,
+    generic_parent_neutral_transitive_closure_failures,
     pg_runtime_closure_failures,
     workspace_dependency_closure,
 )
+
+
+class GenericParentDefaultIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.manifest = tomllib.loads(ORCHESTRATOR_MANIFEST.read_text(encoding="utf-8"))
+
+    def test_current_default_is_exactly_two_neutral_local_dependencies(self) -> None:
+        self.assertEqual(default_generic_parent_feature_failures(self.manifest), [])
+        self.assertEqual(generic_parent_default_local_edges_failures(self.manifest), [])
+
+    def test_unreviewed_local_edge_is_rejected_even_under_innocent_alias(self) -> None:
+        modified = copy.deepcopy(self.manifest)
+        modified["dependencies"]["diagnostic_helper"] = {
+            "path": "../../crates/qdrant_contracts",
+        }
+        errors = generic_parent_default_local_edges_failures(modified)
+        self.assertTrue(any("unreviewed local dependency" in error for error in errors))
+
+    def test_trusted_name_cannot_be_redirected_to_a_provider(self) -> None:
+        modified = copy.deepcopy(self.manifest)
+        modified["dependencies"]["operation_protocol"]["path"] = "../../crates/qdrant_contracts"
+        errors = generic_parent_default_local_edges_failures(modified)
+        self.assertTrue(any("redirects trusted dependency" in error for error in errors))
+
+    def test_legacy_owner_cannot_silently_join_default_binary(self) -> None:
+        modified = copy.deepcopy(self.manifest)
+        modified["dependencies"]["qdrant_contracts"]["optional"] = False
+        errors = generic_parent_default_local_edges_failures(modified)
+        self.assertTrue(any("cannot link historical" in error for error in errors))
+        self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
+
+    def test_new_default_feature_or_missing_core_fails_closed(self) -> None:
+        modified = copy.deepcopy(self.manifest)
+        modified["features"]["default"] = ["legacy-qdrant-v1"]
+        self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
+        modified = copy.deepcopy(self.manifest)
+        del modified["dependencies"]["trusted_owner_catalog"]
+        self.assertTrue(any("missing reviewed local dependency" in error
+                            for error in generic_parent_default_local_edges_failures(modified)))
+
+    def test_build_and_target_edges_cannot_hide_provider_dependencies(self) -> None:
+        modified = copy.deepcopy(self.manifest)
+        modified["build-dependencies"] = {
+            "build_helper": {"path": "../../crates/qdrant_contracts"},
+        }
+        self.assertTrue(any("build-dependencies" in error
+                            for error in generic_parent_default_local_edges_failures(modified)))
+        modified = copy.deepcopy(self.manifest)
+        modified["target"] = {
+            "cfg(windows)": {
+                "dependencies": {"platform_helper": {"path": "../../crates/seo_application"}},
+            },
+        }
+        self.assertTrue(any("target.cfg(windows).dependencies" in error
+                            for error in generic_parent_default_local_edges_failures(modified)))
+
+    def test_indirect_legacy_or_provider_edges_are_rejected(self) -> None:
+        self.assertEqual(
+            generic_parent_neutral_transitive_closure_failures(
+                {"operation_protocol", "trusted_owner_catalog"}),
+            [],
+        )
+        errors = generic_parent_neutral_transitive_closure_failures({
+            "operation_protocol", "trusted_owner_catalog", "seo_application", "vector_qdrant",
+        })
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("seo_application" in error for error in errors))
+        self.assertTrue(any("vector_qdrant" in error for error in errors))
 
 
 class NativeAcquisitionPureOwnerBoundaryTests(unittest.TestCase):
