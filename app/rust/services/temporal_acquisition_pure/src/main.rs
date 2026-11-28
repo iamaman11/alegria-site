@@ -308,8 +308,8 @@ async fn check_owner_dependency_health() -> Result<()> {
         Duration::from_millis(1500),
         TcpStream::connect((host, port)),
     )
-        .await
-        .context("Temporal TCP probe timed out")??;
+    .await
+    .context("Temporal TCP probe timed out")??;
     Ok(())
 }
 
