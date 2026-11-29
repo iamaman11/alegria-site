@@ -8,6 +8,70 @@ fn descriptor_json(descriptor: &OwnerDtoDescriptorV3) -> Value {
     serde_json::from_slice(&descriptor.descriptor_bytes).expect("derived JSON Schema is valid JSON")
 }
 
+fn verify_one_owner_schema<O: Operation>(
+    schemas: BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
+) {
+    let contract = O::contract();
+    let pin = schemas
+        .get(&contract.reference)
+        .expect("exact owner schema");
+    pin.validate(&contract).unwrap();
+    for descriptor in pin
+        .schema
+        .inputs
+        .values()
+        .chain(pin.schema.outputs.values())
+    {
+        assert_eq!(descriptor_json(descriptor)["type"], "object");
+    }
+    assert_eq!(descriptor_json(&pin.schema.failure), Value::Bool(false));
+}
+
+macro_rules! individual_owner_schema_test {
+    ($name:ident, $operation:ty, $export:ident) => {
+        #[test]
+        fn $name() {
+            verify_one_owner_schema::<$operation>($export().unwrap());
+        }
+    };
+}
+
+individual_owner_schema_test!(
+    v3_layer_route,
+    LayerRoute,
+    semantic_extraction_owner_schemas
+);
+individual_owner_schema_test!(
+    v3_entity_spans,
+    EntitySpans,
+    semantic_extraction_owner_schemas
+);
+individual_owner_schema_test!(
+    v3_canonicalize_mentions,
+    CanonicalizeMentions,
+    semantic_extraction_owner_schemas
+);
+individual_owner_schema_test!(
+    v3_editorial_topics,
+    EditorialTopics,
+    semantic_extraction_owner_schemas
+);
+individual_owner_schema_test!(
+    v3_operational_entities,
+    OperationalEntities,
+    semantic_extraction_owner_schemas
+);
+individual_owner_schema_test!(
+    v3_seo_signals,
+    ExtractSeoSignals,
+    signal_extraction_owner_schemas
+);
+individual_owner_schema_test!(
+    v3_commercial_signals,
+    ExtractCommercialSignals,
+    signal_extraction_owner_schemas
+);
+
 #[test]
 fn signal_owner_schemas_bind_actual_dtos_and_separate_owners() {
     let schemas = signal_extraction_owner_schemas().unwrap();
