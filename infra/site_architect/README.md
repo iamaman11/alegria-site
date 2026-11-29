@@ -160,6 +160,55 @@ issuing one-use approvals/grants, accepting a remote MCP user login, performing
 Temporal Start, or claiming more than the three compiled Acquisition routes
 as ready. Those are separate, physical acceptance gates for issue #94.
 
+## ACQ-01: isolated synthetic Temporal smoke (no SQL roles)
+
+The native Acquisition owner image has an **explicitly opt-in, one-shot CLI**
+`--synthetic-classify-once-v1 <new-canonical-UUID>`. Unlike the offline fixture
+export below, this command actually starts one generic V2 parent Workflow in
+the already-running `site-architect-pilot` namespace. It uses the compiled V3
+contract for **only** `acquisition.classify_source_page@1`, a fixed
+`https://example.test/directory` input, zero effects and the installed native
+Acquisition Child. It waits for the typed result and reads the actual parent
+Temporal History, requiring one ValidateOnly Child and one execution Child.
+It does not contact PostgreSQL, any crawler or an external supplier.
+
+This is a **technical operator smoke**, not a remotely authorized user run.
+It does not bypass the existing protected `site_architect_run_one` MCP route,
+authorize arbitrary inputs, provision SQL principals, create grants or assert
+that the real Cloudflare Access → signed ingress boundary has been accepted.
+Both original owner and orchestrator must already be healthy and use the
+same attested image SHA/catalog. No container needs to be restarted.
+
+On Windows B, use the existing bounded native process helper after verifying
+the image/owner with `windows_site_architect_pilot_acceptance.ps1 -Action Plan`:
+
+```powershell
+$repo = 'B:\Alegria\runtime\<exact-clean-current-main-checkout>'
+. (Join-Path $repo 'infra/local/windows_site_architect_process.ps1')
+$docker = 'B:\Alegria\docker\app\resources\bin\docker.exe'
+$id = [guid]::NewGuid().ToString()
+$workflowId = "alegria-operation-dag-v2-$id"
+Write-Output "ACQ01_REQUEST_ID=$id TEMPORAL_WORKFLOW_ID=$workflowId"
+$check = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 75 -Arguments @(
+    '--context','desktop-linux','exec','--env','ALEGRIA_ENABLE_SYNTHETIC_ACQ_ONE_V1=true',
+    'alegria_site_architect_acquisition_pilot_v1',
+    '/usr/local/bin/temporal_acquisition_pure','--synthetic-classify-once-v1',$id)
+if ($check.timed_out -or $check.error_kind -or $check.exit_code -ne 0) {
+    throw "ACQ01_NOT_VERIFIED; inspect exact Temporal Workflow $workflowId; NEVER repeat this ID"
+}
+$check.stdout | ConvertFrom-Json
+```
+
+The output is one bounded JSON object with `status=completed`, the fixed
+operation, workflow/run identifiers, typed classification, and observed owner
+Child counts. A failure or lost acknowledgement is **not** a retry permit;
+look up the printed deterministic Workflow ID before any new operation.
+This CLI must run inside the already-installed, internal-networked image;
+it rejects the wrong namespace, endpoint, build ID and missing opt-in flag.
+
+Real MCP user admission and arbitrary source work still require their own
+explicit authorization and are **not** made ready by this smoke.
+
 ## Bounded, offline ACQ-01 acceptance fixture (not a Start)
 
 The native Acquisition binary also accepts
