@@ -13,11 +13,13 @@ No action compiles an image on Windows or uses `docker compose down -v`.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Install', 'Update', 'Remove')][string]$Action = 'Status',
+    [ValidateSet('Status', 'Doctor', 'Plan', 'Install', 'Update', 'Remove')][string]$Action = 'Status',
     [ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
     [ValidatePattern('^[a-z][a-z0-9-]+$')][string]$Project = 'alegria-site-clean',
     [string]$HomeOnB = 'B:\Alegria',
     [string]$EnvFile = 'B:\Alegria\secrets\staging.env',
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$PlanId,
+    [switch]$ConfirmReconciled,
     [switch]$ReplaceOldContainers,
     [string]$BackupDirectory
 )
@@ -27,6 +29,9 @@ $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
 $repo = 'iamaman11/alegria-site'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $compose = Join-Path $root 'docker-compose.yml'
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
+$targetPipe = 'npipe:////./pipe/dockerDesktopLinuxEngine'
+$journalPath = Join-Path $HomeOnB "runtime/stack-control-$Project.json"
 $services = @('postgres', 'postgres-temporal', 'pgbouncer', 'neo4j', 'qdrant',
     'temporal-schema', 'temporal-server', 'temporal-namespace', 'outbox-worker', 'temporal-worker')
 $running = @('alegria_postgres', 'alegria_postgres_temporal', 'alegria_pgbouncer',
@@ -38,21 +43,55 @@ $volumes = @('postgres18_data', 'postgres_temporal18_data', 'neo4j_data',
 function Assert-Exit([string]$Stage) {
     if ($LASTEXITCODE -ne 0) { throw "$Stage failed (exit $LASTEXITCODE)" }
 }
+function Invoke-StackDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15) {
+    $result = Invoke-BoundedSiteArchitectProcess -Executable $docker `
+        -Arguments (@('--context', 'desktop-linux') + $Arguments) -TimeoutSeconds $TimeoutSeconds
+    if ($result.timed_out) { throw "DOCKER_TIMEOUT: $($Arguments[0])" }
+    if ($result.exit_code -ne 0) { throw "DOCKER_FAILED: $($Arguments[0])" }
+    return $result.stdout.Trim()
+}
+function Get-StackWorkerState([string]$Service) {
+    $name = 'alegria_' + $Service.Replace('-', '_')
+    $format = '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}not_configured{{end}}'
+    $id,$image,$owner,$actualService,$state,$health = (Invoke-StackDocker @('inspect','--format',$format,$name)) -split '\|'
+    if ($owner -cne $Project -or $actualService -cne $Service -or $id -cnotmatch '^[a-f0-9]{64}$') {
+        throw "WORKER_OWNERSHIP_MISMATCH: $Service"
+    }
+    $source = Invoke-StackDocker @('image','inspect','--format','{{index .Config.Labels "by.alegria.source-head-sha"}}',$image)
+    if ($source -cnotmatch '^[a-f0-9]{40}$') { throw "WORKER_SOURCE_UNKNOWN: $Service" }
+    return [ordered]@{ service=$Service; id=$id; image=$image; source=$source; state=$state; health=$health }
+}
+function Get-StackUpdatePlan {
+    $effective = Invoke-StackDocker (@($script:promotionComposeArgs) + @('config','--format','json'))
+    $configurationSha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::UTF8.GetBytes(($effective -replace "`r`n", "`n"))))
+    $basis = [ordered]@{
+        schema_revision=1; endpoint=$targetPipe; project=$Project; source_sha=$installerSha
+        release_sha=$Commit; compose_sha=(Get-FileHash -LiteralPath $promotionCompose).Hash
+        env_sha=(Get-FileHash -LiteralPath $EnvFile).Hash
+        configuration_sha=$configurationSha
+        workers=@(Get-StackWorkerState 'outbox-worker'; Get-StackWorkerState 'temporal-worker')
+    }
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($basis | ConvertTo-Json -Depth 6 -Compress))
+    $token=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    return [ordered]@{ schema_revision=1; plan_id=$token; project=$Project; release_sha=$Commit
+        compose_sha=$basis.compose_sha; workers=$basis.workers; effective_sha=$basis.configuration_sha }
+}
+function Save-StackJournal($Record) {
+    $tmp=$journalPath + '.' + [guid]::NewGuid().ToString('n')
+    [IO.File]::WriteAllText($tmp, ($Record | ConvertTo-Json -Depth 7 -Compress))
+    [IO.File]::Move($tmp, $journalPath, $true)
+}
 function Invoke-Compose([string[]]$Arguments) {
     # Compose prints routine progress and warnings to stderr. Its exit code and
     # independent Docker readback—not text on stderr—decide the result.
-    & $docker @script:composeArgs @Arguments 2>$null
-    Assert-Exit "docker compose $($Arguments[0])"
+    Invoke-StackDocker (@($script:composeArgs) + $Arguments) 180 | Out-Null
 }
 function Project-Containers {
-    $names = @(& $docker ps -a --filter "label=com.docker.compose.project=$Project" --format '{{.Names}}')
-    Assert-Exit 'list project containers'
-    return $names
+    return (Invoke-StackDocker @('ps','-a','--filter',"label=com.docker.compose.project=$Project",'--format','{{.Names}}')) -split '\r?\n' | Where-Object { $_ }
 }
 function All-Volumes {
-    $names = @(& $docker volume ls --format '{{.Name}}')
-    Assert-Exit 'list Docker volumes'
-    return $names
+    return (Invoke-StackDocker @('volume','ls','--format','{{.Name}}')) -split '\r?\n' | Where-Object { $_ }
 }
 function Assert-Previous-Volumes([string[]]$Before) {
     $after = @(All-Volumes)
@@ -79,22 +118,19 @@ function Ensure-Pinned-Base-Images {
 }
 function Verify-Running-Stack {
     foreach ($name in $running) {
-        $raw = & $docker inspect $name --format '{{json .}}'
-        Assert-Exit "inspect $name"
-        $container = ($raw | Out-String) | ConvertFrom-Json
-        if ($container.State.Status -ne 'running' -or
-            $container.Config.Labels.'com.docker.compose.project' -cne $Project) {
+        $format='{{json .State}}|{{index .Config.Labels "com.docker.compose.project"}}'
+        $raw,$owner = (Invoke-StackDocker @('inspect',$name,'--format',$format)) -split '\|',2
+        $state = $raw | ConvertFrom-Json
+        if ($state.Status -ne 'running' -or $owner -cne $Project) {
             throw "$name is not a running container of $Project"
         }
-        if ($container.State.Health -and $container.State.Health.Status -ne 'healthy') {
-            throw "$name health=$($container.State.Health.Status)"
+        if ($state.Health -and $state.Health.Status -ne 'healthy') {
+            throw "$name health=$($state.Health.Status)"
         }
         Write-Output "SERVICE=PASS NAME=$name"
     }
     foreach ($name in @('alegria_temporal_schema', 'alegria_temporal_namespace')) {
-        $raw = & $docker inspect $name --format '{{json .State}}'
-        Assert-Exit "inspect $name"
-        $state = ($raw | Out-String) | ConvertFrom-Json
+        $state = (Invoke-StackDocker @('inspect',$name,'--format','{{json .State}}')) | ConvertFrom-Json
         if ($state.Status -ne 'exited' -or $state.ExitCode -ne 0) {
             throw "$name did not finish successfully"
         }
@@ -144,17 +180,33 @@ function Apply-Fresh-Business-Migrations {
     }
 }
 
-if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'B: Docker CLI missing' }
-& $docker info --format '{{.ServerVersion}}' | Out-Null
-Assert-Exit 'Docker Engine readiness'
+if (($PlanId -or $ConfirmReconciled) -and $Action -ne 'Update') { throw 'Apply flags require Update' }
+try {
+    if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'B: Docker CLI missing' }
+    $endpoint=Invoke-StackDocker @('context','inspect','desktop-linux','--format','{{(index .Endpoints "docker").Host}}')
+    if ($endpoint -cne $targetPipe) { throw 'Unexpected Docker Desktop Linux endpoint' }
+    $env:DOCKER_CONTEXT='desktop-linux'
+    $engine=Invoke-StackDocker @('info','--format','{{.OSType}}|{{.ServerVersion}}')
+    if ($engine -cnotmatch '^linux\|') { throw 'Unexpected Docker server OS' }
+} catch {
+    if ($Action -ne 'Doctor') { throw }
+    [ordered]@{ schema_revision=1; status='no_go'; project=$Project; reason=$_.Exception.Message
+        container_start='not_checked' } | ConvertTo-Json -Compress
+    exit 2
+}
+if ($Action -eq 'Doctor') {
+    [ordered]@{ schema_revision=1; status='engine_responding'; endpoint=$endpoint; engine=$engine; project=$Project
+        container_start='not_checked'; container_count=@(Project-Containers).Count
+        journal_present=(Test-Path -LiteralPath $journalPath) } | ConvertTo-Json -Compress
+    exit 0
+}
 $script:composeArgs = @('compose', '--env-file', $EnvFile, '-p', $Project,
     '--project-directory', $root, '-f', $compose)
 
 if ($Action -eq 'Status') {
     Write-Output "PROJECT=$Project"
-    & $docker ps -a --filter "label=com.docker.compose.project=$Project" `
-        --format '{{.Names}} | {{.Status}} | {{.Image}}'
-    Assert-Exit 'project status'
+    Invoke-StackDocker @('ps','-a','--filter',"label=com.docker.compose.project=$Project",
+        '--format','{{.Names}} | {{.Status}} | {{.Image}}')
     Write-Output "PROJECT_VOLUMES=$(@((All-Volumes) | Where-Object { $_ -like ($Project + '_*') }).Count)"
     exit 0
 }
@@ -163,7 +215,8 @@ if ($Action -eq 'Remove') {
         throw 'Remove is project-scoped; it does not accept old-container flags'
     }
     $before = @(All-Volumes)
-    Invoke-Compose @('down', '--remove-orphans')
+    Invoke-Compose (@('stop') + $services)
+    Invoke-Compose (@('rm','--force') + $services)
     if (@(Project-Containers).Count) { throw 'Project containers remain after Remove' }
     Assert-Previous-Volumes $before
     Write-Output "REMOVE=PASS PROJECT=$Project VOLUMES_PRESERVED=$($before.Count)"
@@ -200,8 +253,8 @@ foreach ($line in [System.IO.File]::ReadLines($EnvFile)) {
     }
 }
 Invoke-Compose @('config', '--quiet')
-$configuration = ((& $docker @script:composeArgs config --format json 2>$null | Out-String) | ConvertFrom-Json)
-Assert-Exit 'parse effective Compose configuration'
+$configurationText = Invoke-StackDocker (@($script:composeArgs) + @('config','--format','json'))
+$configuration = $configurationText | ConvertFrom-Json
 foreach ($service in $services) {
     if (-not $configuration.services.PSObject.Properties[$service]) { throw "Missing service: $service" }
     foreach ($port in @($configuration.services.$service.ports)) {
@@ -209,6 +262,29 @@ foreach ($service in $services) {
     }
 }
 
+if ($Action -in @('Plan','Update')) {
+    $promotionRoot=Join-Path $HomeOnB "runtime/alegria-site-$Commit"
+    $promotionCompose=Join-Path $promotionRoot 'docker-compose.yml'
+    if (-not (Test-Path -LiteralPath $promotionCompose -PathType Leaf)) {
+        throw 'Prepare the exact GitHub release checkout in B:\Alegria\runtime before planning'
+    }
+    $expectedBlob=(& git -C $root rev-parse "${Commit}:docker-compose.yml" | Out-String).Trim()
+    Assert-Exit 'resolve committed release Compose'
+    $actualBlob=(& git -C $root hash-object --path=docker-compose.yml $promotionCompose | Out-String).Trim()
+    Assert-Exit 'verify prepared release Compose'
+    if ($actualBlob -cne $expectedBlob) { throw 'Release Compose file differs from GitHub commit' }
+    $script:promotionComposeArgs=@('compose','--env-file',$EnvFile,'-p',$Project,
+        '--project-directory',$promotionRoot,'-f',$promotionCompose)
+}
+
+if ($Action -eq 'Plan') {
+    if ($ReplaceOldContainers -or $BackupDirectory -or $PlanId) { throw 'Plan accepts no apply flags' }
+    $plan=Get-StackUpdatePlan
+    $plan.Remove('effective_sha')
+    $plan['previous_operation']=if (Test-Path -LiteralPath $journalPath) { Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json } else { $null }
+    $plan | ConvertTo-Json -Depth 8 -Compress
+    exit 0
+}
 if ($Action -eq 'Update') {
     if ($ReplaceOldContainers -or $BackupDirectory) { throw 'Update never performs a clean install' }
     if (-not @(Project-Containers).Count) { throw 'No installed stack: use Install first' }
@@ -216,12 +292,58 @@ if ($Action -eq 'Update') {
         --format '{{index .Config.Labels "com.docker.compose.project"}}' | Out-String).Trim())
     Assert-Exit 'read installed Compose project'
     if ($actualProject -cne $Project) { throw 'Target project mismatch' }
-    foreach ($service in @('outbox-worker', 'temporal-worker')) {
-        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'windows_staging.ps1') `
-            -Action Deploy -Commit $Commit -Service $service -HomeOnB $HomeOnB -EnvFile $EnvFile
-        Assert-Exit "promote $service"
+    if (-not $PlanId) { throw 'Update requires -PlanId from Plan' }
+    $mutex=[Threading.Mutex]::new($false, "Global\AlegriaStackUpdate-$Project")
+    $held=$false
+    try {
+        try { $held=$mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] {
+            $held=$true
+            throw 'RECOVERY_REQUIRED: abandoned stack update lock; inspect Plan before retry'
+        }
+        if (-not $held) { throw 'UPDATE_IN_PROGRESS' }
+        if (Test-Path -LiteralPath $journalPath) {
+            $previous=Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+            if ($previous.status -ne 'verified' -and -not $ConfirmReconciled) {
+                throw 'RECOVERY_REQUIRED: previous operation has an unresolved outcome; inspect Plan'
+            }
+        }
+        $plan=Get-StackUpdatePlan
+        if ($PlanId -cne $plan.plan_id) { throw 'STALE_PLAN: observed state or configuration changed' }
+        $journal=[ordered]@{ schema_revision=1; plan_id=$PlanId; release_sha=$Commit; status='in_progress'
+            confirmed_reconciliation=[bool]$ConfirmReconciled; completed=@(); stage='preflight' }
+        Save-StackJournal $journal
+        try {
+            foreach ($service in @('outbox-worker','temporal-worker')) {
+                $planned=@($plan.workers | Where-Object service -CEQ $service)[0]
+                $current=Get-StackWorkerState $service
+                if ($current.id -cne $planned.id -or $current.image -cne $planned.image) { throw 'STALE_PLAN: worker changed before apply' }
+                $journal.stage=$service
+                Save-StackJournal $journal
+                $promotion=Invoke-BoundedSiteArchitectProcess -Executable (Get-Command pwsh).Source -TimeoutSeconds 600 `
+                    -Arguments @('-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'windows_staging.ps1'),
+                        '-Action','Deploy','-Commit',$Commit,'-Service',$service,'-HomeOnB',$HomeOnB,'-EnvFile',$EnvFile,
+                        '-ExpectedComposeSha',$plan.compose_sha,'-ExpectedEffectiveSha',$plan.effective_sha,
+                        '-ExpectedContainerId',$planned.id)
+                if ($promotion.timed_out -or $promotion.exit_code -ne 0) { throw "RECOVERY_REQUIRED: promotion outcome unverified for $service" }
+                $observed=Get-StackWorkerState $service
+                if ($observed.source -cne $Commit -or $observed.state -ne 'running' -or $observed.health -notin @('healthy','not_configured')) {
+                    throw "RECOVERY_REQUIRED: readback failed for $service"
+                }
+                $journal.completed+=@($observed)
+                Save-StackJournal $journal
+            }
+            Verify-Running-Stack
+            $journal.status='verified'
+            Save-StackJournal $journal
+        } catch {
+            $journal.status='recovery_required'
+            Save-StackJournal $journal
+            throw
+        }
+    } finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
-    Verify-Running-Stack
     Write-Output "UPDATE=PASS SOURCE_SHA=$Commit PROJECT=$Project"
     exit 0
 }

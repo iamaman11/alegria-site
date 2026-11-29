@@ -120,8 +120,9 @@ pwsh -NoProfile -File $script -Action Status
 pwsh -NoProfile -File $script -Action Install -Commit $workerRelease `
   -ReplaceOldContainers -BackupDirectory 'B:\Alegria\secrets\docker-reinstall-20261128'
 
-# Future updates (no volume recreation; outbox first, then Temporal Worker).
-pwsh -NoProfile -File $script -Action Update -Commit $workerRelease
+# Future updates (same project, outbox first, then Temporal Worker).
+$plan = pwsh -NoProfile -File $script -Action Plan -Commit $workerRelease | ConvertFrom-Json
+pwsh -NoProfile -File $script -Action Update -Commit $workerRelease -PlanId $plan.plan_id
 
 # Remove only this project's containers and networks; all volumes survive.
 pwsh -NoProfile -File $script -Action Remove
@@ -153,9 +154,19 @@ requires restoring the original GitHub-built image; **no Windows rebuild
 fallback** is allowed. It does not run database migrations. Incompatible schema changes
 still require a separately tested migration or an explicit new clean install.
 
-`Remove` uses `docker compose down --remove-orphans` only for the exact project
-name—never `-v` or `docker volume prune`. It does not touch other Docker
-projects. `Status` reads project containers and volume count only.
+`Plan` returns the current Worker identities and binds them to the requested
+release and effective Compose configuration. Prepare the exact GitHub release
+checkout under `B:\Alegria\runtime\alegria-site-<release SHA>` before planning.
+Run it with the same
+`-Project`, `-HomeOnB` and `-EnvFile` as `Update`. If an update reports
+`RECOVERY_REQUIRED`, run `Plan` to read back both Workers and the last recorded
+stage. Confirm that the prior Engine operation has settled before applying a
+fresh plan with `-ConfirmReconciled`. A timeout alone cannot establish that.
+
+`Remove` stops and removes the known services of the exact Compose project.
+Named volumes and project networks are retained. `Status` reads project
+containers and the volume count. `Doctor` reports Engine reachability and
+explicitly leaves fresh container start untested.
 
 ### Per-Worker guarded staging
 
