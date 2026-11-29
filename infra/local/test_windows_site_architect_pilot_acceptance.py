@@ -33,9 +33,9 @@ class OfflineFixtureBoundary(unittest.TestCase):
     def test_export_is_explicit_offline_with_no_temporal_or_sql_credentials(self):
         self.assertIn("[ValidateSet('Plan', 'ExportFixture')]", WINDOWS)
         self.assertIn("[string]$Action = 'Plan'", WINDOWS)
-        self.assertIn("--network none", WINDOWS)
-        self.assertIn("--read-only --cap-drop ALL", WINDOWS)
-        self.assertIn("--security-opt no-new-privileges", WINDOWS)
+        self.assertIn("'--network','none'", WINDOWS)
+        self.assertIn("'--read-only','--cap-drop','ALL'", WINDOWS)
+        self.assertIn("'--security-opt','no-new-privileges'", WINDOWS)
         self.assertIn("--export-pilot-classify-fixture-v1", WINDOWS)
         self.assertIn("[IO.FileMode]::CreateNew", WINDOWS)
         self.assertIn("$acl.AreAccessRulesProtected", WINDOWS)
@@ -45,6 +45,9 @@ class OfflineFixtureBoundary(unittest.TestCase):
         self.assertNotRegex(WINDOWS, r"(?i)DATABASE_URL_FILE|\bPGPASSWORD\b|\bStart-Workflow\b")
         self.assertNotIn("--issue-request-v1", WINDOWS)
         self.assertNotIn("--issue-source-v1", WINDOWS)
+        self.assertNotIn("type=bind", WINDOWS)
+        self.assertIn("'--export-pilot-classify-fixture-v1','-'", WINDOWS)
+        self.assertIn("-StandardInput $fixtureInput", WINDOWS)
 
     def test_native_fixture_contract_matches_operator_checks(self):
         self.assertIn('const PILOT_TENANT: &str = "site-architect-pilot"', NATIVE)

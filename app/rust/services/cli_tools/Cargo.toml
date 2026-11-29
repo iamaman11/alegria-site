@@ -29,5 +29,11 @@ uuid = { workspace = true }
 
 hex = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+http-body-util = "0.1"
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { workspace = true, features = ["net"] }
+
 [build-dependencies]
 tonic-prost-build = { workspace = true }

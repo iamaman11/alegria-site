@@ -1,7 +1,5 @@
-// Native stdio MCP adapter for stateless authoring, offline receipt
-// inspection and a strictly read-only, separately credentialed native V2
-// operator status bridge. No provider calls, Temporal Start, arbitrary file
-// reads, dynamic manifest loading or second DAG runner are reachable here.
+// Native stdio MCP adapter for authoring, receipt inspection, the separately
+// credentialed read-only V2 operator bridge, and local Docker startup diagnostics.
 
 const SITE_ARCHITECT_MCP_PROTOCOL: &str = "2025-11-25";
 // Two sealed plans and two V2 receipts may each reach the existing 512 KiB
@@ -22,6 +20,8 @@ const SITE_ARCHITECT_MCP_OPERATOR_REQUEST_MAX_BYTES: usize = 256;
 struct McpRunStatus {
     #[schemars(schema_with = "mcp_canonical_uuid_schema")]
     canonical_run_id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    include_progress: Option<bool>,
 }
 
 /// The private reader sends a redacted, bounded status—not a provider receipt.
@@ -52,6 +52,8 @@ struct McpOwnerRunReport {
     trace: Option<seo_application::site_architect::OperationDagReadTraceV1>,
     #[serde(default)]
     trace_v2: Option<seo_application::site_architect::OperationDagReadTraceV2>,
+    #[serde(default)]
+    progress: Option<seo_application::site_architect::OperationDagReadProgressV1>,
     #[serde(default)]
     governance_currently_active: Option<bool>,
     #[serde(default)]
@@ -175,6 +177,14 @@ fn mcp_input_dto_schema<T: schemars::JsonSchema>() -> schemars::Schema {
         .into_root_schema_for::<T>()
 }
 
+fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> schemars::Schema {
+    schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .with(|settings| settings.meta_schema = None)
+        .into_generator()
+        .into_root_schema_for::<T>()
+}
+
 fn mcp_site_architect_tools() -> Value {
     json!({"tools":[
         {
@@ -197,9 +207,23 @@ fn mcp_site_architect_tools() -> Value {
         },
         {
             "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
-            "description":"Read by canonical UUID through the tenant-bound Unix operator. Completed V2 graphs can include bounded per-step server-observed timings, never owner/provider receipt attestation or execution controls.",
+            "description":"Read by canonical UUID through the tenant-bound Unix operator. Request include_progress to see validation and execution observations for unfinished or failed runs. Completed runs can include server timing evidence.",
             "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
+        },
+        {
+            "name":site_architect_docker::STATUS_TOOL, "title":"Read local Docker Engine status",
+            "description":"Report Engine API availability and existing container counts on Windows. To verify a new container launch, use the separate Docker probe.",
+            "inputSchema":mcp_input_dto_schema::<site_architect_docker::StatusInput>(),
+            "outputSchema":mcp_output_dto_schema::<site_architect_docker::EngineReport>(),
+            "annotations":{"readOnlyHint":true,"openWorldHint":false}
+        },
+        {
+            "name":site_architect_docker::PROBE_TOOL, "title":"Verify local Docker startup",
+            "description":"RUN, OBSERVE or REMOVE an isolated startup probe using a preloaded Linux hello-world image ID. Use OBSERVE with the same operation ID after an uncertain result. REMOVE applies only to an owned exited probe.",
+            "inputSchema":mcp_input_dto_schema::<site_architect_docker::ProbeInput>(),
+            "outputSchema":mcp_output_dto_schema::<site_architect_docker::ProbeReport>(),
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_new", "title":"Create a blank research recipe",
@@ -325,6 +349,7 @@ fn mcp_operator_read_result(
             || report.canonical_run_id.is_some()
             || report.trace.is_some()
             || report.trace_v2.is_some()
+            || report.progress.is_some()
         {
             return None;
         }
@@ -425,6 +450,26 @@ fn mcp_operator_read_result(
         None => {}
         _ => return None,
     }
+    let next_action = match &report.progress {
+        Some(progress)
+            if !requires_result
+                && progress.has_valid_shape(step_count)
+                && progress
+                    .steps
+                    .iter()
+                    .all(|step| catalog.catalog().contract(&step.operation).is_some()) =>
+        {
+            if progress.steps.iter().any(|step| step.validation.failed()) {
+                "Inspect the indicated validation Child event with the operator and correct its input or owner configuration."
+            } else if progress.steps.iter().any(|step| step.execution.failed()) {
+                "Inspect the indicated execution Child event and reconcile any owner effect before another Start."
+            } else {
+                next_action
+            }
+        }
+        Some(_) => return None,
+        None => next_action,
+    };
     let mut result = json!({
         "status": report.status,
         "operation":"read_operation_dag_run_v2",
@@ -449,6 +494,9 @@ fn mcp_operator_read_result(
         // These are observed Temporal server timings, not provider latency,
         // billing, a Start authorization or independently checked receipts.
         result["trace_v2"] = json!(trace_v2);
+    }
+    if let Some(progress) = report.progress {
+        result["progress"] = json!(progress);
     }
     Some((result, false))
 }
@@ -542,16 +590,13 @@ fn mcp_site_architect_run_status(args: Value, catalog: &SiteArchitectCatalog) ->
     if serde_json::to_vec(&args).map_or(true, |bytes| {
         bytes.len() > SITE_ARCHITECT_MCP_OPERATOR_REQUEST_MAX_BYTES
     }) {
-        return (
-            mcp_bad_arguments("bounded UUID-only locator required"),
-            true,
-        );
+        return (mcp_bad_arguments("bounded run locator required"), true);
     }
     let request: McpRunStatus = match serde_json::from_value(args.clone()) {
         Ok(parsed) => parsed,
         Err(_) => {
             return (
-                mcp_bad_arguments("canonical UUID-only locator required"),
+                mcp_bad_arguments("canonical run UUID and optional include_progress required"),
                 true,
             )
         }
@@ -654,6 +699,25 @@ fn mcp_site_architect_call(
             Err(error) => (mcp_bad_arguments(error), true),
         },
         "site_architect_run_status" => mcp_site_architect_run_status(args, catalog),
+        site_architect_docker::STATUS_TOOL => {
+            let args = if args.is_null() { json!({}) } else { args };
+            let report = match serde_json::from_value::<site_architect_docker::StatusInput>(args) {
+                Ok(_) => tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(site_architect_docker::local_status())
+                }),
+                Err(_) => site_architect_docker::invalid_status(),
+            };
+            (json!(report), report.status != site_architect_docker::Status::Ready)
+        }
+        site_architect_docker::PROBE_TOOL => {
+            let report = match serde_json::from_value::<site_architect_docker::ProbeInput>(args) {
+                Ok(input) => tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(site_architect_docker::local_probe(input))
+                }),
+                Err(_) => site_architect_docker::invalid_probe(),
+            };
+            (json!(report), report.status != site_architect_docker::Status::Ready)
+        }
         "site_architect_new" => match serde_json::from_value::<McpNewRecipe>(args) {
             Ok(input) if mcp_site_architect_scope_id_is_valid(&input.tenant_id)
                 && mcp_site_architect_scope_id_is_valid(&input.run_id) => {
@@ -829,7 +893,7 @@ fn mcp_reply(id: Value, result: Value) -> Value {
 }
 
 /// One JSON-RPC message in, optionally one message out. Notifications produce
-/// no response. No network/file IO is reachable through this dispatcher.
+/// no response. Privileged operations are confined to the typed tool handlers.
 fn mcp_site_architect_message(
     request: Value,
     catalog: &seo_application::site_architect::SiteArchitectCatalog,
@@ -850,7 +914,7 @@ fn mcp_site_architect_message(
             json!({"protocolVersion":SITE_ARCHITECT_MCP_PROTOCOL,
                 "capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"alegria-siteArchitect","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"Read-only siteArchitect: trusted catalog, typed DAG authoring, a fail-closed one-step launch request diagnostic, saved-receipt inspection and an optional independently credentialed server-Temporal-History status reader. A trusted ChatGPT OAuth resource server is NOT configured in stdio MCP. No user authorization issuer, one-use grant consume, Temporal Start, provider effects or admission is exposed."})
+                "instructions":"Local siteArchitect: trusted catalog, typed DAG authoring, one-step launch diagnostics, saved receipts, optional independently credentialed Temporal History, and local Windows Docker startup diagnostics. This stdio server does not issue user authorization, consume one-use grants, or start Temporal workflows."})
         }
         "ping" => json!({}),
         "tools/list" => mcp_site_architect_tools(),
@@ -934,6 +998,24 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
+    fn docker_tools_advertise_typed_schemas_and_reject_extra_arguments() {
+        let catalog = mcp_site_architect_tools();
+        for name in [site_architect_docker::STATUS_TOOL, site_architect_docker::PROBE_TOOL] {
+            let tool = catalog["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            assert!(tool["outputSchema"]["properties"]["status"].is_object());
+            let reply = tool_call(name, json!({"endpoint":"must-not-be-read"}));
+            assert_eq!(reply["result"]["isError"], true);
+            assert_eq!(reply["result"]["structuredContent"]["status"], "INVALID_ARGUMENT");
+        }
+    }
+
+    #[test]
     fn saved_execution_tool_advertises_nested_dto_fields() {
         let tools = mcp_site_architect_tools();
         let inspect = tools["tools"].as_array().unwrap().iter()
@@ -1005,13 +1087,13 @@ mod site_architect_mcp_tests {
             replies[0]["result"]["capabilities"]["tools"]["listChanged"],
             false
         );
-        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 15);
         assert!(replies[1]["result"]["tools"].as_array().unwrap().iter().all(|tool| {
             tool["name"].as_str().is_some_and(|name| name.starts_with("site_architect_"))
         }));
         let catalog_bytes = replies[1]["result"].to_string().len();
         // Full nested DTO schemas are emitted for each MCP tool independently.
-        assert!(catalog_bytes < 32 * 1024, "tools/list is {catalog_bytes} bytes");
+        assert!(catalog_bytes < 36 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [
             "site_architect_operation",
             "site_architect_one_step",
@@ -1429,6 +1511,54 @@ mod site_architect_mcp_tests {
         wrong_status["result_blake3"] = Value::Null;
         wrong_status["temporal_history_attestation"] = json!("exact_server_parent_start_only");
         assert!(read(&wrong_status).is_none());
+    }
+
+    #[test]
+    fn mcp_read_status_distinguishes_validation_and_execution_failure() {
+        let catalog = catalog();
+        let run_id = uuid::Uuid::new_v4();
+        let read = |value: &Value| {
+            mcp_operator_read_result(&serde_json::to_vec(value).unwrap(), run_id, &catalog)
+        };
+        let mut report = safe_owner_report(run_id);
+        report["status"] = json!("temporal_failed");
+        report["owner_result_count"] = json!(0);
+        report.as_object_mut().unwrap().remove("result_blake3");
+        report["temporal_history_attestation"] =
+            json!("exact_server_parent_start_and_terminal_event");
+        report["progress"] = json!({
+            "schema_revision":1,
+            "steps":[{
+                "instance":"extract",
+                "operation":{"id":"semantic.entity_spans","revision":1},
+                "validation":{"state":"failed","event_id":12},
+                "execution":{"state":"not_observed"}
+            }]
+        });
+        let (value, error) = read(&report).unwrap();
+        assert!(!error);
+        assert_eq!(value["progress"], report["progress"]);
+        assert!(value["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("validation Child"));
+
+        report["progress"]["steps"][0]["execution"] = json!({"state":"failed","event_id":20});
+        assert!(
+            read(&report).is_none(),
+            "execution cannot precede successful validation"
+        );
+        report["progress"]["steps"][0]["validation"] = json!({"state":"completed","event_id":12});
+        let (value, _) = read(&report).unwrap();
+        assert!(value["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("reconcile any owner effect"));
+        report["progress"]["steps"][0]["execution"]["provider_error"] = json!("private");
+        assert!(
+            read(&report).is_none(),
+            "raw diagnostics must never cross the MCP boundary"
+        );
     }
 
     #[test]

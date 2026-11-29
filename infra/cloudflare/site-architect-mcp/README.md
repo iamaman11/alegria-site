@@ -65,6 +65,11 @@ chosen by ambient CLI credentials or a release-time environment variable.
   `structuredContent` with `schema_revision: 1` and a typed `result`.
   The text representation remains available to older clients.
 
+Docker startup diagnostics for the Windows host are available through the
+same repository's local Rust stdio MCP. The Worker uses its private binding
+for the authorized one-step Temporal operation. See
+[local Docker diagnostics](../../../docs/OPS_SITE_ARCHITECT_OPERATOR_V1.md#диагностика-запуска-docker-на-windows).
+
 ## Build / tests (no Cloudflare release)
 
 ```sh
@@ -138,6 +143,6 @@ verification. Workers VPC is currently in beta. [Cloudflare VPC Service document
    evidence. Arbitrary groups have an additional dependency/partial-failure
    acceptance and are **not** enabled by this MCP Worker.
 
-The existing Rust 12-tool stdio MCP catalog and 5 installed contract owners
+The Rust stdio MCP catalog and 5 installed contract owners
 remain the only authoring/source-of-truth implementations. This Worker does
 not fork that catalog, create another scheduler, or claim 52 operations ready.

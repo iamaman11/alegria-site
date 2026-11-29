@@ -169,7 +169,9 @@ the already-running `site-architect-pilot` namespace. It uses the compiled V3
 contract for **only** `acquisition.classify_source_page@1`, a fixed
 `https://example.test/directory` input, zero effects and the installed native
 Acquisition Child. It waits for the typed result and reads the actual parent
-Temporal History, requiring one ValidateOnly Child and one execution Child.
+Temporal History, proving that the exact ValidateOnly and execution Children
+completed in order. It reconstructs the typed receipt from their results and
+checks it against the parent completion and the expected fixed classification.
 It does not contact PostgreSQL, any crawler or an external supplier.
 
 This is a **technical operator smoke**, not a remotely authorized user run.
@@ -200,8 +202,8 @@ $check.stdout | ConvertFrom-Json
 ```
 
 The output is one bounded JSON object with `status=completed`, the fixed
-operation, workflow/run identifiers, typed classification, and observed owner
-Child counts. A failure or lost acknowledgement is **not** a retry permit;
+operation, workflow/run identifiers, typed classification, and parent-observed
+Child Workflow IDs, Run IDs and relevant event IDs. A failure or lost acknowledgement is **not** a retry permit;
 look up the printed deterministic Workflow ID before any new operation.
 This CLI must run inside the already-installed, internal-networked image;
 it rejects the wrong namespace, endpoint, build ID and missing opt-in flag.
@@ -212,13 +214,16 @@ explicit authorization and are **not** made ready by this smoke.
 ## Bounded, offline ACQ-01 acceptance fixture (not a Start)
 
 The native Acquisition binary also accepts
-`--export-pilot-classify-fixture-v1 <private-input-json>` with
+`--export-pilot-classify-fixture-v1 <private-input-json|->` with
 `WORKER_BUILD_ID=<exact attested source SHA>`. This is an offline,
 provider-free **authoring** command. It returns a typed/sealed V6 one-node
 run, exact source snapshot, per-run hashes, the distinct source/request
 issuer intents, private operator intent, and canonical operator-owned
 catalog bytes. It creates **no** SQL roles, approvals, grants, Temporal
 Workflow, HTTP request or signed OAuth proof. It can never authorize itself.
+On Windows, the operator helper sends the ACL-protected JSON through standard
+input (`-`). The disposable container needs no host folder sharing or bind
+mount and can be launched without a Docker Desktop file-sharing dialog.
 
 Its strictly bounded JSON input has schema revision 1 and requires
 `context_key` (`sitearch-pilot-*`), `source_page_id` (an already captured

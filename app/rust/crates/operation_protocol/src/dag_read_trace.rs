@@ -1,14 +1,119 @@
-//! Bounded, provider-free view of a completed Temporal DAG for run-status readers.
+//! Bounded, provider-free views of Temporal History for run-status readers.
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{owner_dispatch::OWNER_CHILD_WORKFLOW_ID_PREFIX_V2, OperationRef, DAG_MAX_NODES};
+use crate::{
+    owner_dispatch::OWNER_CHILD_WORKFLOW_ID_PREFIX_V2, OperationInstanceId, OperationRef,
+    DAG_MAX_NODES,
+};
 
 pub const DAG_READ_TRACE_SCHEMA_REVISION_V1: u16 = 1;
 pub const DAG_READ_TRACE_SCHEMA_REVISION_V2: u16 = 2;
 pub const DAG_READ_MAX_REPLY_BYTES: usize = 64 * 1024;
+pub const DAG_READ_PROGRESS_SCHEMA_REVISION_V1: u16 = 1;
+
+/// Observed parent events for an incomplete run. In particular, a completed
+/// Child event by itself does not attest the Child's result or any effect.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationDagReadProgressV1 {
+    pub schema_revision: u16,
+    pub steps: Vec<OperationDagReadProgressStepV1>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationDagReadProgressStepV1 {
+    pub instance: OperationInstanceId,
+    pub operation: OperationRef,
+    pub validation: OperationDagReadChildProgressV1,
+    pub execution: OperationDagReadChildProgressV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OperationDagReadChildProgressV1 {
+    NotObserved,
+    Initiated { event_id: i64 },
+    Running { event_id: i64 },
+    Completed { event_id: i64 },
+    StartFailed { event_id: i64 },
+    Failed { event_id: i64 },
+    Canceled { event_id: i64 },
+    TimedOut { event_id: i64 },
+    Terminated { event_id: i64 },
+}
+
+impl OperationDagReadChildProgressV1 {
+    pub fn event_id(self) -> Option<i64> {
+        match self {
+            Self::NotObserved => None,
+            Self::Initiated { event_id }
+            | Self::Running { event_id }
+            | Self::Completed { event_id }
+            | Self::StartFailed { event_id }
+            | Self::Failed { event_id }
+            | Self::Canceled { event_id }
+            | Self::TimedOut { event_id }
+            | Self::Terminated { event_id } => Some(event_id),
+        }
+    }
+
+    pub fn failed(self) -> bool {
+        matches!(
+            self,
+            Self::StartFailed { .. }
+                | Self::Failed { .. }
+                | Self::Canceled { .. }
+                | Self::TimedOut { .. }
+                | Self::Terminated { .. }
+        )
+    }
+}
+
+fn safe_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+impl OperationDagReadProgressV1 {
+    pub fn has_valid_shape(&self, expected_steps: usize) -> bool {
+        let mut instances = BTreeSet::new();
+        let mut events = BTreeSet::new();
+        self.schema_revision == DAG_READ_PROGRESS_SCHEMA_REVISION_V1
+            && (1..=DAG_MAX_NODES).contains(&expected_steps)
+            && self.steps.len() == expected_steps
+            && self.steps.iter().all(|step| {
+                safe_identifier(step.instance.as_str())
+                    && instances.insert(step.instance.as_str())
+                    && safe_identifier(step.operation.id.as_str())
+                    && step.operation.revision > 0
+                    && [step.validation, step.execution]
+                        .into_iter()
+                        .filter_map(OperationDagReadChildProgressV1::event_id)
+                        .all(|id| id > 0 && events.insert(id))
+            })
+            && self
+                .steps
+                .iter()
+                .filter_map(|step| step.execution.event_id())
+                .min()
+                .is_none_or(|first_execution| {
+                    self.steps.iter().all(|step| {
+                        matches!(
+                            step.validation,
+                            OperationDagReadChildProgressV1::Completed { event_id }
+                                if event_id < first_execution
+                        )
+                    })
+                })
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -136,11 +241,7 @@ impl OperationDagReadTraceV1 {
             && self.steps.len() == expected_steps
             && self.steps.iter().enumerate().all(|(index, step)| {
                 let operation = step.operation.id.as_str();
-                !operation.is_empty()
-                    && operation.len() <= 256
-                    && operation
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                safe_identifier(operation)
                     && step.operation.revision > 0
                     && step.input_steps.iter().all(|&producer| producer < index)
                     && step.input_steps.windows(2).all(|pair| pair[0] < pair[1])

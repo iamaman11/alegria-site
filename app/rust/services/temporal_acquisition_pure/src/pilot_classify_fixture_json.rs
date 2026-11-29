@@ -258,10 +258,15 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
 
 pub(super) fn export_pilot_fixture(path: &Path, build_id: &str) -> Result<serde_json::Value> {
     let file = std::fs::File::open(path).context("pilot fixture input is not readable")?;
-    let bytes = file
-        .take(MAX_INPUT_BYTES + 1)
-        .bytes()
-        .collect::<std::io::Result<Vec<_>>>()?;
+    export_pilot_fixture_from_reader(file, build_id)
+}
+
+pub(super) fn export_pilot_fixture_from_reader(
+    reader: impl Read,
+    build_id: &str,
+) -> Result<serde_json::Value> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= MAX_INPUT_BYTES,
         "pilot fixture input too large"
@@ -273,6 +278,14 @@ pub(super) fn export_pilot_fixture(path: &Path, build_id: &str) -> Result<serde_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_fixture_is_bounded_before_json_decoding() {
+        let bytes = vec![b' '; MAX_INPUT_BYTES as usize + 1];
+        let error =
+            export_pilot_fixture_from_reader(bytes.as_slice(), &"a".repeat(40)).unwrap_err();
+        assert_eq!(error.to_string(), "pilot fixture input too large");
+    }
 
     fn params() -> PilotFixtureParametersV1 {
         PilotFixtureParametersV1 {

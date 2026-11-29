@@ -2043,6 +2043,36 @@ async fn mixed_v2_native_validated_produced_and_parallel_owner_effects() {
             && !workflow_id.starts_with("alegria-owner-operation-v1-")),
             "V1 and V2 Child workflow IDs must remain version-isolated");
         assert_eq!(effect_children.len(), expected_effect_count);
+        let progress_locator = private_locators.request(
+            "v2-multi-step-exact-run-progress",
+            &serde_json::json!({"canonical_run_id":run_id,"include_progress":true}).to_string(),
+        );
+        let report = invoke_v2_read(&reader_dsn, tenant, &progress_locator, issuer_catalog);
+        assert!(
+            report.status.success(),
+            "{case}: read admitted multi-step progress"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+        assert_eq!(report["status"], "temporal_running");
+        let progress: operation_protocol::OperationDagReadProgressV1 =
+            serde_json::from_value(report["progress"].clone()).unwrap();
+        assert!(progress.has_valid_shape(2));
+        use operation_protocol::OperationDagReadChildProgressV1 as Progress;
+        assert!(progress
+            .steps
+            .iter()
+            .all(|step| matches!(step.validation, Progress::Completed { .. })));
+        assert_eq!(
+            progress
+                .steps
+                .iter()
+                .filter(|step| matches!(step.execution, Progress::Running { .. }))
+                .count(),
+            expected_effect_count,
+        );
+        if !independent {
+            assert_eq!(progress.steps[1].execution, Progress::NotObserved);
+        }
         // The independent case proves *both effects started* before either
         // has an operator admission. A sequential coordinator cannot pass.
         let pending_attempts: i64 = sqlx::query_scalar(
@@ -2734,6 +2764,31 @@ async fn mixed_v2_native_validated_produced_and_parallel_owner_effects() {
     assert_eq!(pending_view["status"], "temporal_running");
     assert_eq!(pending_view["owner_result_count"], 0);
     assert_eq!(pending_view["canonical_run_id"], single_id.to_string());
+    assert!(
+        pending_view.get("progress").is_none(),
+        "legacy locator has the same reply shape"
+    );
+    let progress_locator = private_locators.request(
+        "v2-one-step-exact-run-progress",
+        &serde_json::json!({"canonical_run_id":single_id,"include_progress":true}).to_string(),
+    );
+    let progress_read = invoke_one_read(&reader_dsn, tenant, &progress_locator);
+    assert!(
+        progress_read.status.success(),
+        "read admitted one-step progress"
+    );
+    let progress_view: serde_json::Value = serde_json::from_slice(&progress_read.stdout).unwrap();
+    assert_eq!(progress_view["status"], "temporal_running");
+    assert_eq!(progress_view["progress"]["schema_revision"], 1);
+    let step = &progress_view["progress"]["steps"][0];
+    assert_eq!(step["validation"]["state"], "completed");
+    assert_eq!(step["execution"]["state"], "running");
+    assert!(
+        step["validation"]["event_id"].as_i64().unwrap()
+            < step["execution"]["event_id"].as_i64().unwrap()
+    );
+    assert_eq!(progress_view["owner_result_count"], 0);
+    assert!(progress_view.get("result_blake3").is_none());
     let one_q_request = private_locators.request("v2-one-step-qdrant-issuer", &serde_json::json!({
         "admission_id": single_q_admission,
         "canonical_run_id": single_id,
