@@ -100,7 +100,9 @@ pub(super) fn synthetic_run(request_id: Uuid, build_id: &str) -> Result<Operatio
     Ok(run)
 }
 
-pub(super) fn checked_output(receipt: &OperationDagReceiptV1) -> Result<PageUtilityClassifierOutput> {
+pub(super) fn checked_output(
+    receipt: &OperationDagReceiptV1,
+) -> Result<PageUtilityClassifierOutput> {
     ensure!(receipt.order == vec!["one_step".into()] && receipt.owner_results.len() == 1);
     let output = &receipt
         .artifacts
@@ -124,10 +126,15 @@ mod tests {
         assert!(run.plan.allowed_effects.is_empty());
         assert!(run.plan.nodes[0].permitted_effects.is_empty());
         assert_eq!(run.pinned_routes.len(), 1);
-        assert_eq!(run.pinned_routes[0].operation.id.as_str(), "acquisition.classify_source_page");
+        assert_eq!(
+            run.pinned_routes[0].operation.id.as_str(),
+            "acquisition.classify_source_page"
+        );
         assert_eq!(run.pinned_routes[0].operation.revision, 1);
-        assert!(String::from_utf8_lossy(&run.admitted[&"source".into()].payload)
-            .contains("example.test"));
+        assert!(
+            String::from_utf8_lossy(&run.admitted[&"source".into()].payload)
+                .contains("example.test")
+        );
         assert!(synthetic_run(Uuid::nil(), &"a".repeat(40)).is_err());
         assert!(synthetic_run(id, "untrusted-build").is_err());
     }

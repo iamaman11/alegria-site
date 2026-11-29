@@ -21,14 +21,14 @@ use acquisition::operations::acquisition_pure_contracts;
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerRouteV1, TrustedRouteCatalog, OperationDagReceiptV1,
+    OperationContract, OperationDagReceiptV1, OperationRef, OwnerInvocationV1, OwnerResultV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, TrustedRouteCatalog,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use temporalio_client::{
-    Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow, WorkflowFetchHistoryOptions,
-    WorkflowGetResultOptions, WorkflowHistory, WorkflowIdConflictPolicy, WorkflowIdReusePolicy,
-    WorkflowStartOptions,
+    Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
+    WorkflowFetchHistoryOptions, WorkflowGetResultOptions, WorkflowHistory,
+    WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowStartOptions,
 };
 use temporalio_common::{
     data_converters::{PayloadConverter, RawValue},
@@ -368,12 +368,18 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
     let (namespace, endpoint) =
         checked_synthetic_test_configuration(|key| std::env::var(key).ok())?;
     let id = Uuid::parse_str(request_id)?;
-    ensure!(id.to_string() == request_id && !id.is_nil(), "noncanonical request ID");
+    ensure!(
+        id.to_string() == request_id && !id.is_nil(),
+        "noncanonical request ID"
+    );
     let run = synthetic_one_step_json::synthetic_run(id, &std::env::var("WORKER_BUILD_ID")?)?;
     let workflow_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
-    let client = timeout(Duration::from_secs(10), connect_client(&endpoint, &namespace))
-        .await
-        .context("synthetic Temporal connection timed out")??;
+    let client = timeout(
+        Duration::from_secs(10),
+        connect_client(&endpoint, &namespace),
+    )
+    .await
+    .context("synthetic Temporal connection timed out")??;
     // A lost Start acknowledgement is never a reason to replay this UUID.
     let handle = timeout(
         Duration::from_secs(15),
@@ -399,35 +405,53 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
     let classified = synthetic_one_step_json::checked_output(&receipt)?;
     let history = timeout(
         Duration::from_secs(10),
-        handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events(),
+        handle
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events(),
     )
     .await
     .context("synthetic parent History unreadable")??;
-    let validations = history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-validate-v1-")
-    )).count();
-    let operations = history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-operation-v2-")
-    )).count();
-    ensure!(validations == 1 && operations == 1, "synthetic parent History missing owner children");
-    println!("{}", serde_json::json!({
-        "schema_revision": 1,
-        "status": "completed",
-        "operation": "acquisition.classify_source_page@1",
-        "tenant_id": synthetic_one_step_json::PILOT_TENANT,
-        "request_id": request_id,
-        "workflow_id": workflow_id,
-        "temporal_run_id": server_run_id,
-        "output": classified,
-        "source": "fixed-synthetic-example.test",
-        "external_effects": 0,
-        "validated_children": validations,
-        "executed_children": operations,
-    }));
+    let validations = history
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-validate-v1-")
+            )
+        })
+        .count();
+    let operations = history
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-operation-v2-")
+            )
+        })
+        .count();
+    ensure!(
+        validations == 1 && operations == 1,
+        "synthetic parent History missing owner children"
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "schema_revision": 1,
+            "status": "completed",
+            "operation": "acquisition.classify_source_page@1",
+            "tenant_id": synthetic_one_step_json::PILOT_TENANT,
+            "request_id": request_id,
+            "workflow_id": workflow_id,
+            "temporal_run_id": server_run_id,
+            "output": classified,
+            "source": "fixed-synthetic-example.test",
+            "external_effects": 0,
+            "validated_children": validations,
+            "executed_children": operations,
+        })
+    );
     Ok(())
 }
 
@@ -581,7 +605,8 @@ mod tests {
         ]);
         assert!(checked_synthetic_test_configuration(|key| {
             values.get(key).map(|v| (*v).to_owned())
-        }).is_ok());
+        })
+        .is_ok());
         for (key, value) in [
             ("ALEGRIA_ENABLE_SYNTHETIC_ACQ_ONE_V1", "false"),
             (OWNER_LIVE_OPT_IN, "false"),
@@ -589,8 +614,16 @@ mod tests {
             ("TEMPORAL_URL", "http://evil.example:7233"),
         ] {
             assert!(checked_synthetic_test_configuration(|candidate| {
-                Some(if candidate == key { value } else { values[candidate] }.to_owned())
-            }).is_err());
+                Some(
+                    if candidate == key {
+                        value
+                    } else {
+                        values[candidate]
+                    }
+                    .to_owned(),
+                )
+            })
+            .is_err());
         }
     }
 
