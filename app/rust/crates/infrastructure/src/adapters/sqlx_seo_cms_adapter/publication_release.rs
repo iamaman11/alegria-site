@@ -687,6 +687,11 @@ fn require_cloudflare_publication_backend() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(unix))]
+fn require_cloudflare_publication_backend() -> Result<(), String> {
+    Err("atomic static deployment requires a Unix filesystem".into())
+}
+
 /// The production binding of the narrow Publishing delivery port. No test
 /// environment variable or optional Cloudflare bypass is exposed at runtime.
 pub struct CloudflareStaticDelivery;

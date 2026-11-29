@@ -14,11 +14,13 @@ $directDocker = @($ast.FindAll({ param($node)
 }, $true))
 if ($directDocker.Count -ne 0) { throw 'Pilot acceptance has an unbounded Docker invocation' }
 $source = [IO.File]::ReadAllText($pilotPath)
-foreach ($required in @('''--rm'',''--pull'',''never'',''--name'',$fixtureContainer',
+foreach ($required in @('''--rm'',''-i'',''--pull'',''never'',''--name'',$fixtureContainer',
     "'--network','none','--read-only'", 'TIMEOUT_UNKNOWN_EFFECT',
+    '-StandardInput $fixtureInput',
     '$ownerInfo.Image -cne $imageInfo.Id', '$ownerInfo.State.Health.Status -cne ''healthy''')) {
     if (-not $source.Contains($required)) { throw "Missing ACQ-01 isolation/readback guard: $required" }
 }
+if ($source.Contains('type=bind')) { throw 'Pilot input must use stdin without a host bind mount' }
 
 $definition = $ast.Find({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -29,10 +31,11 @@ if (-not $definition) { throw 'Pilot Docker boundary function is missing' }
 $script:docker = 'ci-no-docker.exe'
 $script:mode = 'success'
 function Invoke-BoundedSiteArchitectProcess {
-    param([string]$Executable, [string[]]$Arguments, [int]$TimeoutSeconds)
+    param([string]$Executable, [string[]]$Arguments, [int]$TimeoutSeconds, [string]$StandardInput)
     $script:observedExe = $Executable
     $script:observedArgs = $Arguments
     $script:observedTimeout = $TimeoutSeconds
+    $script:observedInput = $StandardInput
     switch ($script:mode) {
         'timeout' { return [pscustomobject]@{timed_out=$true;error_kind='timeout';exit_code=$null;elapsed_ms=30000;stdout='';stderr=''} }
         'unknown' { return [pscustomobject]@{timed_out=$false;error_kind='process_failed_unknown_effect';exit_code=$null;elapsed_ms=11;stdout='';stderr=''} }
@@ -41,13 +44,15 @@ function Invoke-BoundedSiteArchitectProcess {
     }
 }
 
-$output = Invoke-PilotDocker -Arguments @('run','--rm','--name','fixture-ci','--network','none') `
-    -Stage 'offline fixture' -TimeoutSeconds 30
+$fixtureInput = '{"schema_revision":1}'
+$output = Invoke-PilotDocker -Arguments @('run','--rm','-i','--name','fixture-ci','--network','none') `
+    -Stage 'offline fixture' -TimeoutSeconds 30 -StandardInput $fixtureInput
 if ($output -cne 'OK' -or $script:observedExe -cne 'ci-no-docker.exe' -or
     $script:observedTimeout -ne 30 -or
     (@($script:observedArgs[0..1]) -join ' ') -cne '--context desktop-linux' -or
-    (@($script:observedArgs[2..($script:observedArgs.Count - 1)]) -join ' ') -cne 'run --rm --name fixture-ci --network none') {
-    throw 'Pilot must use the exact Docker context, argv and bounded deadline'
+    (@($script:observedArgs[2..($script:observedArgs.Count - 1)]) -join ' ') -cne 'run --rm -i --name fixture-ci --network none' -or
+    $script:observedInput -cne $fixtureInput) {
+    throw 'Pilot must use the exact Docker context, argv, stdin and bounded deadline'
 }
 foreach ($case in @(
     @{mode='timeout'; code='TIMEOUT_UNKNOWN_EFFECT'},

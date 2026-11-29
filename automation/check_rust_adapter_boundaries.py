@@ -61,6 +61,7 @@ ACQUISITION_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_acquisitio
 ACQUISITION_PURE_OWNER_SOURCE_FILES = frozenset({
     (TEMPORAL_ACQUISITION_PURE_SRC / "main.rs").resolve(),
 })
+ACQUISITION_SYNTHETIC_HISTORY_SOURCE = (TEMPORAL_ACQUISITION_PURE_SRC / "synthetic_one_step_json.rs").resolve()
 ACQUISITION_PURE_OWNER_TEMPORAL_SDKS = frozenset({
     "temporalio-sdk", "temporalio-client", "temporalio-common", "temporalio-macros",
 })
@@ -605,6 +606,9 @@ def acquisition_pure_owner_direct_sdk_allowed(file_path: Path, pattern: re.Patte
     return exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=ACQUISITION_PURE_OWNER_SOURCE_FILES,
         sdk_set=ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
+    ) or exact_temporal_sdk_source_allowed(
+        file_path, pattern, exact_files=frozenset({ACQUISITION_SYNTHETIC_HISTORY_SOURCE}),
+        sdk_set=frozenset({"temporalio-common"}),
     )
 
 

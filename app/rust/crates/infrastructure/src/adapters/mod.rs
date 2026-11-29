@@ -1,4 +1,6 @@
 pub mod dataforseo_serp_adapter;
+#[cfg(windows)]
+pub mod docker_named_pipe;
 pub mod editorial_llm_adapter;
 pub mod expert_extraction_core;
 pub mod hyper_adapter;

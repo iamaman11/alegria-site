@@ -38,3 +38,7 @@ playwright-rs = { workspace = true }
 # graph_neo4j/vector_qdrant, joined only by runtime_composition.
 tokio = { workspace = true }
 prost = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+hyper = { workspace = true, features = ["client", "http1"] }
+tokio = { workspace = true, features = ["net"] }

@@ -22,18 +22,16 @@ use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
     OperationContract, OperationDagReceiptV1, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, TrustedRouteCatalog,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
     WorkflowFetchHistoryOptions, WorkflowGetResultOptions, WorkflowHistory,
     WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowStartOptions,
 };
-use temporalio_common::{
-    data_converters::{PayloadConverter, RawValue},
-    protos::temporal::api::history::v1::history_event::Attributes,
-};
+use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
@@ -372,7 +370,9 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
         id.to_string() == request_id && !id.is_nil(),
         "noncanonical request ID"
     );
-    let run = synthetic_one_step_json::synthetic_run(id, &std::env::var("WORKER_BUILD_ID")?)?;
+    let build_id = std::env::var("WORKER_BUILD_ID")?;
+    let run = synthetic_one_step_json::synthetic_run(id, &build_id)?;
+    let routes = trusted_owner_catalog(&build_id)?;
     let workflow_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
     let client = timeout(
         Duration::from_secs(10),
@@ -394,7 +394,13 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
     )
     .await
     .context("synthetic Temporal Start outcome unknown; inspect exact Workflow ID")??;
-    let server_run_id = handle.info().run_id.clone();
+    let server_run_id = handle
+        .info()
+        .run_id
+        .clone()
+        .context("synthetic parent Run ID absent")?;
+    let parsed_run_id = Uuid::parse_str(&server_run_id)?;
+    ensure!(!parsed_run_id.is_nil() && parsed_run_id.to_string() == server_run_id);
     let completed = timeout(
         Duration::from_secs(30),
         handle.get_result(WorkflowGetResultOptions::default()),
@@ -402,7 +408,6 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
     .await
     .context("synthetic Workflow result pending; inspect exact Workflow ID")??;
     let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
-    let classified = synthetic_one_step_json::checked_output(&receipt)?;
     let history = timeout(
         Duration::from_secs(10),
         handle
@@ -411,30 +416,17 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
     )
     .await
     .context("synthetic parent History unreadable")??;
-    let validations = history
-        .iter()
-        .filter(|event| {
-            matches!(
-                &event.attributes,
-                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-                    if a.workflow_id.starts_with("alegria-owner-validate-v1-")
-            )
-        })
-        .count();
-    let operations = history
-        .iter()
-        .filter(|event| {
-            matches!(
-                &event.attributes,
-                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-                    if a.workflow_id.starts_with("alegria-owner-operation-v2-")
-            )
-        })
-        .count();
-    ensure!(
-        validations == 1 && operations == 1,
-        "synthetic parent History missing owner children"
-    );
+    let (classified, validation, execution) = synthetic_one_step_json::verify_history(
+        run,
+        routes,
+        TemporalExecutionIdentityV4 {
+            workflow_id: workflow_id.clone(),
+            run_id: server_run_id.clone(),
+        },
+        &history,
+        &receipt,
+    )
+    .context("synthetic ACQ-01 History proof failed")?;
     println!(
         "{}",
         serde_json::json!({
@@ -448,8 +440,12 @@ async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
             "output": classified,
             "source": "fixed-synthetic-example.test",
             "external_effects": 0,
-            "validated_children": validations,
-            "executed_children": operations,
+            "validated_children": 1,
+            "executed_children": 1,
+            "parent_history": {
+                "validation": validation,
+                "execution": execution
+            },
         })
     );
     Ok(())
@@ -510,11 +506,19 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         if argument == "--export-pilot-classify-fixture-v1" {
-            let path = args.next().context("missing pilot fixture input file")?;
+            let path = args
+                .next()
+                .context("missing pilot fixture input file or - for stdin")?;
             ensure!(args.next().is_none(), "unexpected pilot fixture arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
-            let document =
-                pilot_classify_fixture_json::export_pilot_fixture(Path::new(&path), &build_id)?;
+            let document = if path == "-" {
+                pilot_classify_fixture_json::export_pilot_fixture_from_reader(
+                    std::io::stdin().lock(),
+                    &build_id,
+                )?
+            } else {
+                pilot_classify_fixture_json::export_pilot_fixture(Path::new(&path), &build_id)?
+            };
             println!("{document}");
             return Ok(());
         }

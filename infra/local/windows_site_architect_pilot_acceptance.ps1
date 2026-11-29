@@ -36,10 +36,15 @@ function Invoke-PilotDocker {
     param(
         [Parameter(Mandatory)][string[]]$Arguments,
         [Parameter(Mandatory)][string]$Stage,
-        [ValidateRange(1,900)][int]$TimeoutSeconds = 10
+        [ValidateRange(1,900)][int]$TimeoutSeconds = 10,
+        [string]$StandardInput
     )
+    $processOptions = @{}
+    if ($PSBoundParameters.ContainsKey('StandardInput')) {
+        $processOptions.StandardInput = $StandardInput
+    }
     $result = Invoke-BoundedSiteArchitectProcess -Executable $script:docker `
-        -Arguments (@('--context','desktop-linux') + $Arguments) -TimeoutSeconds $TimeoutSeconds
+        -Arguments (@('--context','desktop-linux') + $Arguments) -TimeoutSeconds $TimeoutSeconds @processOptions
     $elapsed = "elapsed_ms=$($result.elapsed_ms)"
     if ($result.timed_out -or $result.error_kind -in @('timeout','process_failed_unknown_effect')) {
         throw "TIMEOUT_UNKNOWN_EFFECT: $Stage ($elapsed); inspect exact Docker state before any retry"
@@ -158,16 +163,22 @@ if ([IO.Path]::GetExtension($privateInput) -cne '.json' -or [IO.Path]::GetExtens
     throw 'Pilot private inputs and outputs must be .json files'
 }
 Assert-PrivateFolderAcl
-if ((Get-Item -LiteralPath $privateInput).Length -gt 4096) { throw 'Native fixture input exceeds 4 KiB' }
+$inputStream = [IO.File]::Open($privateInput, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+try {
+    if ($inputStream.Length -gt 4096) { throw 'Native fixture input exceeds 4 KiB' }
+    $reader = [IO.StreamReader]::new($inputStream, [Text.UTF8Encoding]::new($false, $true), $false)
+    try { $fixtureInput = $reader.ReadToEnd() }
+    finally { $reader.Dispose() }
+} finally { $inputStream.Dispose() }
 
 $fixtureContainer = 'alegria_site_architect_fixture_' + [guid]::NewGuid().ToString('N')
-$json = Invoke-PilotDocker -Arguments @('run','--rm','--pull','never','--name',$fixtureContainer,
+$json = Invoke-PilotDocker -Arguments @('run','--rm','-i','--pull','never','--name',$fixtureContainer,
     '--network','none','--read-only','--cap-drop','ALL',
     '--security-opt','no-new-privileges','--pids-limit','64','--memory','256m',
     '--env',"WORKER_BUILD_ID=$SourceSha",
-    '--mount',"type=bind,src=$privateInput,dst=/pilot-input.json,readonly",
-    $image,'--export-pilot-classify-fixture-v1','/pilot-input.json') `
-    -Stage "export native synthetic fixture container=$fixtureContainer" -TimeoutSeconds 30
+    $image,'--export-pilot-classify-fixture-v1','-') `
+    -Stage "export native synthetic fixture container=$fixtureContainer" -TimeoutSeconds 30 `
+    -StandardInput $fixtureInput
 if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 262144) {
     throw 'Native fixture output unexpectedly large'
 }

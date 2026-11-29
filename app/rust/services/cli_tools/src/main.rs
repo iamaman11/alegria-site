@@ -4,6 +4,9 @@ mod fact_verifier_json;
 #[path = "cli/analytics_client.rs"]
 mod analytics_client;
 
+#[path = "cli/site_architect_docker/mod.rs"]
+mod site_architect_docker;
+
 include!("cli/types.rs");
 include!("cli/site_architect.rs");
 include!("cli/mcp_site_architect.rs");

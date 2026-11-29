@@ -20,19 +20,24 @@ use anyhow::{bail, ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, ArtifactBinding, ExecutionPlan, OperationDagMachine,
-    OperationDagReadChildPhaseV2, OperationDagReadEffectAttestationV2, OperationDagReadStepV1,
-    OperationDagReadStepV2, OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6,
-    OwnerResultV1, OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
-    DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES, DAG_READ_TRACE_SCHEMA_REVISION_V1,
-    DAG_READ_TRACE_SCHEMA_REVISION_V2, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OperationDagReadChildPhaseV2, OperationDagReadChildProgressV1,
+    OperationDagReadEffectAttestationV2, OperationDagReadProgressStepV1,
+    OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
+    OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, OwnerResultV1,
+    OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
+    DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES, DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
+    DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
     OWNER_VALIDATION_CHILD_TYPE_V1,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use temporalio_client::Client;
-use temporalio_common::protos::temporal::api::common::v1::Payloads;
-use temporalio_common::protos::temporal::api::history::v1::{history_event::Attributes, History};
+use temporalio_common::protos::temporal::api::common::v1::{Payloads, WorkflowExecution};
+use temporalio_common::protos::temporal::api::history::v1::{
+    history_event::Attributes, History, StartChildWorkflowExecutionInitiatedEventAttributes,
+};
 use uuid::Uuid;
 
 #[cfg(unix)]
@@ -52,6 +57,8 @@ use super::operator_v4::{fetch_exact_history, first_started_payload};
 #[serde(deny_unknown_fields)]
 struct RunLocator {
     canonical_run_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    include_progress: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -72,6 +79,8 @@ struct SafeRunInspection {
     /// field and its immutable wire shape remain unchanged for old readers.
     #[serde(skip_serializing_if = "Option::is_none")]
     trace_v2: Option<OperationDagReadTraceV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<OperationDagReadProgressV1>,
     governance_currently_active: bool,
     temporal_history_attestation: &'static str,
     owner_receipt_attestation: &'static str,
@@ -290,7 +299,7 @@ fn decode_canonical_run_locator(bytes: &[u8]) -> Result<RunLocator> {
     let locator: RunLocator = serde_json::from_slice(bytes)?;
     ensure!(
         !locator.canonical_run_id.is_nil() && serde_json::to_vec(&locator)?.as_slice() == bytes,
-        "business run locator must be a canonical nonnil UUID-only JSON request"
+        "business run locator must be canonical JSON with a nonnil UUID"
     );
     Ok(locator)
 }
@@ -447,16 +456,16 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
     let plan = run.plan.clone();
     let machine = OperationDagMachine::new_v2_with_owner_validation(&workflow_id, run, catalog)?;
     let (status, receipt_bytes, temporal_proof, next_action) = classify_server_result(&history)?;
-    let (trace, trace_v2) = if let Some(bytes) = receipt_bytes {
-        let reader = DagHistoryReader {
-            client: &client,
-            namespace: &namespace,
-            history: &history,
-            parent: TemporalExecutionIdentityV4 {
-                workflow_id,
-                run_id: temporal_run_id.clone(),
-            },
-        };
+    let reader = DagHistoryReader {
+        client: &client,
+        namespace: &namespace,
+        history: &history,
+        parent: TemporalExecutionIdentityV4 {
+            workflow_id,
+            run_id: temporal_run_id.clone(),
+        },
+    };
+    let (trace, trace_v2, progress) = if let Some(bytes) = receipt_bytes {
         let (trace, trace_v2) = reader.attest_completed_dag(machine, &plan, bytes).await?;
         ensure!(
             trace_v2.has_valid_shape(step_count),
@@ -464,15 +473,18 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
         );
         if step_count > 1 {
             ensure!(trace.has_valid_shape(step_count), "invalid V2 trace shape");
-            (Some(trace), Some(trace_v2))
+            (Some(trace), Some(trace_v2), None)
         } else {
             // A single independently authorized action needs the same
             // diagnostic phase/timing as a multi-step DAG, without changing
             // the original V1 read response that omitted one-step traces.
-            (None, Some(trace_v2))
+            (None, Some(trace_v2), None)
         }
+    } else if locator.include_progress == Some(true) {
+        let progress = reader.observe_progress(machine).ok();
+        (None, None, progress)
     } else {
-        (None, None)
+        (None, None, None)
     };
     let owner_result_count = if receipt_bytes.is_some() {
         step_count
@@ -491,6 +503,7 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
         result_blake3: receipt_bytes.map(owner_content_hash),
         trace,
         trace_v2,
+        progress,
         governance_currently_active: governance_active,
         temporal_history_attestation: temporal_proof,
         owner_receipt_attestation: "not_independently_verified",
@@ -502,6 +515,7 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
     // existing 64-KiB socket/file budget; never truncate a JSON envelope.
     if serde_json::to_vec(&inspection)?.len() >= DAG_READ_MAX_REPLY_BYTES {
         inspection.trace_v2 = None;
+        inspection.progress = None;
     }
     ensure!(
         serde_json::to_vec(&inspection)?.len() < DAG_READ_MAX_REPLY_BYTES,
@@ -587,6 +601,195 @@ fn only_parent_event<'a, T>(
     Ok(matched)
 }
 
+fn checked_child_input<'a>(
+    initiated: &'a StartChildWorkflowExecutionInitiatedEventAttributes,
+    workflow_type: &str,
+    queue: &str,
+    request: &impl Serialize,
+) -> Result<&'a [u8]> {
+    let input = only_payload(initiated.input.as_ref(), DAG_MAX_INPUT_BYTES)?;
+    ensure!(
+        initiated
+            .workflow_type
+            .as_ref()
+            .map(|kind| kind.name.as_str())
+            == Some(workflow_type)
+            && initiated.task_queue.as_ref().map(|q| q.name.as_str()) == Some(queue)
+            && serde_json::to_vec(request)?.as_slice() == input,
+        "Child invocation differs from the reconstructed DAG dispatch"
+    );
+    Ok(input)
+}
+
+use OperationDagReadChildProgressV1 as ChildProgress;
+
+struct ObservedChild<'a> {
+    progress: ChildProgress,
+    initiated: Option<(i64, &'a [u8])>,
+    started: Option<(i64, &'a WorkflowExecution)>,
+    result: Option<&'a [u8]>,
+}
+
+/// Match only canonical dispatches. Keep server event IDs and a closed phase
+/// enum in the report, never the owner's failure text or payloads.
+fn observed_child<'a>(
+    history: &'a History,
+    workflow_id: &str,
+    workflow_type: &str,
+    queue: &str,
+    request: &impl Serialize,
+) -> Result<ObservedChild<'a>> {
+    let mut initiations =
+        history
+            .events
+            .iter()
+            .filter_map(|event| match event.attributes.as_ref()? {
+                Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(attributes)
+                    if attributes.workflow_id == workflow_id =>
+                {
+                    Some((event.event_id, attributes))
+                }
+                _ => None,
+            });
+    let Some((initiated_id, initiated)) = initiations.next() else {
+        return Ok(ObservedChild {
+            progress: ChildProgress::NotObserved,
+            initiated: None,
+            started: None,
+            result: None,
+        });
+    };
+    ensure!(
+        initiated_id > 0 && initiations.next().is_none(),
+        "ambiguous Child initiation"
+    );
+    let input = checked_child_input(initiated, workflow_type, queue, request)?;
+
+    let mut progress = ChildProgress::Initiated {
+        event_id: initiated_id,
+    };
+    let mut started = None;
+    let mut result = None;
+    for event in &history.events {
+        let event_id = event.event_id;
+        let Some(attributes) = event.attributes.as_ref() else {
+            continue;
+        };
+        match attributes {
+            Attributes::ChildWorkflowExecutionStartedEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                let execution = a
+                    .workflow_execution
+                    .as_ref()
+                    .context("Child identity missing")?;
+                let run_id = Uuid::parse_str(&execution.run_id)?;
+                ensure!(
+                    progress
+                        == (ChildProgress::Initiated {
+                            event_id: initiated_id
+                        })
+                        && event_id > initiated_id
+                        && execution.workflow_id == workflow_id
+                        && !run_id.is_nil()
+                        && run_id.to_string() == execution.run_id
+                        && a.workflow_type.as_ref().map(|kind| kind.name.as_str())
+                            == Some(workflow_type),
+                    "invalid Child Started event"
+                );
+                started = Some((event_id, execution));
+                progress = ChildProgress::Running { event_id };
+                continue;
+            }
+            Attributes::StartChildWorkflowExecutionFailedEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                ensure!(
+                    progress
+                        == (ChildProgress::Initiated {
+                            event_id: initiated_id
+                        })
+                        && event_id > initiated_id,
+                    "invalid Child start failure"
+                );
+                progress = ChildProgress::StartFailed { event_id };
+                continue;
+            }
+            _ => {}
+        }
+        let (start_id, execution, phase, payload) = match attributes {
+            Attributes::ChildWorkflowExecutionCompletedEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                (
+                    a.started_event_id,
+                    a.workflow_execution.as_ref(),
+                    ChildProgress::Completed { event_id },
+                    a.result.as_ref(),
+                )
+            }
+            Attributes::ChildWorkflowExecutionFailedEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                (
+                    a.started_event_id,
+                    a.workflow_execution.as_ref(),
+                    ChildProgress::Failed { event_id },
+                    None,
+                )
+            }
+            Attributes::ChildWorkflowExecutionCanceledEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                (
+                    a.started_event_id,
+                    a.workflow_execution.as_ref(),
+                    ChildProgress::Canceled { event_id },
+                    None,
+                )
+            }
+            Attributes::ChildWorkflowExecutionTimedOutEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                (
+                    a.started_event_id,
+                    a.workflow_execution.as_ref(),
+                    ChildProgress::TimedOut { event_id },
+                    None,
+                )
+            }
+            Attributes::ChildWorkflowExecutionTerminatedEventAttributes(a)
+                if a.initiated_event_id == initiated_id =>
+            {
+                (
+                    a.started_event_id,
+                    a.workflow_execution.as_ref(),
+                    ChildProgress::Terminated { event_id },
+                    None,
+                )
+            }
+            _ => continue,
+        };
+        ensure!(
+            progress == (ChildProgress::Running { event_id: start_id })
+                && event_id > start_id
+                && started
+                    .is_some_and(|(id, identity)| start_id == id && execution == Some(identity)),
+            "Child terminal event does not match its start"
+        );
+        progress = phase;
+        if matches!(phase, ChildProgress::Completed { .. }) {
+            result = Some(only_payload(payload, DAG_MAX_RESULT_BYTES)?);
+        }
+    }
+    Ok(ObservedChild {
+        progress,
+        initiated: Some((initiated_id, input)),
+        started,
+        result,
+    })
+}
+
 /// Observed only from the already authenticated server parent History.
 /// Missing timestamps never become inferred durations. Malformed time fields
 /// or non-monotonic completed events fail closed instead of normalizing them.
@@ -643,6 +846,109 @@ struct DagHistoryReader<'a> {
 }
 
 impl DagHistoryReader<'_> {
+    fn observe_progress(
+        &self,
+        mut machine: OperationDagMachine,
+    ) -> Result<OperationDagReadProgressV1> {
+        let validations = machine.v2_owner_validation_requests(self.parent.clone())?;
+        let mut steps = Vec::with_capacity(validations.len());
+        let mut indices = BTreeMap::new();
+        let mut results = Vec::with_capacity(validations.len());
+        let mut completed_through = 0;
+        for (route, request) in validations {
+            let child = observed_child(
+                self.history,
+                &owner_validation_child_workflow_id_v1(
+                    &self.parent,
+                    &request.plan_hash,
+                    &request.instance,
+                ),
+                OWNER_VALIDATION_CHILD_TYPE_V1,
+                &route.task_queue,
+                &request,
+            )?;
+            if let Some(result) = child.result {
+                completed_through = completed_through.max(child.progress.event_id().unwrap_or(0));
+                results.push(serde_json::from_slice::<OwnerValidationResultV1>(result)?);
+            }
+            indices.insert(request.instance.clone(), steps.len());
+            steps.push(OperationDagReadProgressStepV1 {
+                instance: request.instance,
+                operation: request.operation,
+                validation: child.progress,
+                execution: ChildProgress::NotObserved,
+            });
+        }
+
+        if results.len() == steps.len()
+            && machine
+                .complete_v2_owner_validation(self.parent.clone(), &results)
+                .is_ok()
+        {
+            while machine.next_instance().is_some() {
+                let wave = machine.next_independent_owner_invocations(self.parent.clone())?;
+                ensure!(!wave.is_empty(), "validated DAG has no ready Child");
+                let mut results = Vec::with_capacity(wave.len());
+                let wave_len = wave.len();
+                let mut wave_completed_through = completed_through;
+                for (route, invocation) in wave {
+                    let dispatch = &invocation.checked_dispatch;
+                    let child = observed_child(
+                        self.history,
+                        &owner_child_workflow_id_v2(&dispatch.execution_key),
+                        &route.workflow_type,
+                        &route.task_queue,
+                        &invocation,
+                    )?;
+                    ensure!(
+                        child.initiated.is_none_or(|(id, _)| id > completed_through),
+                        "owner Child initiated before validation or dependencies completed"
+                    );
+                    steps[indices[&dispatch.instance]].execution = child.progress;
+                    if let Some(result) = child.result {
+                        wave_completed_through =
+                            wave_completed_through.max(child.progress.event_id().unwrap_or(0));
+                        results.push(serde_json::from_slice::<OwnerResultV1>(result)?);
+                    }
+                }
+                if results.len() != wave_len {
+                    break;
+                }
+                for result in results {
+                    machine.advance_owner_result(result)?;
+                }
+                completed_through = wave_completed_through;
+            }
+        }
+        let report = OperationDagReadProgressV1 {
+            schema_revision: DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
+            steps,
+        };
+        let observed_initiations = report
+            .steps
+            .iter()
+            .flat_map(|step| [step.validation, step.execution])
+            .filter_map(ChildProgress::event_id)
+            .count();
+        let actual_initiations = self
+            .history
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.attributes.as_ref(),
+                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(_))
+                )
+            })
+            .count();
+        ensure!(
+            report.has_valid_shape(report.steps.len())
+                && observed_initiations == actual_initiations,
+            "could not match parent Child progress to the exact DAG"
+        );
+        Ok(report)
+    }
+
     async fn completed_child<T: DeserializeOwned + Serialize>(
         &self,
         workflow_id: &str,
@@ -650,68 +956,19 @@ impl DagHistoryReader<'_> {
         queue: &str,
         request: &impl Serialize,
     ) -> Result<CompletedChild<T>> {
-        let (initiated_at, initiated) =
-            only_parent_event(self.history, |attributes| match attributes {
-                Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(event)
-                    if event.workflow_id == workflow_id =>
-                {
-                    Some(event)
-                }
-                _ => None,
-            })?;
-        let input = only_payload(initiated.input.as_ref(), DAG_MAX_INPUT_BYTES)?;
-        ensure!(
-            initiated
-                .workflow_type
-                .as_ref()
-                .map(|kind| kind.name.as_str())
-                == Some(workflow_type)
-                && initiated.task_queue.as_ref().map(|q| q.name.as_str()) == Some(queue)
-                && serde_json::to_vec(request)?.as_slice() == input,
-            "Child invocation differs from the reconstructed DAG dispatch"
-        );
-        let (started_at, started) =
-            only_parent_event(self.history, |attributes| match attributes {
-                Attributes::ChildWorkflowExecutionStartedEventAttributes(event)
-                    if event.initiated_event_id == initiated_at =>
-                {
-                    Some(event)
-                }
-                _ => None,
-            })?;
-        let execution = started
-            .workflow_execution
-            .as_ref()
-            .context("Child server identity absent")?;
+        let ObservedChild {
+            progress:
+                ChildProgress::Completed {
+                    event_id: completed_at,
+                },
+            initiated: Some((initiated_at, input)),
+            started: Some((started_at, execution)),
+            result: Some(parent_result),
+        } = observed_child(self.history, workflow_id, workflow_type, queue, request)?
+        else {
+            bail!("expected completed Child in parent History");
+        };
         let run_id = Uuid::parse_str(&execution.run_id)?;
-        ensure!(
-            execution.workflow_id == workflow_id
-                && run_id.to_string() == execution.run_id
-                && !run_id.is_nil()
-                && started
-                    .workflow_type
-                    .as_ref()
-                    .map(|kind| kind.name.as_str())
-                    == Some(workflow_type),
-            "Temporal Child Started does not match expected server identity"
-        );
-        let (completed_at, completed) =
-            only_parent_event(self.history, |attributes| match attributes {
-                Attributes::ChildWorkflowExecutionCompletedEventAttributes(event)
-                    if event.initiated_event_id == initiated_at =>
-                {
-                    Some(event)
-                }
-                _ => None,
-            })?;
-        ensure!(
-            completed.started_event_id == started_at
-                && completed.workflow_execution.as_ref() == Some(execution)
-                && initiated_at < started_at
-                && started_at < completed_at,
-            "Temporal Child completion does not match its start"
-        );
-        let parent_result = only_payload(completed.result.as_ref(), DAG_MAX_RESULT_BYTES)?;
         let history =
             fetch_exact_history(self.client, self.namespace, workflow_id, &execution.run_id)
                 .await?;
@@ -1009,7 +1266,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reader_accepts_only_one_canonical_uuid_locator() {
+    fn a_reader_accepts_only_a_canonical_uuid_and_optional_progress_flag() {
         let id = Uuid::new_v4();
         let valid = format!("{{\"canonical_run_id\":\"{id}\"}}");
         assert_eq!(
@@ -1018,6 +1275,17 @@ mod tests {
                 .canonical_run_id,
             id
         );
+        let extended = format!("{{\"canonical_run_id\":\"{id}\",\"include_progress\":true}}");
+        assert_eq!(
+            decode_canonical_run_locator(extended.as_bytes())
+                .unwrap()
+                .include_progress,
+            Some(true)
+        );
+        assert!(decode_canonical_run_locator(
+            format!("{{\"canonical_run_id\":\"{id}\",\"include_progress\":\"true\"}}").as_bytes()
+        )
+        .is_err());
         assert!(decode_canonical_run_locator(
             format!("{{\"canonical_run_id\":\"{id}\",\"tenant_id\":\"forged\"}}").as_bytes()
         )
@@ -1054,6 +1322,7 @@ mod tests {
             result_blake3: Some("c".repeat(64)),
             trace: None,
             trace_v2: None,
+            progress: None,
             governance_currently_active: false,
             temporal_history_attestation:
                 "exact_server_parent_validation_and_effect_child_histories",

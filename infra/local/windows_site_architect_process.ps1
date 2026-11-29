@@ -29,6 +29,7 @@ function Invoke-BoundedSiteArchitectProcess {
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.RedirectStandardInput = $hasInput
+        if ($hasInput) { $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false, $true) }
         foreach ($argument in $Arguments) { [void]$start.ArgumentList.Add($argument) }
         $process.StartInfo = $start
         if (-not $process.Start()) { throw 'Native process could not start' }
