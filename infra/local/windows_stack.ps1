@@ -230,7 +230,8 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue) -or
 $installerSha = (& git -C $root rev-parse HEAD | Out-String).Trim()
 Assert-Exit 'source checkout SHA'
 $modified = & git -C $root status --porcelain -- 'infra/local/windows_stack.ps1' `
-    'infra/local/windows_staging.ps1' 'infra/local/windows_staging_image.ps1'
+    'infra/local/windows_staging.ps1' 'infra/local/windows_staging_image.ps1' `
+    'infra/local/windows_staging_reconcile.ps1' 'infra/local/windows_site_architect_process.ps1' 'docker-compose.yml'
 Assert-Exit 'installer source status'
 if (($modified | Out-String).Trim()) { throw 'Installer sources have local modifications' }
 $remoteSha = (& gh api "repos/$repo/commits/main" --jq .sha | Out-String).Trim()
@@ -288,9 +289,8 @@ if ($Action -eq 'Plan') {
 if ($Action -eq 'Update') {
     if ($ReplaceOldContainers -or $BackupDirectory) { throw 'Update never performs a clean install' }
     if (-not @(Project-Containers).Count) { throw 'No installed stack: use Install first' }
-    $actualProject = ((& $docker inspect alegria_postgres `
-        --format '{{index .Config.Labels "com.docker.compose.project"}}' | Out-String).Trim())
-    Assert-Exit 'read installed Compose project'
+    $actualProject = Invoke-StackDocker @('inspect','alegria_postgres','--format',
+        '{{index .Config.Labels "com.docker.compose.project"}}')
     if ($actualProject -cne $Project) { throw 'Target project mismatch' }
     if (-not $PlanId) { throw 'Update requires -PlanId from Plan' }
     $mutex=[Threading.Mutex]::new($false, "Global\AlegriaStackUpdate-$Project")
@@ -333,6 +333,8 @@ if ($Action -eq 'Update') {
                 Save-StackJournal $journal
             }
             Verify-Running-Stack
+            $metrics=Invoke-WebRequest 'http://127.0.0.1:9464/metrics' -TimeoutSec 8
+            if ($metrics.StatusCode -ne 200) { throw 'RECOVERY_REQUIRED: Temporal metrics endpoint unavailable' }
             $journal.status='verified'
             Save-StackJournal $journal
         } catch {
