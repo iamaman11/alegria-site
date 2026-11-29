@@ -10,7 +10,7 @@ if ($errors.Count -ne 0 -or -not $ast) {
     throw "Windows lifecycle script PowerShell parsing failed: $($errors -join '; ')"
 }
 $source = [System.IO.File]::ReadAllText($scriptPath)
-$actions = @('Status', 'Install', 'Update', 'Remove')
+$actions = @('Status', 'Doctor', 'Plan', 'Install', 'Update', 'Remove')
 foreach ($action in $actions) {
     if ($source -cnotmatch "'${action}'") { throw "Missing lifecycle action: $action" }
 }
@@ -52,6 +52,47 @@ if (-not ([System.IO.File]::ReadAllText($stagingPath)).Contains('ROLLBACK_IMAGE_
     throw 'Staging must fail closed when the original GitHub image is missing'
 }
 Write-Output 'WINDOWS_STACK_LIFECYCLE_CONTRACT=PASS'
+
+# Run the real plan and journal functions against deterministic Docker fixtures.
+foreach ($name in 'Get-StackUpdatePlan','Save-StackJournal') {
+    $definition = $ast.Find({param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+function Invoke-StackDocker { return $script:fixtureConfiguration }
+function Get-StackWorkerState([string]$Service) {
+    return [ordered]@{ service=$Service; id=$script:fixtureContainer; image='image'; state='running' }
+}
+$fixture = New-TemporaryFile
+try {
+    $promotionCompose = $EnvFile = $fixture.FullName
+    $journalPath = $fixture.FullName
+    $targetPipe = 'fixture-pipe'
+    $Project = 'fixture-project'
+    $installerSha = 'fixture-checkout'
+    $Commit = 'fixture-release'
+    $script:promotionComposeArgs = @('compose')
+    $script:fixtureConfiguration = '{"key":"fixture-private-value"}'
+    $script:fixtureContainer = 'original-container'
+    $first = Get-StackUpdatePlan
+    if ($first.plan_id -cne (Get-StackUpdatePlan).plan_id -or (ConvertTo-Json $first -Depth 8).Contains('fixture-private-value')) {
+        throw 'Plans must be deterministic and omit effective environment'
+    }
+    $script:fixtureContainer = 'replacement-container'
+    if ($first.plan_id -ceq (Get-StackUpdatePlan).plan_id) { throw 'Worker replacement must invalidate the plan' }
+    $script:fixtureContainer = 'original-container'
+    $script:fixtureConfiguration = '{}'
+    if ($first.plan_id -ceq (Get-StackUpdatePlan).plan_id) { throw 'Configuration drift must invalidate the plan' }
+    Save-StackJournal @{ status='in_progress'; stage='outbox-worker' }
+    Save-StackJournal @{ status='recovery_required'; stage='outbox-worker' }
+    if ((Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json).status -cne 'recovery_required') {
+        throw 'Journal must survive and report unknown effect'
+    }
+} finally {
+    Remove-Item -LiteralPath $fixture.FullName
+}
+Write-Output 'WINDOWS_STACK_PLAN_CONTRACT=PASS'
 
 # Offline native Docker CONTROL regression; no Docker daemon, credentials,
 # access policies or mutable Windows B state are needed in the CI runner.

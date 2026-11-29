@@ -11,7 +11,10 @@ param(
     [ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
     [ValidateSet('temporal-worker', 'outbox-worker')][string]$Service = 'temporal-worker',
     [string]$HomeOnB = 'B:\Alegria',
-    [string]$EnvFile
+    [string]$EnvFile,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedComposeSha,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedEffectiveSha,
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedContainerId
 )
 $ErrorActionPreference = 'Stop'
 $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
@@ -19,6 +22,7 @@ $runtime = Join-Path $HomeOnB 'runtime'
 $downloads = Join-Path $HomeOnB 'downloads'
 $repo = 'iamaman11/alegria-site'
 . (Join-Path $PSScriptRoot 'windows_staging_reconcile.ps1')
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 . (Join-Path $PSScriptRoot 'windows_staging_image.ps1')
 
 function Assert-Exit([string]$Stage) {
@@ -148,6 +152,9 @@ if (-not (Test-Path -LiteralPath $compose)) {
     Assert-Exit 'unpack canonical GitHub archive'
 }
 if (-not (Test-Path -LiteralPath $compose)) { throw 'Missing exact-source Compose file' }
+if ($ExpectedComposeSha -and (Get-FileHash -LiteralPath $compose).Hash -cne $ExpectedComposeSha) {
+    throw 'STALE_PLAN: release Compose changed before promotion'
+}
 function Compose-Args([string]$Checkout) {
     $list = @('compose')
     if ($EnvFile) { $list += @('--env-file',$EnvFile) }
@@ -157,8 +164,14 @@ $newArgs = Compose-Args $root
 $previousArgs = Compose-Args $oldRoot
 & $docker @newArgs config --quiet
 Assert-Exit 'Compose config'
-$config = ((& $docker @newArgs config --format json) | Out-String) | ConvertFrom-Json
+$effectiveText = ((& $docker @newArgs config --format json) | Out-String).Trim()
 Assert-Exit 'effective Compose config'
+if ($ExpectedEffectiveSha) {
+    $effectiveSha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::UTF8.GetBytes(($effectiveText -replace "`r`n", "`n"))))
+    if ($effectiveSha -cne $ExpectedEffectiveSha) { throw 'STALE_PLAN: effective configuration changed before promotion' }
+}
+$config = $effectiveText | ConvertFrom-Json
 foreach ($port in @($config.services.$Service.ports)) {
     if ($port -and $port.host_ip -ne '127.0.0.1') { throw "Unsafe host port on $Service" }
 }
@@ -262,15 +275,17 @@ if ($activeCount -ne '0') { throw "Active business runs ($activeCount): require 
 
 function Test-Docker-Engine-Ready {
     try {
-        $version = ((& $docker version --format '{{.Server.Version}}' 2>$null) | Out-String).Trim()
-        return ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($version))
+        $version = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 6 `
+            -Arguments @('version','--format','{{.Server.Version}}')
+        return ($version.exit_code -eq 0 -and -not [string]::IsNullOrWhiteSpace($version.stdout))
     } catch { return $false }
 }
 function Read-Worker-Observed {
     try {
-        $raw = ((& $docker inspect $target --format '{{json .}}' 2>$null) | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $raw) { return $null }
-        $info = $raw | ConvertFrom-Json
+        $observed = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 6 `
+            -Arguments @('inspect',$target,'--format','{{json .}}')
+        if ($observed.exit_code -ne 0 -or -not $observed.stdout) { return $null }
+        $info = $observed.stdout | ConvertFrom-Json
         $labels = $info.Config.Labels
         $buildEntry = @($info.Config.Env | Where-Object { $_ -match '^WORKER_BUILD_ID=' } |
             Select-Object -First 1)
@@ -298,7 +313,8 @@ function Wait-Worker-Reconciliation([int]$StartExit, [int]$Attempts = 90) {
     # Docker Desktop Hyper-V may restart while Compose is waiting. Command exit
     # -1 is not proof of a failed container start or a successful rollback.
     $lastReady = $false
-    for ($i = 0; $i -lt $Attempts; $i++) {
+    $budget = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt $Attempts -and $budget.Elapsed.TotalSeconds -lt 90; $i++) {
         $lastReady = Test-Docker-Engine-Ready
         if ($lastReady) {
             $observed = Read-Worker-Observed
@@ -338,13 +354,10 @@ function Wait-Worker-Reconciliation([int]$StartExit, [int]$Attempts = 90) {
 # Docker's standard container start for the actual transition to running.
 # The same two-step lifecycle is used for both deploy and rollback.
 function Invoke-Compose-Recreate-Start([string[]]$ComposeArgs) {
-    $createExit = -1
-    try {
-        $null = & $docker @ComposeArgs up --no-start --no-deps --no-build --force-recreate $Service
-        $createExit = [int]$LASTEXITCODE
-    } catch {
-        Write-Warning 'Compose create raised an exception; reconciling actual container state'
-    }
+    $create = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 60 `
+        -Arguments @($ComposeArgs + @('up','--no-start','--no-deps','--no-build','--pull','never',$Service))
+    if ($create.timed_out -or $null -eq $create.exit_code) { return -2 }
+    $createExit = [int]$create.exit_code
     if ($createExit -ne 0) {
         # Compose may return nonzero after it has already recreated the target.
         # Start only the exact candidate from this checkout and effective config;
@@ -366,33 +379,20 @@ function Invoke-Compose-Recreate-Start([string[]]$ComposeArgs) {
         Write-Warning "Compose recreate exit $createExit after exact candidate was created"
         if ($created.State -eq 'running') { return $createExit }
     }
-    try {
-        # Docker Desktop may leave the native CLI waiting even after it has
-        # accepted the start. Bound the CLI, then trust only engine readback.
-        for ($attempt = 1; $attempt -le 2; $attempt++) {
-            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-            $startInfo.FileName = $docker
-            $startInfo.ArgumentList.Add('start')
-            $startInfo.ArgumentList.Add($target)
-            $startInfo.UseShellExecute = $false
-            $startInfo.CreateNoWindow = $true
-            $startProcess = [System.Diagnostics.Process]::Start($startInfo)
-            if ($startProcess.WaitForExit(20000)) {
-                $startExitCode = [int]$startProcess.ExitCode
-                # Keep Compose's original error visible even if Docker start succeeds.
-                if ($createExit -ne 0 -and $startExitCode -eq 0) { return $createExit }
-                return $startExitCode
-            }
-            try { $startProcess.Kill($true) } catch {}
-            Write-Warning "Native Docker start timed out (attempt $attempt/2); checking engine after retry"
-        }
-        return -1
-    } catch {
-        Write-Warning 'Native Docker start raised an exception; reconciling actual container state'
-        return -1
-    }
+    $start = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 20 `
+        -Arguments @('start',$target)
+    if ($start.timed_out -or $null -eq $start.exit_code) { return -2 }
+    if ($createExit -ne 0 -and $start.exit_code -eq 0) { return $createExit }
+    return [int]$start.exit_code
 }
 
+if ($ExpectedContainerId) {
+    $observedId=Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 10 `
+        -Arguments @('inspect',$target,'--format','{{.Id}}')
+    if ($observedId.exit_code -ne 0 -or $observedId.stdout.Trim() -cne $ExpectedContainerId) {
+        throw 'STALE_PLAN: worker identity changed before Compose apply'
+    }
+}
 $startExit = Invoke-Compose-Recreate-Start -ComposeArgs $newArgs
 if ($startExit -ne 0) {
     Write-Warning "Worker create/start returned exit $startExit; checking Docker engine and exact deployed identity before rollback"
@@ -409,6 +409,9 @@ if ($decision -eq 'DEPLOYED_AFTER_START_ERROR') {
     Write-Warning "DEPLOYED_RECOVERED: Compose start failed but identical candidate is running and verified"
     Write-Output "DEPLOYED_RECOVERED=$Service COMMIT=$Commit PROJECT=$project IMAGE=$newImage COMPOSE_EXIT=$startExit"
     exit 0
+}
+if ($startExit -eq -2) {
+    throw 'TIMEOUT_UNKNOWN_EFFECT: candidate not verified; inspect actual container before any further change'
 }
 if ($decision -eq 'ENGINE_UNAVAILABLE') {
     throw "RECOVERY_REQUIRED: Docker engine unreachable; preserved rollback image $rollbackTag. No destructive retry."

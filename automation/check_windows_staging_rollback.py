@@ -22,14 +22,8 @@ def check(script: str) -> None:
         "WHERE status NOT IN ('done','failed');",
         "if ($EnvFile)",
         "if ($Service -ne 'temporal-worker')",
-        "& $docker @previousArgs build --quiet $Service",
-        "& $docker create --network none --entrypoint /bin/true $recoveredImage",
-        "& $docker cp ($target + ':/' + $file) $live",
-        "& $docker cp ($verifier + ':/' + $file) $rebuilt",
-        "Get-FileHash $live -Algorithm SHA256",
-        "Get-FileHash $rebuilt -Algorithm SHA256",
-        "throw \"Rollback mismatch in $file; keep current worker running\"",
-        "& $docker image tag $recoveredImage $rollbackTag",
+        'throw "ROLLBACK_IMAGE_MISSING:',
+        "& $docker image tag $oldImage $rollbackTag",
         "& $docker image inspect $rollbackTag --format '{{.Id}}'",
         "Assert-Exit 'rollback guard: verified image absent'",
         "$rollbackImage = ((& $docker image inspect $rollbackTag --format '{{.Id}}')",
@@ -51,11 +45,10 @@ def check(script: str) -> None:
         "if ($loadedId -cne $artifact.ImageId)",
         "& $docker image tag $artifact.ImageId $latestTag",
         "function Invoke-Compose-Recreate-Start",
-        "& $docker @ComposeArgs up --no-start --no-deps --no-build --force-recreate $Service",
-        "$startInfo.ArgumentList.Add('start')",
-        "$startInfo.ArgumentList.Add($target)",
-        "$startProcess.WaitForExit(20000)",
-        "$startProcess.Kill($true)",
+        "'up','--no-start','--no-deps','--no-build','--pull','never',$Service",
+        "-Arguments @('start',$target)",
+        "if ($start.timed_out -or $null -eq $start.exit_code) { return -2 }",
+        "if ($startExit -eq -2)",
         "foreach ($line in [System.IO.File]::ReadLines($EnvFile))",
         "if ($key -ne 'WORKER_BUILD_ID')",
         "Remove-Item -LiteralPath ('Env:' + $key) -ErrorAction SilentlyContinue",
@@ -85,14 +78,14 @@ def check(script: str) -> None:
     ]
     for snippet in required:
         assert snippet in script, f"missing safety check: {snippet}"
-    recovery = script.index("& $docker @previousArgs build --quiet $Service")
-    compare = script.index("Get-FileHash $live -Algorithm SHA256")
-    preserve = script.index("& $docker image tag $recoveredImage $rollbackTag")
+    recovery = script.index('throw "ROLLBACK_IMAGE_MISSING:')
+    preserve = script.index("& $docker image tag $oldImage $rollbackTag")
     guard = script.index("Assert-Exit 'rollback guard: verified image absent'")
     candidate_selection = script.index("$latestTag = $project + '-' + $Service + ':latest'")
     recreate = script.index("$startExit = Invoke-Compose-Recreate-Start -ComposeArgs $newArgs")
     rollback_image = script.index("$rollbackImage = ((& $docker image inspect $rollbackTag")
-    assert recovery < compare < preserve < rollback_image < guard < candidate_selection < recreate
+    assert recovery < preserve < rollback_image < guard < candidate_selection < recreate
+    assert not re.search(r"(?m)^\s*& \$docker .*\bbuild\s+--quiet\b", script)
     artifact_branch = script[candidate_selection:script.index("$newImage = ((& $docker image inspect $latestTag")]
     assert "& $docker @newArgs build --quiet $Service" not in artifact_branch, (
         "Neither Worker candidate may compile on Windows"
@@ -138,8 +131,7 @@ def check(script: str) -> None:
     assert "Candidate build did not produce a distinct" not in script, (
         "operator-only commits may legitimately rebuild to the same Docker image ID"
     )
-    assert "Remove-Item -LiteralPath $scratch -Force -Recurse" in script
-    assert "& $docker rm $verifier" in script
+    assert "Remove-Item -LiteralPath $artifactDir -Force -Recurse" in script
     assert "RETRIEVAL_CAPABILITY_REQUIRED" not in script  # no bypass of publication gates
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "  push:\n    branches: [main]" in workflow, (
@@ -177,15 +169,13 @@ def main() -> None:
 
     # Negative mutation cases must fail closed, not silently pass.
     for fragment in (
-        "Get-FileHash $live -Algorithm SHA256",
         "& $docker image inspect $rollbackTag --format '{{.Id}}'",
-        "throw \"Rollback mismatch in $file; keep current worker running\"",
         "$rollbackExit = Invoke-Compose-Recreate-Start -ComposeArgs $previousArgs",
         "$decision = Wait-Worker-Reconciliation -StartExit $startExit",
         "if ($decision -eq 'ENGINE_UNAVAILABLE')",
         "if ($decision -eq 'DEPLOYED_AFTER_START_ERROR')",
         "$rollbackImage = ((& $docker image inspect $rollbackTag --format '{{.Id}}')",
-        "$startProcess.WaitForExit(20000)",
+        "if ($startExit -eq -2)",
         "WHERE status NOT IN ('done','failed');",
         "$jobsJson = & gh run view ([string]$run.databaseId) -R $repo --json jobs",
         "$_.name -eq $packageJob -and $_.conclusion -eq 'success'",

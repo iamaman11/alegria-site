@@ -14,7 +14,7 @@ function Invoke-BoundedSiteArchitectProcess {
         # Optional private input (for the immutable catalog). Never put its
         # bytes on a process command line or include them in failure messages.
         [string]$StandardInput,
-        [ValidateRange(1, 120)][int]$TimeoutSeconds = 10
+        [ValidateRange(1, 900)][int]$TimeoutSeconds = 10
     )
 
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
