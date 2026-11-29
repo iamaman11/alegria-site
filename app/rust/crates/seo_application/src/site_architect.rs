@@ -39,8 +39,9 @@ pub use parameters_json::{
     RecipeParameters, SiteArchitectCatalog,
 };
 pub use readiness::{
-    summarize_local_execution_readiness, OperationAuthoringStageV1, OperationExecutionReadinessV1,
-    OperationGateV1, OperationNextActionV1, OperationReadinessSummaryV1,
+    summarize_local_execution_readiness, OperationAuthoringStageV1,
+    OperationExecutionReadinessStatusV1, OperationExecutionReadinessV1, OperationGateV1,
+    OperationNextActionV1, OperationReadinessSummaryStatusV1, OperationReadinessSummaryV1,
     OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1,
 };
 pub use source_bridge::{

@@ -51,12 +51,24 @@ pub enum OperationAuthoringStageV1 {
     SchemaShapeCheckedOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationExecutionReadinessStatusV1 {
+    CatalogPreviewOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationReadinessSummaryStatusV1 {
+    InstalledCatalogOnly,
+}
+
 /// Derived ONLY from trusted locally installed contracts. An authoring caller
 /// cannot set either executable flag or inject its own runtime attestation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OperationExecutionReadinessV1 {
     pub schema_revision: u16,
-    pub status: &'static str,
+    pub status: OperationExecutionReadinessStatusV1,
     /// Stable machine-readable guidance shared by catalog, CLI and MCP.
     pub next_action_code: OperationNextActionV1,
     pub next_action: &'static str,
@@ -80,7 +92,7 @@ pub struct OperationExecutionReadinessV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OperationReadinessSummaryV1 {
     pub schema_revision: u16,
-    pub status: &'static str,
+    pub status: OperationReadinessSummaryStatusV1,
     pub installed_versioned_operations: usize,
     pub with_installed_parameter_definition: usize,
     pub with_missing_parameter_definition: usize,
@@ -94,7 +106,7 @@ pub fn summarize_local_execution_readiness(
 ) -> OperationReadinessSummaryV1 {
     OperationReadinessSummaryV1 {
         schema_revision: OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1,
-        status: "installed_catalog_only",
+        status: OperationReadinessSummaryStatusV1::InstalledCatalogOnly,
         installed_versioned_operations: tools.len(),
         with_installed_parameter_definition: tools
             .iter()
@@ -158,7 +170,7 @@ pub(crate) fn local_catalog_execution_readiness(
     };
     OperationExecutionReadinessV1 {
         schema_revision: OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1,
-        status: "catalog_preview_only",
+        status: OperationExecutionReadinessStatusV1::CatalogPreviewOnly,
         next_action_code,
         next_action,
         parameter_contract,

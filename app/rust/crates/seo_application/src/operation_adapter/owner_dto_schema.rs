@@ -20,6 +20,9 @@ use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
     PureExtractionOperation,
 };
+use seo_domain::extraction::signal_owner_operations::{
+    ExtractCommercialSignals, ExtractSeoSignals,
+};
 
 /// Generate the complete JSON Schema 2020-12 descriptor, including nested
 /// structs, enum variants and optional/required fields, from the actual
@@ -117,6 +120,21 @@ pub fn semantic_extraction_owner_schemas(
         owner_schema::<CanonicalizeMentions>()?,
         owner_schema::<EditorialTopics>()?,
         owner_schema::<OperationalEntities>()?,
+    ];
+    Ok(schemas
+        .into_iter()
+        .map(|schema| (schema.schema.operation.clone(), schema))
+        .collect())
+}
+
+/// V3 DTO schemas for the two independent EX-07 signal owners. Their routes
+/// are installed by their own workers, so this does not alter the semantic
+/// worker's existing operation set or Temporal history.
+pub fn signal_extraction_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    let schemas = [
+        owner_schema::<ExtractSeoSignals>()?,
+        owner_schema::<ExtractCommercialSignals>()?,
     ];
     Ok(schemas
         .into_iter()

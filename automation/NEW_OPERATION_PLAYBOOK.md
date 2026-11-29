@@ -117,6 +117,17 @@ orchestrator. `DAG_GENERIC_PARENT_PHYSICAL_ISOLATION=RUSTC_AB_PENDING`
 
 ## 4. Release — отдельное действие
 
+Для сверки всех предметных действий с проверенным каталогом передайте JSON
+из `site-architect catalog-audit` в проверку матрицы:
+
+```sh
+python automation/check_site_architect_action_matrix.py --coverage-json --catalog-audit catalog-audit.json
+```
+
+Отчёт отдельно показывает объявление в Rust и наличие проверенной структуры V3.
+`--require-complete-v3` завершает проверку ошибкой при любом пропущенном действии.
+Фактический запуск и допуск проверяются в отдельной приёмке владельца.
+
 После принятого PR на `main` штатные `select-image` и `package` определяют,
 нужен ли Worker artifact. `package` проверяет offline startup, source identity,
 архив и подпись. Это не развёртывание на staging или в production.

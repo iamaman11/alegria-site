@@ -7,6 +7,7 @@ particular, source declarations cannot confer Temporal admission or readiness.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -182,7 +183,34 @@ def validate(
     return errors
 
 
+def coverage(manifest: dict, audited: set[str]) -> dict:
+    declared = set(manifest["declared_rust_contracts"])
+    candidates: dict[str, list[str]] = defaultdict(list)
+    for row in manifest["candidates"]:
+        for operation in row["operations"]:
+            candidates[operation].append(row["id"])
+    return {
+        "schema_revision": 1,
+        "operations": [
+            {
+                "operation": operation,
+                "candidates": sorted(candidates[operation]),
+                "rust_declaration": operation in declared,
+                "v3_catalog_evidence": operation in audited,
+            }
+            for operation in sorted(candidates)
+        ],
+    }
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--coverage-json", action="store_true", help="report each selected action")
+    parser.add_argument("--catalog-audit", type=Path, help="JSON emitted by site-architect catalog-audit")
+    parser.add_argument("--require-complete-v3", action="store_true", help="fail if any selected action lacks V3 evidence")
+    args = parser.parse_args()
+    if args.require_complete_v3 and not args.catalog_audit:
+        parser.error("--require-complete-v3 requires --catalog-audit")
     source_rows, source_errors = ledger.candidates()
     phases, phase_errors = ledger.legacy_phases()
     manifest = json.loads(MATRIX.read_text(encoding="utf-8"))
@@ -193,6 +221,31 @@ def main() -> int:
         return 1
     declared = set(manifest["declared_rust_contracts"])
     selected = {action for row in manifest["candidates"] for action in row["operations"]}
+    audited: set[str] = set()
+    if args.catalog_audit:
+        try:
+            report = json.loads(args.catalog_audit.read_text(encoding="utf-8"))
+            if report["schema_revision"] != 1 or report["status"] != "structurally_valid_only":
+                raise ValueError("expected a V1 structural catalog audit")
+            for row in report["operations"]:
+                ref = row["operation"]
+                if not isinstance(ref["id"], str) or type(ref["revision"]) is not int:
+                    raise ValueError("audited operation must have a string ID and integer revision")
+                operation = f'{ref["id"]}@{ref["revision"]}'
+                if not ACTION_ID.fullmatch(operation) or operation in audited:
+                    raise ValueError(f"invalid or duplicate audited operation: {operation}")
+                audited.add(operation)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"FAIL catalog audit: {error}", file=sys.stderr)
+            return 1
+    if args.coverage_json:
+        print(json.dumps(coverage(manifest, audited), indent=2))
+    incomplete = selected - (declared & audited)
+    if args.require_complete_v3 and incomplete:
+        print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(incomplete))}", file=sys.stderr)
+        return 1
+    if args.coverage_json:
+        return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
         f"52 candidates: 29 KEEP + 12 SPLIT + 11 INTERNAL; "

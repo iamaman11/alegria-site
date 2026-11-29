@@ -22,7 +22,7 @@ use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
     OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TrustedRouteCatalog,
+    OwnerValidationResultV1, PinnedOwnerRouteV1, TrustedRouteCatalog,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
@@ -78,7 +78,10 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
         "Acquisition Produced input requires independently attested Temporal History"
     );
     for (port, external) in &request.external_inputs {
-        ensure!(port == &PortId::from("input"), "foreign Acquisition port");
+        ensure!(
+            installed.inputs.contains_key(port),
+            "foreign Acquisition port"
+        );
         validate_acquisition_pure_input(&request.operation, &external.payload)
             .map_err(|error| anyhow::anyhow!("invalid Acquisition typed input: {error:?}"))?;
     }
@@ -115,9 +118,18 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
             && invocation.command_bytes == b"{}",
         "Acquisition owner refuses foreign scope, owner or settings"
     );
+    let input_port = installed
+        .inputs
+        .keys()
+        .next()
+        .context("Acquisition input schema missing")?;
+    ensure!(
+        installed.inputs.len() == 1,
+        "Acquisition requires one input port"
+    );
     let source = invocation
         .bound_inputs
-        .get(&PortId::from("input"))
+        .get(input_port)
         .context("Acquisition owner requires one typed input artifact")?;
     let output_bytes = execute_acquisition_pure(&checked.operation, &source.artifact.payload)
         .map_err(|error| anyhow::anyhow!("Acquisition pure execution rejected: {error:?}"))?;
@@ -131,14 +143,19 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
         &checked.execution_key,
         &output_hash,
     ))?;
-    let output_schema = installed
+    ensure!(
+        installed.outputs.len() == 1,
+        "Acquisition requires one output port"
+    );
+    let (output_port, output_schema) = installed
         .outputs
-        .get(&PortId::from("output"))
+        .iter()
+        .next()
         .context("Acquisition output schema missing")?;
     let result = OwnerResultV1 {
         dispatch_execution_key: checked.execution_key.clone(),
         outputs: BTreeMap::from([(
-            PortId::from("output"),
+            output_port.clone(),
             AdmittedArtifactV1 {
                 schema: output_schema.clone(),
                 scope: checked.scope.clone(),
@@ -401,9 +418,11 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acquisition::operations::{ClassifySourcePage, EvaluateDomBlocks, PrepareEntitySpanInput};
+    use acquisition::operations::{
+        ClassifySourcePage, EvaluateDomBlocks, PrepareEntitySpanInput, SectionHtml,
+    };
     use operation_protocol::{
-        Operation, OperationInstanceId, OperationOwnerId, PlanHash, RunScope,
+        Operation, OperationInstanceId, OperationOwnerId, PlanHash, PortId, RunScope,
         TemporalExecutionIdentityV4, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
 
@@ -465,6 +484,33 @@ mod tests {
     }
 
     #[test]
+    fn validate_only_accepts_named_html_source_port() {
+        let mut request = valid_owner_validation();
+        let installed = SectionHtml::contract();
+        let mut artifact = request
+            .external_inputs
+            .remove(&PortId::from("input"))
+            .unwrap();
+        artifact.schema = installed.inputs[&PortId::from("source")].clone();
+        artifact.payload = br#"{"url":"https://example.org","html":"<h1>Fees</h1>"}"#.to_vec();
+        request.operation = installed.reference.clone();
+        request.contract_hash = installed.fingerprint().unwrap();
+        request.input_schemas = installed.inputs.clone();
+        request
+            .external_inputs
+            .insert(PortId::from("source"), artifact);
+        verify_owner_validation(&request).unwrap();
+        let artifact = request
+            .external_inputs
+            .remove(&PortId::from("source"))
+            .unwrap();
+        request
+            .external_inputs
+            .insert(PortId::from("input"), artifact);
+        assert!(verify_owner_validation(&request).is_err());
+    }
+
+    #[test]
     fn validate_only_rejects_produced_input_before_child_start() {
         let mut request = valid_owner_validation();
         request.external_inputs.clear();
@@ -514,11 +560,12 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         for operation in [
             ClassifySourcePage::contract().reference,
             EvaluateDomBlocks::contract().reference,
             PrepareEntitySpanInput::contract().reference,
+            SectionHtml::contract().reference,
         ] {
             let contract = contract(&operation).unwrap();
             let entry = entries

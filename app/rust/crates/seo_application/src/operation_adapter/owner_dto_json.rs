@@ -9,9 +9,44 @@ fn descriptor_json(descriptor: &OwnerDtoDescriptorV3) -> Value {
 }
 
 #[test]
+fn signal_owner_schemas_bind_actual_dtos_and_separate_owners() {
+    let schemas = signal_extraction_owner_schemas().unwrap();
+    let contracts = [
+        ExtractSeoSignals::contract(),
+        ExtractCommercialSignals::contract(),
+    ];
+    assert_eq!(schemas.len(), contracts.len());
+    assert_ne!(contracts[0].owner, contracts[1].owner);
+    for contract in contracts {
+        let schema = &schemas[&contract.reference];
+        schema.validate(&contract).unwrap();
+        let input = descriptor_json(&schema.schema.inputs[&PortId::from("input")]);
+        assert!(input["properties"]["section_id"].is_object());
+        assert!(input["properties"]["raw_text"].is_object());
+        assert_eq!(input["additionalProperties"], false);
+        let output = descriptor_json(&schema.schema.outputs[&PortId::from("output")]);
+        assert!(output["properties"]["signals"].is_object());
+        assert_eq!(descriptor_json(&schema.schema.failure), Value::Bool(false));
+    }
+}
+
+#[test]
 fn schema_is_derived_for_each_real_installed_semantic_contract() {
     let schemas = semantic_extraction_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 5);
+    let expected = [
+        LayerRoute::contract().reference,
+        EntitySpans::contract().reference,
+        CanonicalizeMentions::contract().reference,
+        EditorialTopics::contract().reference,
+        OperationalEntities::contract().reference,
+    ];
+    assert_eq!(schemas.len(), expected.len());
+    for operation in expected {
+        assert!(
+            schemas.contains_key(&operation),
+            "missing semantic schema: {operation:?}"
+        );
+    }
     for schema in schemas.values() {
         let installed = super::super::semantic_extraction_registry()
             .unwrap()

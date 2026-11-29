@@ -8,7 +8,7 @@ import json
 import unittest
 
 import audit_operation_inventory as ledger
-from check_site_architect_action_matrix import MATRIX, validate
+from check_site_architect_action_matrix import MATRIX, coverage, validate
 
 
 class ActionMatrixTests(unittest.TestCase):
@@ -27,6 +27,14 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertEqual([], self.check(self.original))
         self.assertEqual(52, len(self.original["candidates"]))
         self.assertEqual(22, len(self.original["legacy_phase_mapping"]))
+
+    def test_coverage_distinguishes_rust_declaration_from_v3_evidence(self) -> None:
+        report = coverage(self.original, {"acquisition.classify_source_page@1"})
+        rows = {row["operation"]: row for row in report["operations"]}
+        self.assertEqual(55, len(rows))
+        self.assertTrue(rows["acquisition.classify_source_page@1"]["v3_catalog_evidence"])
+        self.assertTrue(rows["truth.judge_completeness@1"]["rust_declaration"])
+        self.assertFalse(rows["truth.judge_completeness@1"]["v3_catalog_evidence"])
 
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)
