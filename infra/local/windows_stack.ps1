@@ -3,9 +3,11 @@
 One entry point for the GitHub-built Alegria Docker Desktop stack on B:.
 
   Status  : inspect the project without mutation
+  Doctor : check bounded Docker Engine reachability
+  Plan   : read the current Worker identities and bind an update to them
   Install : create a fresh, isolated Compose project with new named volumes
   Update  : promote both certified GitHub Workers on the existing project
-  Remove  : remove project containers/networks, NEVER volumes
+  Remove  : remove known project containers, preserving networks and volumes
 
 Only the initial Install may remove other Alegria containers, with the explicit
 -ReplaceOldContainers switch and an operator-provided backup directory.
@@ -52,7 +54,8 @@ function Invoke-StackDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15) {
 }
 function Get-StackWorkerState([string]$Service) {
     $name = 'alegria_' + $Service.Replace('-', '_')
-    $format = '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}not_configured{{end}}'
+    # Engine omits State.Health entirely when there is no healthcheck.
+    $format = '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{with (index .State "Health")}}{{.Status}}{{else}}not_configured{{end}}'
     $id,$image,$owner,$actualService,$state,$health = (Invoke-StackDocker @('inspect','--format',$format,$name)) -split '\|'
     if ($owner -cne $Project -or $actualService -cne $Service -or $id -cnotmatch '^[a-f0-9]{64}$') {
         throw "WORKER_OWNERSHIP_MISMATCH: $Service"
