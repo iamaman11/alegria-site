@@ -21,11 +21,19 @@ use acquisition::operations::acquisition_pure_contracts;
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerRouteV1, TrustedRouteCatalog,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    OperationContract, OperationDagReceiptV1, OperationRef, OwnerInvocationV1, OwnerResultV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, TrustedRouteCatalog,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1,
 };
-use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
+use temporalio_client::{
+    Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
+    WorkflowFetchHistoryOptions, WorkflowGetResultOptions, WorkflowHistory,
+    WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowStartOptions,
+};
+use temporalio_common::{
+    data_converters::{PayloadConverter, RawValue},
+    protos::temporal::api::history::v1::history_event::Attributes,
+};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
@@ -35,8 +43,10 @@ use temporalio_sdk::{
 };
 use tokio::{net::TcpStream, time::timeout};
 use url::Url;
+use uuid::Uuid;
 
 mod pilot_classify_fixture_json;
+mod synthetic_one_step_json;
 
 const OWNER_QUEUE_V1: &str = "alegria-acquisition-pure-owner-v1";
 const OWNER_LIVE_OPT_IN: &str = "ALEGRIA_ENABLE_ACQUISITION_PURE_OWNER_V1";
@@ -330,6 +340,121 @@ async fn check_owner_dependency_health() -> Result<()> {
     Ok(())
 }
 
+fn checked_synthetic_test_configuration(
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<(String, String)> {
+    ensure!(
+        read("ALEGRIA_ENABLE_SYNTHETIC_ACQ_ONE_V1").as_deref() == Some("true")
+            && read(OWNER_LIVE_OPT_IN).as_deref() == Some("true"),
+        "synthetic Acquisition smoke requires explicit opt-in"
+    );
+    let namespace = read("TEMPORAL_NAMESPACE").context("missing test namespace")?;
+    ensure!(
+        namespace == synthetic_one_step_json::PILOT_TENANT,
+        "synthetic test requires isolated pilot namespace"
+    );
+    let endpoint = read("TEMPORAL_URL").context("missing test Temporal endpoint")?;
+    ensure!(
+        endpoint == "http://temporal-server:7233",
+        "synthetic test requires private Temporal service"
+    );
+    Ok((namespace, endpoint))
+}
+
+/// A separate, explicitly enabled operator smoke in the *same native image*.
+/// The long-lived Acquisition worker does not start parents; this CLI command
+/// is invoked once by the test operator with its own canonical request UUID.
+async fn run_synthetic_one_step(request_id: &str) -> Result<()> {
+    let (namespace, endpoint) =
+        checked_synthetic_test_configuration(|key| std::env::var(key).ok())?;
+    let id = Uuid::parse_str(request_id)?;
+    ensure!(
+        id.to_string() == request_id && !id.is_nil(),
+        "noncanonical request ID"
+    );
+    let run = synthetic_one_step_json::synthetic_run(id, &std::env::var("WORKER_BUILD_ID")?)?;
+    let workflow_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
+    let client = timeout(
+        Duration::from_secs(10),
+        connect_client(&endpoint, &namespace),
+    )
+    .await
+    .context("synthetic Temporal connection timed out")??;
+    // A lost Start acknowledgement is never a reason to replay this UUID.
+    let handle = timeout(
+        Duration::from_secs(15),
+        client.start_workflow(
+            UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run, &PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, workflow_id.clone())
+                .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+                .id_conflict_policy(WorkflowIdConflictPolicy::Fail)
+                .build(),
+        ),
+    )
+    .await
+    .context("synthetic Temporal Start outcome unknown; inspect exact Workflow ID")??;
+    let server_run_id = handle.info().run_id.clone();
+    let completed = timeout(
+        Duration::from_secs(30),
+        handle.get_result(WorkflowGetResultOptions::default()),
+    )
+    .await
+    .context("synthetic Workflow result pending; inspect exact Workflow ID")??;
+    let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    let classified = synthetic_one_step_json::checked_output(&receipt)?;
+    let history = timeout(
+        Duration::from_secs(10),
+        handle
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events(),
+    )
+    .await
+    .context("synthetic parent History unreadable")??;
+    let validations = history
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-validate-v1-")
+            )
+        })
+        .count();
+    let operations = history
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-operation-v2-")
+            )
+        })
+        .count();
+    ensure!(
+        validations == 1 && operations == 1,
+        "synthetic parent History missing owner children"
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "schema_revision": 1,
+            "status": "completed",
+            "operation": "acquisition.classify_source_page@1",
+            "tenant_id": synthetic_one_step_json::PILOT_TENANT,
+            "request_id": request_id,
+            "workflow_id": workflow_id,
+            "temporal_run_id": server_run_id,
+            "output": classified,
+            "source": "fixed-synthetic-example.test",
+            "external_effects": 0,
+            "validated_children": validations,
+            "executed_children": operations,
+        })
+    );
+    Ok(())
+}
+
 async fn run_worker() -> Result<()> {
     ensure!(
         std::env::var(OWNER_LIVE_OPT_IN).as_deref() == Ok("true"),
@@ -399,6 +524,17 @@ async fn main() -> Result<()> {
             println!("{}", trusted_catalog_document_v3(&build_id)?);
             return Ok(());
         }
+        if argument == "--synthetic-classify-once-v1" {
+            let request_id = args.next().context("missing synthetic test request ID")?;
+            ensure!(args.next().is_none(), "unexpected synthetic test argument");
+            run_synthetic_one_step(
+                request_id
+                    .to_str()
+                    .context("synthetic test request ID must be UTF-8")?,
+            )
+            .await?;
+            return Ok(());
+        }
         ensure!(
             argument == "--replay-history",
             "unknown Acquisition owner command"
@@ -456,6 +592,38 @@ mod tests {
                 },
             )]),
             produced_input_ports: Default::default(),
+        }
+    }
+
+    #[test]
+    fn synthetic_smoke_fails_closed_without_exact_test_configuration() {
+        let values = BTreeMap::from([
+            ("ALEGRIA_ENABLE_SYNTHETIC_ACQ_ONE_V1", "true"),
+            (OWNER_LIVE_OPT_IN, "true"),
+            ("TEMPORAL_NAMESPACE", synthetic_one_step_json::PILOT_TENANT),
+            ("TEMPORAL_URL", "http://temporal-server:7233"),
+        ]);
+        assert!(checked_synthetic_test_configuration(|key| {
+            values.get(key).map(|v| (*v).to_owned())
+        })
+        .is_ok());
+        for (key, value) in [
+            ("ALEGRIA_ENABLE_SYNTHETIC_ACQ_ONE_V1", "false"),
+            (OWNER_LIVE_OPT_IN, "false"),
+            ("TEMPORAL_NAMESPACE", "default"),
+            ("TEMPORAL_URL", "http://evil.example:7233"),
+        ] {
+            assert!(checked_synthetic_test_configuration(|candidate| {
+                Some(
+                    if candidate == key {
+                        value
+                    } else {
+                        values[candidate]
+                    }
+                    .to_owned(),
+                )
+            })
+            .is_err());
         }
     }
 
