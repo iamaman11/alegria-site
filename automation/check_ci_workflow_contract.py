@@ -634,11 +634,12 @@ def check() -> None:
     assert verify.count("uses: actions/cache/restore@v4") == 1
     assert verify.count("cargo test --workspace --locked") == 1
     assert "cargo test --workspace --locked" not in architecture
+    assert verify.count("bash automation/install_ci_native_tools.sh ripgrep protoc") == 1
+    assert "bash automation/install_ci_native_tools.sh protoc" not in verify
     for step_name in ("Fast source contracts and policy", "Fast integration and consistency checks"):
         step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
         assert "if: needs.impact.outputs.cargo_scope != 'full'" in step
     for step_name in (
-        "Install native Rust test build dependencies",
         "Pin Rust for full workspace tests",
         "Reuse trusted main Rust compiler objects for full workspace tests",
         "Authorize full-scope Rust cache reads",

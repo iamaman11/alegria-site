@@ -2103,10 +2103,6 @@ jobs:
       # Only broad/unclassifiable changes require the whole Rust workspace.
       # The existing verification owner runs its unit tests concurrently with
       # architecture's Worker binaries and real PostgreSQL/Temporal E2E suites.
-      - name: Install native Rust test build dependencies
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: bash automation/install_ci_native_tools.sh protoc
-
       - name: Pin Rust for full workspace tests
         if: needs.impact.outputs.cargo_scope == 'full'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
