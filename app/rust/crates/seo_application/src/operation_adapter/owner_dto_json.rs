@@ -147,27 +147,21 @@ fn generated_schema_includes_optional_fields_nested_structs_and_serde_enum_varia
     assert!(output["$defs"]["LayerScores"]["properties"]["procedural"].is_object());
     // A serialized Option<T> without skip_serializing_if is always emitted:
     // Some(value) or null. It is nullable, but required on the Output wire.
-    assert!(
-        output["required"]
-            .as_array()
-            .unwrap()
-            .contains(&Value::String("hitl_reason".into()))
-    );
-    assert!(
-        output["properties"]["hitl_reason"]
-            .to_string()
-            .contains("\"null\"")
-    );
+    assert!(output["required"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("hitl_reason".into())));
+    assert!(output["properties"]["hitl_reason"]
+        .to_string()
+        .contains("\"null\""));
 
     let mapping = &schemas[&CanonicalizeMentions::contract().reference];
     let mapping_output = descriptor_json(&mapping.schema.outputs[&PortId::from("output")]);
     let enum_values = &mapping_output["$defs"]["MatchingStage"]["enum"];
-    assert!(
-        enum_values
-            .as_array()
-            .unwrap()
-            .contains(&Value::String("vector_qdrant".into()))
-    );
+    assert!(enum_values
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("vector_qdrant".into())));
 }
 
 #[test]
@@ -219,18 +213,14 @@ fn dto_field_type_and_variant_changes_produce_different_structural_descriptors()
     let descriptor = descriptor_json(
         &descriptor_from_dto::<OldDto>(&artifact, DtoWireRole::InputDeserialize).unwrap(),
     );
-    assert!(
-        descriptor["required"]
-            .as_array()
-            .unwrap()
-            .contains(&Value::String("item".into()))
-    );
-    assert!(
-        !descriptor["required"]
-            .as_array()
-            .unwrap()
-            .contains(&Value::String("optional".into()))
-    );
+    assert!(descriptor["required"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("item".into())));
+    assert!(!descriptor["required"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("optional".into())));
 }
 
 #[test]
