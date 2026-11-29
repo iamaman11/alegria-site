@@ -348,6 +348,18 @@ jobs:
 
       # Same impact report drives local and CI Cargo feedback. Full scope is
       # delegated to the independent mandatory verify/E2E jobs above.
+      # Scoped Acquisition native tests install a temporary root-owned V3
+      # catalog, just like the independent full-impact Temporal E2E runner.
+      # Keep that production ownership fence intact in both CI paths.
+      - name: Provision root-owned catalog for scoped native E2E
+        if: needs.impact.outputs.cargo_scope != 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d -o root -g root -m 0755 /etc/alegria
+          test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
+          echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
+
       - name: Changed Rust crates and dependent consumers
         if: needs.impact.outputs.cargo_scope != 'full'
         env:
