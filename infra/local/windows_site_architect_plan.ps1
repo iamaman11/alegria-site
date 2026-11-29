@@ -63,11 +63,19 @@ function Invoke-SiteArchitectPlanDocker {
         [Parameter(Mandatory)][string[]]$Arguments,
         [Parameter(Mandatory)][int]$TimeoutSeconds,
         [string]$Stage = 'read_only_inspect',
+        [string]$StandardInput,
         [switch]$AllowMissing
     )
 
-    $result = Invoke-BoundedSiteArchitectProcess -Executable $Docker `
-        -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+    $invocation = @{
+        Executable = $Docker
+        Arguments = $Arguments
+        TimeoutSeconds = $TimeoutSeconds
+    }
+    if ($PSBoundParameters.ContainsKey('StandardInput')) {
+        $invocation.StandardInput = $StandardInput
+    }
+    $result = Invoke-BoundedSiteArchitectProcess @invocation
     if ($result.timed_out) {
         throw "TIMEOUT_UNKNOWN_STATE at $Stage; no automatic retry"
     }
@@ -124,14 +132,42 @@ function Read-SiteArchitectPlanComposeHashes {
         [Parameter(Mandatory)][string]$Project,
         [Parameter(Mandatory)][string]$ComposeFile,
         [Parameter(Mandatory)][int]$TimeoutSeconds,
-        [Parameter(Mandatory)][string[]]$ExpectedServices
+        [Parameter(Mandatory)][string[]]$ExpectedServices,
+        [string]$IngressNetworkNamespaceId
     )
 
     # Compose configuration parsing is read-only. Its sha256 service hashes
     # make a no-op claim dependent on exact desired config, not tag alone.
-    $stdout = Invoke-SiteArchitectPlanDocker -Docker $Docker -TimeoutSeconds $TimeoutSeconds `
-        -Stage "compose_config_hash_$Project" -Arguments @('compose', '-p', $Project,
-            '--project-directory', $RepoRoot, '-f', $ComposeFile, 'config', '--hash', '*')
+    $arguments = @('compose', '-p', $Project, '--project-directory', $RepoRoot,
+        '-f', $ComposeFile, 'config', '--hash', '*')
+    $invocation = @{
+        Docker = $Docker
+        TimeoutSeconds = $TimeoutSeconds
+        Stage = "compose_config_hash_$Project"
+        Arguments = $arguments
+    }
+    if ($PSBoundParameters.ContainsKey('IngressNetworkNamespaceId')) {
+        # Compose resolves network_mode: service:signed-ingress to the *current*
+        # container ID before hashing the running cloudflared service. Its
+        # unexpanded `config --hash` would falsely request a recreation after
+        # every successful Install. Project the same effective namespace through
+        # stdin: no temporary files, Docker writes or ignored config changes.
+        if ($Project -cne 'alegria-site-architect-transport' -or
+            ((@($ExpectedServices | Sort-Object) -join ',') -cne 'cloudflared,signed-ingress') -or
+            $IngressNetworkNamespaceId -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Invalid target for effective cloudflared Compose hash'
+        }
+        $source = [IO.File]::ReadAllText($ComposeFile)
+        $marker = 'network_mode: "service:signed-ingress"'
+        if ([regex]::Matches($source, [regex]::Escape($marker)).Count -ne 1) {
+            throw 'Unexpected cloudflared network namespace declaration; refuse hash projection'
+        }
+        $invocation.Arguments = @('compose', '-p', $Project, '--project-directory', $RepoRoot,
+            '-f', '-', 'config', '--hash', '*')
+        $invocation.StandardInput = $source.Replace($marker,
+            ('network_mode: "container:' + $IngressNetworkNamespaceId + '"'))
+    }
+    $stdout = Invoke-SiteArchitectPlanDocker @invocation
     $hashes = @{}
     foreach ($line in @($stdout -split '\r?\n' | Where-Object { $_ -ne '' })) {
         if ($line -cnotmatch '^(?<service>[a-z0-9][a-z0-9_-]*)\s+(?<hash>[a-f0-9]{64})$') {
@@ -380,6 +416,17 @@ function Invoke-SiteArchitectReadOnlyPlan {
             }
 
             $hashes = if ($service.project -ceq $ownerProject) { $ownersHashes } else { $transportHashes }
+            if ($service.service -ceq 'cloudflared' -and
+                $ingressCurrentId -cmatch '^[a-f0-9]{64}$') {
+                # Only the connector uses the runtime-resolved ingress ID.
+                # If ingress must be replaced, the dependency rule below still
+                # requests a connector refresh even when its current hash fits.
+                $hashes = Read-SiteArchitectPlanComposeHashes -Docker $Docker -RepoRoot $RepoRoot `
+                    -Project $transportProject `
+                    -ComposeFile (Join-Path $RepoRoot 'infra/site_architect/compose.transport-pilot.yml') `
+                    -TimeoutSeconds $TimeoutSeconds -ExpectedServices @('signed-ingress','cloudflared') `
+                    -IngressNetworkNamespaceId $ingressCurrentId
+            }
             $decision = Resolve-SiteArchitectPlanDecision -ExpectedImage $service.image `
                 -ExpectedProject $service.project -ExpectedService $service.service `
                 -ExpectedConfigHash $hashes[$service.service] -CandidateId $candidateId -Observed $observed
