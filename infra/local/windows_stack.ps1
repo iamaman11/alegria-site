@@ -74,6 +74,20 @@ function Get-StackWorkerState([string]$Service) {
     if ($source -cnotmatch '^[a-f0-9]{40}$') { throw "WORKER_SOURCE_UNKNOWN: $Service" }
     return [ordered]@{ service=$Service; id=$id; image=$image; source=$source; state=$state; health=$health }
 }
+function Wait-StackWorkerReady([string]$Service, [string]$Release, [int]$TimeoutSeconds = 30) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $observed = Get-StackWorkerState $Service
+        if ($observed.source -cne $Release -or $observed.state -cne 'running') { break }
+        if ($observed.health -ceq 'healthy' -or
+            ($Service -ceq 'temporal-worker' -and $observed.health -ceq 'not_configured')) {
+            return $observed
+        }
+        if ($observed.health -cne 'starting' -or $watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) { break }
+        Start-Sleep -Seconds 1
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw "RECOVERY_REQUIRED: $Service readback source=$($observed.source) state=$($observed.state) health=$($observed.health) elapsed_ms=$($watch.ElapsedMilliseconds)"
+}
 function Get-StackUpdatePlan {
     $effective = Invoke-StackDocker (@($script:promotionComposeArgs) + @('config','--format','json'))
     $configurationSha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
@@ -321,10 +335,7 @@ if ($Action -eq 'Update') {
                         '-ExpectedComposeSha',$plan.compose_sha,'-ExpectedEffectiveSha',$plan.effective_sha,
                         '-ExpectedContainerId',$planned.id)
                 if ($promotion.timed_out -or $promotion.exit_code -ne 0) { throw "RECOVERY_REQUIRED: promotion outcome unverified for $service" }
-                $observed=Get-StackWorkerState $service
-                if ($observed.source -cne $Commit -or $observed.state -ne 'running' -or $observed.health -notin @('healthy','not_configured')) {
-                    throw "RECOVERY_REQUIRED: readback failed for $service"
-                }
+                $observed=Wait-StackWorkerReady $service $Commit
                 $journal.completed+=@($observed)
                 Save-StackJournal $journal
             }
