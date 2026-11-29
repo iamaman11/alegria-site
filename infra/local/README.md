@@ -72,8 +72,12 @@ exact Windows B Docker Desktop Linux Engine context, desired Compose hashes,
 existing container ownership/confinement, current health, imported image
 identities and versioned native healthcheck capability. It lists only the
 four scoped pilot services as `no_op`, `replace`, or `blocked`; if ingress
-changes, its cloudflared namespace must be refreshed too. The output always
-sets `safe_to_apply=false` and `ready_to_start=false`: local tags and labels
+changes, its cloudflared namespace must be refreshed too. It compares
+`cloudflared` against Compose's effective `container:<ingress ID>`
+configuration hash (computed from the clean Compose source through stdin),
+so an unchanged connector is not falsely marked for recreation immediately
+after Install. Source changes and ingress replacement still invalidate no-op.
+The output always sets `safe_to_apply=false` and `ready_to_start=false`: local tags and labels
 are **not** proof of signed GitHub provenance or SQL/Access/Temporal admission.
 Do not run Install/Update automatically on a Plan result. The binding of an
 approved plan to a particular mutating operation remains open in issue #107.

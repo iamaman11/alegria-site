@@ -396,6 +396,24 @@ $vendorNoHealth = Resolve-SiteArchitectPlanDecision -ExpectedImage 'cloudflare/c
 if ($vendorNoHealth.action -cne 'no_op') {
     throw 'Unmodified cloudflared vendor image may stay running without fake provider health'
 }
+# Compose replaces service:signed-ingress with container:<actual ingress ID>
+# before labeling cloudflared. A raw source hash differs even immediately
+# after Install; only the effective namespace hash may prove a no-op.
+$runtimeHash = 'f' * 64
+$runtimeCloudflared = [PSCustomObject]@{
+    present = $true; image = 'cloudflare/cloudflared:2026.11.2'; image_id = $planId
+    project = 'alegria-site-architect-transport'; service = 'cloudflared'
+    oneoff = 'False'; config_hash = $runtimeHash; state = 'running'; health = 'none'; confined = $true
+}
+$runtimeNoOp = Resolve-SiteArchitectPlanDecision -ExpectedImage $runtimeCloudflared.image `
+    -ExpectedProject $runtimeCloudflared.project -ExpectedService $runtimeCloudflared.service `
+    -ExpectedConfigHash $runtimeHash -CandidateId $planId -Observed $runtimeCloudflared
+$rawFalseChange = Resolve-SiteArchitectPlanDecision -ExpectedImage $runtimeCloudflared.image `
+    -ExpectedProject $runtimeCloudflared.project -ExpectedService $runtimeCloudflared.service `
+    -ExpectedConfigHash $planHash -CandidateId $planId -Observed $runtimeCloudflared
+if ($runtimeNoOp.action -cne 'no_op' -or $rawFalseChange.action -cne 'replace') {
+    throw 'Cloudflared no-op requires its effective ingress namespace Compose hash'
+}
 $dockerTargetKeys = @('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG',
     'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH')
 $previousTargets = @{}
@@ -480,8 +498,12 @@ $realHashPlanDocker = (Get-Command Invoke-SiteArchitectPlanDocker).ScriptBlock
 try {
     function Invoke-SiteArchitectPlanDocker {
         param([string]$Docker, [string[]]$Arguments, [int]$TimeoutSeconds,
-            [string]$Stage, [switch]$AllowMissing)
+            [string]$Stage, [string]$StandardInput, [switch]$AllowMissing)
         $script:ciHashArguments = @($Arguments)
+        $script:ciHashStdin = $StandardInput
+        if ($PSBoundParameters.ContainsKey('StandardInput')) {
+            return "cloudflared $('e' * 64)`nsigned-ingress $('f' * 64)"
+        }
         return "acquisition $($script:planHash)`norchestrator $('d' * 64)"
     }
     $hashes = Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
@@ -493,9 +515,50 @@ try {
         $hashes.acquisition -cne $planHash -or $hashes.orchestrator -cne ('d' * 64)) {
         throw 'Docker Compose --hash must select all services and return exact per-service SHA256 values'
     }
+    $ingressId = '1' * 64
+    $transportHashes = Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
+        -RepoRoot 'C:\ci-fixture' -Project 'alegria-site-architect-transport' `
+        -ComposeFile (Join-Path $PSScriptRoot '../infra/site_architect/compose.transport-pilot.yml') `
+        -TimeoutSeconds 2 -ExpectedServices @('signed-ingress', 'cloudflared') `
+        -IngressNetworkNamespaceId $ingressId
+    if ($script:ciHashArguments[-5] -cne '-f' -or
+        $script:ciHashArguments[-4] -cne '-' -or
+        $script:ciHashArguments[-2] -cne '--hash' -or
+        $script:ciHashArguments[-1] -cne '*' -or
+        $script:ciHashStdin -cnotmatch [regex]::Escape('network_mode: "container:' + $ingressId + '"') -or
+        $script:ciHashStdin.Contains('network_mode: "service:signed-ingress"') -or
+        $transportHashes.cloudflared -cne ('e' * 64) -or
+        $transportHashes.'signed-ingress' -cne ('f' * 64)) {
+        throw 'Cloudflared projected Compose hash must use the exact ingress ID over stdin'
+    }
+    $script:ciHashArguments = $null
+    try {
+        Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
+            -RepoRoot 'C:\ci-fixture' -Project 'alegria-site-architect-transport' `
+            -ComposeFile (Join-Path $PSScriptRoot '../infra/site_architect/compose.transport-pilot.yml') `
+            -TimeoutSeconds 2 -ExpectedServices @('signed-ingress', 'cloudflared') `
+            -IngressNetworkNamespaceId ('not-a-container-id') | Out-Null
+        throw 'Invalid ingress namespace was accepted'
+    } catch {
+        if ($_.Exception.Message -cnotmatch '^Invalid target for effective cloudflared Compose hash') { throw }
+    }
+    if ($null -ne $script:ciHashArguments) {
+        throw 'Invalid ingress namespace must be rejected before querying Docker Compose'
+    }
+    try {
+        Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
+            -RepoRoot 'C:\ci-fixture' -Project 'alegria-site-architect-transport' `
+            -ComposeFile (Join-Path $PSScriptRoot '../infra/site_architect/compose.pure-owners-pilot.yml') `
+            -TimeoutSeconds 2 -ExpectedServices @('signed-ingress', 'cloudflared') `
+            -IngressNetworkNamespaceId $ingressId | Out-Null
+        throw 'Unexpected network mode source was accepted'
+    } catch {
+        if ($_.Exception.Message -cnotmatch '^Unexpected cloudflared network namespace declaration') { throw }
+    }
 } finally {
     Set-Item Function:\Invoke-SiteArchitectPlanDocker -Value $realHashPlanDocker
     Remove-Variable ciHashArguments -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable ciHashStdin -Scope Script -ErrorAction SilentlyContinue
 }
 Write-Output 'DOCKER_CONTROL_PURE_PLAN_CONTRACT=PASS'
 $planSource = [System.IO.File]::ReadAllText($planPath)
