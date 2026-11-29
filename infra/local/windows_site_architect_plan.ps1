@@ -209,7 +209,24 @@ function Read-SiteArchitectEffectiveConnectorHash {
             -IngressNetworkNamespaceId $IngressId
         return $hashes.cloudflared
     } finally {
-        [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA', $previous)
+        Restore-SiteArchitectPlanEnvironment -Name 'SITE_ARCHITECT_PG_IMAGE_SHA' -Original $previous
+    }
+}
+
+function Restore-SiteArchitectPlanEnvironment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [AllowNull()][string]$Original
+    )
+
+    # PowerShell's .NET overload binding can convert $null to an empty string
+    # for SetEnvironmentVariable. Preserve *absence* rather than adding a new
+    # empty process variable to a read-only diagnostic invocation.
+    if ($null -eq $Original) {
+        Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, $Original)
     }
 }
 
@@ -305,10 +322,10 @@ function Invoke-SiteArchitectReadOnlyPlan {
                 -Project $transportProject -ComposeFile (Join-Path $RepoRoot 'infra/site_architect/compose.transport-pilot.yml') `
                 -TimeoutSeconds $TimeoutSeconds -ExpectedServices @('signed-ingress','cloudflared')
         } finally {
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_OWNER_IMAGE_SHA', $oldOwnerSha)
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_OWNER_CATALOG_VOLUME', $oldCatalogue)
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA', $oldPgSha)
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PILOT_NETWORK', $oldPilotNetwork)
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_OWNER_IMAGE_SHA' $oldOwnerSha
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_OWNER_CATALOG_VOLUME' $oldCatalogue
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_PG_IMAGE_SHA' $oldPgSha
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_PILOT_NETWORK' $oldPilotNetwork
         }
 
         $allVolumes = Invoke-SiteArchitectPlanDocker -Docker $Docker -TimeoutSeconds $TimeoutSeconds `
