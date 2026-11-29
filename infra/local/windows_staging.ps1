@@ -25,21 +25,43 @@ $repo = 'iamaman11/alegria-site'
 . (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 . (Join-Path $PSScriptRoot 'windows_staging_image.ps1')
 
+function Invoke-StagingDocker {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][string]$Stage,
+        [ValidateRange(1,900)][int]$TimeoutSeconds = 15,
+        [int[]]$AllowedExitCodes = @(0)
+    )
+    # Explicit Docker Desktop Linux context; never depend on the active shell context.
+    $result = Invoke-BoundedSiteArchitectProcess -Executable $script:docker `
+        -Arguments (@('--context','desktop-linux') + $Arguments) -TimeoutSeconds $TimeoutSeconds
+    $elapsed = "elapsed_ms=$($result.elapsed_ms)"
+    if ($result.timed_out -or $result.error_kind -in @('timeout','process_failed_unknown_effect')) {
+        throw "TIMEOUT_UNKNOWN_EFFECT: $Stage ($elapsed); reconcile Docker state before retry"
+    }
+    if ($result.error_kind -or $result.exit_code -notin $AllowedExitCodes) {
+        throw "DOCKER_NO_GO: $Stage ($elapsed); exit=$($result.exit_code) reason=$($result.error_kind)"
+    }
+    return $result.stdout.Trim()
+}
 function Assert-Exit([string]$Stage) {
     if ($LASTEXITCODE -ne 0) { throw "$Stage failed: exit $LASTEXITCODE" }
 }
 function Container-Label([string]$Name, [string]$Label) {
-    $raw = & $docker inspect $Name --format '{{json .Config.Labels}}'
-    Assert-Exit "inspect $Name labels"
-    $labels = ($raw | Out-String) | ConvertFrom-Json
+    $raw = Invoke-StagingDocker -Arguments @('inspect',$Name,'--format','{{json .Config.Labels}}') `
+        -Stage "inspect $Name labels"
+    $labels = $raw | ConvertFrom-Json
     return [string]$labels.PSObject.Properties[$Label].Value
 }
 function Container-State([string]$Name) {
-    $raw = & $docker inspect $Name --format '{{.State.Status}}'
-    Assert-Exit "inspect $Name state"
-    return ($raw | Out-String).Trim()
+    return Invoke-StagingDocker -Arguments @('inspect',$Name,'--format','{{.State.Status}}') `
+        -Stage "inspect $Name state"
 }
 if (-not (Test-Path -LiteralPath $docker)) { throw "Docker CLI absent at $docker" }
+if ($env:DOCKER_HOST -or ($env:DOCKER_CONTEXT -and $env:DOCKER_CONTEXT -cne 'desktop-linux')) {
+    throw 'Unexpected Docker endpoint override; use the verified desktop-linux context'
+}
 $project = Container-Label 'alegria_postgres' 'com.docker.compose.project'
 if (-not $project) { throw 'No existing Alegria Compose project: refuse a second database' }
 if ((Container-State 'alegria_postgres') -ne 'running') { throw 'Business PostgreSQL is not running' }
@@ -99,8 +121,9 @@ if ($Service -eq 'temporal-worker') {
     # Staging deliberately uses --no-deps for exact-SHA image promotion, so
     # Compose cannot enforce the ordinary service_healthy startup dependency.
     # Require a real Outbox PostgreSQL-poll heartbeat before replacing Temporal.
-    $outboxHealth = ((& $docker inspect alegria_outbox_worker --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}unconfigured{{end}}') | Out-String).Trim()
-    Assert-Exit 'Outbox delivery owner health inspection'
+    $outboxHealth = Invoke-StagingDocker -Arguments @('inspect','alegria_outbox_worker','--format',
+        '{{if .State.Health}}{{.State.Health.Status}}{{else}}unconfigured{{end}}') `
+        -Stage 'Outbox delivery owner health inspection'
     if ($outboxHealth -ne 'healthy') {
         throw "Outbox delivery owner is $outboxHealth; deploy healthy outbox-worker before temporal-worker"
     }
@@ -130,8 +153,8 @@ if ($EnvFile) {
         }
     }
 } else {
-    $existing = ((& $docker inspect $target --format '{{json .Config.Env}}') | Out-String) | ConvertFrom-Json
-    Assert-Exit 'existing secret-presence check'
+    $existing = (Invoke-StagingDocker -Arguments @('inspect',$target,'--format','{{json .Config.Env}}') `
+        -Stage 'existing secret-presence check') | ConvertFrom-Json
     foreach ($key in @('DATAFORSEO_PASSWORD','VOYAGE_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY',
         'GEMINI_API_KEY','GOOGLE_API_KEY','CLOUDFLARE_API_TOKEN')) {
         if (@($existing | Where-Object { $_ -match ('^' + $key + '=.+' ) }).Count) {
@@ -162,10 +185,10 @@ function Compose-Args([string]$Checkout) {
 }
 $newArgs = Compose-Args $root
 $previousArgs = Compose-Args $oldRoot
-& $docker @newArgs config --quiet
-Assert-Exit 'Compose config'
-$effectiveText = ((& $docker @newArgs config --format json) | Out-String).Trim()
-Assert-Exit 'effective Compose config'
+Invoke-StagingDocker -Arguments (@($newArgs) + @('config','--quiet')) `
+    -Stage 'Compose config' -TimeoutSeconds 30 | Out-Null
+$effectiveText = Invoke-StagingDocker -Arguments (@($newArgs) + @('config','--format','json')) `
+    -Stage 'effective Compose config' -TimeoutSeconds 30
 if ($ExpectedEffectiveSha) {
     $effectiveSha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
         [Text.Encoding]::UTF8.GetBytes(($effectiveText -replace "`r`n", "`n"))))
@@ -181,10 +204,10 @@ if ($Service -eq 'temporal-worker') {
     })
     if ($nativeMount.Count -ne 1) { throw 'Native persistent release volume is required' }
 }
-$oldImage = ((& $docker inspect $target --format '{{.Image}}') | Out-String).Trim()
-Assert-Exit 'inspect previous image'
-$oldEnv = ((& $docker inspect $target --format '{{json .Config.Env}}') | Out-String) | ConvertFrom-Json
-Assert-Exit 'inspect previous build identity'
+$oldImage = Invoke-StagingDocker -Arguments @('inspect',$target,'--format','{{.Image}}') `
+    -Stage 'inspect previous image'
+$oldEnv = (Invoke-StagingDocker -Arguments @('inspect',$target,'--format','{{json .Config.Env}}') `
+    -Stage 'inspect previous build identity') | ConvertFrom-Json
 $oldBuildId = [string]($oldEnv | Where-Object { $_ -match '^WORKER_BUILD_ID=' } |
     Select-Object -First 1)
 $oldBuildId = $oldBuildId -replace '^WORKER_BUILD_ID=', ''
@@ -200,15 +223,16 @@ $rollbackTag = $project + '-' + $Service + ':rollback-' + $oldSha.Substring(0,12
 # Preserve the previous immutable image before selecting the candidate :latest.
 # A missing rollback image is a NO-GO: Windows must never compile a replacement.
 # Restore the original GitHub-built image before retrying.
-& $docker image inspect $oldImage --format '{{.Id}}' 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
+$oldImageProof = Invoke-StagingDocker -Arguments @('image','inspect',$oldImage,'--format','{{.Id}}') `
+    -Stage 'verify previous immutable image' -AllowedExitCodes @(0,1)
+if ($oldImageProof -cne $oldImage) {
     throw "ROLLBACK_IMAGE_MISSING: $oldImage for $Service. Restore the signed GitHub image; local Windows builds are prohibited."
 }
-& $docker image tag $oldImage $rollbackTag
-Assert-Exit 'preserve previous image'
+Invoke-StagingDocker -Arguments @('image','tag',$oldImage,$rollbackTag) `
+    -Stage 'preserve previous image' -TimeoutSeconds 30 | Out-Null
 # The rollback tag is now immutable across the candidate :latest selection.
-$rollbackImage = ((& $docker image inspect $rollbackTag --format '{{.Id}}') | Out-String).Trim()
-Assert-Exit 'rollback guard: verified image absent'
+$rollbackImage = Invoke-StagingDocker -Arguments @('image','inspect',$rollbackTag,'--format','{{.Id}}') `
+    -Stage 'rollback guard: verified image absent'
 if (-not $rollbackImage) { throw 'Rollback guard returned empty immutable image ID' }
 Write-Output "ROLLBACK_IMAGE=$rollbackTag PREVIOUS_SHA=$oldSha"
 $latestTag = $project + '-' + $Service + ':latest'
@@ -230,16 +254,16 @@ $latestTag = $project + '-' + $Service + ':latest'
         if (@(($attestJson | Out-String | ConvertFrom-Json)).Count -lt 1) {
             throw 'GitHub Worker archive has no valid signed provenance'
         }
-        & $docker image load --input $artifact.Archive | Out-Null
-        Assert-Exit 'load verified CI Worker image'
+        Invoke-StagingDocker -Arguments @('image','load','--input',$artifact.Archive) `
+            -Stage 'load verified CI Worker image' -TimeoutSeconds 300 | Out-Null
         $imageTag = if ($Service -eq 'temporal-worker') { 'alegria-seo-temporal:ci' } else { 'alegria-outbox:ci' }
-        $loadedId = ((& $docker image inspect $imageTag --format '{{.Id}}') | Out-String).Trim()
-        Assert-Exit 'inspect loaded CI Worker image'
+        $loadedId = Invoke-StagingDocker -Arguments @('image','inspect',$imageTag,'--format','{{.Id}}') `
+            -Stage 'inspect loaded CI Worker image'
         if ($loadedId -cne $artifact.ImageId) {
             throw 'CI Worker image ID differs after Docker load'
         }
-        $labelsJson = ((& $docker image inspect $imageTag --format '{{json .Config.Labels}}') | Out-String).Trim()
-        Assert-Exit 'inspect loaded CI Worker labels'
+        $labelsJson = Invoke-StagingDocker -Arguments @('image','inspect',$imageTag,'--format','{{json .Config.Labels}}') `
+            -Stage 'inspect loaded CI Worker labels'
         $labels = $labelsJson | ConvertFrom-Json
         foreach ($name in @('org.opencontainers.image.revision','by.alegria.source-head-sha')) {
             if ([string]$labels.PSObject.Properties[$name].Value -cne $Commit) {
@@ -248,15 +272,15 @@ $latestTag = $project + '-' + $Service + ':latest'
         }
         # Compose --no-build uses the canonical project-scoped image alias.
         # Previous image has already been secured under its rollback tag.
-        & $docker image tag $artifact.ImageId $latestTag
-        Assert-Exit 'tag exact CI Worker image for existing Compose project'
+        Invoke-StagingDocker -Arguments @('image','tag',$artifact.ImageId,$latestTag) `
+            -Stage 'tag exact CI Worker image for existing Compose project' -TimeoutSeconds 30 | Out-Null
         Write-Output "WORKER_IMAGE=RELEASE_ARTIFACT SERVICE=$Service SOURCE_SHA=$Commit RUN_ID=$imageRunId IMAGE=$artifact.ImageId"
     } finally {
         # Only the unique, newly-created download staging directory is removed.
         Remove-Item -LiteralPath $artifactDir -Force -Recurse
     }
-$newImage = ((& $docker image inspect $latestTag --format '{{.Id}}') | Out-String).Trim()
-Assert-Exit 'inspect selected candidate image'
+$newImage = Invoke-StagingDocker -Arguments @('image','inspect',$latestTag,'--format','{{.Id}}') `
+    -Stage 'inspect selected candidate image'
 # An operator-only commit can legitimately rebuild to the SAME immutable image.
 # Checkout + WORKER_BUILD_ID must still match the requested commit at readback.
 if (-not $newImage) {
@@ -266,24 +290,26 @@ if (-not $newImage) {
 # Reconcile terminal executions through the already-running canonical Rust
 # worker, without creating/attaching a second Compose container on Windows.
 # The accepted installed worker owns the same stable Temporal readback CLI.
-& $docker exec alegria_temporal_worker /usr/local/bin/temporal_starter --temporal-url http://alegria_temporal:7233 run-reconcile
-Assert-Exit 'Temporal terminal-run reconciliation'
+Invoke-StagingDocker -Arguments @('exec','alegria_temporal_worker','/usr/local/bin/temporal_starter',
+    '--temporal-url','http://alegria_temporal:7233','run-reconcile') `
+    -Stage 'Temporal terminal-run reconciliation' -TimeoutSeconds 90 | Out-Null
 # Only genuinely active or unrecognised runs may block replacement.
-$activeCount = (& $docker exec alegria_postgres psql -U postgres -d alegria -t -A -c "SELECT count(*) FROM pipeline.execution_runs WHERE status NOT IN ('done','failed');" | Out-String).Trim()
-Assert-Exit 'active business-run safety check'
+$activeCount = Invoke-StagingDocker -Arguments @('exec','alegria_postgres','psql','-U','postgres','-d','alegria',
+    '-t','-A','-c',"SELECT count(*) FROM pipeline.execution_runs WHERE status NOT IN ('done','failed');") `
+    -Stage 'active business-run safety check' -TimeoutSeconds 30
 if ($activeCount -ne '0') { throw "Active business runs ($activeCount): require explicit drain plan" }
 
 function Test-Docker-Engine-Ready {
     try {
         $version = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 6 `
-            -Arguments @('version','--format','{{.Server.Version}}')
+            -Arguments @('--context','desktop-linux','version','--format','{{.Server.Version}}')
         return ($version.exit_code -eq 0 -and -not [string]::IsNullOrWhiteSpace($version.stdout))
     } catch { return $false }
 }
 function Read-Worker-Observed {
     try {
         $observed = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 6 `
-            -Arguments @('inspect',$target,'--format','{{json .}}')
+            -Arguments @('--context','desktop-linux','inspect',$target,'--format','{{json .}}')
         if ($observed.exit_code -ne 0 -or -not $observed.stdout) { return $null }
         $info = $observed.stdout | ConvertFrom-Json
         $labels = $info.Config.Labels
@@ -355,7 +381,8 @@ function Wait-Worker-Reconciliation([int]$StartExit, [int]$Attempts = 90) {
 # The same two-step lifecycle is used for both deploy and rollback.
 function Invoke-Compose-Recreate-Start([string[]]$ComposeArgs) {
     $create = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 60 `
-        -Arguments @($ComposeArgs + @('up','--no-start','--no-deps','--no-build','--pull','never',$Service))
+        -Arguments (@('--context','desktop-linux') + $ComposeArgs +
+            @('up','--no-start','--no-deps','--no-build','--pull','never',$Service))
     if ($create.timed_out -or $null -eq $create.exit_code) { return -2 }
     $createExit = [int]$create.exit_code
     if ($createExit -ne 0) {
@@ -380,7 +407,7 @@ function Invoke-Compose-Recreate-Start([string[]]$ComposeArgs) {
         if ($created.State -eq 'running') { return $createExit }
     }
     $start = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 20 `
-        -Arguments @('start',$target)
+        -Arguments @('--context','desktop-linux','start',$target)
     if ($start.timed_out -or $null -eq $start.exit_code) { return -2 }
     if ($createExit -ne 0 -and $start.exit_code -eq 0) { return $createExit }
     return [int]$start.exit_code
@@ -388,7 +415,7 @@ function Invoke-Compose-Recreate-Start([string[]]$ComposeArgs) {
 
 if ($ExpectedContainerId) {
     $observedId=Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 10 `
-        -Arguments @('inspect',$target,'--format','{{.Id}}')
+        -Arguments @('--context','desktop-linux','inspect',$target,'--format','{{.Id}}')
     if ($observedId.exit_code -ne 0 -or $observedId.stdout.Trim() -cne $ExpectedContainerId) {
         throw 'STALE_PLAN: worker identity changed before Compose apply'
     }
@@ -419,8 +446,8 @@ if ($decision -eq 'ENGINE_UNAVAILABLE') {
 if ($decision -eq 'OLD_RUNNING') {
     # The old container is already healthy. Restore only its :latest alias,
     # not the container itself; a later --no-build must not pick the candidate.
-    & $docker image tag $rollbackTag $latestTag
-    Assert-Exit 'restore previous latest tag (no container recreate)'
+    Invoke-StagingDocker -Arguments @('image','tag',$rollbackTag,$latestTag) `
+        -Stage 'restore previous latest tag (no container recreate)' -TimeoutSeconds 30 | Out-Null
     throw "DEPLOY_REJECTED: previous worker $oldSha is running and verified; candidate not deployed"
 }
 
@@ -431,8 +458,8 @@ if ($null -ne $observed -and $observed.State -eq 'running') {
     throw 'RECOVERY_REQUIRED: unverified running container; refuse automatic destructive rollback'
 }
 Write-Warning "Candidate failed verification; restoring immutable old image $oldSha"
-& $docker image tag $rollbackTag $latestTag
-Assert-Exit 'retag preserved image for rollback'
+Invoke-StagingDocker -Arguments @('image','tag',$rollbackTag,$latestTag) `
+    -Stage 'retag preserved image for rollback' -TimeoutSeconds 30 | Out-Null
 $rollbackExit = -1
 $previousBuildEnvironment = [Environment]::GetEnvironmentVariable('WORKER_BUILD_ID', 'Process')
 # Retain previous provider configuration in memory for a true environment rollback.
@@ -456,8 +483,8 @@ try {
     } else {
         Remove-Item Env:WORKER_BUILD_ID -ErrorAction SilentlyContinue
     }
-    $rollbackConfig = ((& $docker @previousArgs config --format json) | Out-String) | ConvertFrom-Json
-    Assert-Exit 'rollback effective Compose config'
+    $rollbackConfig = (Invoke-StagingDocker -Arguments (@($previousArgs) + @('config','--format','json')) `
+        -Stage 'rollback effective Compose config' -TimeoutSeconds 30) | ConvertFrom-Json
     if ($oldBuildId -and $rollbackConfig.services.$Service.environment.WORKER_BUILD_ID -ne $oldBuildId) {
         throw 'Rollback build identity does not match previous container; refuse recreate'
     }

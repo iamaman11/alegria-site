@@ -214,6 +214,18 @@ uses `docker compose ... up --no-build` for container recreation and verifies
 the selected image, source checkout, environment and runtime readback.
 **Never** run `docker compose down -v` during update/rollback.
 
+All staging Docker inspections, Compose configuration checks, image load/tag
+operations, active-run SQL readback and reconciliation commands now use the
+bounded native-process adapter against the explicit `desktop-linux` context.
+Readbacks normally have a 15-second deadline; image import allows 300 seconds,
+Temporal reconciliation 90 seconds, and Compose config 30 seconds. Any timeout
+or unknown native-process effect reports `TIMEOUT_UNKNOWN_EFFECT`: stop the
+promotion, inspect the exact image tags and running Worker identity, then
+reconcile the Stack journal/Plan before authorizing another operation. Do not
+assume an image load/tag failed merely because its Docker CLI timed out, and do
+not automatically retry it. The wrapper does not mutate existing containers
+or volumes as part of error handling.
+
 This is intentionally a **no-active-runs staging** procedure: if the
 `pipeline.execution_runs` registry is nonempty, Deploy refuses to restart
 a worker. Genuine production runs require a separate supervised drain

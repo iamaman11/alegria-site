@@ -18,15 +18,15 @@ def check(script: str) -> None:
         "if ($oldSha -eq $Commit)",
         "if ($activeCount -ne '0')",
         "run-reconcile",
-        "Assert-Exit 'Temporal terminal-run reconciliation'",
+        "-Stage 'Temporal terminal-run reconciliation' -TimeoutSeconds 90",
         "WHERE status NOT IN ('done','failed');",
         "if ($EnvFile)",
         "if ($Service -ne 'temporal-worker')",
         'throw "ROLLBACK_IMAGE_MISSING:',
-        "& $docker image tag $oldImage $rollbackTag",
-        "& $docker image inspect $rollbackTag --format '{{.Id}}'",
-        "Assert-Exit 'rollback guard: verified image absent'",
-        "$rollbackImage = ((& $docker image inspect $rollbackTag --format '{{.Id}}')",
+        "Invoke-StagingDocker -Arguments @('image','tag',$oldImage,$rollbackTag)",
+        "Invoke-StagingDocker -Arguments @('image','inspect',$rollbackTag,'--format','{{.Id}}')",
+        "-Stage 'rollback guard: verified image absent'",
+        "$rollbackImage = Invoke-StagingDocker -Arguments @('image','inspect',$rollbackTag",
         "-ExpectedImage $rollbackImage",
         "$observed.Image -ne $newImage -and $observed.Image -ne $rollbackImage",
         ". (Join-Path $PSScriptRoot 'windows_staging_image.ps1')",
@@ -41,19 +41,19 @@ def check(script: str) -> None:
         "--signer-workflow \"$repo/.github/workflows/ci.yml\" --deny-self-hosted-runners --format json",
         "Assert-Exit 'verify signed GitHub Worker provenance'",
         "throw 'GitHub Worker archive has no valid signed provenance'",
-        "& $docker image load --input $artifact.Archive",
+        "Invoke-StagingDocker -Arguments @('image','load','--input',$artifact.Archive)",
         "if ($loadedId -cne $artifact.ImageId)",
-        "& $docker image tag $artifact.ImageId $latestTag",
+        "Invoke-StagingDocker -Arguments @('image','tag',$artifact.ImageId,$latestTag)",
         "function Invoke-Compose-Recreate-Start",
         "'up','--no-start','--no-deps','--no-build','--pull','never',$Service",
-        "-Arguments @('start',$target)",
+        "-Arguments @('--context','desktop-linux','start',$target)",
         "if ($start.timed_out -or $null -eq $start.exit_code) { return -2 }",
         "if ($startExit -eq -2)",
         "foreach ($line in [System.IO.File]::ReadLines($EnvFile))",
         "if ($key -ne 'WORKER_BUILD_ID')",
         "Remove-Item -LiteralPath ('Env:' + $key) -ErrorAction SilentlyContinue",
         "$startExit = Invoke-Compose-Recreate-Start -ComposeArgs $newArgs",
-        "& $docker image tag $rollbackTag $latestTag",
+        "Invoke-StagingDocker -Arguments @('image','tag',$rollbackTag,$latestTag)",
         "$rollbackExit = Invoke-Compose-Recreate-Start -ComposeArgs $previousArgs",
         ". (Join-Path $PSScriptRoot 'windows_staging_reconcile.ps1')",
         "function Test-Docker-Engine-Ready",
@@ -72,21 +72,25 @@ def check(script: str) -> None:
         "if ($rollbackDecision -eq 'OLD_RUNNING')",
         "Rollback build identity does not match previous container; refuse recreate",
         "$env:WORKER_BUILD_ID = $oldBuildId",
-        "$rollbackConfig = ((& $docker @previousArgs config --format json)",
+        "$rollbackConfig = (Invoke-StagingDocker -Arguments (@($previousArgs) + @('config','--format','json'))",
         "$env:WORKER_BUILD_ID = $previousBuildEnvironment",
-
+        "function Invoke-StagingDocker",
+        "Invoke-BoundedSiteArchitectProcess -Executable $script:docker",
+        "@('--context','desktop-linux') + $Arguments",
+        "TIMEOUT_UNKNOWN_EFFECT: $Stage",
     ]
     for snippet in required:
         assert snippet in script, f"missing safety check: {snippet}"
     recovery = script.index('throw "ROLLBACK_IMAGE_MISSING:')
-    preserve = script.index("& $docker image tag $oldImage $rollbackTag")
-    guard = script.index("Assert-Exit 'rollback guard: verified image absent'")
+    preserve = script.index("Invoke-StagingDocker -Arguments @('image','tag',$oldImage,$rollbackTag)")
+    guard = script.index("-Stage 'rollback guard: verified image absent'")
     candidate_selection = script.index("$latestTag = $project + '-' + $Service + ':latest'")
     recreate = script.index("$startExit = Invoke-Compose-Recreate-Start -ComposeArgs $newArgs")
-    rollback_image = script.index("$rollbackImage = ((& $docker image inspect $rollbackTag")
+    rollback_image = script.index("$rollbackImage = Invoke-StagingDocker -Arguments @('image','inspect',$rollbackTag")
     assert recovery < preserve < rollback_image < guard < candidate_selection < recreate
     assert not re.search(r"(?m)^\s*& \$docker .*\bbuild\s+--quiet\b", script)
-    artifact_branch = script[candidate_selection:script.index("$newImage = ((& $docker image inspect $latestTag")]
+    assert not re.search(r"(?m)^\s*[^#\n]*&\s*\$docker\b", script), "unbounded Docker invocation"
+    artifact_branch = script[candidate_selection:script.index("$newImage = Invoke-StagingDocker -Arguments @('image','inspect',$latestTag")]
     assert "& $docker @newArgs build --quiet $Service" not in artifact_branch, (
         "Neither Worker candidate may compile on Windows"
     )
@@ -95,19 +99,19 @@ def check(script: str) -> None:
     assert artifact_branch.index("Read-Staging-Verified-Worker-Image") < artifact_branch.index(
         "& gh attestation verify $artifact.Archive -R $repo"
     ) < artifact_branch.index("Assert-Exit 'verify signed GitHub Worker provenance'") < artifact_branch.index(
-        "& $docker image load --input $artifact.Archive"
-    ) < artifact_branch.index("& $docker image tag $artifact.ImageId $latestTag")
-    assert "& $docker exec alegria_temporal_worker /usr/local/bin/temporal_starter" in script
+        "Invoke-StagingDocker -Arguments @('image','load','--input',$artifact.Archive)"
+    ) < artifact_branch.index("Invoke-StagingDocker -Arguments @('image','tag',$artifact.ImageId,$latestTag)")
+    assert "Invoke-StagingDocker -Arguments @('exec','alegria_temporal_worker','/usr/local/bin/temporal_starter'" in script
     assert " @newArgs run --rm --no-deps" not in script, (
         "terminal-run reconciliation must reuse the running worker, not a temporary Compose run"
     )
-    reconcile = script.index("Assert-Exit 'Temporal terminal-run reconciliation'")
+    reconcile = script.index("-Stage 'Temporal terminal-run reconciliation'")
     active_guard = script.index("if ($activeCount -ne '0')")
     assert candidate_selection < reconcile < active_guard < recreate, (
         "verify Temporal terminal state using the candidate CLI before replacing a worker"
     )
     readback = script.index("$decision = Wait-Worker-Reconciliation -StartExit $startExit")
-    rollback_tag = script.index("& $docker image tag $rollbackTag $latestTag")
+    rollback_tag = script.index("Invoke-StagingDocker -Arguments @('image','tag',$rollbackTag,$latestTag)")
     assert recreate < readback < rollback_tag, (
         "inspect exact candidate after a Docker start error BEFORE changing rollback tags"
     )
@@ -169,12 +173,12 @@ def main() -> None:
 
     # Negative mutation cases must fail closed, not silently pass.
     for fragment in (
-        "& $docker image inspect $rollbackTag --format '{{.Id}}'",
+        "Invoke-StagingDocker -Arguments @('image','inspect',$rollbackTag,'--format','{{.Id}}')",
         "$rollbackExit = Invoke-Compose-Recreate-Start -ComposeArgs $previousArgs",
         "$decision = Wait-Worker-Reconciliation -StartExit $startExit",
         "if ($decision -eq 'ENGINE_UNAVAILABLE')",
         "if ($decision -eq 'DEPLOYED_AFTER_START_ERROR')",
-        "$rollbackImage = ((& $docker image inspect $rollbackTag --format '{{.Id}}')",
+        "$rollbackImage = Invoke-StagingDocker -Arguments @('image','inspect',$rollbackTag",
         "if ($startExit -eq -2)",
         "WHERE status NOT IN ('done','failed');",
         "$jobsJson = & gh run view ([string]$run.databaseId) -R $repo --json jobs",

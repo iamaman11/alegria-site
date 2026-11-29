@@ -204,8 +204,8 @@ pwsh -NoProfile -File infra/local/windows_site_architect_pilot_acceptance.ps1 `
 ```
 
 The script checks that the running Acquisition container uses the exact
-attested SHA, is managed by the dedicated owner Compose project, and has a
-read-only root, no capabilities/ports and an internal-only network. Existing
+attested SHA **and matching image ID**, is healthy, is managed by the dedicated
+owner Compose project, and has a read-only root, no capabilities/ports and an internal-only network. Existing
 SQL roles or a fixture do **not** by themselves make this a `GO`. A Plan
 failure does not install, remove or restart anything.
 
@@ -238,8 +238,13 @@ pwsh -NoProfile -File infra/local/windows_site_architect_pilot_acceptance.ps1 `
   -Action ExportFixture -SourceSha $sha -InputPath $input -OutputPath $output
 ```
 
-The native Acquisition binary runs once with `--network none`, read-only
-filesystem and no extra capabilities. The output contains separate source
+The native Acquisition binary runs once with `--network none`, `--pull never`, read-only
+filesystem and no extra capabilities. Every Docker call uses the exact
+`desktop-linux` context and the bounded native-process helper. Fixture export
+has a 30-second deadline and a unique container name for manual readback. If
+Docker times out, its external effect is **unknown**: inspect that exact name
+and Docker Engine before any new attempt; the script never retries, deletes or
+claims success automatically. The output contains separate source
 and request issuer intents, a native canonical operator catalog, and a
 *private candidate Start intent*. All are **unsigned, unapproved and
 unstarted**. Repeating the identical command for the same output is a

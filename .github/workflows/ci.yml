@@ -2248,8 +2248,10 @@ jobs:
         run: |
           python automation/check_windows_staging_rollback.py
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_reconcile.ps1
+          pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_docker_boundary.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_image_artifact.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1
+          pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_pilot_acceptance.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1
 
   gate:
