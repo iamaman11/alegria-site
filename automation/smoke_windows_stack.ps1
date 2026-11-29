@@ -501,6 +501,7 @@ try {
             [string]$Stage, [string]$StandardInput, [switch]$AllowMissing)
         $script:ciHashArguments = @($Arguments)
         $script:ciHashStdin = $StandardInput
+        $script:ciHashPgEnv = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA')
         if ($PSBoundParameters.ContainsKey('StandardInput')) {
             return "cloudflared $('e' * 64)`nsigned-ingress $('f' * 64)"
         }
@@ -531,6 +532,15 @@ try {
         $transportHashes.'signed-ingress' -cne ('f' * 64)) {
         throw 'Cloudflared projected Compose hash must use the exact ingress ID over stdin'
     }
+    $priorPgImageSha = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA')
+    $fixtureImageSha = 'a' * 40
+    $fixtureRepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    $effectiveHash = Read-SiteArchitectEffectiveConnectorHash -Docker 'ci-no-docker.exe' `
+        -RepoRoot $fixtureRepoRoot -RequestedSha $fixtureImageSha -IngressId $ingressId -TimeoutSeconds 2
+    if ($effectiveHash -cne ('e' * 64) -or $script:ciHashPgEnv -cne $fixtureImageSha -or
+        [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA') -cne $priorPgImageSha) {
+        throw 'Effective connector hash must scope the requested image SHA and restore the caller environment'
+    }
     $script:ciHashArguments = $null
     try {
         Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
@@ -546,6 +556,17 @@ try {
         throw 'Invalid ingress namespace must be rejected before querying Docker Compose'
     }
     try {
+        Read-SiteArchitectEffectiveConnectorHash -Docker 'ci-no-docker.exe' `
+            -RepoRoot $fixtureRepoRoot -RequestedSha $fixtureImageSha `
+            -IngressId 'bad-id' -TimeoutSeconds 2 | Out-Null
+        throw 'Effective connector hash accepted an invalid ingress ID'
+    } catch {
+        if ($_.Exception.Message -cnotmatch '^Invalid target for effective cloudflared Compose hash') { throw }
+    }
+    if ([Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA') -cne $priorPgImageSha) {
+        throw 'Effective connector hash must restore the image SHA after a Compose validation failure'
+    }
+    try {
         Read-SiteArchitectPlanComposeHashes -Docker 'ci-no-docker.exe' `
             -RepoRoot 'C:\ci-fixture' -Project 'alegria-site-architect-transport' `
             -ComposeFile (Join-Path $PSScriptRoot '../infra/site_architect/compose.pure-owners-pilot.yml') `
@@ -559,6 +580,7 @@ try {
     Set-Item Function:\Invoke-SiteArchitectPlanDocker -Value $realHashPlanDocker
     Remove-Variable ciHashArguments -Scope Script -ErrorAction SilentlyContinue
     Remove-Variable ciHashStdin -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable ciHashPgEnv -Scope Script -ErrorAction SilentlyContinue
 }
 Write-Output 'DOCKER_CONTROL_PURE_PLAN_CONTRACT=PASS'
 $planSource = [System.IO.File]::ReadAllText($planPath)

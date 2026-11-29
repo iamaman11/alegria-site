@@ -183,6 +183,55 @@ function Read-SiteArchitectPlanComposeHashes {
     return $hashes
 }
 
+function Read-SiteArchitectEffectiveConnectorHash {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Docker,
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [Parameter(Mandatory)][string]$RequestedSha,
+        [Parameter(Mandatory)][string]$IngressId,
+        [Parameter(Mandatory)][int]$TimeoutSeconds
+    )
+
+    # The first transport hash is computed while the requested image SHA is
+    # in scope. The runtime-namespace hash is computed later, after that
+    # scope has ended; Compose still requires the same explicit interpolation.
+    if ($RequestedSha -cnotmatch '^[a-f0-9]{40}$') {
+        throw 'Effective connector hash requires an exact image SHA'
+    }
+    $previous = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA')
+    try {
+        $env:SITE_ARCHITECT_PG_IMAGE_SHA = $RequestedSha
+        $hashes = Read-SiteArchitectPlanComposeHashes -Docker $Docker -RepoRoot $RepoRoot `
+            -Project 'alegria-site-architect-transport' `
+            -ComposeFile (Join-Path $RepoRoot 'infra/site_architect/compose.transport-pilot.yml') `
+            -TimeoutSeconds $TimeoutSeconds -ExpectedServices @('signed-ingress','cloudflared') `
+            -IngressNetworkNamespaceId $IngressId
+        return $hashes.cloudflared
+    } finally {
+        Restore-SiteArchitectPlanEnvironment -Name 'SITE_ARCHITECT_PG_IMAGE_SHA' -Original $previous
+    }
+}
+
+function Restore-SiteArchitectPlanEnvironment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        # [string] silently coerces a missing env value to "" at parameter
+        # binding time. Keep the original null identity until restoration.
+        [AllowNull()][object]$Original
+    )
+
+    # PowerShell's .NET overload binding can convert $null to an empty string
+    # for SetEnvironmentVariable. Preserve *absence* rather than adding a new
+    # empty process variable to a read-only diagnostic invocation.
+    if ($null -eq $Original) {
+        Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, [string]$Original)
+    }
+}
+
 function Invoke-SiteArchitectReadOnlyPlan {
     [CmdletBinding()]
     param(
@@ -275,10 +324,10 @@ function Invoke-SiteArchitectReadOnlyPlan {
                 -Project $transportProject -ComposeFile (Join-Path $RepoRoot 'infra/site_architect/compose.transport-pilot.yml') `
                 -TimeoutSeconds $TimeoutSeconds -ExpectedServices @('signed-ingress','cloudflared')
         } finally {
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_OWNER_IMAGE_SHA', $oldOwnerSha)
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_OWNER_CATALOG_VOLUME', $oldCatalogue)
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA', $oldPgSha)
-            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PILOT_NETWORK', $oldPilotNetwork)
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_OWNER_IMAGE_SHA' $oldOwnerSha
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_OWNER_CATALOG_VOLUME' $oldCatalogue
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_PG_IMAGE_SHA' $oldPgSha
+            Restore-SiteArchitectPlanEnvironment 'SITE_ARCHITECT_PILOT_NETWORK' $oldPilotNetwork
         }
 
         $allVolumes = Invoke-SiteArchitectPlanDocker -Docker $Docker -TimeoutSeconds $TimeoutSeconds `
@@ -416,20 +465,19 @@ function Invoke-SiteArchitectReadOnlyPlan {
             }
 
             $hashes = if ($service.project -ceq $ownerProject) { $ownersHashes } else { $transportHashes }
+            $expectedHash = $hashes[$service.service]
             if ($service.service -ceq 'cloudflared' -and
                 $ingressCurrentId -cmatch '^[a-f0-9]{64}$') {
                 # Only the connector uses the runtime-resolved ingress ID.
                 # If ingress must be replaced, the dependency rule below still
                 # requests a connector refresh even when its current hash fits.
-                $hashes = Read-SiteArchitectPlanComposeHashes -Docker $Docker -RepoRoot $RepoRoot `
-                    -Project $transportProject `
-                    -ComposeFile (Join-Path $RepoRoot 'infra/site_architect/compose.transport-pilot.yml') `
-                    -TimeoutSeconds $TimeoutSeconds -ExpectedServices @('signed-ingress','cloudflared') `
-                    -IngressNetworkNamespaceId $ingressCurrentId
+                $expectedHash = Read-SiteArchitectEffectiveConnectorHash -Docker $Docker `
+                    -RepoRoot $RepoRoot -RequestedSha $RequestedSha `
+                    -IngressId $ingressCurrentId -TimeoutSeconds $TimeoutSeconds
             }
             $decision = Resolve-SiteArchitectPlanDecision -ExpectedImage $service.image `
                 -ExpectedProject $service.project -ExpectedService $service.service `
-                -ExpectedConfigHash $hashes[$service.service] -CandidateId $candidateId -Observed $observed
+                -ExpectedConfigHash $expectedHash -CandidateId $candidateId -Observed $observed
             $planning += [PSCustomObject]@{
                 name = $service.name
                 service = $service.service
