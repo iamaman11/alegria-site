@@ -1441,6 +1441,9 @@ jobs:
         if: matrix.shard == 'temporal_acquisition'
         with:
           node-version: "26"
+      - name: Install MCP loopback fixture dependencies
+        if: matrix.shard == 'temporal_acquisition'
+        run: npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
       - uses: actions/download-artifact@v7
         if: contains(fromJSON('["temporal_mixed_v6","temporal_mixed_v7","temporal_mixed_v2"]'), matrix.shard)
         with:
