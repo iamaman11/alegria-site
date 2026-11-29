@@ -20,7 +20,7 @@ $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $compose = Join-Path $root 'infra\site_architect\compose.pure-owners-pilot.yml'
 $project = 'alegria-site-architect-owners'
-$network = 'alegria-site-clean_temporal_pure_control'
+$network = $null
 $namespace = 'site-architect-pilot'
 $helper = 'temporalio/admin-tools:1.32.2'
 $acquisition = 'alegria_site_architect_acquisition_pilot_v1'
@@ -243,6 +243,7 @@ Invoke-GuardedDocker -Stage 'docker_engine_info' -Arguments @('info','--format',
 
 if ($Action -eq 'Status') {
     Assert-ExpectedDockerDesktop
+    $network = Resolve-SiteArchitectPilotNetwork $docker
     foreach ($name in @($acquisition, $orchestrator)) {
         $data = Container $name
         if (-not $data) { Write-Output "CONTAINER=$name STATUS=absent"; continue }
@@ -259,6 +260,8 @@ if ($AdoptExistingOwners -and $Action -ne 'Install') {
 $lifecycleMutex = Enter-OwnerLifecycleMutex
 try {
 Assert-ExpectedDockerDesktop
+$network = Resolve-SiteArchitectPilotNetwork $docker
+$env:SITE_ARCHITECT_PILOT_NETWORK = $network
 $before = @(Volumes)
 if ($Action -eq 'Remove') {
     $installed = $null

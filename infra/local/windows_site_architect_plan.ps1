@@ -225,7 +225,10 @@ function Invoke-SiteArchitectReadOnlyPlan {
         $oldOwnerSha = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_OWNER_IMAGE_SHA')
         $oldCatalogue = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_OWNER_CATALOG_VOLUME')
         $oldPgSha = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA')
+        $oldPilotNetwork = [Environment]::GetEnvironmentVariable('SITE_ARCHITECT_PILOT_NETWORK')
+        $pilotNetwork = Resolve-SiteArchitectPilotNetwork $Docker
         try {
+            $env:SITE_ARCHITECT_PILOT_NETWORK = $pilotNetwork
             $env:SITE_ARCHITECT_OWNER_IMAGE_SHA = $RequestedSha
             $env:SITE_ARCHITECT_OWNER_CATALOG_VOLUME = 'alegria_site_architect_catalog_pilot_' + $RequestedSha
             $env:SITE_ARCHITECT_PG_IMAGE_SHA = $RequestedSha
@@ -239,6 +242,7 @@ function Invoke-SiteArchitectReadOnlyPlan {
             [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_OWNER_IMAGE_SHA', $oldOwnerSha)
             [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_OWNER_CATALOG_VOLUME', $oldCatalogue)
             [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PG_IMAGE_SHA', $oldPgSha)
+            [Environment]::SetEnvironmentVariable('SITE_ARCHITECT_PILOT_NETWORK', $oldPilotNetwork)
         }
 
         $allVolumes = Invoke-SiteArchitectPlanDocker -Docker $Docker -TimeoutSeconds $TimeoutSeconds `
@@ -326,7 +330,7 @@ function Invoke-SiteArchitectReadOnlyPlan {
                 $network = [string]$current.HostConfig.NetworkMode
                 $mounts = @($current.Mounts)
                 if ($service.service -in @('acquisition','orchestrator')) {
-                    $confined = $confined -and $network -ceq 'alegria-site-clean_temporal_pure_control'
+                    $confined = $confined -and $network -ceq $pilotNetwork
                 }
                 if ($service.service -ceq 'orchestrator') {
                     # Current volume belongs to the CURRENT owner build,

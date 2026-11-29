@@ -118,8 +118,9 @@ thus retains its real ownership boundary.
 
 Create the separate `site-architect-pilot` **Temporal namespace** once, with
 one-day retention; verify it exists before bringing up owner pollers. The
-network `alegria-site-clean_temporal_pure_control` must already exist as an
-**internal-only** bridge connected to the Temporal server. No port is
+network `<temporal-project>_temporal_pure_control` must already exist as an
+**internal-only** Compose bridge attached to the Temporal server. The Windows
+operator resolves the project and verifies the bridge from Docker inventory. No port is
 published, no provider can be contacted, and the base `default` namespace is
 not used by these two new workers.
 

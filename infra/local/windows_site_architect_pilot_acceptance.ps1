@@ -23,7 +23,8 @@ $docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
 $privateRoot = Join-Path $HomeOnB 'runtime\site-architect-pilot'
 $image = "alegria-site-architect-acquisition:$SourceSha"
 $owner = 'alegria_site_architect_acquisition_pilot_v1'
-$isolatedNetwork = 'alegria-site-clean_temporal_pure_control'
+. (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
+$isolatedNetwork = Resolve-SiteArchitectPilotNetwork $docker
 
 function Assert-DockerExit([string]$Description) {
     if ($LASTEXITCODE -ne 0) { throw "$Description failed (Docker exit $LASTEXITCODE)" }
