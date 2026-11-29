@@ -217,7 +217,9 @@ function Restore-SiteArchitectPlanEnvironment {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Name,
-        [AllowNull()][string]$Original
+        # [string] silently coerces a missing env value to "" at parameter
+        # binding time. Keep the original null identity until restoration.
+        [AllowNull()][object]$Original
     )
 
     # PowerShell's .NET overload binding can convert $null to an empty string
@@ -226,7 +228,7 @@ function Restore-SiteArchitectPlanEnvironment {
     if ($null -eq $Original) {
         Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue
     } else {
-        [Environment]::SetEnvironmentVariable($Name, $Original)
+        [Environment]::SetEnvironmentVariable($Name, [string]$Original)
     }
 }
 
