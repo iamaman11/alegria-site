@@ -99,6 +99,68 @@ try {
 }
 Write-Output 'WINDOWS_STACK_PLAN_CONTRACT=PASS'
 
+$workerReady = $ast.Find({param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -ceq 'Wait-StackWorkerReady'
+}, $true)
+& {
+    . ([scriptblock]::Create($workerReady.Extent.Text))
+    $states = [Collections.Generic.Queue[hashtable]]::new()
+    function Get-StackWorkerState([string]$Service) { $states.Dequeue() }
+    $states.Enqueue(@{source='release';state='running';health='starting'})
+    $states.Enqueue(@{source='release';state='running';health='healthy'})
+    if ((Wait-StackWorkerReady 'outbox-worker' 'release').health -cne 'healthy') {
+        throw 'Outbox was not read back after its healthcheck started'
+    }
+    foreach ($health in @('unhealthy','not_configured')) {
+        $states.Enqueue(@{source='release';state='running';health=$health})
+        try {
+            Wait-StackWorkerReady 'outbox-worker' 'release' | Out-Null
+            throw 'Outbox must provide a healthy result'
+        } catch {
+            if ($_.Exception.Message -cnotmatch "^RECOVERY_REQUIRED: outbox-worker .*health=$health ") { throw }
+        }
+    }
+    $states.Enqueue(@{source='release';state='running';health='starting'})
+    try {
+        Wait-StackWorkerReady 'outbox-worker' 'release' 0 | Out-Null
+        throw 'Outbox readiness deadline must fail closed'
+    } catch {
+        if ($_.Exception.Message -cnotmatch '^RECOVERY_REQUIRED: outbox-worker .*health=starting ') { throw }
+    }
+    $states.Enqueue(@{source='release';state='running';health='not_configured'})
+    if ((Wait-StackWorkerReady 'temporal-worker' 'release').health -cne 'not_configured') {
+        throw 'Temporal without a Docker healthcheck must keep its explicit state'
+    }
+}
+Write-Output 'WINDOWS_STACK_WORKER_HEALTH_CONTRACT=PASS'
+
+$verifyStack = $ast.Find({param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -ceq 'Verify-Running-Stack'
+}, $true)
+& {
+    . ([scriptblock]::Create($verifyStack.Extent.Text))
+    $Project = 'fixture-project'
+    $running = @('alegria_neo4j','alegria_temporal_worker')
+    function Invoke-StackDocker([string[]]$Arguments) {
+        $format = $Arguments[-1]
+        if ($format -match 'json|\.Log' -or $format -notmatch '\.State\.Status') {
+            throw 'Stack readback must project scalar state fields without raw health logs'
+        }
+        switch ($Arguments[1]) {
+            'alegria_neo4j' { 'running|healthy|fixture-project' }
+            'alegria_temporal_worker' { 'running|not_configured|fixture-project' }
+            default {
+                if ($format -notmatch '\.State\.ExitCode') { throw 'One-shot exit code not projected' }
+                'exited|0|fixture-project'
+            }
+        }
+    }
+    if (@(Verify-Running-Stack).Count -ne 2) { throw 'Unexpected stack readback result' }
+}
+Write-Output 'WINDOWS_STACK_READBACK_CONTRACT=PASS'
+
 # Offline native Docker CONTROL regression; no Docker daemon, credentials,
 # access policies or mutable Windows B state are needed in the CI runner.
 $controlPath = Join-Path $PSScriptRoot '../infra/local/windows_site_architect_control.ps1'
