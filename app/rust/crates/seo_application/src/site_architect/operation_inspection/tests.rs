@@ -12,7 +12,20 @@ use crate::operation_adapter::semantic_extraction_registry;
 use crate::site_architect::{
     installed_semantic_operation_catalog, OperationAuthoringStageV1,
     OperationExecutionReadinessStatusV1, OperationGateV1, OperationNextActionV1,
+    OperationReadinessSummaryStatusV1,
 };
+
+#[test]
+fn readiness_statuses_keep_the_existing_wire_values() {
+    assert_eq!(
+        serde_json::to_value(OperationExecutionReadinessStatusV1::CatalogPreviewOnly).unwrap(),
+        "catalog_preview_only"
+    );
+    assert_eq!(
+        serde_json::to_value(OperationReadinessSummaryStatusV1::InstalledCatalogOnly).unwrap(),
+        "installed_catalog_only"
+    );
+}
 
 fn registry() -> SiteArchitectCatalog {
     installed_semantic_operation_catalog(

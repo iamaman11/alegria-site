@@ -195,20 +195,3 @@ pub(crate) fn local_catalog_execution_readiness(
         group_execution_verified: false,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn readiness_statuses_keep_the_existing_wire_values() {
-        assert_eq!(
-            serde_json::to_value(OperationExecutionReadinessStatusV1::CatalogPreviewOnly).unwrap(),
-            "catalog_preview_only"
-        );
-        assert_eq!(
-            serde_json::to_value(OperationReadinessSummaryStatusV1::InstalledCatalogOnly).unwrap(),
-            "installed_catalog_only"
-        );
-    }
-}
