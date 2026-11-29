@@ -114,3 +114,24 @@ function Invoke-BoundedSiteArchitectProcess {
         $process.Dispose()
     }
 }
+
+function Resolve-SiteArchitectPilotNetwork([string]$Docker) {
+    $context = @('--context', 'desktop-linux')
+    $format = '{{index .Config.Labels "com.docker.compose.project"}}|{{json .NetworkSettings.Networks}}'
+    $server = Invoke-BoundedSiteArchitectProcess -Executable $Docker -TimeoutSeconds 10 `
+        -Arguments ($context + @('inspect','--type','container','--format',$format,'alegria_temporal'))
+    if ($server.exit_code -ne 0) { throw 'Cannot inspect the installed Temporal server' }
+    $project,$attached = $server.stdout.Trim() -split '\|',2
+    if ($project -cnotmatch '^[a-z0-9][a-z0-9_-]+$') { throw 'Temporal server has no valid Compose project' }
+    $network = "${project}_temporal_pure_control"
+    if (-not ($attached | ConvertFrom-Json -AsHashtable).Contains($network)) {
+        throw "Temporal server is not attached to $network"
+    }
+    $format = '{{.Internal}}|{{.Driver}}|{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.network"}}'
+    $proof = Invoke-BoundedSiteArchitectProcess -Executable $Docker -TimeoutSeconds 10 `
+        -Arguments ($context + @('network','inspect','--format',$format,$network))
+    if ($proof.exit_code -ne 0 -or $proof.stdout.Trim() -cne "true|bridge|$project|temporal_pure_control") {
+        throw "Temporal pilot network is not an internal bridge owned by $project"
+    }
+    return $network
+}

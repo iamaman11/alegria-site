@@ -63,4 +63,4 @@ volumes:
 networks:
   isolated-temporal:
     external: true
-    name: alegria-site-clean_temporal_pure_control
+    name: ${SITE_ARCHITECT_PILOT_NETWORK:?Verified Temporal pilot network required}
