@@ -15,13 +15,18 @@ foreach ($action in $actions) {
     if ($source -cnotmatch "'${action}'") { throw "Missing lifecycle action: $action" }
 }
 $required = @('--no-build', '--pull', 'never', 'Read-Staging-Verified-Worker-Image',
-    'gh attestation verify', 'docker', 'ReplaceOldContainers', 'BackupDirectory',
+    "'attestation','verify'", 'docker', 'ReplaceOldContainers', 'BackupDirectory',
     'Assert-Previous-Volumes', 'Verify-Running-Stack',
     'Apply-Fresh-Business-Migrations', 'ALEGRIA_SCHEMA_BASELINE_MIGRATION',
     'Ensure-Pinned-Base-Images')
 foreach ($token in $required) {
     if (-not $source.Contains($token)) { throw "Lifecycle safety contract absent: $token" }
 }
+$directCalls = @($ast.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and
+    $node.Extent.Text -match '^\s*(?:&\s*)?(?:\$docker|\$gh|\$git|docker|gh|git)(?:\.exe)?\s'
+}, $true))
+if ($directCalls.Count) { throw 'Stack lifecycle must bound every direct Docker, Git and GitHub CLI call' }
 $withoutBlockComments = [regex]::Replace($source, '(?s)<#.*?#>', '')
 $program = ($withoutBlockComments -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
 if ($program -match '(?m)\b(?:docker|\$docker)\s+(?:build|compose\s+build)\b' -or
@@ -113,6 +118,19 @@ foreach ($path in @($controlPath, $processPath, $planPath, $imagesPath,
 }
 . $processPath
 $pwsh = (Get-Process -Id $PID).Path
+$stackNative = $ast.Find({param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -ceq 'Invoke-StackNative'
+}, $true)
+. ([scriptblock]::Create($stackNative.Extent.Text))
+try {
+    Invoke-StackNative $pwsh @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 10') 'release lookup' 1
+    throw 'Stack CLI call was allowed to outlive its deadline'
+} catch {
+    if ($_.Exception.Message -cnotmatch '^release lookup: timeout \(elapsed_ms=\d+\)$') { throw }
+}
+$missingImage = Invoke-StackNative $pwsh @('-NoProfile','-NonInteractive','-Command','exit 1') 'inspect fixture' -AllowedExitCodes @(0,1)
+if ($missingImage.exit_code -ne 1) { throw 'Stack must preserve allowed nonzero exits for expected absence' }
 $ok = Invoke-BoundedSiteArchitectProcess -Executable $pwsh -TimeoutSeconds 5 `
     -Arguments @('-NoProfile', '-NonInteractive', '-Command', 'Write-Output "OK WITH SPACE"')
 if ($ok.timed_out -or $ok.exit_code -ne 0 -or $ok.stdout.Trim() -cne 'OK WITH SPACE') {

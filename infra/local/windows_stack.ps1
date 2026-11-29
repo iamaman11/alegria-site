@@ -42,14 +42,24 @@ $running = @('alegria_postgres', 'alegria_postgres_temporal', 'alegria_pgbouncer
 $volumes = @('postgres18_data', 'postgres_temporal18_data', 'neo4j_data',
     'qdrant20_data', 'static_site_releases')
 
-function Assert-Exit([string]$Stage) {
-    if ($LASTEXITCODE -ne 0) { throw "$Stage failed (exit $LASTEXITCODE)" }
+function Invoke-StackNative {
+    param(
+        [string]$Executable, [string[]]$Arguments, [string]$Stage,
+        [int]$TimeoutSeconds = 15, [int[]]$AllowedExitCodes = @(0)
+    )
+    $result = Invoke-BoundedSiteArchitectProcess -Executable $Executable `
+        -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+    $elapsed = "elapsed_ms=$($result.elapsed_ms)"
+    if ($result.error_kind) { throw "${Stage}: $($result.error_kind) ($elapsed)" }
+    if ($null -eq $result.exit_code -or $result.exit_code -notin $AllowedExitCodes) {
+        throw "${Stage}: exit $($result.exit_code) ($elapsed)"
+    }
+    return $result
 }
-function Invoke-StackDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15) {
-    $result = Invoke-BoundedSiteArchitectProcess -Executable $docker `
+function Invoke-StackDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15, [string]$Stage) {
+    if (-not $Stage) { $Stage = "Docker $($Arguments[0])" }
+    $result = Invoke-StackNative -Executable $docker -Stage $Stage `
         -Arguments (@('--context', 'desktop-linux') + $Arguments) -TimeoutSeconds $TimeoutSeconds
-    if ($result.timed_out) { throw "DOCKER_TIMEOUT: $($Arguments[0])" }
-    if ($result.exit_code -ne 0) { throw "DOCKER_FAILED: $($Arguments[0])" }
     return $result.stdout.Trim()
 }
 function Get-StackWorkerState([string]$Service) {
@@ -109,13 +119,13 @@ function Ensure-Pinned-Base-Images {
         'neo4j:2026.10.2', 'qdrant/qdrant:v1.20.1',
         'temporalio/admin-tools:1.32.2', 'temporalio/server:1.32.2')
     foreach ($image in $images) {
-        & $docker image inspect $image --format '{{.Id}}' 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            & $docker image pull $image 2>$null | Out-Null
-            Assert-Exit "pull pinned vendor image $image"
+        $present = Invoke-StackNative -Executable $docker -Stage "inspect pinned vendor image $image" `
+            -Arguments @('--context','desktop-linux','image','inspect',$image,'--format','{{.Id}}') `
+            -AllowedExitCodes @(0,1)
+        if ($present.exit_code -eq 1) {
+            Invoke-StackDocker @('image','pull',$image) 300 "pull pinned vendor image $image" | Out-Null
         }
-        & $docker image inspect $image --format '{{.Id}}' 2>$null | Out-Null
-        Assert-Exit "verify pinned vendor image $image"
+        Invoke-StackDocker @('image','inspect',$image,'--format','{{.Id}}') 15 "verify pinned vendor image $image" | Out-Null
     }
     Write-Output "BASE_IMAGES=READY COUNT=$($images.Count)"
 }
@@ -156,31 +166,18 @@ function Apply-Fresh-Business-Migrations {
     if (-not $delta.Count) { Write-Output 'POST_BASELINE_MIGRATIONS=NONE'; return }
 
     $folder = '/tmp/alegria-migrations-' + [guid]::NewGuid().ToString('n')
-    $created = $false
-    try {
-        & $docker exec alegria_postgres mkdir -p $folder 2>$null
-        Assert-Exit 'create temporary migration folder'
-        $created = $true
-        & $docker cp (Join-Path $root 'app\db\migrations') ('alegria_postgres:' + $folder + '/migrations') 2>$null
-        Assert-Exit 'copy canonical SQL migrations into PostgreSQL container'
-        $paths = @($delta | ForEach-Object { $folder + '/migrations/' + $_.Name })
-        $shell = 'set -eu; for f in ' + ($paths -join ' ') +
-            '; do echo "MIGRATION=${f##*/}"; psql -X -q -v ON_ERROR_STOP=1 ' +
-            '-U postgres -d alegria -f "$f" >/dev/null 2>' + $folder +
-            '/last-error.log; done; echo POST_BASELINE_MIGRATIONS=PASS'
-        & $docker exec alegria_postgres sh -ec $shell 2>$null
-        $status = $LASTEXITCODE
-        if ($status -ne 0) {
-            & $docker exec alegria_postgres tail -n 12 ($folder + '/last-error.log') 2>$null
-            throw "Post-baseline migration chain failed: exit $status"
-        }
-        Write-Output "POST_BASELINE_COUNT=$($delta.Count)"
-    } finally {
-        if ($created) {
-            & $docker exec alegria_postgres rm -r $folder 2>$null | Out-Null
-            Assert-Exit 'remove exact temporary migration files'
-        }
-    }
+    Invoke-StackDocker @('exec','alegria_postgres','mkdir','-p',$folder) 15 'create temporary migration folder' | Out-Null
+    Invoke-StackDocker @('cp',(Join-Path $root 'app\db\migrations'),("alegria_postgres:$folder/migrations")) `
+        60 'copy canonical SQL migrations' | Out-Null
+    $paths = @($delta | ForEach-Object { $folder + '/migrations/' + $_.Name })
+    $shell = 'set -eu; for f in ' + ($paths -join ' ') +
+        '; do echo "MIGRATION=${f##*/}"; psql -X -q -v ON_ERROR_STOP=1 ' +
+        '-U postgres -d alegria -f "$f" >/dev/null 2>' + $folder +
+        '/last-error.log; done; echo POST_BASELINE_MIGRATIONS=PASS'
+    # Preserve the staging folder on failure, especially if server-side SQL may still be running.
+    Invoke-StackDocker @('exec','alegria_postgres','sh','-ec',$shell) 300 "apply migrations ($folder)"
+    Invoke-StackDocker @('exec','alegria_postgres','rm','-r',$folder) 15 'remove exact temporary migration files' | Out-Null
+    Write-Output "POST_BASELINE_COUNT=$($delta.Count)"
 }
 
 if (($PlanId -or $ConfirmReconciled) -and $Action -ne 'Update') { throw 'Apply flags require Update' }
@@ -228,23 +225,21 @@ if ($Action -eq 'Remove') {
 if (-not $Commit) { throw "$Action requires -Commit <full GitHub SHA>" }
 if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw 'Private EnvFile missing' }
 $EnvFile = (Resolve-Path -LiteralPath $EnvFile).Path
-if (-not (Get-Command gh -ErrorAction SilentlyContinue) -or
-    -not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'GitHub CLI and git are required' }
-$installerSha = (& git -C $root rev-parse HEAD | Out-String).Trim()
-Assert-Exit 'source checkout SHA'
-$modified = & git -C $root status --porcelain -- 'infra/local/windows_stack.ps1' `
-    'infra/local/windows_staging.ps1' 'infra/local/windows_staging_image.ps1' `
-    'infra/local/windows_staging_reconcile.ps1' 'infra/local/windows_site_architect_process.ps1' 'docker-compose.yml'
-Assert-Exit 'installer source status'
-if (($modified | Out-String).Trim()) { throw 'Installer sources have local modifications' }
-$remoteSha = (& gh api "repos/$repo/commits/main" --jq .sha | Out-String).Trim()
-Assert-Exit 'canonical main SHA'
+$gh = (Get-Command gh -CommandType Application -ErrorAction Stop).Source | Select-Object -First 1
+$git = (Get-Command git -CommandType Application -ErrorAction Stop).Source | Select-Object -First 1
+$installerSha = (Invoke-StackNative $git @('-C',$root,'rev-parse','HEAD') 'source checkout SHA').stdout.Trim()
+$installerFiles = @('infra/local/windows_stack.ps1','infra/local/windows_staging.ps1',
+    'infra/local/windows_staging_image.ps1','infra/local/windows_staging_reconcile.ps1',
+    'infra/local/windows_site_architect_process.ps1','docker-compose.yml')
+$modified = (Invoke-StackNative $git (@('-C',$root,'status','--porcelain','--') + $installerFiles) 'installer source status').stdout
+if ($modified.Trim()) { throw 'Installer sources have local modifications' }
+$remoteSha = (Invoke-StackNative $gh @('api',"repos/$repo/commits/main",'--jq','.sha') 'canonical main SHA' 30).stdout.Trim()
 if ($remoteSha -cne $installerSha) { throw 'Installer must run from current canonical main' }
 # Operator-only merges must not require a fresh Rust image build. A previously
 # packaged Worker release is valid while it remains in main's ancestry. The
 # release artifact is still verified against its own exact source SHA.
-& git -C $root merge-base --is-ancestor $Commit $installerSha
-if ($LASTEXITCODE -ne 0) { throw 'Worker release SHA is not an ancestor of canonical main' }
+$ancestor = Invoke-StackNative $git @('-C',$root,'merge-base','--is-ancestor',$Commit,$installerSha) 'check Worker release ancestry' -AllowedExitCodes @(0,1)
+if ($ancestor.exit_code -eq 1) { throw 'Worker release SHA is not an ancestor of canonical main' }
 
 # File variables take precedence only when no same-named process environment
 # variable is set. Remove inherited shadows; keep the exact deployment ID.
@@ -272,10 +267,8 @@ if ($Action -in @('Plan','Update')) {
     if (-not (Test-Path -LiteralPath $promotionCompose -PathType Leaf)) {
         throw 'Prepare the exact GitHub release checkout in B:\Alegria\runtime before planning'
     }
-    $expectedBlob=(& git -C $root rev-parse "${Commit}:docker-compose.yml" | Out-String).Trim()
-    Assert-Exit 'resolve committed release Compose'
-    $actualBlob=(& git -C $root hash-object --path=docker-compose.yml $promotionCompose | Out-String).Trim()
-    Assert-Exit 'verify prepared release Compose'
+    $expectedBlob=(Invoke-StackNative $git @('-C',$root,'rev-parse',"${Commit}:docker-compose.yml") 'resolve committed release Compose').stdout.Trim()
+    $actualBlob=(Invoke-StackNative $git @('-C',$root,'hash-object','--path=docker-compose.yml',$promotionCompose) 'verify prepared release Compose').stdout.Trim()
     if ($actualBlob -cne $expectedBlob) { throw 'Release Compose file differs from GitHub commit' }
     $script:promotionComposeArgs=@('compose','--env-file',$EnvFile,'-p',$Project,
         '--project-directory',$promotionRoot,'-f',$promotionCompose)
@@ -362,8 +355,12 @@ foreach ($volume in $volumes) {
         throw "Project volume already exists: $volume; choose a new project name for a fresh install"
     }
 }
-$otherNames = @(& $docker ps -a --format '{{.Names}}')
-Assert-Exit 'enumerate existing containers'
+function Get-StackContainerInventory {
+    (Invoke-StackDocker @('ps','-a','--no-trunc','--format','{{.ID}}|{{.Names}}')) -split '\r?\n' |
+        Where-Object { $_ }
+}
+$oldContainers = @(Get-StackContainerInventory)
+$otherNames = @($oldContainers | ForEach-Object { ($_ -split '\|', 2)[1] })
 if ($otherNames.Count -and -not $ReplaceOldContainers) {
     throw 'Other containers exist; explicit -ReplaceOldContainers and backups are required'
 }
@@ -379,18 +376,17 @@ if ($ReplaceOldContainers) {
 }
 
 . (Join-Path $PSScriptRoot 'windows_staging_image.ps1')
-$runsRaw = & gh run list -R $repo --commit $Commit `
-    --json databaseId,workflowName,conclusion,status,headSha --limit 100
-Assert-Exit 'list accepted release runs'
-$accepted = @((($runsRaw | Out-String) | ConvertFrom-Json) | Where-Object {
+$runsRaw = (Invoke-StackNative $gh @('run','list','-R',$repo,'--commit',$Commit,
+    '--json','databaseId,workflowName,conclusion,status,headSha','--limit','100') 'list accepted release runs' 45).stdout
+$accepted = @(($runsRaw | ConvertFrom-Json) | Where-Object {
     $_.workflowName -eq 'ci' -and $_.status -eq 'completed' -and
     $_.conclusion -eq 'success' -and $_.headSha -ceq $Commit
 } | Sort-Object databaseId -Descending)
 $releaseRun = $null
 foreach ($run in $accepted) {
-    $raw = & gh run view ([string]$run.databaseId) -R $repo --json jobs,headBranch
-    Assert-Exit 'inspect release packaging jobs'
-    $details = ($raw | Out-String) | ConvertFrom-Json
+    $raw = (Invoke-StackNative $gh @('run','view',([string]$run.databaseId),'-R',$repo,
+        '--json','jobs,headBranch') 'inspect release packaging jobs' 30).stdout
+    $details = $raw | ConvertFrom-Json
     if ($details.headBranch -ne 'main') { continue }
     if (@($details.jobs | Where-Object { $_.name -eq 'package' -and $_.conclusion -eq 'success' }).Count -eq 1 -and
         @($details.jobs | Where-Object { $_.name -eq 'package-outbox' -and $_.conclusion -eq 'success' }).Count -eq 1) {
@@ -405,30 +401,24 @@ foreach ($service in @('outbox-worker', 'temporal-worker')) {
     $folder = Join-Path $downloadRoot ($service + '-install-' + [guid]::NewGuid().ToString('n'))
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     try {
-        & gh run download $releaseRun -R $repo -n ($service + '-image-' + $Commit) -D $folder
-        Assert-Exit "download certified $service image"
+        Invoke-StackNative $gh @('run','download',$releaseRun,'-R',$repo,
+            '-n',($service + '-image-' + $Commit),'-D',$folder) "download certified $service image" 300 | Out-Null
         $image = Read-Staging-Verified-Worker-Image -ArtifactDirectory $folder `
             -ExpectedSha $Commit -Service $service
-        $attestation = & gh attestation verify $image.Archive -R $repo `
-            --signer-workflow "$repo/.github/workflows/ci.yml" `
-            --deny-self-hosted-runners --format json
-        Assert-Exit "verify GitHub $service attestation"
-        if (-not @((($attestation | Out-String) | ConvertFrom-Json)).Count) {
+        $attestation = (Invoke-StackNative $gh @('attestation','verify',$image.Archive,'-R',$repo,
+            '--signer-workflow',"$repo/.github/workflows/ci.yml",'--deny-self-hosted-runners',
+            '--format','json') "verify GitHub $service attestation" 90).stdout
+        if (-not @($attestation | ConvertFrom-Json).Count) {
             throw "$service has no valid GitHub attestation"
         }
-        & $docker image load --input $image.Archive | Out-Null
-        Assert-Exit "load $service image"
+        Invoke-StackDocker @('image','load','--input',$image.Archive) 300 "load $service image" | Out-Null
         $nativeTag = if ($service -eq 'outbox-worker') { 'alegria-outbox:ci' } else { 'alegria-seo-temporal:ci' }
-        $loadedId = (& $docker image inspect $nativeTag --format '{{.Id}}' | Out-String).Trim()
-        Assert-Exit 'inspect loaded Worker ID'
-        $label = (& $docker image inspect $nativeTag `
-            --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' | Out-String).Trim()
-        Assert-Exit 'inspect loaded Worker source label'
+        $loadedId = Invoke-StackDocker @('image','inspect',$nativeTag,'--format','{{.Id}}')
+        $label = Invoke-StackDocker @('image','inspect',$nativeTag,'--format','{{index .Config.Labels "by.alegria.source-head-sha"}}')
         if ($loadedId -cne $image.ImageId -or $label -cne $Commit) {
             throw "$service image ID or canonical source label mismatch"
         }
-        & $docker image tag $image.ImageId ($Project + '-' + $service + ':latest')
-        Assert-Exit "tag exact $service image"
+        Invoke-StackDocker @('image','tag',$image.ImageId,($Project + '-' + $service + ':latest')) | Out-Null
     } finally {
         Remove-Item -LiteralPath $folder -Recurse -Force
     }
@@ -437,17 +427,15 @@ foreach ($service in @('outbox-worker', 'temporal-worker')) {
 Ensure-Pinned-Base-Images
 
 $before = @(All-Volumes)
-if ($otherNames.Count) {
-    $ids = @(& $docker ps -aq)
-    Assert-Exit 'list old container IDs'
-    $namesNow = @(& $docker ps -a --format '{{.Names}}')
-    Assert-Exit 'recheck container identities'
-    if (@(Compare-Object $otherNames $namesNow).Count -or $ids.Count -ne $otherNames.Count) {
+if ($oldContainers.Count) {
+    $observedContainers = @(Get-StackContainerInventory)
+    if (-not $observedContainers.Count -or @(Compare-Object $oldContainers $observedContainers).Count) {
         throw 'Concurrent container change: refuse cleanup'
     }
-    & $docker rm -f @ids | Out-Null
-    Assert-Exit 'remove previous Alegria containers without volumes'
-    if (@(& $docker ps -aq).Count) { throw 'Container cleanup incomplete' }
+    $ids = @($oldContainers | ForEach-Object { ($_ -split '\|', 2)[0] })
+    if (@($ids | Where-Object { $_ -cnotmatch '^[a-f0-9]{64}$' }).Count) { throw 'Invalid old container identity' }
+    Invoke-StackDocker (@('rm','-f') + $ids) 180 'remove previous Alegria containers' | Out-Null
+    if (@(Get-StackContainerInventory).Count) { throw 'Container cleanup incomplete' }
     Assert-Previous-Volumes $before
     Write-Output "OLD_CONTAINERS_REMOVED=$($ids.Count) VOLUMES_PRESERVED=$($before.Count)"
 }
