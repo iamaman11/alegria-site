@@ -17,9 +17,10 @@ const SITE_ARCHITECT_MCP_OPERATOR_REPLY_MAX_BYTES: u64 =
     seo_application::site_architect::DAG_READ_MAX_REPLY_BYTES as u64;
 const SITE_ARCHITECT_MCP_OPERATOR_REQUEST_MAX_BYTES: usize = 256;
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpRunStatus {
+    #[schemars(schema_with = "mcp_canonical_uuid_schema")]
     canonical_run_id: uuid::Uuid,
 }
 
@@ -72,32 +73,37 @@ struct McpCall {
     _meta: Option<Value>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpNewRecipe {
+    #[schemars(length(min = 1, max = 128))]
     tenant_id: String,
+    #[schemars(length(min = 1, max = 128))]
     run_id: String,
 }
 
 /// A trusted one-step draft scaffold. The author supplies only identity and
 /// the exact installed operation reference; input source identities, owner
 /// routes and provider parameters cannot be invented by this helper.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpPrepareStep {
+    #[schemars(length(min = 1, max = 128))]
     tenant_id: String,
+    #[schemars(length(min = 1, max = 128))]
     run_id: String,
+    #[schemars(length(min = 1, max = 64))]
     step_id: String,
     operation: seo_application::site_architect::OperationRef,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpOneRecipe {
     recipe: seo_application::site_architect::SiteRecipe,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpOneOperation {
     operation: seo_application::site_architect::OperationRef,
@@ -105,35 +111,36 @@ struct McpOneOperation {
     parameters: Option<seo_application::site_architect::RecipeParameters>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpEditRecipe {
     recipe: seo_application::site_architect::SiteRecipe,
+    #[schemars(length(min = 1, max = 128))]
     changes: Vec<seo_application::site_architect::RecipeChange>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpTwoRecipes {
     first: seo_application::site_architect::SiteRecipe,
     second: seo_application::site_architect::SiteRecipe,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpSavedExecution {
     plan: seo_application::site_architect::ExecutionPlan,
     receipt: seo_application::site_architect::OperationDagReceiptV1,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpCompareExecutions {
     first: McpSavedExecution,
     second: McpSavedExecution,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpNeedEvidence {
     batch: seo_application::site_architect::ConsumerNeedEvidenceBatchV1,
@@ -148,154 +155,24 @@ fn mcp_object_schema(fields: Value, required: &[&str]) -> Value {
     })
 }
 
-fn mcp_operation_schema() -> Value {
-    mcp_object_schema(
-        json!({"id":{"type":"string","minLength":1},"revision":{"type":"integer","minimum":1}}),
-        &["id", "revision"],
-    )
+fn mcp_canonical_uuid_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"string","format":"uuid","minLength":36,"maxLength":36})
 }
 
-fn mcp_input_schema() -> Value {
-    json!({"oneOf":[
-        mcp_object_schema(json!({"source":{"const":"external"},"artifact":{"type":"string"}}), &["source","artifact"]),
-        mcp_object_schema(json!({"source":{"const":"produced"},"step":{"type":"string"},"port":{"type":"string"}}), &["source","step","port"])
-    ]})
-}
-
-fn mcp_source_schema() -> Value {
-    mcp_object_schema(
-        json!({
-            "schema": mcp_operation_schema(),
-            "provenance":{"type":"string"}
-        }),
-        &["schema", "provenance"],
-    )
-}
-
-fn mcp_step_schema() -> Value {
-    mcp_object_schema(
-        json!({
-            "id":{"type":"string","minLength":1},
-            "operation":mcp_operation_schema(),
-            "inputs":{"type":"object","additionalProperties":mcp_input_schema()},
-            "parameters":{"type":"object","description":"Owner schema in site_architect_tools"},
-            "after":{"type":"array","uniqueItems":true,"items":{"type":"string"}}
-        }),
-        &["id", "operation", "inputs"],
-    )
-}
-
-fn mcp_recipe_schema() -> Value {
-    mcp_object_schema(
-        json!({
-            "schema_revision":{"const":2},
-            "scope":mcp_object_schema(json!({
-                "tenant_id":{"type":"string","minLength":1},
-                "run_id":{"type":"string","minLength":1}
-            }), &["tenant_id","run_id"]),
-            "sources":{"type":"object","additionalProperties":mcp_source_schema()},
-            "steps":{"type":"array","items":mcp_step_schema()}
-        }),
-        &["schema_revision", "scope", "steps"],
-    )
-}
-
-fn mcp_edit_schema() -> Value {
-    json!({"oneOf":[
-        mcp_object_schema(json!({"action":{"const":"add_step"},"step":mcp_step_schema()}), &["action","step"]),
-        mcp_object_schema(json!({"action":{"const":"remove_step"},"step":{"type":"string"}}), &["action","step"]),
-        mcp_object_schema(json!({"action":{"const":"set_operation"},"step":{"type":"string"},"operation":mcp_operation_schema()}), &["action","step","operation"]),
-        mcp_object_schema(json!({"action":{"const":"set_parameters"},"step":{"type":"string"},"parameters":{"type":"object"}}), &["action","step","parameters"]),
-        mcp_object_schema(json!({"action":{"const":"set_input"},"step":{"type":"string"},"port":{"type":"string"},"input":mcp_input_schema()}), &["action","step","port","input"]),
-        mcp_object_schema(json!({"action":{"const":"remove_input"},"step":{"type":"string"},"port":{"type":"string"}}), &["action","step","port"]),
-        mcp_object_schema(json!({"action":{"const":"set_after"},"step":{"type":"string"},"after":{"type":"array","uniqueItems":true,"items":{"type":"string"}}}), &["action","step","after"]),
-        mcp_object_schema(json!({"action":{"const":"upsert_source"},"artifact":{"type":"string"},"source":mcp_source_schema()}), &["action","artifact","source"]),
-        mcp_object_schema(json!({"action":{"const":"remove_source"},"artifact":{"type":"string"}}), &["action","artifact"])
-    ]})
-}
-
-fn mcp_saved_execution_schema() -> Value {
-    // Short introspection schema, with the exact deeply nested Rust DTO
-    // enforced after deserialization. Only complete typed JSON values work;
-    // there is deliberately no path, URL, provider ID or receipt loader.
-    mcp_object_schema(
-        json!({
-            "plan":mcp_object_schema(json!({
-                "schema_revision":{"type":"integer"},
-                "scope":{"type":"object"},
-                "allowed_effects":{"type":"array"},
-                "external_artifacts":{"type":"object"},
-                "pinned_contracts":{"type":"array"},
-                "nodes":{"type":"array"},
-                "hash":{"type":"string"}
-            }), &["schema_revision","scope","allowed_effects","external_artifacts","pinned_contracts","nodes","hash"]),
-            "receipt":mcp_object_schema(json!({
-                "plan_hash":{"type":"string"},
-                "order":{"type":"array"},
-                "artifacts":{"type":"object"},
-                "produced_evidence":{"type":"object"},
-                "owner_results":{"type":"object"}
-            }), &["plan_hash","order","artifacts","produced_evidence","owner_results"])
-        }),
-        &["plan", "receipt"],
-    )
-}
-
-fn mcp_need_evidence_schema() -> Value {
-    // This schema is for MCP discovery; strongly typed, deny-unknown-fields
-    // Rust DTOs and strict size/hash/scope checks remain authoritative.
-    let source = mcp_object_schema(
-        json!({
-            "source_id":{"type":"string"}, "tenant_id":{"type":"string"},
-            "source_run_id":{"type":"string"}, "retrieval_channel":{"type":"string"},
-            "representation":{"enum":["primary_document","search_snippet","derived_summary","mirrored_document"]},
-            "primary_origin_id":{"type":"string"}, "primary_document_id":{"type":"string"},
-            "provenance_locator":{"type":"string"}, "document_payload_hash":{"type":"string"}
-        }),
-        &[
-            "source_id",
-            "tenant_id",
-            "source_run_id",
-            "retrieval_channel",
-            "representation",
-            "primary_origin_id",
-            "primary_document_id",
-            "provenance_locator",
-            "document_payload_hash",
-        ],
-    );
-    let observation = mcp_object_schema(
-        json!({
-            "observation_id":{"type":"string"}, "need_key":{"type":"string"},
-            "asserted_need":{"type":"string"}, "context":{"type":"string"},
-            "excerpt":{"type":"string"}, "excerpt_hash":{"type":"string"}, "source":source
-        }),
-        &[
-            "observation_id",
-            "need_key",
-            "asserted_need",
-            "context",
-            "excerpt",
-            "excerpt_hash",
-            "source",
-        ],
-    );
-    let hypothesis = mcp_object_schema(
-        json!({
-            "need_key":{"type":"string"}, "proposed_site_change":{"type":"string"},
-            "expected_benefit":{"type":"string"}
-        }),
-        &["need_key", "proposed_site_change", "expected_benefit"],
-    );
-    mcp_object_schema(
-        json!({"batch":mcp_object_schema(json!({
-        "schema_revision":{"const":1},
-        "scope":mcp_object_schema(json!({"tenant_id":{"type":"string"},"run_id":{"type":"string"}}), &["tenant_id","run_id"]),
-        "observations":{"type":"array","maxItems":128,"items":observation},
-        "hypotheses":{"type":"array","minItems":1,"maxItems":32,"items":hypothesis}
-    }), &["schema_revision","scope","observations","hypotheses"])}),
-        &["batch"],
-    )
+fn mcp_input_dto_schema<T: schemars::JsonSchema>() -> schemars::Schema {
+    fn strip_annotations(schema: &mut schemars::Schema) {
+        if let Some(object) = schema.as_object_mut() {
+            object.remove("title");
+            object.remove("description");
+        }
+        schemars::transform::transform_subschemas(&mut strip_annotations, schema);
+    }
+    schemars::generate::SchemaSettings::draft2020_12()
+        .for_deserialize()
+        .with(|settings| settings.meta_schema = None)
+        .with_transform(strip_annotations)
+        .into_generator()
+        .into_root_schema_for::<T>()
 }
 
 fn mcp_site_architect_tools() -> Value {
@@ -309,86 +186,73 @@ fn mcp_site_architect_tools() -> Value {
         {
             "name":"site_architect_operation", "title":"Inspect one installed operation",
             "description":"Versioned ports, settings schema, explicit authoring stage, launch gates and next action. Local or JSON shape checks cannot authorize a provider call; settings never echoed.",
-            "inputSchema":mcp_object_schema(json!({
-                "operation":mcp_operation_schema(),
-                "parameters":{"type":"object","description":"Owner settings; omit to inspect only"}
-            }), &["operation"]),
+            "inputSchema":mcp_input_dto_schema::<McpOneOperation>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_one_step", "title":"Check one operation as a Temporal recipe",
             "description":"Typed single-step DAG preview, not admission. User ACL, one-use grant, sources, owner ValidateOnly and History unverified.",
-            "inputSchema":mcp_object_schema(json!({"recipe":mcp_recipe_schema()}), &["recipe"]),
+            "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
             "description":"Read by canonical UUID through the tenant-bound Unix operator. Completed V2 graphs can include bounded per-step server-observed timings, never owner/provider receipt attestation or execution controls.",
-            "inputSchema":mcp_object_schema(json!({
-                "canonical_run_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36}
-            }), &["canonical_run_id"]),
+            "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_new", "title":"Create a blank research recipe",
             "description":"Create a blank scoped recipe; drafts cannot run.",
-            "inputSchema":mcp_object_schema(json!({"tenant_id":{"type":"string","minLength":1},"run_id":{"type":"string","minLength":1}}), &["tenant_id","run_id"]),
+            "inputSchema":mcp_input_dto_schema::<McpNewRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_prepare_step", "title":"Prepare a typed one-step draft",
             "description":"Select an exact trusted operation contract; return an unbound one-step draft and versioned required input artifact identities. No owner DTO validation, source or Start is invented.",
-            "inputSchema":mcp_object_schema(json!({
-                "tenant_id":{"type":"string","minLength":1,"maxLength":128},
-                "run_id":{"type":"string","minLength":1,"maxLength":128},
-                "step_id":{"type":"string","minLength":1,"maxLength":64},
-                "operation":mcp_operation_schema()
-            }), &["tenant_id","run_id","step_id","operation"]),
+            "inputSchema":mcp_input_dto_schema::<McpPrepareStep>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_edit", "title":"Edit typed research steps",
             "description":"Atomically edit typed recipe and preview; no auto-connections or executable grant.",
-            "inputSchema":mcp_object_schema(json!({
-                "recipe":mcp_recipe_schema(),
-                "changes":{"type":"array","minItems":1,"maxItems":128,"items":mcp_edit_schema()}
-            }), &["recipe","changes"]),
+            "inputSchema":mcp_input_dto_schema::<McpEditRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_check", "title":"Validate a research recipe",
             "description":"Validate installed contracts, typed DAG ports/dependencies/settings locally; non-admitted preview.",
-            "inputSchema":mcp_object_schema(json!({"recipe":mcp_recipe_schema()}), &["recipe"]),
+            "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_diff", "title":"Compare research recipe hypotheses",
             "description":"Hash-only typed recipe comparison; no live provider data or measured SEO outcomes.",
-            "inputSchema":mcp_object_schema(json!({"first":mcp_recipe_schema(),"second":mcp_recipe_schema()}), &["first","second"]),
+            "inputSchema":mcp_input_dto_schema::<McpTwoRecipes>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_connections", "title":"Find compatible typed step connections",
             "description":"Exact-schema source/upstream binding hints, excluding immediate cycles. Not validated or granted.",
-            "inputSchema":mcp_object_schema(json!({"recipe":mcp_recipe_schema()}), &["recipe"]),
+            "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_inspect", "title":"Inspect a saved typed execution receipt",
             "description":"Locally inspect sealed V2 plan/receipt JSON, never file paths. Hash diagnostics; no external attestation.",
-            "inputSchema":mcp_saved_execution_schema(),
+            "inputSchema":mcp_input_dto_schema::<McpSavedExecution>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_compare_results", "title":"Compare two saved execution receipts",
             "description":"Compare two sealed V2 receipts, same tenant and exact sources. Hash-only; History unverified. No paths.",
-            "inputSchema":mcp_object_schema(json!({"first":mcp_saved_execution_schema(),"second":mcp_saved_execution_schema()}), &["first","second"]),
+            "inputSchema":mcp_input_dto_schema::<McpCompareExecutions>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_evidence", "title":"Assess independent consumer needs evidence",
             "description":"Group independent claimed primary consumer sources, excluding snippets/mirrors. No source/provider attestation.",
-            "inputSchema":mcp_need_evidence_schema(),
+            "inputSchema":mcp_input_dto_schema::<McpNeedEvidence>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         }
     ]})
@@ -1037,7 +901,7 @@ fn serve_site_architect_mcp<R: std::io::BufRead, W: std::io::Write>(
         if line.iter().all(|byte| byte.is_ascii_whitespace()) {
             continue;
         }
-        let response = match serde_json::from_slice::<Value>(&line) {
+        let response = match seo_application::parse_unique_json_bytes(&line) {
             Ok(request) => mcp_site_architect_message(request, catalog),
             Err(_) => Some(mcp_error(Value::Null, -32700, "Parse error")),
         };
@@ -1059,6 +923,28 @@ fn mcp_site_architect_server() -> Result<i32> {
 #[cfg(test)]
 mod site_architect_mcp_tests {
     use super::*;
+
+    #[test]
+    fn stdio_rejects_duplicate_nested_json_keys_before_dispatch() {
+        let input = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"site_architect_operation","arguments":{"operation":{"id":"semantic.entity_spans","revision":1},"parameters":{"mode":"first","mode":"last"}}}}"#;
+        let mut output = Vec::new();
+        serve_site_architect_mcp(&input[..], &mut output, &catalog()).unwrap();
+        let response: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(response["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn saved_execution_tool_advertises_nested_dto_fields() {
+        let tools = mcp_site_architect_tools();
+        let inspect = tools["tools"].as_array().unwrap().iter()
+            .find(|tool| tool["name"] == "site_architect_inspect").unwrap();
+        let schema = &inspect["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["$defs"]["OperationNode"]["additionalProperties"], false);
+        assert_eq!(schema["$defs"]["OperationNode"]["properties"]["inputs"]["type"], "object");
+        assert_eq!(schema["$defs"]["OwnerResultV1"]["properties"]["receipt_bytes"]["items"]["type"], "integer");
+    }
 
     fn catalog() -> seo_application::site_architect::SiteArchitectCatalog {
         let registry = seo_application::operation_adapter::semantic_extraction_registry().unwrap();
@@ -1123,10 +1009,9 @@ mod site_architect_mcp_tests {
         assert!(replies[1]["result"]["tools"].as_array().unwrap().iter().all(|tool| {
             tool["name"].as_str().is_some_and(|name| name.starts_with("site_architect_"))
         }));
-        assert!(
-            replies[1]["result"].to_string().len() < 24_576,
-            "tools/list should fit a compact model context"
-        );
+        let catalog_bytes = replies[1]["result"].to_string().len();
+        // Full nested DTO schemas are emitted for each MCP tool independently.
+        assert!(catalog_bytes < 32 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [
             "site_architect_operation",
             "site_architect_one_step",

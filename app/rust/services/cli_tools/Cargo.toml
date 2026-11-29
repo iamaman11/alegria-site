@@ -9,7 +9,8 @@ seo_steps = { path = "../../crates/seo_steps" }
 infrastructure = { path = "../../crates/infrastructure" }
 postgres_store = { path = "../../crates/postgres_store" }
 temporal_gateway = { path = "../../crates/temporal_gateway" }
-seo_application = { path = "../../crates/seo_application" }
+seo_application = { path = "../../crates/seo_application", features = ["mcp-schema"] }
+schemars = "1.2.3"
 trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 seo_ports = { path = "../../crates/seo_ports" }
 primitives = { path = "../../crates/primitives" }

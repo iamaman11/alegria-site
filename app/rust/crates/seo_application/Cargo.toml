@@ -3,6 +3,9 @@ name = "seo_application"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+mcp-schema = ["operation_protocol/mcp-schema"]
+
 [dependencies]
 contracts = { path = "../contracts" }
 operation_protocol = { path = "../operation_protocol" }

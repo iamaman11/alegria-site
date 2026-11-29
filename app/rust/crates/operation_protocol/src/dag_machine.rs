@@ -68,6 +68,7 @@ pub enum GenericDagError {
 
 /// Immutable, typed final result of one fully completed operation DAG.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReceiptV1 {
     pub plan_hash: PlanHash,

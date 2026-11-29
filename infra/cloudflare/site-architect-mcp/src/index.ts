@@ -5,6 +5,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { admitOneStep, type VerifiedSubject } from "./admission.js";
 import { verifiedAccessSubject } from "./access.js";
+import { startToolOutputV1Schema } from "./wire.js";
 
 // These opt-in bindings are intentionally omitted from the default (offline,
 // non-public) config. The release gate must provision them before deployment;
@@ -17,6 +18,7 @@ function createServer(subject: VerifiedSubject, releaseEnv: Env) {
     {
       description: "Ask the private native operator to consume an already approved one-use SQL request. Never authorizes a new tenant, grant, source, budget or arbitrary group.",
       inputSchema: z.object({ request_id: z.uuid() }).strict(),
+      outputSchema: startToolOutputV1Schema,
     },
     async ({ request_id }) => {
       const result = await admitOneStep(
@@ -27,6 +29,7 @@ function createServer(subject: VerifiedSubject, releaseEnv: Env) {
       );
       return {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        structuredContent: { schema_revision: 1, result },
         isError: result.status !== "request_reserved",
       };
     },

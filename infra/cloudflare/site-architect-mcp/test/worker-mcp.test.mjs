@@ -18,7 +18,20 @@ export default {
   fetch(request, env, ctx) {
     const aud = request.headers.get("X-Fixture-Audience");
     if (!aud) return worker.fetch(request, env, ctx);
-    return worker.fetch(request, env, {
+    const fixtureEnv = request.headers.get("X-Fixture-Admission") === "reserved" ? {
+      ...env,
+      ADMISSION_SIGNING_KEY_HEX: "ab".repeat(32),
+      ONE_STEP_ADMISSION: {
+        async fetch(admission) {
+          const { request_id } = await admission.json();
+          return Response.json({
+            schema_revision: 1, request_id, status: "request_reserved",
+            code: "one_use_reserved_execution_unverified",
+          });
+        },
+      },
+    } : env;
+    return worker.fetch(request, fixtureEnv, {
       waitUntil: ctx.waitUntil.bind(ctx),
       passThroughOnException: ctx.passThroughOnException.bind(ctx),
       access: {
@@ -64,7 +77,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
     },
   }] }));
   try {
-    function send(path, audience, protocol, method, params = {}) {
+    function send(path, audience, protocol, method, params = {}, reserve = false) {
       const headers = {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
@@ -73,6 +86,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         "cf-access-authenticated-user-email": allowedEmail,
       };
       if (audience) headers["x-fixture-audience"] = audience;
+      if (reserve) headers["x-fixture-admission"] = "reserved";
       if (protocol === modern) {
         if (method === "tools/call") headers["mcp-name"] = params.name;
         params = {
@@ -100,11 +114,31 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
       const listed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/list"));
       assert.deepEqual(listed.tools.map((tool) => tool.name), ["site_architect_run_one"]);
+      assert.equal(listed.tools[0].outputSchema.type, "object");
+      assert.deepEqual(listed.tools[0].outputSchema.required, ["schema_revision", "result"]);
       const called = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
         name: "site_architect_run_one",
         arguments: { request_id: "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca" },
       }));
       assert.equal(JSON.parse(called.content[0].text).code, "private_admission_not_configured");
+      assert.deepEqual(called.structuredContent, {
+        schema_revision: 1,
+        result: JSON.parse(called.content[0].text),
+      });
+      const requestId = "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca";
+      const reserved = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_run_one",
+        arguments: { request_id: requestId },
+      }, true));
+      assert.notEqual(reserved.isError, true, JSON.stringify(reserved));
+      assert.deepEqual(reserved.structuredContent, {
+        schema_revision: 1,
+        result: {
+          request_id: requestId,
+          status: "request_reserved",
+          code: "one_use_reserved_execution_unverified",
+        },
+      });
     }
   } finally {
     await runtime.dispose();

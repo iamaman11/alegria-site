@@ -61,6 +61,9 @@ chosen by ambient CLI credentials or a release-time environment variable.
   that Temporal Start was accepted or work completed. Any transport error or
   malformed admission reply is `start_outcome_unknown`; **never auto-retry**.
   Only independent SQL and Temporal server History inspection can reconcile.
+- The existing Start tool advertises an output schema and returns
+  `structuredContent` with `schema_revision: 1` and a typed `result`.
+  The text representation remains available to older clients.
 
 ## Build / tests (no Cloudflare release)
 

@@ -3,7 +3,11 @@ name = "operation_protocol"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+mcp-schema = ["dep:schemars"]
+
 [dependencies]
+schemars = { version = "1.2.3", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { workspace = true }

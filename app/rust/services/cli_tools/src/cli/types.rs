@@ -69,6 +69,15 @@ struct Cli {
 enum SiteArchitectCommand {
     /// Show the trusted, installed operation catalog and declared contracts.
     Tools,
+    /// Audit the V3 owner DTO coverage of a candidate catalog offline.
+    CatalogAudit {
+        /// Candidate catalog JSON file, or '-' for bounded stdin.
+        #[arg(long)]
+        catalog_file: String,
+        /// Require this operation@revision. May be repeated.
+        #[arg(long = "require")]
+        required_operations: Vec<String>,
+    },
     /// Inspect one installed operation and optionally check its typed settings.
     Operation {
         /// Exact installed operation identifier, not a provider URL or route.

@@ -1,4 +1,5 @@
-import { admissionReplyV1Schema, type SignedOneStepAdmissionV1 } from "./wire.ts";
+import { admissionReplyV1Schema, startReplyV1Schema, type SignedOneStepAdmissionV1 } from "./wire.ts";
+import type { z } from "zod";
 export type { SignedOneStepAdmissionV1 } from "./wire.ts";
 
 // Pure admission transport boundary. Only an authenticated resource handler
@@ -13,11 +14,7 @@ const EXACT_SCOPE = "site_architect.run_one";
 const PRIVATE_ADMISSION_URL = "http://admission.internal/v1/one-step";
 const ATTESTATION_TTL_SECONDS = 30;
 const MAX_ADMISSION_REPLY_BYTES = 2048;
-export type StartReply = {
-  status: "launch_blocked" | "request_reserved" | "start_outcome_unknown";
-  code: string;
-  request_id: string;
-};
+export type StartReply = z.infer<typeof startReplyV1Schema>;
 
 export interface AdmissionService {
   fetch(request: Request): Promise<Response>;
@@ -69,8 +66,8 @@ export async function sealOneStepAdmission(
   return { ...unsigned, signature_hex };
 }
 
-function reply(requestId: string, status: StartReply["status"], code: string): StartReply {
-  return { status, code, request_id: requestId };
+function reply(requestId: string, status: StartReply["status"], code: StartReply["code"]): StartReply {
+  return startReplyV1Schema.parse({ status, code, request_id: requestId });
 }
 
 export function validRequestId(value: unknown): value is string {
@@ -162,7 +159,9 @@ export async function admitOneStep(
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
-      redirect: "error",
+      // Workers only supports follow/manual. The response gate below rejects
+      // every redirect without sending the signed body to another destination.
+      redirect: "manual",
       signal: AbortSignal.timeout(10_000),
     }));
     if (!response.ok || response.redirected

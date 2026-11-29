@@ -56,6 +56,7 @@ const LEGACY_SITE_RECIPE_SCHEMA_REVISION: u16 = 1;
 /// never evidence of an authenticated Truth/source revision or permission to
 /// perform an effect. The authoritative runtime must verify those separately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RecipeSource {
     pub schema: ArtifactSchema,
@@ -65,6 +66,7 @@ pub struct RecipeSource {
 /// Human-authored references. Output identities and contract fingerprints
 /// are derived from the trusted catalog rather than copied from the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecipeInput {
     External {
@@ -77,6 +79,7 @@ pub enum RecipeInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RecipeStep {
     pub id: OperationInstanceId,
@@ -93,8 +96,10 @@ pub struct RecipeStep {
 /// No provider names, Task Queues, credentials or CLI commands belong in a
 /// recipe. Changing its step order/parameters never requires a Cargo build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SiteRecipe {
+    #[cfg_attr(feature = "mcp-schema", schemars(range(min = 1, max = 2)))]
     pub schema_revision: u16,
     pub scope: RunScope,
     #[serde(default)]
@@ -105,6 +110,7 @@ pub struct SiteRecipe {
 /// Small, stateless edits of a recipe. No step or provider is executable by
 /// editing it; the returned draft must still pass the existing DAG validator.
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecipeChange {
     AddStep {

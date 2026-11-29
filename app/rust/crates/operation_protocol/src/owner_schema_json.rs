@@ -95,9 +95,15 @@ impl<'de> Deserialize<'de> for UniqueJson {
     }
 }
 
+/// Decode a schema envelope without losing duplicate keys during map parsing.
+pub fn decode_unique_schema_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    let UniqueJson(value) = serde_json::from_slice(bytes)?;
+    Ok(value)
+}
+
 pub(crate) fn validate_json_schema_2020_12(bytes: &[u8]) -> Result<(), &'static str> {
-    let UniqueJson(schema) =
-        serde_json::from_slice(bytes).map_err(|_| "invalid/ambiguous descriptor JSON")?;
+    let schema =
+        decode_unique_schema_json(bytes).map_err(|_| "invalid/ambiguous descriptor JSON")?;
     match schema {
         // The impossible payload schema is the wire shape of Infallible.
         Value::Bool(false) => Ok(()),

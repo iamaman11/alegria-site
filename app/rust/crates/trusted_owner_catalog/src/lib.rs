@@ -10,18 +10,19 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use operation_protocol::{
-    ContractCatalog, IdempotencyPolicy, OperationContract, OperationRef,
-    OwnerDtoDescriptorFormatV3, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
+    decode_unique_schema_json, ArtifactTypeId, ContractCatalog, ContractHash, IdempotencyPolicy,
+    OperationContract, OperationOwnerId, OperationRef, OwnerDtoDescriptorFormatV3,
+    OwnerDtoDescriptorV3, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
     TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE, OPERATION_DAG_PARENT_QUEUE_V2,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use prost::Message;
 use prost_types::FileDescriptorSet;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const TRUSTED_CATALOG_ROOT: &str = "/etc/alegria";
-const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
+pub const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 
 #[cfg(unix)]
 fn verify_immutable_directory(path: &Path, trusted_uid: u32) -> Result<()> {
@@ -134,6 +135,101 @@ pub struct TrustedOwnerCatalog {
     /// Exact owner build that published the schema. Runtime deployment must
     /// separately attest that it is the build polling the relevant queue.
     schema_build_ids: BTreeMap<OperationRef, String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OwnerSchemaAuditV1 {
+    pub schema_revision: u16,
+    pub status: OwnerSchemaAuditStatusV1,
+    pub operations: Vec<AuditedOwnerOperationV1>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerSchemaAuditStatusV1 {
+    StructurallyValidOnly,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditedOwnerOperationV1 {
+    pub operation: OperationRef,
+    pub owner: OperationOwnerId,
+    pub build_id: String,
+    pub contract_hash: ContractHash,
+    pub schema_hash: ContractHash,
+    pub route_declared: bool,
+    pub inputs: BTreeMap<PortId, AuditedOwnerDtoV1>,
+    pub outputs: BTreeMap<PortId, AuditedOwnerDtoV1>,
+    pub failure: AuditedOwnerDtoV1,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditedOwnerDtoV1 {
+    pub schema_id: ArtifactTypeId,
+    pub revision: u32,
+    pub format: OwnerDtoDescriptorFormatV3,
+}
+
+impl From<&OwnerDtoDescriptorV3> for AuditedOwnerDtoV1 {
+    fn from(descriptor: &OwnerDtoDescriptorV3) -> Self {
+        Self {
+            schema_id: descriptor.schema_id.clone(),
+            revision: descriptor.revision,
+            format: descriptor.format,
+        }
+    }
+}
+
+/// Apply the installation checks to a candidate manifest without making it a
+/// trust root. The returned report exposes neither raw schemas nor routes.
+pub fn audit_v3_owner_schemas(
+    data: &[u8],
+    required: &[OperationRef],
+) -> Result<OwnerSchemaAuditV1> {
+    let catalog = decode_trusted_catalog(data)?;
+    anyhow::ensure!(
+        !catalog.owner_schemas.is_empty(),
+        "owner schema audit requires a structural V3 catalog"
+    );
+    for operation in required {
+        anyhow::ensure!(
+            catalog.owner_schemas.contains_key(operation),
+            "missing structural schema for {}@{}",
+            operation.id.as_str(),
+            operation.revision
+        );
+    }
+    let operations = catalog
+        .owner_schemas
+        .iter()
+        .map(|(operation, pin)| {
+            let schema = &pin.schema;
+            AuditedOwnerOperationV1 {
+                operation: operation.clone(),
+                owner: schema.owner.clone(),
+                build_id: catalog.schema_build_ids[operation].clone(),
+                contract_hash: schema.v2_contract_fingerprint.clone(),
+                schema_hash: pin.fingerprint.clone(),
+                route_declared: catalog.routes.catalog().contract(operation).is_some(),
+                inputs: schema
+                    .inputs
+                    .iter()
+                    .map(|(port, dto)| (port.clone(), dto.into()))
+                    .collect(),
+                outputs: schema
+                    .outputs
+                    .iter()
+                    .map(|(port, dto)| (port.clone(), dto.into()))
+                    .collect(),
+                failure: (&schema.failure).into(),
+            }
+        })
+        .collect();
+    Ok(OwnerSchemaAuditV1 {
+        schema_revision: 1,
+        status: OwnerSchemaAuditStatusV1::StructurallyValidOnly,
+        operations,
+    })
 }
 
 impl TrustedOwnerCatalog {
@@ -261,8 +357,13 @@ pub fn load_trusted_owner_bundle(path: &Path) -> Result<TrustedOwnerCatalog> {
 }
 
 fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
+    anyhow::ensure!(
+        data.len() as u64 <= MAX_CATALOG_BYTES,
+        "owner catalog exceeds the size limit"
+    );
+    let raw = decode_unique_schema_json(data).context("decode owner catalog as unique-key JSON")?;
     let config: TrustedCatalogFileV1 =
-        serde_json::from_slice(data).context("decode trusted owner route catalog")?;
+        serde_json::from_value(raw).context("decode trusted owner route catalog")?;
     anyhow::ensure!(
         (1..=3).contains(&config.schema_revision),
         "unsupported trusted route catalog version"
@@ -404,6 +505,19 @@ mod tests {
             record["parameter_schema"] = schema;
         }
         serde_json::to_vec(&json!({"schema_revision":revision,"entries":[record]})).unwrap()
+    }
+
+    #[test]
+    fn catalog_rejects_duplicate_keys_inside_parameter_schema() {
+        let original = manifest(2, Some(json!({"type":"object"})));
+        assert!(decode_trusted_catalog(&original).is_ok());
+        let ambiguous = String::from_utf8(original).unwrap().replacen(
+            "\"type\":\"object\"",
+            "\"type\":\"array\",\"type\":\"object\"",
+            1,
+        );
+        let error = decode_trusted_catalog(ambiguous.as_bytes()).err().unwrap();
+        assert!(format!("{error:#}").contains("duplicate"));
     }
 
     fn pinned_schema(contract: &OperationContract) -> PinnedOwnerOperationSchemaV3 {

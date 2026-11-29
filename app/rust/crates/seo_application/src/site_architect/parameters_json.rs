@@ -32,7 +32,10 @@ struct ParameterDescriptor {
 /// settings: the installed owner codec is the sole DTO validation boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct RecipeParameters(Value);
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+pub struct RecipeParameters(
+    #[cfg_attr(feature = "mcp-schema", schemars(with = "BTreeMap<String, Value>"))] Value,
+);
 
 impl<'de> Deserialize<'de> for RecipeParameters {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

@@ -77,7 +77,7 @@ test("private handoff carries signed verified subject and opaque ID; never a bea
     calls++;
     assert.equal(request.url, "http://admission.internal/v1/one-step");
     assert.equal(request.method, "POST");
-    assert.equal(request.redirect, "error");
+    assert.equal(request.redirect, "manual");
     assert.equal(request.headers.has("authorization"), false);
     const body = await request.json() as SignedOneStepAdmissionV1;
     assert.equal(body.schema_revision, 1);

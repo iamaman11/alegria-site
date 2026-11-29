@@ -632,6 +632,7 @@ dependencies = [
  "postgres_store",
  "primitives",
  "prost",
+ "schemars 1.2.3",
  "seo_application",
  "seo_ports",
  "seo_steps",
@@ -3309,6 +3310,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "hmac",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
