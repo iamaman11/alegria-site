@@ -143,8 +143,9 @@ mutex and refuse ambiguous timeout outcomes. This does not create a cross-
 principal authorization lease: no external issuer, private intent or Temporal
 workflow may be presumed inactive simply because Docker is healthy.
 
-`Install` exports the exact three Acquisition v3 routes **from the native
-GitHub image itself** and provisions a per-source-SHA, root-owned, immutable
+`Install` exports the approved Acquisition V3 routes **from the native
+GitHub image itself**. It accepts the original three-route set and the expanded
+set with HTML section extraction, and provisions a per-source-SHA, root-owned, immutable
 `/etc/alegria` catalog volume. Subsequent runs check the exact catalog hash,
 ownership and permissions without replacing it. The two independent workers
 use the dedicated Temporal namespace and internal-only control network. The

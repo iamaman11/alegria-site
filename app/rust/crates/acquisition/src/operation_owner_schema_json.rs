@@ -18,7 +18,7 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::operations::{
     ClassifySourcePage, EvaluateDomBlocks, PrepareEntitySpanInput, PrepareEntitySpanInputFailure,
-    PrepareEntitySpanRequest, PureAcquisitionOperation,
+    PrepareEntitySpanRequest, PureAcquisitionOperation, SectionHtml,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,9 @@ pub fn validate_acquisition_pure_input(
     }
     if operation == &EvaluateDomBlocks::contract().reference {
         return decode_input::<EvaluateDomBlocks>(payload);
+    }
+    if operation == &SectionHtml::contract().reference {
+        return decode_input::<SectionHtml>(payload);
     }
     if operation == &PrepareEntitySpanInput::contract().reference {
         return prepare(payload).map(|_| ());
@@ -76,6 +79,9 @@ pub fn execute_acquisition_pure(
     }
     if operation == &EvaluateDomBlocks::contract().reference {
         return evaluate::<EvaluateDomBlocks>(payload);
+    }
+    if operation == &SectionHtml::contract().reference {
+        return evaluate::<SectionHtml>(payload);
     }
     if operation == &PrepareEntitySpanInput::contract().reference {
         return encode_output(&prepare(payload)?);
@@ -199,6 +205,7 @@ pub fn acquisition_owner_schemas(
         generated_owner_schema::<ClassifySourcePage>(infallible())?,
         generated_owner_schema::<EvaluateDomBlocks>(infallible())?,
         generated_owner_schema::<PrepareEntitySpanInput>(failure)?,
+        generated_owner_schema::<SectionHtml>(infallible())?,
     ];
     Ok(entries
         .into_iter()
@@ -214,14 +221,16 @@ mod tests {
     #[test]
     fn owner_schemas_are_generated_from_real_input_and_output_dtos() {
         let schemas = acquisition_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 3);
+        assert_eq!(schemas.len(), 4);
         for (operation, pinned) in schemas {
             let contract = if operation == ClassifySourcePage::contract().reference {
                 ClassifySourcePage::contract()
             } else if operation == EvaluateDomBlocks::contract().reference {
                 EvaluateDomBlocks::contract()
-            } else {
+            } else if operation == PrepareEntitySpanInput::contract().reference {
                 PrepareEntitySpanInput::contract()
+            } else {
+                SectionHtml::contract()
             };
             pinned.validate(&contract).unwrap();
             for descriptor in pinned
@@ -313,6 +322,22 @@ mod tests {
                 &vec![b'x'; DAG_MAX_INPUT_BYTES + 1]
             ),
             Err(AcquisitionPureWireError::InputTooLarge)
+        );
+    }
+
+    #[test]
+    fn html_section_is_typed_and_uses_existing_extractor() {
+        let operation = SectionHtml::contract().reference;
+        let input = br#"{"url":"https://example.org/visa","html":"<h1>Fees</h1><p>EUR 25</p>"}"#;
+        validate_acquisition_pure_input(&operation, input).unwrap();
+        let result = execute_acquisition_pure(&operation, input).unwrap();
+        let decoded: crate::operations::DocumentSectionsV1 =
+            serde_json::from_slice(&result).unwrap();
+        assert_eq!(decoded.sections.len(), 1);
+        assert!(decoded.sections[0].content_md.contains("EUR 25"));
+        assert_eq!(
+            validate_acquisition_pure_input(&operation, br#"{"url":"x","html":"y","extra":true}"#),
+            Err(AcquisitionPureWireError::InvalidInput)
         );
     }
 

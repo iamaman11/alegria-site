@@ -61,6 +61,7 @@
   "declared_rust_contracts": {
     "acquisition.classify_source_page@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.evaluate_dom_blocks@1": "app/rust/crates/acquisition/src/operations.rs",
+    "acquisition.html.section@1": "app/rust/crates/acquisition/src/operations.rs",
     "semantic.layer_route@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
     "semantic.entity_spans@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
     "semantic.canonicalize_mentions@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
@@ -77,7 +78,6 @@
     "seo_steps.build_seo_opportunities@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs"
   },
   "proposed_ports": {
-    "acquisition.html.section@1": {"inputs": {"source": {"id": "evidence.html_snapshot", "revision": 1}}, "outputs": {"sections": {"id": "acquisition.document_sections", "revision": 1}}},
     "acquisition.pdf.parse@1": {"inputs": {"source": {"id": "evidence.pdf_snapshot", "revision": 1}}, "outputs": {"sections": {"id": "acquisition.document_sections", "revision": 1}}},
     "web.site.crawl@1": {"inputs": {"seed": {"id": "web.crawl_seed", "revision": 1}}, "outputs": {"sources": {"id": "web.crawl_result", "revision": 1}}},
     "evidence.raw_source.register@1": {"inputs": {"source": {"id": "evidence.source_capture", "revision": 1}}, "outputs": {"record": {"id": "evidence.source_record", "revision": 1}}},

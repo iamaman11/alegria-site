@@ -153,6 +153,100 @@ fn mixed_pure_owner_catalog(
 
 #[cfg(feature = "e2e")]
 #[test]
+fn central_schema_audit_covers_all_declared_acquisition_seo_truth_operations() {
+    use acquisition::operations::{ClassifySourcePage, EvaluateDomBlocks, SectionHtml};
+    use operation_protocol::{Operation, PinnedOwnerRouteV1, OWNER_OPERATION_CHILD_TYPE_V1};
+    use seo_steps::owner_pure_operations::{
+        BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
+    };
+    use truth_domain::operations::{DetectContradictionsV1, JudgeCompletenessV1};
+
+    let build_id = "0123456789abcdef0123456789abcdef01234567";
+    let operations = [
+        (
+            ClassifySourcePage::contract(),
+            "alegria-acquisition-pure-owner-v1",
+        ),
+        (
+            EvaluateDomBlocks::contract(),
+            "alegria-acquisition-pure-owner-v1",
+        ),
+        (SectionHtml::contract(), "alegria-acquisition-pure-owner-v1"),
+        (
+            ExtractProceduralRules::contract(),
+            "alegria-seo-steps-pure-owner-v1",
+        ),
+        (
+            NormalizeSerpQueries::contract(),
+            "alegria-seo-steps-pure-owner-v1",
+        ),
+        (
+            BuildSeoOpportunities::contract(),
+            "alegria-seo-steps-pure-owner-v1",
+        ),
+        (
+            JudgeCompletenessV1::contract(),
+            "alegria-truth-pure-owner-v1",
+        ),
+        (
+            DetectContradictionsV1::contract(),
+            "alegria-truth-pure-owner-v1",
+        ),
+    ];
+    let schemas = [
+        acquisition::operation_owner_schema_json::acquisition_owner_schemas().unwrap(),
+        seo_steps::operation_owner_schema_json::seo_steps_owner_schemas().unwrap(),
+        truth_domain::operation_owner_schema_json::truth_pure_operation_owner_schemas().unwrap(),
+    ];
+    let mut entries = Vec::new();
+    let mut required = Vec::new();
+    for (contract, queue) in operations {
+        let pin = schemas
+            .iter()
+            .find_map(|owned| owned.get(&contract.reference))
+            .expect("declared operation must have an owner-generated schema");
+        pin.validate(&contract).unwrap();
+        let route = PinnedOwnerRouteV1 {
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue: queue.into(),
+            build_id: build_id.into(),
+        };
+        required.push(contract.reference.clone());
+        entries.push(serde_json::json!({
+            "contract": contract,
+            "route": route,
+            "parameter_schema": {"type":"object","additionalProperties":false},
+            "owner_schema": pin,
+        }));
+    }
+    let manifest = serde_json::json!({"schema_revision":3,"entries":entries});
+    let report = trusted_owner_catalog::audit_v3_owner_schemas(
+        &serde_json::to_vec(&manifest).unwrap(),
+        &required,
+    )
+    .unwrap();
+    assert_eq!(
+        report.status,
+        trusted_owner_catalog::OwnerSchemaAuditStatusV1::StructurallyValidOnly
+    );
+    assert_eq!(report.operations.len(), required.len());
+    for operation in required {
+        let row = report
+            .operations
+            .iter()
+            .find(|row| row.operation == operation)
+            .unwrap();
+        assert_eq!(row.build_id, build_id);
+        assert!(row.route_declared && !row.inputs.is_empty() && !row.outputs.is_empty());
+        assert_eq!(row.failure.revision, 1);
+    }
+}
+
+#[cfg(feature = "e2e")]
+#[test]
 fn central_schema_audit_covers_acquisition_seo_truth() {
     let build_id = "0123456789abcdef0123456789abcdef01234567";
     let (run, routes) = mixed_pure_native_v2_case(build_id, false);
@@ -210,6 +304,7 @@ async fn mixed_pure_native_v2_three_distinct_owners_and_incompatible_produced_re
     use seo_steps::owner_pure_operations::ProceduralRulesOutputV1;
     use truth_domain::operations::CompletenessOutputV1;
 
+    central_schema_audit_covers_all_declared_acquisition_seo_truth_operations();
     let build_id = env::var("GITHUB_SHA").expect("source-pinned native owner builds");
     assert_eq!(build_id.len(), 40);
     let cases = [

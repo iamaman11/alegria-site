@@ -214,6 +214,97 @@ impl PrepareEntitySpanInput {
     }
 }
 
+/// A captured HTML document. Fetching and authenticating the source is a
+/// separate owner responsibility.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HtmlSnapshotV1 {
+    pub url: String,
+    pub html: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentSectionV1 {
+    pub heading_path: String,
+    pub heading_level: usize,
+    pub section_order: usize,
+    pub section_type: DocumentSectionTypeV1,
+    pub content_md: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentSectionTypeV1 {
+    Fees,
+    Documents,
+    Timelines,
+    WhereToApply,
+    Appointment,
+    Eligibility,
+    Steps,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentSectionsV1 {
+    pub sections: Vec<DocumentSectionV1>,
+}
+
+pub struct SectionHtml;
+
+impl Operation for SectionHtml {
+    type Input = HtmlSnapshotV1;
+    type Output = DocumentSectionsV1;
+    type Failure = Infallible;
+
+    fn contract() -> OperationContract {
+        let mut contract = pure_contract(
+            "acquisition.html.section",
+            "evidence.html_snapshot",
+            artifact_v1("acquisition.document_sections"),
+        );
+        contract.inputs = BTreeMap::from([(
+            PortId::from("source"),
+            artifact_v1("evidence.html_snapshot"),
+        )]);
+        contract.outputs = BTreeMap::from([(
+            PortId::from("sections"),
+            artifact_v1("acquisition.document_sections"),
+        )]);
+        contract
+    }
+}
+
+impl PureAcquisitionOperation for SectionHtml {
+    fn evaluate(input: &Self::Input) -> Self::Output {
+        let sections = crate::html_sections::extract_sections_typed(&input.html, &input.url)
+            .into_iter()
+            .map(|section| DocumentSectionV1 {
+                heading_path: section.heading_path,
+                heading_level: section.heading_level,
+                section_order: section.section_order,
+                section_type: match section.section_type.as_str() {
+                    "fees" => DocumentSectionTypeV1::Fees,
+                    "documents" => DocumentSectionTypeV1::Documents,
+                    "timelines" => DocumentSectionTypeV1::Timelines,
+                    "where_to_apply" => DocumentSectionTypeV1::WhereToApply,
+                    "appointment" => DocumentSectionTypeV1::Appointment,
+                    "eligibility" => DocumentSectionTypeV1::Eligibility,
+                    "steps" => DocumentSectionTypeV1::Steps,
+                    "other" => DocumentSectionTypeV1::Other,
+                    _ => unreachable!("HTML extractor emitted an unknown section type"),
+                },
+                content_md: section.content_md,
+                content_hash: section.content_hash,
+            })
+            .collect();
+        DocumentSectionsV1 { sections }
+    }
+}
+
 /// An owner-authored list of exact pure contracts, not a runtime admission
 /// grant. The independent worker must still be installed and verified before
 /// these can be offered as runnable siteArchitect operations.
@@ -222,6 +313,7 @@ pub fn acquisition_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<ClassifySourcePage>()?;
     catalog.register::<EvaluateDomBlocks>()?;
     catalog.register::<PrepareEntitySpanInput>()?;
+    catalog.register::<SectionHtml>()?;
     Ok(catalog)
 }
 

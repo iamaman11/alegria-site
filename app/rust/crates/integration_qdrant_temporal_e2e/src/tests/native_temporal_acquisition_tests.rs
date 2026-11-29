@@ -1,4 +1,4 @@
-// Exact-source physical proof for both independently selectable Acquisition
+// Exact-source physical proof for independently selectable Acquisition
 // pure operations. This opt-in CI-only suite uses a disposable native Temporal
 // server, the real generic V2 parent, root-installed V3 structural catalog,
 // independent Acquisition ValidateOnly and owner Child workflows, and SDK
@@ -25,7 +25,12 @@ fn acquisition_native_v2_case(
         tenant_id: "ci-native-acquisition-owner".to_owned(),
         run_id: Uuid::new_v4().to_string(),
     };
-    let input_schema = contract.inputs[&"input".into()].clone();
+    assert_eq!(contract.inputs.len(), 1);
+    assert_eq!(contract.outputs.len(), 1);
+    let (input_port, input_schema) = contract.inputs.iter().next().unwrap();
+    let input_port = input_port.clone();
+    let input_schema = input_schema.clone();
+    let output_port = contract.outputs.keys().next().unwrap().clone();
     let mut contracts = ContractCatalog::default();
     contracts.register_contract(contract.clone()).unwrap();
     let plan = ExecutionPlan {
@@ -45,12 +50,12 @@ fn acquisition_native_v2_case(
             instance: "one_step".into(),
             operation: contract.reference.clone(),
             inputs: BTreeMap::from([(
-                "input".into(),
+                input_port,
                 ArtifactBinding::External {
                     artifact: "source".into(),
                 },
             )]),
-            outputs: BTreeMap::from([("output".into(), "result".into())]),
+            outputs: BTreeMap::from([(output_port, "result".into())]),
             after: BTreeSet::new(),
             permitted_effects: BTreeSet::new(),
         }],
@@ -106,7 +111,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     use acquisition::operation_owner_schema_json::acquisition_owner_schemas;
     use acquisition::operations::{
         ClassifySourcePage, ClassifySourcePageInput, DomBlockRelevanceInput, EvaluateDomBlocks,
-        PrepareEntitySpanInput, StrictDomBlockInput,
+        DocumentSectionsV1, HtmlSnapshotV1, PrepareEntitySpanInput, SectionHtml, StrictDomBlockInput,
     };
     use acquisition::source_relevance::{
         BlockRole, DomBlockRelevanceOutput, PageUtilityClassifierOutput,
@@ -143,6 +148,14 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             .unwrap(),
             &build_id,
         ),
+        acquisition_native_v2_case(
+            SectionHtml::contract(),
+            serde_json::to_vec(&HtmlSnapshotV1 {
+                url: "https://example.test/fees".into(),
+                html: "<h1>Fees</h1><p>EUR 25</p>".into(),
+            }).unwrap(),
+            &build_id,
+        ),
     ];
     // This production catalog format binds exact owner-issued structural
     // Input/Output/Failure DTO descriptors, not author-supplied JSON schemas.
@@ -164,7 +177,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 2);
+    assert_eq!(installed.routes.catalog().contracts().count(), 3);
     for (run, _) in &cases {
         let contract = &run.pinned_routes[0].operation;
         installed.verify_caller_schema(contract, &schemas[contract]).unwrap();
@@ -232,11 +245,15 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             let classification: PageUtilityClassifierOutput =
                 serde_json::from_slice(payload).unwrap();
             assert!(!classification.allow_structural_extraction);
-        } else {
+        } else if index == 1 {
             let blocks: DomBlockRelevanceOutput = serde_json::from_slice(payload).unwrap();
             assert_eq!(blocks.blocks.len(), 1);
             // Raw positive block scoring is not a page-level extraction grant.
             assert!(blocks.blocks[0].allow_extraction);
+        } else {
+            let sections: DocumentSectionsV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(sections.sections.len(), 1);
+            assert!(sections.sections[0].content_md.contains("EUR 25"));
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())

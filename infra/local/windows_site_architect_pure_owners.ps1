@@ -203,10 +203,14 @@ function Assert-Trusted-Catalog([string]$SourceSha) {
     $document = $json | ConvertFrom-Json
     $expectedIds = @('acquisition.classify_source_page', 'acquisition.evaluate_dom_blocks',
         'acquisition.prepare_entity_span_input')
+    $expandedIds = $expectedIds + @('acquisition.html.section')
     $ids = @($document.entries | ForEach-Object { $_.contract.reference.id } | Sort-Object)
-    if ($document.schema_revision -ne 3 -or $ids.Count -ne 3 -or
-        ($ids -join ',') -cne (($expectedIds | Sort-Object) -join ',')) {
-        throw 'Owner catalog must contain exactly the three approved Acquisition contracts'
+    $approvedSets = @(
+        (($expectedIds | Sort-Object) -join ',')
+        (($expandedIds | Sort-Object) -join ',')
+    )
+    if ($document.schema_revision -ne 3 -or ($ids -join ',') -cnotin $approvedSets) {
+        throw 'Owner catalog differs from the approved Acquisition contract sets'
     }
     foreach ($entry in $document.entries) {
         if ($entry.route.build_id -cne $SourceSha -or
@@ -235,7 +239,7 @@ function Assert-Trusted-Catalog([string]$SourceSha) {
             '--entrypoint','/bin/sh',$script:helper,'-c',
             'set -eu; test "$(stat -c "%a|%u:%g" /etc/alegria)" = "755|0:0"; test "$(stat -c "%a|%u:%g" /etc/alegria/acquisition-catalog.json)" = "444|0:0"; tr -d "\r\n" < /etc/alegria/acquisition-catalog.json | sha256sum | cut -d " " -f1')
     if ($onDisk -cne $expectedHash) { throw 'Installed trusted catalog differs from GitHub native export' }
-    Write-Output "CATALOG=PASS SOURCE_SHA=$SourceSha ENTRIES=3"
+    Write-Output "CATALOG=PASS SOURCE_SHA=$SourceSha ENTRIES=$($ids.Count)"
 }
 
 if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'Docker CLI absent from B:' }

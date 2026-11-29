@@ -10,8 +10,8 @@ use serde_json::json;
 use super::*;
 use crate::operation_adapter::semantic_extraction_registry;
 use crate::site_architect::{
-    installed_semantic_operation_catalog, OperationAuthoringStageV1, OperationGateV1,
-    OperationNextActionV1,
+    installed_semantic_operation_catalog, OperationAuthoringStageV1,
+    OperationExecutionReadinessStatusV1, OperationGateV1, OperationNextActionV1,
 };
 
 fn registry() -> SiteArchitectCatalog {
@@ -79,7 +79,10 @@ fn individual_operation_inspection_returns_exact_installed_metadata_without_exec
     assert_eq!(report.execution, "not_started");
     assert_eq!(report.execution_readiness, report.tool.execution_readiness);
     assert_eq!(report.execution_readiness.schema_revision, 1);
-    assert_eq!(report.execution_readiness.status, "catalog_preview_only");
+    assert_eq!(
+        report.execution_readiness.status,
+        OperationExecutionReadinessStatusV1::CatalogPreviewOnly
+    );
     assert_eq!(
         report.execution_readiness.next_action_code,
         OperationNextActionV1::BindTypedSource
@@ -269,7 +272,10 @@ fn every_installed_catalog_operation_stays_nonexecuting_without_independent_evid
     assert!(!tools.is_empty());
     for tool in tools {
         let readiness = &tool.execution_readiness;
-        assert_eq!(readiness.status, "catalog_preview_only");
+        assert_eq!(
+            readiness.status,
+            OperationExecutionReadinessStatusV1::CatalogPreviewOnly
+        );
         assert_eq!(
             readiness.installed_runtime_owner_route,
             OperationGateV1::NotVerified
