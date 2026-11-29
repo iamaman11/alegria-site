@@ -42,6 +42,9 @@ GLOBAL_FILES = {
     # The concrete typed PG adapter root changes multiple application ports.
     # Keep such edits full-source until per-trait impact can be proven.
     "app/rust/crates/pg_runtime_ports/src/lib.rs",
+    # The mixed owner fixture installs a root-owned catalog and spawns native
+    # Temporal workers. Only the full native shard provisions those fixtures.
+    "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_temporal_mixed_pure_composition_tests.rs",
 }
 
 # Only contracts with a verified generator/consumer are scoped. Other schemas
