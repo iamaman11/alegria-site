@@ -8,7 +8,51 @@ use tokio::time::{sleep, timeout_at, Instant};
 use uuid::Uuid;
 
 #[cfg(windows)]
-mod named_pipe;
+mod named_pipe {
+    use super::{Diagnostic, ErrorCode, Method, Response, Transport};
+    use infrastructure::adapters::docker_named_pipe::{self, Method as PipeMethod, TransportError};
+
+    pub(super) struct NamedPipe;
+
+    impl Transport for NamedPipe {
+        async fn request(
+            &self,
+            method: Method,
+            path: &str,
+            body: Vec<u8>,
+        ) -> Result<Response, Diagnostic> {
+            let method = match method {
+                Method::Get => PipeMethod::Get,
+                Method::Post => PipeMethod::Post,
+                Method::Delete => PipeMethod::Delete,
+            };
+            let response = docker_named_pipe::request(method, path, body)
+                .await
+                .map_err(|error| {
+                    let (code, os_error) = match error {
+                        TransportError::Pipe(error) => {
+                            let code = match error.kind() {
+                                std::io::ErrorKind::NotFound => ErrorCode::PipeNotFound,
+                                std::io::ErrorKind::PermissionDenied => ErrorCode::PipeAccessDenied,
+                                _ => ErrorCode::PipeIo,
+                            };
+                            (code, error.raw_os_error())
+                        }
+                        TransportError::Http(os_error) => (ErrorCode::HttpTransport, os_error),
+                        TransportError::ResponseTooLarge => (ErrorCode::ResponseTooLarge, None),
+                    };
+                    Diagnostic {
+                        os_error,
+                        ..Diagnostic::new(code)
+                    }
+                })?;
+            Ok(Response {
+                status: response.status,
+                body: response.body,
+            })
+        }
+    }
+}
 
 const PROBE_LABEL: &str = "io.alegria.site-architect.docker-probe";
 const MIN_API: u16 = 40;
