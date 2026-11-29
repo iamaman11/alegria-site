@@ -24,27 +24,46 @@ $privateRoot = Join-Path $HomeOnB 'runtime\site-architect-pilot'
 $image = "alegria-site-architect-acquisition:$SourceSha"
 $owner = 'alegria_site_architect_acquisition_pilot_v1'
 . (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
+if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) {
+    throw 'Expected native Docker CLI is absent on B:'
+}
+if ($env:DOCKER_HOST -or ($env:DOCKER_CONTEXT -and $env:DOCKER_CONTEXT -cne 'desktop-linux')) {
+    throw 'Unexpected Docker endpoint override; use the verified desktop-linux context'
+}
 $isolatedNetwork = Resolve-SiteArchitectPilotNetwork $docker
 
-function Assert-DockerExit([string]$Description) {
-    if ($LASTEXITCODE -ne 0) { throw "$Description failed (Docker exit $LASTEXITCODE)" }
+function Invoke-PilotDocker {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][string]$Stage,
+        [ValidateRange(1,900)][int]$TimeoutSeconds = 10
+    )
+    $result = Invoke-BoundedSiteArchitectProcess -Executable $script:docker `
+        -Arguments (@('--context','desktop-linux') + $Arguments) -TimeoutSeconds $TimeoutSeconds
+    $elapsed = "elapsed_ms=$($result.elapsed_ms)"
+    if ($result.timed_out -or $result.error_kind -in @('timeout','process_failed_unknown_effect')) {
+        throw "TIMEOUT_UNKNOWN_EFFECT: $Stage ($elapsed); inspect exact Docker state before any retry"
+    }
+    if ($result.error_kind -or $result.exit_code -ne 0) {
+        throw "DOCKER_NO_GO: $Stage ($elapsed); exit=$($result.exit_code) reason=$($result.error_kind)"
+    }
+    return $result.stdout.Trim()
 }
 function Assert-ImageAndOwner {
-    if (-not (Test-Path -LiteralPath $script:docker -PathType Leaf)) {
-        throw 'Expected native Docker CLI is absent on B:'
-    }
-    $imageJson = & $script:docker image inspect $script:image --format '{{json .}}' 2>$null
-    Assert-DockerExit 'inspect exact GitHub-built Acquisition image'
-    $imageInfo = ($imageJson | Out-String) | ConvertFrom-Json
+    $imageJson = Invoke-PilotDocker -Arguments @('image','inspect',$script:image,'--format','{{json .}}') `
+        -Stage 'inspect exact GitHub-built Acquisition image'
+    $imageInfo = $imageJson | ConvertFrom-Json
     if ($imageInfo.Config.Labels.'by.alegria.source-head-sha' -cne $SourceSha -or
         (@($imageInfo.Config.Entrypoint) -join ',') -cne '/usr/local/bin/temporal_acquisition_pure') {
         throw 'Acquisition image is not the exact attested native GitHub owner'
     }
-    $ownerJson = & $script:docker inspect $script:owner --format '{{json .}}' 2>$null
-    Assert-DockerExit 'inspect independent native Acquisition owner'
-    $ownerInfo = ($ownerJson | Out-String) | ConvertFrom-Json
+    $ownerJson = Invoke-PilotDocker -Arguments @('inspect',$script:owner,'--format','{{json .}}') `
+        -Stage 'inspect independent native Acquisition owner'
+    $ownerInfo = $ownerJson | ConvertFrom-Json
     if ($ownerInfo.State.Running -ne $true -or
         $ownerInfo.Config.Image -cne $script:image -or
+        $ownerInfo.Image -cne $imageInfo.Id -or
+        $ownerInfo.State.Health.Status -cne 'healthy' -or
         $ownerInfo.Config.Labels.'com.docker.compose.project' -cne 'alegria-site-architect-owners' -or
         $ownerInfo.HostConfig.NetworkMode -cne $script:isolatedNetwork -or
         $ownerInfo.HostConfig.ReadonlyRootfs -ne $true -or
@@ -53,8 +72,8 @@ function Assert-ImageAndOwner {
         @($ownerInfo.HostConfig.PortBindings.PSObject.Properties).Count -gt 0) {
         throw 'Acquisition owner is absent, unpinned or not isolated'
     }
-    $networkInternal = (& $script:docker network inspect $script:isolatedNetwork --format '{{.Internal}}' 2>$null | Out-String).Trim()
-    Assert-DockerExit 'inspect isolated native owner network'
+    $networkInternal = Invoke-PilotDocker -Arguments @('network','inspect',$script:isolatedNetwork,'--format','{{.Internal}}') `
+        -Stage 'inspect isolated native owner network'
     if ($networkInternal -cne 'true') { throw 'Acquisition owner network is not internal-only' }
 }
 function Resolve-PrivatePath([string]$Path, [bool]$MustExist) {
@@ -141,13 +160,14 @@ if ([IO.Path]::GetExtension($privateInput) -cne '.json' -or [IO.Path]::GetExtens
 Assert-PrivateFolderAcl
 if ((Get-Item -LiteralPath $privateInput).Length -gt 4096) { throw 'Native fixture input exceeds 4 KiB' }
 
-$stdout = @(& $docker run --rm --network none --read-only --cap-drop ALL `
-    --security-opt no-new-privileges --pids-limit 64 --memory 256m `
-    --env "WORKER_BUILD_ID=$SourceSha" `
-    --mount "type=bind,src=$privateInput,dst=/pilot-input.json,readonly" `
-    $image --export-pilot-classify-fixture-v1 /pilot-input.json 2>$null)
-Assert-DockerExit 'export native synthetic fixture with networking disabled'
-$json = ($stdout -join [Environment]::NewLine).Trim()
+$fixtureContainer = 'alegria_site_architect_fixture_' + [guid]::NewGuid().ToString('N')
+$json = Invoke-PilotDocker -Arguments @('run','--rm','--pull','never','--name',$fixtureContainer,
+    '--network','none','--read-only','--cap-drop','ALL',
+    '--security-opt','no-new-privileges','--pids-limit','64','--memory','256m',
+    '--env',"WORKER_BUILD_ID=$SourceSha",
+    '--mount',"type=bind,src=$privateInput,dst=/pilot-input.json,readonly",
+    $image,'--export-pilot-classify-fixture-v1','/pilot-input.json') `
+    -Stage "export native synthetic fixture container=$fixtureContainer" -TimeoutSeconds 30
 if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 262144) {
     throw 'Native fixture output unexpectedly large'
 }
