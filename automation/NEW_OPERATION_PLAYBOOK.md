@@ -66,6 +66,23 @@ owner-issued `ValidateOnly` Child. Оператор устанавливает t
 Контракт из проектной матрицы #94 не становится исполняемым по имени.
 Нельзя отправлять SQL/HTTP/provider вызов из authoring CLI/MCP в обход Child.
 
+Проверку покрытия нескольких владельцев запускайте над одним собранным V3
+каталогом. Команда использует те же проверки, что и загрузка каталога, и
+показывает версии портов и ошибки, отпечатки контракта и схемы, build SHA и
+наличие маршрута для каждого действия. Пропущенная обязательная операция или
+несовпадение схемы останавливают проверку.
+
+```bash
+cargo run --locked --manifest-path app/rust/Cargo.toml -p cli_tools -- \
+  site-architect catalog-audit --catalog-file owner-catalog.json \
+  --require acquisition.classify_source_page@1 \
+  --require seo_steps.extract_procedural_rules@1 \
+  --require truth.judge_completeness@1
+```
+
+`structurally_valid_only` подтверждает структуру кандидата. Установка,
+происхождение сборки, допуск и квитанции исполнения проверяются отдельно.
+
 ## 3. Проверяйте поведение и последствия
 
 ```bash

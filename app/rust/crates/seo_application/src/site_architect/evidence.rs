@@ -18,6 +18,7 @@ pub const MAX_NEED_HYPOTHESES: usize = 32;
 /// Provider-neutral representation. Only a direct primary document can
 /// contribute to the structural two-origin candidate threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum NeedEvidenceRepresentationV1 {
     PrimaryDocument,
@@ -30,6 +31,7 @@ pub enum NeedEvidenceRepresentationV1 {
 /// crawler host, or vector-store endpoint. A trusted owner must authenticate
 /// these claims and the document snapshot separately before any Truth claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NeedEvidenceSourceV1 {
     pub source_id: String,
@@ -48,6 +50,7 @@ pub struct NeedEvidenceSourceV1 {
 /// Its excerpt digest is recomputed locally, but this does not establish that
 /// the excerpt actually came from the claimed document or is representative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConsumerNeedObservationV1 {
     pub observation_id: String,
@@ -62,6 +65,7 @@ pub struct ConsumerNeedObservationV1 {
 /// A proposed site change is deliberately separate from observations.
 /// Nothing in this DTO asserts that the site change will improve outcomes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConsumerNeedHypothesisV1 {
     pub need_key: String,
@@ -70,11 +74,15 @@ pub struct ConsumerNeedHypothesisV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConsumerNeedEvidenceBatchV1 {
+    #[cfg_attr(feature = "mcp-schema", schemars(range(min = 1, max = 1)))]
     pub schema_revision: u16,
     pub scope: RunScope,
+    #[cfg_attr(feature = "mcp-schema", schemars(length(max = MAX_NEED_OBSERVATIONS)))]
     pub observations: Vec<ConsumerNeedObservationV1>,
+    #[cfg_attr(feature = "mcp-schema", schemars(length(min = 1, max = MAX_NEED_HYPOTHESES)))]
     pub hypotheses: Vec<ConsumerNeedHypothesisV1>,
 }
 

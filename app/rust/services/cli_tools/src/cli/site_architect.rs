@@ -362,10 +362,24 @@ fn site_architect_tools_report(
 }
 
 fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
+    if let SiteArchitectCommand::CatalogAudit { catalog_file, required_operations } = &action {
+        let required = required_operations.iter().map(|selector| {
+            let (id, revision) = selector.rsplit_once('@').context("expected operation@revision")?;
+            let revision = revision.parse::<u32>().context("operation revision must be a positive integer")?;
+            anyhow::ensure!(!id.is_empty() && !id.contains('@') && revision > 0, "expected operation@revision");
+            Ok(OperationRef { id: id.into(), revision })
+        }).collect::<Result<Vec<_>>>()?;
+        let input = site_architect_open_input(catalog_file)?;
+        let data = site_architect_bounded_bytes(input, trusted_owner_catalog::MAX_CATALOG_BYTES)?;
+        let report = trusted_owner_catalog::audit_v3_owner_schemas(&data, &required)?;
+        site_architect_print(&serde_json::to_value(report)?)?;
+        return Ok(0);
+    }
     let installed = site_architect_installed_catalog()?;
     let catalog = &installed;
 
     match action {
+        SiteArchitectCommand::CatalogAudit { .. } => unreachable!("audited before loading installed catalog"),
         SiteArchitectCommand::Tools => {
             match site_architect_tools_report(catalog) {
                 Ok(report) => site_architect_print(&report)?,

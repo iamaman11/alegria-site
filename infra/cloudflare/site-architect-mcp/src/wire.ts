@@ -15,3 +15,23 @@ export const admissionReplyV1Schema = z.discriminatedUnion("status", [
   z.strictObject({ schema_revision: z.literal(1), request_id: z.string(), status: z.literal("request_reserved"), code: z.literal("one_use_reserved_execution_unverified") }),
   z.strictObject({ schema_revision: z.literal(1), request_id: z.string(), status: z.literal("start_outcome_unknown"), code: z.literal("operator_start_outcome_unconfirmed") }),
 ]);
+
+const launchBlockedCodeSchema = z.enum([
+  "invalid_request_id", "verified_identity_unavailable", "private_admission_not_configured",
+  "private_admission_signing_key_not_configured", "admission_signature_unavailable",
+  "signed_remote_admission_not_verified",
+]);
+
+export const startReplyV1Schema = z.discriminatedUnion("status", [
+  z.strictObject({ request_id: z.string(), status: z.literal("launch_blocked"), code: launchBlockedCodeSchema }),
+  z.strictObject({ request_id: z.string(), status: z.literal("request_reserved"), code: z.literal("one_use_reserved_execution_unverified") }),
+  z.strictObject({
+    request_id: z.string(), status: z.literal("start_outcome_unknown"),
+    code: z.enum(["unattested_admission_reply", "admission_outcome_unconfirmed", "operator_start_outcome_unconfirmed"]),
+  }),
+]);
+
+export const startToolOutputV1Schema = z.strictObject({
+  schema_revision: z.literal(1),
+  result: startReplyV1Schema,
+});

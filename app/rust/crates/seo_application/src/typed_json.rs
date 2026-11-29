@@ -45,7 +45,8 @@ pub(crate) fn normalized_wire_json_value<T: Serialize>(
 /// the complete raw wire before that lossy map conversion, at every depth.
 pub(crate) struct UniqueJsonValue(pub(crate) Value);
 
-pub(crate) fn parse_unique_json_bytes(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+/// Decode raw JSON while rejecting repeated keys before map construction.
+pub fn parse_unique_json_bytes(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<UniqueJsonValue>(bytes).map(|parsed| parsed.0)
 }
 

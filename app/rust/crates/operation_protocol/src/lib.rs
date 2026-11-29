@@ -69,6 +69,7 @@ pub use owner_dispatch::{
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_INVOCATION_SCHEMA_REVISION,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
+pub use owner_schema_json::decode_unique_schema_json;
 pub use owner_schema_v3::{
     OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
     PinnedOwnerOperationSchemaV3, MAX_OWNER_DTO_DESCRIPTOR_BYTES_V3,
@@ -100,6 +101,7 @@ pub use site_architect_preflight::{
 macro_rules! identity {
     ($name:ident) => {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
         #[serde(transparent)]
         pub struct $name(pub String);
 
@@ -132,6 +134,7 @@ identity!(ContractHash);
 pub const PLAN_SCHEMA_REVISION: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationRef {
     pub id: OperationId,
@@ -139,6 +142,7 @@ pub struct OperationRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactSchema {
     pub id: ArtifactTypeId,
@@ -226,6 +230,7 @@ impl ContractCatalog {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunScope {
     pub tenant_id: String,
@@ -233,6 +238,7 @@ pub struct RunScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExternalArtifact {
     pub schema: ArtifactSchema,
@@ -242,6 +248,7 @@ pub struct ExternalArtifact {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ArtifactBinding {
     External {
@@ -255,6 +262,7 @@ pub enum ArtifactBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationNode {
     pub instance: OperationInstanceId,
@@ -270,6 +278,7 @@ pub struct OperationNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PinnedContract {
     pub reference: OperationRef,
@@ -277,6 +286,7 @@ pub struct PinnedContract {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionPlan {
     pub schema_revision: u16,

@@ -41,6 +41,7 @@ pub fn operation_dag_parent_workflow_id_v2(business_run_id: &str) -> String {
 pub const OWNER_OPERATION_CHILD_TYPE_V1: &str = "AlegriaOwnerOperationV1Workflow";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AdmittedArtifactV1 {
     pub schema: ArtifactSchema,
@@ -81,6 +82,7 @@ pub struct BoundArtifactV1 {
 /// receiving owner must corroborate the hashes against the parent's actual
 /// ChildWorkflowExecutionCompleted event and the owner's durable receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProducedArtifactEvidenceV1 {
     pub producer: OperationInstanceId,
@@ -172,6 +174,7 @@ pub struct OwnerInvocationV1 {
 /// input of another owner. This result alone is NOT an authorization: the
 /// effect owner must independently attest its Temporal History and receipt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OwnerResultV1 {
     pub dispatch_execution_key: String,

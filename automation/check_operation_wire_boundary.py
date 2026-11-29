@@ -276,7 +276,7 @@ def check_sources(sources: dict[str, str]) -> list[str]:
         failures.append("runtime owner adapter cannot depend on siteArchitect authoring UI")
 
     authoring = sources["site_architect_authoring"]
-    require(authoring, r"struct\s+RecipeParameters\(Value\)",
+    require(authoring, r"struct\s+RecipeParameters\s*\(\s*(?:#\[[^\]]+\]\s*)?Value\s*,?\s*\)",
             "siteArchitect JSON is authoring-only, not a domain operation DTO", failures)
     require(authoring, r"preserves_authored_fields\(value,\s*&normalized\)",
             "siteArchitect rejects silent parameter loss", failures)
