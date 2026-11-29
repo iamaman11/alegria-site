@@ -145,20 +145,20 @@ function Ensure-Pinned-Base-Images {
 }
 function Verify-Running-Stack {
     foreach ($name in $running) {
-        $format='{{json .State}}|{{index .Config.Labels "com.docker.compose.project"}}'
-        $raw,$owner = (Invoke-StackDocker @('inspect',$name,'--format',$format)) -split '\|',2
-        $state = $raw | ConvertFrom-Json
-        if ($state.Status -ne 'running' -or $owner -cne $Project) {
+        $format='{{.State.Status}}|{{with (index .State "Health")}}{{.Status}}{{else}}not_configured{{end}}|{{index .Config.Labels "com.docker.compose.project"}}'
+        $state,$health,$owner = (Invoke-StackDocker @('inspect',$name,'--format',$format)) -split '\|',3
+        if ($state -cne 'running' -or $owner -cne $Project) {
             throw "$name is not a running container of $Project"
         }
-        if ($state.Health -and $state.Health.Status -ne 'healthy') {
-            throw "$name health=$($state.Health.Status)"
+        if ($health -cnotin @('healthy','not_configured')) {
+            throw "$name health=$health"
         }
         Write-Output "SERVICE=PASS NAME=$name"
     }
     foreach ($name in @('alegria_temporal_schema', 'alegria_temporal_namespace')) {
-        $state = (Invoke-StackDocker @('inspect',$name,'--format','{{json .State}}')) | ConvertFrom-Json
-        if ($state.Status -ne 'exited' -or $state.ExitCode -ne 0) {
+        $format='{{.State.Status}}|{{.State.ExitCode}}|{{index .Config.Labels "com.docker.compose.project"}}'
+        $state,$exitCode,$owner = (Invoke-StackDocker @('inspect',$name,'--format',$format)) -split '\|',3
+        if ($state -cne 'exited' -or $exitCode -cne '0' -or $owner -cne $Project) {
             throw "$name did not finish successfully"
         }
     }
