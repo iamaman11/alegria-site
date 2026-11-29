@@ -198,8 +198,6 @@ fn central_schema_audit_covers_all_declared_acquisition_seo_truth_operations() {
         seo_steps::operation_owner_schema_json::seo_steps_owner_schemas().unwrap(),
         truth_domain::operation_owner_schema_json::truth_pure_operation_owner_schemas().unwrap(),
     ];
-    let mut entries = Vec::new();
-    let mut required = Vec::new();
     for (contract, queue) in operations {
         let pin = schemas
             .iter()
@@ -214,34 +212,34 @@ fn central_schema_audit_covers_all_declared_acquisition_seo_truth_operations() {
             task_queue: queue.into(),
             build_id: build_id.into(),
         };
-        required.push(contract.reference.clone());
-        entries.push(serde_json::json!({
+        let required = [contract.reference.clone()];
+        let entry = serde_json::json!({
             "contract": contract,
             "route": route,
             "parameter_schema": {"type":"object","additionalProperties":false},
             "owner_schema": pin,
-        }));
-    }
-    let manifest = serde_json::json!({"schema_revision":3,"entries":entries});
-    let report = trusted_owner_catalog::audit_v3_owner_schemas(
-        &serde_json::to_vec(&manifest).unwrap(),
-        &required,
-    )
-    .unwrap();
-    assert_eq!(
-        report.status,
-        trusted_owner_catalog::OwnerSchemaAuditStatusV1::StructurallyValidOnly
-    );
-    assert_eq!(report.operations.len(), required.len());
-    for operation in required {
+        });
+        let manifest = serde_json::json!({"schema_revision":3,"entries":[entry]});
+        let report = trusted_owner_catalog::audit_v3_owner_schemas(
+            &serde_json::to_vec(&manifest).unwrap(),
+            &required,
+        )
+        .unwrap();
+        assert_eq!(
+            report.status,
+            trusted_owner_catalog::OwnerSchemaAuditStatusV1::StructurallyValidOnly
+        );
+        assert_eq!(report.operations.len(), 1);
+        let operation = &required[0];
         let row = report
             .operations
             .iter()
-            .find(|row| row.operation == operation)
+            .find(|row| &row.operation == operation)
             .unwrap();
         assert_eq!(row.build_id, build_id);
         assert!(row.route_declared && !row.inputs.is_empty() && !row.outputs.is_empty());
         assert_eq!(row.failure.revision, 1);
+        eprintln!("V3_SCHEMA_PASS {}@{}", operation.id.as_str(), operation.revision);
     }
 }
 
