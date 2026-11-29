@@ -399,13 +399,7 @@ services:
       ALEGRIA_ENABLE_PG_EFFECT_V3: ${ALEGRIA_ENABLE_PG_EFFECT_V3:-false}
       RUST_LOG: info
     secrets:
-      # Rust refuses world-readable secret files. The runtime image runs as
-      # UID 65532; a root-owned 0400 secret would be inaccessible to it.
-      - source: pg_effect_worker_dsn
-        target: pg_effect_worker_dsn
-        uid: "65532"
-        gid: "65532"
-        mode: 0400
+      - pg_effect_worker_dsn
     depends_on:
       temporal-server:
         condition: service_healthy
@@ -472,13 +466,13 @@ services:
       prometheus:
         condition: service_started
 
-# External, operator-provisioned secret. No credential is embedded in Compose,
+# Operator-provisioned file outside the repository. No credential is embedded in Compose,
 # image layers, source control or `docker inspect` service environment.
 # Unused while every V3/V4/V5 effect-evaluation profile is disabled;
 # no implicit application-admin DSN in any provider-free parent.
 secrets:
   pg_effect_worker_dsn:
-    external: true
+    file: ${PG_EFFECT_WORKER_DSN_FILE:-/nonexistent/pg_effect_worker_dsn}
 
 # Experimental pure Workflow parents have L3 reachability only to Temporal.
 # The legacy production temporal-worker remains on the default provider network

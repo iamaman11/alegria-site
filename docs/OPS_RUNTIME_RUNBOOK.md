@@ -294,6 +294,9 @@ Hard rules:
 
 - `freshness_monitor`
   - executable surface: `FreshnessCheckWorkflow`
+  - checks active execution age and publication events for current CMS revisions
+  - `stale` includes stale executions, stale publications and missing publication events for published pages
+  - `no_publications` means there is no CMS publication to assess. Independent HTTPS readback remains part of release certification.
 - `projection_reconcile_and_reclaim`
   - executable surfaces: `ProjectionReconcileWorkflow`, `reconcile` service, outbox worker
 - `rebuild_dispatcher`

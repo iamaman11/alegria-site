@@ -75,4 +75,12 @@ served on `alegria-seo-staging.alegria-site.workers.dev` and verified. First-pub
 have no remote predecessor: the journal intentionally requires manual
 reconciliation rather than claiming a safe rollback.
 
+For staging acceptance, use the canonical first-site certification runner
+with an approved staging environment. Begin with
+`bash automation/e2e_supersite_certification.sh --first-site --dry-run`.
+Record the exact run ID and approved revision. The live gate must complete
+the Temporal run and verify the non-empty release through independent HTTPS
+readback. Preserve its certification report alongside the run and revision
+before updating the release decision.
+
 Tracking: Issue #3 (hosting), #6 (E2E), #10 (master NO-GO), #19 (evidence).

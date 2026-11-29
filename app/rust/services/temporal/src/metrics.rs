@@ -9,13 +9,18 @@ use infrastructure::adapters::hyper_adapter::{
 use prometheus::{
     Encoder, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry, TextEncoder,
 };
+use temporalio_sdk::workflow_interceptors::{
+    ExecuteWorkflowInput, ExecuteWorkflowResult, WorkflowInterceptor,
+    WorkflowInterceptorConstructor, WorkflowInterceptorContext, WorkflowInterceptorFuture,
+    WorkflowNext,
+};
+use temporalio_sdk::{error::OutgoingWorkflowError, WorkflowTermination};
 use tokio::net::TcpListener;
 
 pub struct Metrics {
     registry: Registry,
     pub workflow_starts_total: IntCounterVec,
     pub workflow_completions_total: IntCounterVec,
-    #[allow(dead_code)]
     pub workflow_failures_total: IntCounterVec,
     pub activity_attempts_total: IntCounterVec,
     pub activity_failures_total: IntCounterVec,
@@ -270,4 +275,51 @@ pub async fn start_metrics_server(port: u16) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+struct WorkflowMetrics;
+
+pub(crate) fn workflow_metrics_interceptor() -> WorkflowInterceptorConstructor {
+    WorkflowInterceptorConstructor::new(|_| WorkflowMetrics)
+}
+
+impl WorkflowInterceptor for WorkflowMetrics {
+    fn execute<'a>(
+        &'a self,
+        ctx: WorkflowInterceptorContext,
+        input: ExecuteWorkflowInput,
+        next: WorkflowNext<
+            'a,
+            ExecuteWorkflowInput,
+            WorkflowInterceptorFuture<'a, ExecuteWorkflowResult>,
+        >,
+    ) -> WorkflowInterceptorFuture<'a, ExecuteWorkflowResult> {
+        WorkflowInterceptorFuture::new(async move {
+            let workflow_type = ctx.workflow_type().to_owned();
+            let metrics = global();
+            if !ctx.is_replaying_history_events() {
+                metrics
+                    .workflow_starts_total
+                    .with_label_values(&[&workflow_type])
+                    .inc();
+            }
+            let result = next.run(input).await;
+            if !ctx.is_replaying_history_events() {
+                let counter = match &result {
+                    Ok(_) => Some(&metrics.workflow_completions_total),
+                    Err(WorkflowTermination::Failed(error))
+                        if !matches!(error, OutgoingWorkflowError::PayloadConversion(_))
+                            && error.as_cancelled().is_none() =>
+                    {
+                        Some(&metrics.workflow_failures_total)
+                    }
+                    _ => None,
+                };
+                if let Some(counter) = counter {
+                    counter.with_label_values(&[&workflow_type]).inc();
+                }
+            }
+            result
+        })
+    }
 }

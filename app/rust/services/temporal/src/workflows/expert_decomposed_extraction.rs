@@ -10,7 +10,6 @@ use temporalio_sdk::{
 
 use crate::activities::operations::SemanticSectionSampleInput;
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{db_opts, BasicWorkflowStatus};
 
@@ -48,11 +47,6 @@ fn support_request(run_id: &str, site_input: &SeoSiteBuildInputPayload) -> Workf
 impl ExpertDecomposedExtractionWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["ExpertDecomposedExtractionWorkflow"])
-            .inc();
-
         let run_id = ctx.info().workflow_id().to_string();
         ctx.state_mut(|s| s.phase = "load_seo_site_build_input".to_string());
         let site_input: SeoSiteBuildInputPayload = ctx
@@ -406,10 +400,6 @@ impl ExpertDecomposedExtractionWorkflow {
         }
 
         ctx.state_mut(|s| s.phase = "done:expert_decomposed_extraction".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["ExpertDecomposedExtractionWorkflow"])
-            .inc();
 
         Ok(format!(
             "expert_decomposed_extraction_ok run_id={} semantic_skipped={} semantic_summary=\"{}\" raw_pages={} raw_sections={} verified_rules={} support_bundle={} changed_truth_keys={}",

@@ -10,7 +10,6 @@ use temporalio_sdk::{
 
 use crate::activities::operations::SemanticSectionSampleInput;
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{db_opts, BasicWorkflowStatus};
 
@@ -48,11 +47,6 @@ fn support_request(run_id: &str, site_input: &SeoSiteBuildInputPayload) -> Workf
 impl ExpertSemanticSliceWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["ExpertSemanticSliceWorkflow"])
-            .inc();
-
         let run_id = ctx.info().workflow_id().to_string();
         ctx.state_mut(|s| s.phase = "load_seo_site_build_input".to_string());
         let site_input: SeoSiteBuildInputPayload = ctx
@@ -151,10 +145,6 @@ impl ExpertSemanticSliceWorkflow {
             || !dom.blocks.iter().any(|block| block.allow_extraction)
         {
             ctx.state_mut(|s| s.phase = "done:semantic_slice_skipped".to_string());
-            metrics::global()
-                .workflow_completions_total
-                .with_label_values(&["ExpertSemanticSliceWorkflow"])
-                .inc();
             return Ok(format!(
                 "expert_semantic_slice_skipped run_id={} support_bundle={} page_mode={:?}",
                 run_id,
@@ -376,10 +366,6 @@ impl ExpertSemanticSliceWorkflow {
         ctx.wait_condition(|s| !s.paused).await?;
 
         ctx.state_mut(|s| s.phase = "done:expert_semantic_slice".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["ExpertSemanticSliceWorkflow"])
-            .inc();
 
         Ok(format!(
             "expert_semantic_slice_ok run_id={} support_bundle={} section_id={} primary_layer={} mentions={} mapped={} procedural_rules={} operational_entities={} editorial_topics={} triples={} completeness_score={:.2} conflicts={} hitl={}",

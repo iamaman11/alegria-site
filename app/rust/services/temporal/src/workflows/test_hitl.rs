@@ -4,7 +4,6 @@ use temporalio_sdk::{
 };
 
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{test_opts, BasicWorkflowStatus};
 
@@ -26,10 +25,6 @@ pub(crate) fn register(opts: &mut WorkerOptions) -> anyhow::Result<()> {
 impl TestHitlWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["TestHitlWorkflow"])
-            .inc();
         let workflow_id: String = ctx.info().workflow_id().to_string();
 
         ctx.state_mut(|s| s.phase = "test_step_prepare".to_string());
@@ -67,10 +62,6 @@ impl TestHitlWorkflow {
             .await?;
 
         ctx.state_mut(|s| s.phase = "done".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["TestHitlWorkflow"])
-            .inc();
         Ok(out)
     }
 

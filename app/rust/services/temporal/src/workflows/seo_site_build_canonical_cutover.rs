@@ -39,7 +39,6 @@ use crate::activities::operations::{
     TruthAdmissibilityGateInput, VerifiedTruthWriteInput, WholePageSemanticPassInput,
 };
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{db_opts, BasicWorkflowStatus};
 use std::time::Duration;
@@ -82,11 +81,6 @@ use source_acquisition::{acquire_source_evidence, SourceAcquisitionResult};
 impl SeoSiteBuildCanonicalCutoverWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["SeoSiteBuildCanonicalCutoverWorkflow"])
-            .inc();
-
         let run_id = ctx.info().workflow_id().to_string();
         ctx.state_mut(|s| s.phase = "load_seo_site_build_input".to_string());
         let site_input: SeoSiteBuildInputPayload = ctx
@@ -848,10 +842,6 @@ impl SeoSiteBuildCanonicalCutoverWorkflow {
         ctx.start_activity(AlegriaActivities::finalize_run, run_id.clone(), db_opts(10))
             .await?;
         ctx.state_mut(|s| s.phase = "done:seo_site_build_canonical_cutover".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["SeoSiteBuildCanonicalCutoverWorkflow"])
-            .inc();
 
         Ok(format!(
             "seo_site_build_canonical_cutover_ok run_id={} preflight_status={} support_bundle={} raw_pages={} semantic_pages={} page_utility_sections={} dom_blocked={} sections={} sectioning_blocked={} cas_blocked={} evidence_sections={} raw_evidence_barrier_status={} layer_router_hitl={} subspan_split={} entity_mentions={} canonical_mapping_hitl={} ontology_gate_hitl={} procedural_rules={} operational_entities={} editorial_topics={} seo_signals={} commercial_signals={} schema_invalid={} candidate_hitl={} triples={} completeness_hitl={} resolution_hitl={} contradiction_conflicts={} truth_verified={} truth_hitl={} verified_writes={} graph_gate_blocked={} retrieval_gate_blocked={} semantic_projection_barrier_blocked={} neo4j_failed={} qdrant_failed={} serp_patterns={} opportunity_clusters={} ia_pages={} link_recommendations={} global_reconcile_pages={} global_reconcile_links={} planning_projection_barrier_blocked={} published_pages={} publish_projection_barrier_blocked={} rebuild_verdict={}",

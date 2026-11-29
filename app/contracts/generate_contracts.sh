@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
+
+command -v flatc >/dev/null || { echo 'flatc is required' >&2; exit 1; }
 
 # ==============================================================================
 # SEO Engine V2: Contract Generation Script
@@ -28,20 +30,12 @@ python3 -m grpc_tools.protoc -I"$PROTO_DIR" \
     --pyi_out="$OUT_PYTHON" \
     "$PROTO_DIR"/*.proto
 
-# Note: Rust Protobuf generation is handled by `prost-build` inside `build.rs` 
+# Note: Rust Protobuf generation is handled by `prost-build` inside `build.rs`
 # of the app/rust/crates/contracts crate.
 # This script focuses on Python and general FlatBuffers.
 
-# 2. Compile FlatBuffers (if flatc is installed)
-if command -v flatc &> /dev/null; then
-    echo "Generating FlatBuffers for Python..."
-    flatc --python -o "$OUT_PYTHON" "$FBS_DIR"/*.fbs
-    
-    echo "Generating FlatBuffers for Rust..."
-    flatc --rust -o "$OUT_RUST" "$FBS_DIR"/*.fbs
-else
-    echo "WARNING: 'flatc' not found in PATH. Skipping FlatBuffers compilation."
-    echo "Please install flatbuffers compiler to generate FBS schemas."
-fi
+# 2. Compile FlatBuffers.
+flatc --python -o "$OUT_PYTHON" "$FBS_DIR"/*.fbs
+flatc --rust -o "$OUT_RUST" "$FBS_DIR"/*.fbs
 
 echo "Contract generation complete."

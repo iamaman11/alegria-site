@@ -41,6 +41,17 @@ def main() -> int:
     if "restore_business_pg.sh" in drill or "restore_temporal_pg.sh" in drill:
         failures.append("restore drill must never call destructive live-schema restoration")
 
+    shared = (ROOT / "infra" / "backups" / "restore_common.sh").read_text(encoding="utf-8")
+    for name, database in (("business", "alegria"), ("temporal", "temporal")):
+        function = f"restore_{name}_dump"
+        if f'{function} "${name}_db" "${name}_dump"' not in drill:
+            failures.append(f"restore drill bypasses shared loader: {function}")
+        entrypoint = ROOT / "infra" / "backups" / f"restore_{name}_pg.sh"
+        if f'{function} {database} "$FILE"' not in entrypoint.read_text(encoding="utf-8"):
+            failures.append(f"live restore bypasses shared loader: {function}")
+    if shared.count("ON_ERROR_STOP=1 --single-transaction") != 2 or shared.count("-f -") != 2:
+        failures.append("both shared loaders must stop on SQL errors and run in one transaction")
+
     for name in ("restore_business_pg.sh", "restore_temporal_pg.sh"):
         content = (ROOT / "infra" / "backups" / name).read_text(encoding="utf-8")
         if 'ALEGRIA_ALLOW_DESTRUCTIVE_RESTORE' not in content:

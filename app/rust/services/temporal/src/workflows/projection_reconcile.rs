@@ -6,7 +6,6 @@ use temporalio_sdk::{
 };
 
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{db_opts, BasicWorkflowStatus};
 
@@ -48,11 +47,6 @@ async fn reconcile_target(
 impl ProjectionReconcileWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["ProjectionReconcileWorkflow"])
-            .inc();
-
         let run_id = ctx.info().workflow_id().to_string();
         ctx.state_mut(|s| s.phase = "projection_reconcile.neo4j".to_string());
         let neo4j = reconcile_target(ctx, &run_id, "neo4j").await?;
@@ -63,10 +57,6 @@ impl ProjectionReconcileWorkflow {
         ctx.wait_condition(|s| !s.paused).await?;
 
         ctx.state_mut(|s| s.phase = "done:projection_reconcile".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["ProjectionReconcileWorkflow"])
-            .inc();
 
         Ok(format!(
             "projection_reconcile_ok run_id={} neo4j_failed={} qdrant_failed={} neo4j_requeued={} qdrant_requeued={}",

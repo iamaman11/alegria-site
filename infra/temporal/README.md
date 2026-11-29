@@ -51,24 +51,39 @@ docker compose --profile v3-evaluation up -d temporal-orchestrator-v3
 ```
 
 The PostgreSQL owner additionally requires a separately provisioned
-least-privilege role, a secret named `pg_effect_worker_dsn` created *outside*
-the repository and Compose `.env`, and an explicit V3 enable flag. The DSN
-must target that role, not `postgres`, the legacy `DATABASE_URL`, or a shared
-privileged service account. Compose requests UID/GID `65532:65532` and `0400`
-for `/run/secrets/pg_effect_worker_dsn`; the binary rejects symlinks,
-nonregular files, and group/world-readable mode. **Verify the selected secret
-backend actually honors ownership and mode** before evaluation: some
-file-backed Compose secret implementations do not apply these attributes,
-in which case startup intentionally fails closed. Do not weaken the file
-permissions to make an unsupported secret backend work. A Docker or
-orchestrator administrator must arrange external secret creation; no
-credential value appears in these commands.
+least-privilege role and an explicit V3 enable flag. Its DSN must target that
+role, not `postgres`, the legacy `DATABASE_URL`, or a shared privileged service
+account. Standalone Docker Compose uses a **file-backed secret**, not an
+`external` Swarm secret. Set `PG_EFFECT_WORKER_DSN_FILE` to an absolute path
+outside the repository and Compose `.env`; the file must be a regular file,
+readable by container UID 65532, and have no group or world permissions. On a
+Linux Docker host without user namespace remapping this normally means owner
+UID 65532 and mode 0400. Arrange ownership and permissions through the host
+administrator and account for any daemon user-namespace mapping. Compose
+bind-mounts the file and does not apply secret UID/GID/mode attributes. The
+binary rejects symlinks, nonregular files, and group/world-readable mode.
+Backends that do not preserve the required permissions, including some Docker
+Desktop file-sharing configurations, are unsupported; do not weaken the file
+permissions. An unset path intentionally points to a nonexistent file and the
+worker fails to start. No credential value appears in these commands.
 
 ```bash
-# Only after provisioning the restricted DB role and external secret:
+# Only after provisioning the restricted DB role and protected file:
+export PG_EFFECT_WORKER_DSN_FILE=/secure/outside-repository/pg-effect-worker-dsn
 export ALEGRIA_ENABLE_PG_EFFECT_V3=true
 docker compose --profile v3-evaluation build temporal-pg-effects-v3
 docker compose --profile v3-evaluation up -d temporal-pg-effects-v3
+```
+
+Before using a host for evaluation, run the isolated readiness check below. It
+uses a dummy secret and a disposable Compose project; it does not contact the
+application stack or database. It requires a Linux host, Docker access, and
+permission to set ownership of a temporary file (run with suitable privileges).
+The check confirms both access by UID 65532 and rejection of overly permissive
+file modes. It does not prove database credentials or Temporal connectivity.
+
+```bash
+sudo -E bash infra/temporal/check_compose_secret_readiness.sh
 ```
 
 The V4 parent uses the **same generated pure-owner build context**, but a

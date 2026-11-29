@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_DIR="${ROOT_DIR}/infra/backups/artifacts"
@@ -9,6 +10,6 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 FILE="${OUT_DIR}/temporal_${STAMP}.sql"
 
 docker exec -e PGPASSWORD=temporal_password alegria_postgres_temporal \
-  pg_dump -U temporal -d temporal --no-owner --no-privileges > "$FILE"
+  pg_dump -U temporal -d temporal > "$FILE"
 
 echo "$FILE"

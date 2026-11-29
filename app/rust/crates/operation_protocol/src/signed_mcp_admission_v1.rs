@@ -34,6 +34,46 @@ pub struct SignedOneStepAdmissionV1 {
     pub signature_hex: String,
 }
 
+/// JSON reply emitted by the private ingress. Non-OK HTTP replies may use
+/// additional codes; the public Worker admits only the three success-path pairs.
+#[derive(Serialize)]
+pub struct IngressReplyV1<'a> {
+    schema_revision: u16,
+    request_id: &'a str,
+    status: &'static str,
+    code: &'static str,
+}
+
+pub enum IngressDispositionV1 {
+    UntrustedRequest,
+    OperatorBusy,
+    AdmissionDenied,
+    RequestReserved,
+    OutcomeUnknown,
+}
+
+impl IngressReplyV1<'_> {
+    pub fn new(request_id: &str, disposition: IngressDispositionV1) -> IngressReplyV1<'_> {
+        use IngressDispositionV1::*;
+        let (status, code) = match disposition {
+            UntrustedRequest => ("launch_blocked", "untrusted_admission_request"),
+            OperatorBusy => ("launch_blocked", "private_operator_busy"),
+            AdmissionDenied => ("launch_blocked", "signed_remote_admission_not_verified"),
+            RequestReserved => ("request_reserved", "one_use_reserved_execution_unverified"),
+            OutcomeUnknown => (
+                "start_outcome_unknown",
+                "operator_start_outcome_unconfirmed",
+            ),
+        };
+        IngressReplyV1 {
+            schema_revision: SIGNED_MCP_ADMISSION_REVISION_V1,
+            request_id,
+            status,
+            code,
+        }
+    }
+}
+
 /// Only exact verified values are visible to a native caller; no tenant,
 /// principal, role, policy or grant can be self-asserted by the envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]

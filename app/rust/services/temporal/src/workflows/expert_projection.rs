@@ -11,7 +11,6 @@ use temporalio_sdk::{
 };
 
 use crate::activities::AlegriaActivities;
-use crate::metrics;
 
 use super::runtime::{db_opts, BasicWorkflowStatus};
 
@@ -71,11 +70,6 @@ async fn reconcile_target(
 impl ExpertProjectionWorkflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
-        metrics::global()
-            .workflow_starts_total
-            .with_label_values(&["ExpertProjectionWorkflow"])
-            .inc();
-
         let run_id = ctx.info().workflow_id().to_string();
         ctx.state_mut(|s| s.phase = "load_seo_site_build_input".to_string());
         let site_input: SeoSiteBuildInputPayload = ctx
@@ -205,10 +199,6 @@ impl ExpertProjectionWorkflow {
         }
 
         ctx.state_mut(|s| s.phase = "done:expert_projection".to_string());
-        metrics::global()
-            .workflow_completions_total
-            .with_label_values(&["ExpertProjectionWorkflow"])
-            .inc();
 
         Ok(format!(
             "expert_projection_ok run_id={} verified_rules={} changed_truth_keys={} support_bundle={} graph_gate_blocked={} retrieval_gate_blocked={} post_projection_blocked={} neo4j_failed={} qdrant_failed={}",

@@ -109,16 +109,12 @@ def check(compose: str, dockerfile: str, pure_cargo: str, pg_cargo: str) -> list
         "      PG_EFFECT_WORKER_DATABASE_URL_FILE: /run/secrets/pg_effect_worker_dsn",
         "      ALEGRIA_ENABLE_PG_EFFECT_V3: ${ALEGRIA_ENABLE_PG_EFFECT_V3:-false}",
         "    secrets:",
-        "      - source: pg_effect_worker_dsn",
-        "        target: pg_effect_worker_dsn",
-        '        uid: "65532"',
-        '        gid: "65532"',
-        "        mode: 0400",
+        "      - pg_effect_worker_dsn",
     ]:
         if line not in pg.splitlines():
             failures.append(f"PG owner missing fail-closed {line.strip()}")
-    if not re.search(r"(?m)^secrets:\n  pg_effect_worker_dsn:\n    external: true$", compose):
-        failures.append("PG effect must use one externally provisioned Compose secret")
+    if not re.search(r"(?m)^secrets:\n  pg_effect_worker_dsn:\n    file: \${PG_EFFECT_WORKER_DSN_FILE:-/nonexistent/pg_effect_worker_dsn}$", compose):
+        failures.append("PG effect must use the operator-provisioned file-backed Compose secret")
     for forbidden in ["      DATABASE_URL:", "      PG_EFFECT_WORKER_DATABASE_URL:", "      NEO4J_", "      QDRANT_", "      OUTBOX_"]:
         if forbidden in pg:
             failures.append(f"PG-only worker unexpectedly receives {forbidden.strip()}")
@@ -205,9 +201,7 @@ def main() -> int:
             compose.replace("      TEMPORAL_ORCHESTRATOR_TASK_QUEUE: alegria-effect-dag-v4", "      TEMPORAL_ORCHESTRATOR_TASK_QUEUE: alegria-pure-dag-v3"),
             compose.replace("      ALLOW_EFFECT_DAG_ORCHESTRATOR_V4: ${ALLOW_EFFECT_DAG_ORCHESTRATOR_V4:-false}", "      ALLOW_EFFECT_DAG_ORCHESTRATOR_V4: true"),
             compose.replace("      PG_EFFECT_WORKER_DATABASE_URL_FILE: /run/secrets/pg_effect_worker_dsn", ""),
-            compose.replace("        mode: 0400", "        mode: 0444"),
-            compose.replace('        uid: "65532"', '        uid: "0"'),
-            compose.replace("    external: true", "    external: false", 1),
+            compose.replace("    file: ${PG_EFFECT_WORKER_DSN_FILE:-/nonexistent/pg_effect_worker_dsn}", "    external: true", 1),
         ]:
             if not check(broken, image, pure_cargo, pg_cargo):
                 failures.append("negative V3 topology contract self-test failed")

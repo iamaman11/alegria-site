@@ -10,8 +10,5 @@ FILE="$1"
 }
 [ -s "$FILE" ] || { echo "[restore][BLOCKED] dump file missing or empty" >&2; exit 2; }
 
-docker exec -e PGPASSWORD=temporal_password alegria_postgres_temporal \
-  psql -U temporal -d temporal -c "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"
-
-docker exec -i -e PGPASSWORD=temporal_password alegria_postgres_temporal \
-  psql -U temporal -d temporal < "$FILE"
+source "$(dirname "${BASH_SOURCE[0]}")/restore_common.sh"
+restore_temporal_dump temporal "$FILE"

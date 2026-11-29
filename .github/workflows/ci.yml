@@ -1441,6 +1441,9 @@ jobs:
         if: matrix.shard == 'temporal_acquisition'
         with:
           node-version: "26"
+      - name: Install MCP loopback fixture dependencies
+        if: matrix.shard == 'temporal_acquisition'
+        run: npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
       - uses: actions/download-artifact@v7
         if: contains(fromJSON('["temporal_mixed_v6","temporal_mixed_v7","temporal_mixed_v2"]'), matrix.shard)
         with:
@@ -1977,6 +1980,7 @@ jobs:
         run: |
           npm run check --prefix infra/cloudflare/site-architect-mcp
           npm test --prefix infra/cloudflare/site-architect-mcp
+          npm run test:rust-contract --prefix infra/cloudflare/site-architect-mcp
       - name: Build remote MCP resource Worker without deployment
         run: npm run build --prefix infra/cloudflare/site-architect-mcp
       - name: Verify both MCP transports in the bundled Worker
@@ -2005,6 +2009,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Validate all Compose services and current image syntax
         run: docker compose config --quiet
+      - name: Verify standalone Compose secret permissions
+        run: sudo bash infra/temporal/check_compose_secret_readiness.sh
       - name: Boot supported PostgreSQL 18 + Temporal 1.32 and initialize namespace
         run: |
           set -euo pipefail
@@ -2077,10 +2083,17 @@ jobs:
           python-version: "3.15"
 
       - name: Install Python audit tools
-        run: python -m pip install --disable-pip-version-check ruff==0.17.6
+        run: python -m pip install --disable-pip-version-check ruff==0.17.6 pyright==1.1.414
 
       - name: Install lightweight Python policy tool
-        run: bash automation/install_ci_native_tools.sh ripgrep
+        run: |
+          bash automation/install_ci_native_tools.sh ripgrep protoc
+          sudo apt-get install -y flatbuffers-compiler
+
+      - name: Verify wire schemas and strict Python contract tooling
+        run: |
+          bash automation/check_schema_compilation.sh
+          python -m pyright --project pyrightconfig.strict.json
 
       - name: Fast source contracts and policy
         if: needs.impact.outputs.cargo_scope != 'full'
@@ -2093,10 +2106,6 @@ jobs:
       # Only broad/unclassifiable changes require the whole Rust workspace.
       # The existing verification owner runs its unit tests concurrently with
       # architecture's Worker binaries and real PostgreSQL/Temporal E2E suites.
-      - name: Install native Rust test build dependencies
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: bash automation/install_ci_native_tools.sh protoc
-
       - name: Pin Rust for full workspace tests
         if: needs.impact.outputs.cargo_scope == 'full'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc

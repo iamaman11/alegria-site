@@ -227,8 +227,11 @@ it cannot be redeployed using this guarded process until properly certified.
 
 `infra/backups/restore_drill.sh` restores real business and Temporal backups
 to **temporary databases in the same existing PostgreSQL containers**.
-It compares table inventories and selected row counts, then drops only
-those temporary databases. It never drops schemas in the running
+It validates the restored table inventory and queries selected row counts, then
+drops only those temporary databases. Live row counts are not compared because
+they can change after the dump snapshot. New dumps preserve object ownership
+and grants. Provision cluster-level roles separately and verify service-role
+access before returning a service to operation. The drill never drops schemas in the running
 `alegria` or `temporal` databases, never starts a second Docker project,
 and does not run fixture-seeding production gates. Separate
 `restore_business_pg.sh` and `restore_temporal_pg.sh` remain destructive
@@ -236,6 +239,7 @@ recovery tools and are **not** a routine staging diagnostic.
 
 **Destructive disaster recovery** is deliberately separate from the isolated
 drill. The two `restore_*_pg.sh` commands reject invocation without
-`ALEGRIA_ALLOW_DESTRUCTIVE_RESTORE=YES` and a nonempty dump file.
+`ALEGRIA_ALLOW_DESTRUCTIVE_RESTORE=YES` and a nonempty dump file. Schema drops
+and dump loading run in one transaction and roll back on SQL errors.
 Only use that explicit confirmation in a supervised maintenance/incident
 procedure with a separate verified backup, never in a routine chat health check.
