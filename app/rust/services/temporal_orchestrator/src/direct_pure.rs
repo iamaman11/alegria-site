@@ -31,6 +31,9 @@ const MAX_INPUT_BYTES: usize = 8_192;
 const ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE";
 const TENANT_ENV: &str = "SITE_ARCHITECT_DIRECT_PURE_TENANT_ID";
 const CATALOG_ENV: &str = "TEMPORAL_OPERATION_DAG_CATALOG_PATH";
+// Optional correlation chosen by the local, already-authorized process owner.
+// It is only an immutable Temporal lookup key, never a grant or admission proof.
+const REQUEST_ID_ENV: &str = "SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +89,15 @@ fn installed_tenant(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn parse_local_request_id(value: &str) -> Result<String> {
+    let id = Uuid::parse_str(value).context("invalid local Temporal correlation id")?;
+    ensure!(
+        id.get_version() == Some(uuid::Version::Random) && id.to_string() == value,
+        "local Temporal correlation id must be canonical UUIDv4"
+    );
+    Ok(id.to_string())
+}
+
 pub(super) async fn run_from_stdin() -> Result<()> {
     ensure!(
         env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
@@ -103,7 +115,13 @@ pub(super) async fn run_from_stdin() -> Result<()> {
     installed_tenant(&tenant)?;
     let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
     let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
-    let request_id = Uuid::new_v4().to_string();
+    // A native transport can print this identifier BEFORE an uncertain Docker
+    // exec/Temporal Start. A missing env retains the interactive CLI default.
+    let request_id = match env::var(REQUEST_ID_ENV) {
+        Ok(value) => parse_local_request_id(&value)?,
+        Err(env::VarError::NotPresent) => Uuid::new_v4().to_string(),
+        Err(error) => return Err(error.into()),
+    };
     let input = serde_json::to_vec(&command.input)?;
     let (run, _expected) =
         compile_inline_pure_step_v1(&catalog, &tenant, &request_id, &command.operation, &input)
@@ -224,6 +242,17 @@ mod tests {
         assert!(installed_tenant("tenant-a").is_ok());
         for bad in ["", " tenant", "tenant/a", "a\nother"] {
             assert!(installed_tenant(bad).is_err());
+        }
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(parse_local_request_id(&id).unwrap(), id);
+        for invalid in [
+            "",
+            "00000000-0000-0000-0000-000000000000",
+            "550e8400-e29b-41d4-a716-446655440000X",
+            "550E8400-E29B-41D4-A716-446655440000",
+            "550e8400-e29b-11d4-a716-446655440000",
+        ] {
+            assert!(parse_local_request_id(invalid).is_err());
         }
     }
 }
