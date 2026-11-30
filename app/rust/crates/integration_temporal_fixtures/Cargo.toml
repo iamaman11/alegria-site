@@ -1,6 +1,6 @@
 [package]
 name = "integration_temporal_fixtures"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # One authentic disposable Temporal server and vendor-schema bootstrap, shared

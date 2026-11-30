@@ -1,6 +1,6 @@
 [package]
 name = "integration_pg_v3_e2e"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # A dedicated test target for the PG V3 effect owner. Keep its compile closure

@@ -3,6 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import packageInfo from "../package.json" with { type: "json" };
 import { admitOneStep, readOneStepStatus, type VerifiedSubject } from "./admission.js";
 import { verifiedAccessSubject } from "./access.js";
 import { startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
@@ -11,7 +12,7 @@ import { startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
 // non-public) config. The release gate must provision them before deployment;
 // generated Env is inferred from cloudflare.config.ts by `cf workers types`.
 function createServer(subject: VerifiedSubject, releaseEnv: Env) {
-  const server = new McpServer({ name: "siteArchitect", version: "0.1.0" });
+  const server = new McpServer({ name: "siteArchitect", version: packageInfo.version });
 
   server.registerTool(
     "site_architect_run_one",

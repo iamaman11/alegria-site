@@ -1,6 +1,6 @@
 [package]
 name = "integration_qdrant_e2e"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # The knowledge A13 and REST-to-gRPC projection checks own one real disposable

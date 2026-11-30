@@ -1,6 +1,6 @@
 [package]
 name = "integration_qdrant_temporal_e2e"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Isolated V7 real Temporal + PostgreSQL + Qdrant proof binary. Does not add

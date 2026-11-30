@@ -1,6 +1,6 @@
 [package]
 name = "integration_pg_app_e2e"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Real SQLx transaction and public HTTP publication tests. No Temporal SDK,

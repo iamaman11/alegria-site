@@ -1,6 +1,6 @@
 [package]
 name = "runtime_composition"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # The only cross-provider adapter layer. PostgreSQL-only infrastructure never

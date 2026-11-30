@@ -88,6 +88,11 @@ jobs:
       - name: Enforce source-document layout even when every owner is not applicable
         run: python3 automation/check_docs_layout.py
 
+      - name: Enforce one product release version across Rust and MCP
+        run: |
+          python3 automation/check_site_architect_product_version.py
+          python3 automation/test_site_architect_product_version.py
+
       - name: Validate all 52 siteArchitect action decisions and legacy phase coverage
         run: |
           python3 automation/check_site_architect_action_matrix.py

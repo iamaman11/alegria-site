@@ -1,6 +1,6 @@
 [package]
 name = "qdrant_contracts"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # One narrow, provider-free owner contract boundary. No sqlx, qdrant-client,

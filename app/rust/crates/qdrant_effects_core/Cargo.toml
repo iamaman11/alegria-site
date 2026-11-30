@@ -1,6 +1,6 @@
 [package]
 name = "qdrant_effects_core"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Narrow ownership closure: PostgreSQL uncertainty/receipt + Qdrant I/O.

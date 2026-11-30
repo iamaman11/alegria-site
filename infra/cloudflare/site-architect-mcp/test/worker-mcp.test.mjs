@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import packageInfo from "../package.json" with { type: "json" };
 
 const origin = "https://mcp.example.test";
 const allowedAudience = "fixture-app";
@@ -134,6 +135,8 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       protocolVersion: older, capabilities: {}, clientInfo: { name: "fixture", version: "1.0.0" },
     }));
     assert.equal(initialized.protocolVersion, older);
+    assert.equal(initialized.serverInfo.name, "siteArchitect");
+    assert.equal(initialized.serverInfo.version, packageInfo.version);
     for (const protocol of [older, modern]) {
       assert.equal((await send("/mcp", undefined, protocol, "tools/list")).status, 403);
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
