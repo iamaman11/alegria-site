@@ -6,8 +6,7 @@ use seo_application::operation_adapter::{
 use seo_application::site_architect::{
     compare_executions, describe_tools, diff_recipes, inspect_execution, inspect_operation,
     installed_semantic_operation_catalog, preview_recipe, ExecutionPlan, OperationDagReceiptV1,
-    OperationInspection, OperationReadinessSummaryV1, OperationRef, RecipeParameters,
-    RecipePreview, SiteArchitectCatalog, SiteRecipe, ToolDescription,
+    OperationRef, RecipeParameters, SiteArchitectCatalog, SiteRecipe,
 };
 
 const SITE_ARCHITECT_SAVED_MAX_BYTES: u64 = 512 * 1024;
@@ -179,7 +178,7 @@ fn site_architect_operation_inspection(
 /// explicit even if every owner has a valid schema. Do not hard-code the 52
 /// product-matrix entries as if they were installed executable operations.
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectReadinessCounts {
+struct SiteArchitectLaunchCountsV1 {
     installed_versioned_operations: usize,
     with_parameter_schema: usize,
     with_local_typed_parameter_check: usize,
@@ -188,7 +187,7 @@ struct SiteArchitectReadinessCounts {
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectCompositionReadiness {
+struct SiteArchitectLocalCompositionV1 {
     single_operation: &'static str,
     multi_operation: &'static str,
     selection_order: &'static str,
@@ -196,7 +195,7 @@ struct SiteArchitectCompositionReadiness {
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectOneStepLaunchRequest {
+struct SiteArchitectLocalLaunchRequestV1 {
     tool: &'static str,
     status: &'static str,
     scope: &'static str,
@@ -206,7 +205,7 @@ struct SiteArchitectOneStepLaunchRequest {
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectLaunchGates {
+struct SiteArchitectLaunchGatesV1 {
     authenticated_chatgpt_principal_and_tenant_acl: &'static str,
     budget_and_one_use_grant: &'static str,
     exact_source_bytes_and_command_attestation: &'static str,
@@ -216,42 +215,51 @@ struct SiteArchitectLaunchGates {
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectLaunchReadiness {
+struct SiteArchitectLocalLaunchReadinessV1 {
     status: &'static str,
-    typed_operation_readiness: OperationReadinessSummaryV1,
-    counts: SiteArchitectReadinessCounts,
-    composition: SiteArchitectCompositionReadiness,
-    one_step_launch_request: SiteArchitectOneStepLaunchRequest,
-    launch_gates: SiteArchitectLaunchGates,
+    typed_operation_readiness: seo_application::site_architect::OperationReadinessSummaryV1,
+    counts: SiteArchitectLaunchCountsV1,
+    composition: SiteArchitectLocalCompositionV1,
+    one_step_launch_request: SiteArchitectLocalLaunchRequestV1,
+    launch_gates: SiteArchitectLaunchGatesV1,
     mcp_start_exposed: bool,
     next_action: &'static str,
 }
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectToolsReportV1 {
+    status: &'static str,
+    launch_readiness: SiteArchitectLocalLaunchReadinessV1,
+    operations: Vec<seo_application::site_architect::ToolDescription>,
+    matrix: seo_application::site_architect::matrix::OperationMatrix,
+    execution: &'static str,
+}
+
 fn site_architect_launch_readiness(
-    operations: &[ToolDescription],
-) -> SiteArchitectLaunchReadiness {
+    operations: &[seo_application::site_architect::ToolDescription],
+) -> SiteArchitectLocalLaunchReadinessV1 {
     let verified_catalog =
         seo_application::site_architect::summarize_local_execution_readiness(operations);
-    let counts = SiteArchitectReadinessCounts {
+    let counts = SiteArchitectLaunchCountsV1 {
         installed_versioned_operations: verified_catalog.installed_versioned_operations,
         with_parameter_schema: verified_catalog.installed_versioned_operations
             - verified_catalog.with_missing_parameter_definition,
         with_local_typed_parameter_check: verified_catalog.with_installed_parameter_definition,
-        requiring_independent_owner_validate_only: verified_catalog
-            .requiring_independent_owner_parameter_validation,
+        requiring_independent_owner_validate_only:
+            verified_catalog.requiring_independent_owner_parameter_validation,
         user_start_verified_by_this_adapter: verified_catalog.user_start_verified,
     };
-    SiteArchitectLaunchReadiness {
+    SiteArchitectLocalLaunchReadinessV1 {
         status: "catalog_and_authoring_only",
         typed_operation_readiness: verified_catalog,
         counts,
-        composition: SiteArchitectCompositionReadiness {
+        composition: SiteArchitectLocalCompositionV1 {
             single_operation: "typed_preview_only",
             multi_operation: "typed_dag_preview_only",
             selection_order: "caller_selected_subject_to_typed_input_dependencies",
             execution_order: "not_verified",
         },
-        one_step_launch_request: SiteArchitectOneStepLaunchRequest {
+        one_step_launch_request: SiteArchitectLocalLaunchRequestV1 {
             tool: "site_architect_one_step",
             status: "blocked_authenticated_start_gateway_not_configured",
             scope: "one_typed_recipe_step",
@@ -259,7 +267,7 @@ fn site_architect_launch_readiness(
             authenticated_oauth_resource_server: "not_installed_in_stdio_adapter",
             remote_run_one: "separate_oauth_protected_request_id_contract",
         },
-        launch_gates: SiteArchitectLaunchGates {
+        launch_gates: SiteArchitectLaunchGatesV1 {
             authenticated_chatgpt_principal_and_tenant_acl: "not_proven_here",
             budget_and_one_use_grant: "not_proven_here",
             exact_source_bytes_and_command_attestation: "not_proven_here",
@@ -272,15 +280,14 @@ fn site_architect_launch_readiness(
     }
 }
 
-/// The one-step recipe is the smallest typed DAG authoring graph, not a
-/// Temporal execution preflight or parallel single-operation executor. This
-/// reads only declarations; actual source bytes, Temporal History, owner
-/// ValidateOnly and SQL admission are absent.
+/// The local one-step response is deliberately weaker than an owner-issued
+/// ValidateOnly result. Its output schema is derived from this same Rust DTO
+/// for MCP consumers; CLI and MCP render the identical report.
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectOneStepPreview {
+struct SiteArchitectOneStepPreviewV1 {
     status: &'static str,
-    operation: OperationInspection,
-    preview: RecipePreview,
+    operation: seo_application::site_architect::OperationInspection,
+    preview: seo_application::site_architect::RecipePreview,
     source_authentication: &'static str,
     owner_validate_only: &'static str,
     operator_admission: &'static str,
@@ -291,6 +298,10 @@ struct SiteArchitectOneStepPreview {
     next_action: &'static str,
 }
 
+/// The one-step recipe is the smallest typed DAG authoring graph, not a
+/// Temporal execution preflight or parallel single-operation executor. This
+/// reads only declarations; actual source bytes, Temporal History, owner
+/// ValidateOnly and SQL admission are absent.
 fn site_architect_one_step_preview(
     recipe: &SiteRecipe,
     catalog: &SiteArchitectCatalog,
@@ -307,7 +318,7 @@ fn site_architect_one_step_preview(
         .map_err(|error| site_architect_safe_operation_problem(&error))?;
     let preview = preview_recipe(recipe, catalog)
         .map_err(|error| site_architect_safe_recipe_problem(&error))?;
-    Ok(json!(SiteArchitectOneStepPreview {
+    Ok(json!(SiteArchitectOneStepPreviewV1 {
         status: "single_step_preview_only",
         operation,
         preview,
@@ -420,22 +431,14 @@ fn site_architect_tools_report(
             &error.to_string(),
             "Correct the bundled product matrix.",
         ))?;
-    Ok(json!(SiteArchitectToolsReport {
+    let launch_readiness = site_architect_launch_readiness(&operations);
+    Ok(json!(SiteArchitectToolsReportV1 {
         status: "catalog_preview_only",
-        launch_readiness: site_architect_launch_readiness(&operations),
+        launch_readiness,
         operations,
         matrix,
         execution: "not_started",
     }))
-}
-
-#[derive(serde::Serialize, schemars::JsonSchema)]
-struct SiteArchitectToolsReport {
-    status: &'static str,
-    launch_readiness: SiteArchitectLaunchReadiness,
-    operations: Vec<ToolDescription>,
-    matrix: seo_application::site_architect::matrix::OperationMatrix,
-    execution: &'static str,
 }
 
 fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
@@ -784,21 +787,18 @@ mod site_architect_cli_tests {
     fn readiness_is_derived_from_installed_catalog_without_inventing_user_start() {
         let catalog = site_architect_installed_catalog().unwrap();
         let operations = describe_tools(&catalog).unwrap();
-        let readiness = json!(site_architect_launch_readiness(&operations));
-        assert_eq!(readiness["status"], "catalog_and_authoring_only");
+        let readiness = site_architect_launch_readiness(&operations);
+        assert_eq!(readiness.status, "catalog_and_authoring_only");
+        assert_eq!(readiness.counts.installed_versioned_operations, operations.len());
+        assert_eq!(readiness.counts.user_start_verified_by_this_adapter, 0);
+        assert!(!readiness.mcp_start_exposed);
+        assert_eq!(readiness.composition.single_operation, "typed_preview_only");
+        assert_eq!(readiness.composition.multi_operation, "typed_dag_preview_only");
         assert_eq!(
-            readiness["counts"]["installed_versioned_operations"],
-            operations.len()
-        );
-        assert_eq!(readiness["counts"]["user_start_verified_by_this_adapter"], 0);
-        assert_eq!(readiness["mcp_start_exposed"], false);
-        assert_eq!(readiness["composition"]["single_operation"], "typed_preview_only");
-        assert_eq!(readiness["composition"]["multi_operation"], "typed_dag_preview_only");
-        assert_eq!(
-            readiness["launch_gates"]["authenticated_chatgpt_principal_and_tenant_acl"],
+            readiness.launch_gates.authenticated_chatgpt_principal_and_tenant_acl,
             "not_proven_here"
         );
-        assert_eq!(readiness["launch_gates"]["provider_receipt_and_metering"], "not_proven_here");
+        assert_eq!(readiness.launch_gates.provider_receipt_and_metering, "not_proven_here");
     }
 
     #[test]

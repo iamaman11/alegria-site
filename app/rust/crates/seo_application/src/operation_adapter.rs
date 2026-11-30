@@ -242,32 +242,20 @@ pub fn validate_semantic_operation_input(
     Err(OperationRunError::MissingExecutor(operation.clone()))
 }
 
-/// The signal contracts are separate owners, not additional routes assigned to
-/// `semantic_extraction`. The same strict owner DTO codec is reused by their
-/// independently selected native workers.
+/// EX-07 uses two independent owners and two independent wire contracts.
+/// Their typed codecs must not silently become part of `semantic_extraction`.
 pub fn validate_signal_operation_input(
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<(), OperationRunError> {
-    let artifact = ArtifactId::from("input");
-    if operation == &ExtractSeoSignals::contract().reference {
-        return decode_operation_input::<ExtractSeoSignals>(
-            payload,
-            operation,
-            &artifact,
-            PureInputPolicy::StrictV4,
-        )
-        .map(|_| ());
+    macro_rules! check {
+        ($($op:ty),+ $(,)?) => { $(
+            if operation == &<$op>::contract().reference {
+                return decode_operation_input::<$op>(payload, operation, &ArtifactId::from("input"), PureInputPolicy::StrictV4).map(|_| ());
+            }
+        )+ };
     }
-    if operation == &ExtractCommercialSignals::contract().reference {
-        return decode_operation_input::<ExtractCommercialSignals>(
-            payload,
-            operation,
-            &artifact,
-            PureInputPolicy::StrictV4,
-        )
-        .map(|_| ());
-    }
+    check!(ExtractSeoSignals, ExtractCommercialSignals);
     Err(OperationRunError::MissingExecutor(operation.clone()))
 }
 
@@ -277,20 +265,28 @@ pub fn execute_semantic_operation(
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<Vec<u8>, OperationRunError> {
-    execute_registered_pure_operation(semantic_extraction_registry()?, operation, payload)
+    let registry = semantic_extraction_registry()?;
+    execute_from_registry(&registry, operation, payload)
 }
 
-/// Execute one independently owned signal operation. Route admission is still
-/// performed by the Temporal owner, never by this pure domain adapter.
+/// Execute an EX-07 operation only from its separately registered owner.
+/// The worker additionally verifies its pinned owner/queue/build before calling.
 pub fn execute_signal_operation(
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<Vec<u8>, OperationRunError> {
-    execute_registered_pure_operation(signal_extraction_registry()?, operation, payload)
+    let registry = if operation == &ExtractSeoSignals::contract().reference {
+        seo_signal_extraction_registry()?
+    } else if operation == &ExtractCommercialSignals::contract().reference {
+        commercial_signal_extraction_registry()?
+    } else {
+        return Err(OperationRunError::MissingExecutor(operation.clone()));
+    };
+    execute_from_registry(&registry, operation, payload)
 }
 
-fn execute_registered_pure_operation(
-    registry: OperationRegistry,
+fn execute_from_registry(
+    registry: &OperationRegistry,
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<Vec<u8>, OperationRunError> {
@@ -574,11 +570,16 @@ pub fn semantic_extraction_registry() -> Result<OperationRegistry, OperationRunE
     Ok(registry)
 }
 
-/// Both EX-07 contracts are type-checked here, but runtime owner routes are
-/// installed *individually* with their own identity and task queue.
-pub fn signal_extraction_registry() -> Result<OperationRegistry, OperationRunError> {
+/// Install one exact owner route per signal worker instance. The binaries can
+/// share code, but their catalogs and Temporal queues remain isolated.
+pub fn seo_signal_extraction_registry() -> Result<OperationRegistry, OperationRunError> {
     let mut registry = OperationRegistry::default();
     registry.register_pure::<ExtractSeoSignals>()?;
+    Ok(registry)
+}
+
+pub fn commercial_signal_extraction_registry() -> Result<OperationRegistry, OperationRunError> {
+    let mut registry = OperationRegistry::default();
     registry.register_pure::<ExtractCommercialSignals>()?;
     Ok(registry)
 }

@@ -1,5 +1,4 @@
-//! Native V2 owner implementation for pure semantic and independent EX-07
-//! signal extraction operations, with distinct queues and opt-in per owner.
+//! Native V2 owner for pure semantic and independent EX-07 signal extraction.
 //! Every execution uses a read-only History Activity before running its DTO
 //! codec. Its receipt covers the transformation and preserves unverified
 //! external provenance.
@@ -20,9 +19,10 @@ use operation_protocol::{
     TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_application::operation_adapter::{
-    execute_semantic_operation, execute_signal_operation, semantic_extraction_owner_schemas,
-    semantic_extraction_registry, signal_extraction_owner_schemas, signal_extraction_registry,
-    validate_semantic_operation_input, validate_signal_operation_input, OperationRegistry,
+    commercial_signal_extraction_registry, execute_semantic_operation, execute_signal_operation,
+    semantic_extraction_owner_schemas, semantic_extraction_registry,
+    seo_signal_extraction_registry, signal_extraction_owner_schemas,
+    validate_semantic_operation_input, validate_signal_operation_input,
 };
 use serde::Serialize;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
@@ -38,32 +38,33 @@ use temporalio_sdk::{
 
 mod produced_history;
 
+const SEMANTIC_QUEUE: &str = "alegria-semantic-pure-owner-v1";
 const ENTITY_SPANS_PRODUCED_PATCH: &str = "semantic-entity-spans-produced-v1";
 static OWNER_CATALOG: OnceLock<TrustedRouteCatalog> = OnceLock::new();
-static OWNER_MODE: OnceLock<OwnerMode> = OnceLock::new();
+static WORKER_KIND: OnceLock<WorkerKind> = OnceLock::new();
 
-/// One source implementation, three physically distinct Temporal owners.
-/// An operator starts a process for each selected owner/queue; exporting a
-/// contract alone does not start that owner or claim user readiness.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OwnerMode {
+/// Three independently installed owner identities share one small, pure
+/// executable. Every deployment listens on only its own task queue, validates
+/// only its own contracts, and publishes only its own owner-issued schemas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerKind {
     Semantic,
     SeoSignals,
     CommercialSignals,
 }
 
-impl OwnerMode {
-    fn selected() -> Result<Self> {
-        match std::env::var("ALEGRIA_SEMANTIC_OWNER_MODE") {
+impl WorkerKind {
+    fn from_env() -> Result<Self> {
+        match std::env::var("ALEGRIA_SEMANTIC_PURE_WORKER_KIND") {
             Err(std::env::VarError::NotPresent) => Ok(Self::Semantic),
             Ok(value) if value == "semantic" => Ok(Self::Semantic),
             Ok(value) if value == "seo_signals" => Ok(Self::SeoSignals),
             Ok(value) if value == "commercial_signals" => Ok(Self::CommercialSignals),
-            _ => anyhow::bail!("invalid ALEGRIA_SEMANTIC_OWNER_MODE"),
+            other => anyhow::bail!("unsupported semantic pure worker kind: {other:?}"),
         }
     }
 
-    fn owner(self) -> &'static str {
+    const fn owner(self) -> &'static str {
         match self {
             Self::Semantic => "semantic_extraction",
             Self::SeoSignals => "seo_signal_extraction",
@@ -71,15 +72,15 @@ impl OwnerMode {
         }
     }
 
-    fn task_queue(self) -> &'static str {
+    const fn queue(self) -> &'static str {
         match self {
-            Self::Semantic => "alegria-semantic-pure-owner-v1",
+            Self::Semantic => SEMANTIC_QUEUE,
             Self::SeoSignals => "alegria-seo-signal-pure-owner-v1",
             Self::CommercialSignals => "alegria-commercial-signal-pure-owner-v1",
         }
     }
 
-    fn opt_in(self) -> &'static str {
+    const fn opt_in(self) -> &'static str {
         match self {
             Self::Semantic => "ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1",
             Self::SeoSignals => "ALEGRIA_ENABLE_SEO_SIGNAL_PURE_OWNER_V1",
@@ -87,43 +88,43 @@ impl OwnerMode {
         }
     }
 
-    fn registry(self) -> Result<OperationRegistry> {
+    fn registry(self) -> Result<seo_application::operation_adapter::OperationRegistry> {
         Ok(match self {
             Self::Semantic => semantic_extraction_registry()?,
-            Self::SeoSignals | Self::CommercialSignals => signal_extraction_registry()?,
+            Self::SeoSignals => seo_signal_extraction_registry()?,
+            Self::CommercialSignals => commercial_signal_extraction_registry()?,
         })
     }
 
-    fn schemas(self) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>> {
-        Ok(match self {
+    fn owner_schemas(self) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>> {
+        let mut schemas = match self {
             Self::Semantic => semantic_extraction_owner_schemas()?,
             Self::SeoSignals | Self::CommercialSignals => signal_extraction_owner_schemas()?,
-        })
+        };
+        schemas.retain(|_, schema| schema.schema.owner.as_str() == self.owner());
+        Ok(schemas)
     }
 
     fn validate(self, operation: &OperationRef, payload: &[u8]) -> Result<()> {
         ensure!(
-            self.registry()?
-                .catalog()
-                .contract(operation)
-                .is_some_and(|contract| contract.owner.as_str() == self.owner()),
-            "operation belongs to another semantic owner"
+            self.registry()?.catalog().contract(operation).is_some(),
+            "operation is not installed for {}",
+            self.owner()
         );
-        Ok(match self {
+        match self {
             Self::Semantic => validate_semantic_operation_input(operation, payload)?,
             Self::SeoSignals | Self::CommercialSignals => {
                 validate_signal_operation_input(operation, payload)?
             }
-        })
+        }
+        Ok(())
     }
 
     fn execute(self, operation: &OperationRef, payload: &[u8]) -> Result<Vec<u8>> {
         ensure!(
-            self.registry()?
-                .catalog()
-                .contract(operation)
-                .is_some_and(|contract| contract.owner.as_str() == self.owner()),
-            "operation belongs to another semantic owner"
+            self.registry()?.catalog().contract(operation).is_some(),
+            "operation is not installed for {}",
+            self.owner()
         );
         Ok(match self {
             Self::Semantic => execute_semantic_operation(operation, payload)?,
@@ -134,11 +135,11 @@ impl OwnerMode {
     }
 }
 
-fn installed_mode() -> Result<OwnerMode> {
-    OWNER_MODE
+fn installed_kind() -> Result<WorkerKind> {
+    WORKER_KIND
         .get()
         .copied()
-        .context("semantic owner mode is unavailable")
+        .context("semantic owner kind is unavailable")
 }
 
 fn fail(error: impl std::fmt::Display) -> WorkflowTermination {
@@ -163,11 +164,11 @@ fn supports_produced(operation: &OperationRef, spans_produced_enabled: bool) -> 
 }
 
 fn verify_validation(
+    kind: WorkerKind,
     catalog: &TrustedRouteCatalog,
     request: &OwnerValidationRequestV1,
     spans_produced_enabled: bool,
 ) -> Result<()> {
-    let mode = installed_mode()?;
     request.validate_shape()?;
     let contract = catalog
         .catalog()
@@ -175,7 +176,7 @@ fn verify_validation(
         .context("unknown semantic owner operation")?;
     ensure!(
         request.parent.workflow_id == operation_dag_parent_workflow_id_v2(&request.scope.run_id)
-            && contract.owner.as_str() == mode.owner()
+            && contract.owner.as_str() == kind.owner()
             && request.owner == contract.owner
             && request.contract_hash == contract.fingerprint()?
             && request.input_schemas == contract.inputs
@@ -186,27 +187,27 @@ fn verify_validation(
     );
     let pinned = catalog.trusted_snapshot_for([&request.operation])?;
     ensure!(
-        pinned.len() == 1 && pinned[0].task_queue == mode.task_queue(),
+        pinned.len() == 1 && pinned[0].task_queue == kind.queue(),
         "ValidateOnly cannot execute on another owner's queue"
     );
     for artifact in request.external_inputs.values() {
-        mode.validate(&request.operation, &artifact.payload)?;
+        kind.validate(&request.operation, &artifact.payload)?;
     }
     Ok(())
 }
 
 fn checked_input<'a>(
+    kind: WorkerKind,
     catalog: &TrustedRouteCatalog,
     invocation: &'a OwnerInvocationV1,
     spans_produced_enabled: bool,
 ) -> Result<&'a AdmittedArtifactV1> {
-    let mode = installed_mode()?;
     invocation.verify_integrity(catalog)?;
     let checked = &invocation.checked_dispatch;
     ensure!(
         invocation.parent.workflow_id == operation_dag_parent_workflow_id_v2(&checked.scope.run_id)
-            && checked.owner.as_str() == mode.owner()
-            && catalog.route_for_dispatch(checked)?.task_queue == mode.task_queue()
+            && checked.owner.as_str() == kind.owner()
+            && catalog.route_for_dispatch(checked)?.task_queue == kind.queue()
             && checked.effects.is_empty()
             && checked.idempotency == IdempotencyPolicy::Pure
             && invocation.command_bytes == b"{}",
@@ -225,11 +226,11 @@ fn checked_input<'a>(
 }
 
 fn execute_checked(
+    kind: WorkerKind,
     catalog: &TrustedRouteCatalog,
     invocation: &OwnerInvocationV1,
     input: &AdmittedArtifactV1,
 ) -> Result<OwnerResultV1> {
-    let mode = installed_mode()?;
     let dispatch = &invocation.checked_dispatch;
     let output = PortId::from("output");
     let schema = catalog
@@ -237,7 +238,7 @@ fn execute_checked(
         .contract(&dispatch.operation)
         .and_then(|contract| contract.outputs.get(&output))
         .context("semantic output schema is absent")?;
-    let payload = mode.execute(&dispatch.operation, &input.payload)?;
+    let payload = kind.execute(&dispatch.operation, &input.payload)?;
     let receipt = serde_json::to_vec(&(
         1u16,
         &dispatch.operation,
@@ -252,7 +253,7 @@ fn execute_checked(
             AdmittedArtifactV1 {
                 schema: schema.clone(),
                 scope: dispatch.scope.clone(),
-                provenance: format!("{}.pure.v1:unattested_external_source", mode.owner()),
+                provenance: format!("{}.pure.v1:unattested_external_source", kind.owner()),
                 payload,
             },
         )]),
@@ -289,6 +290,7 @@ impl AlegriaOwnerValidateV1Workflow {
             && !request.produced_input_ports.is_empty()
             && ctx.patched(ENTITY_SPANS_PRODUCED_PATCH);
         verify_validation(
+            installed_kind().map_err(fail)?,
             installed_catalog().map_err(fail)?,
             &request,
             spans_produced_enabled,
@@ -320,7 +322,9 @@ impl AlegriaOwnerOperationV1Workflow {
                 .values()
                 .any(|bound| matches!(bound.source, ArtifactBinding::Produced { .. }))
             && ctx.patched(ENTITY_SPANS_PRODUCED_PATCH);
-        let input = checked_input(catalog, &invocation, spans_produced_enabled).map_err(fail)?;
+        let kind = installed_kind().map_err(fail)?;
+        let input =
+            checked_input(kind, catalog, &invocation, spans_produced_enabled).map_err(fail)?;
         if ctx.info().workflow_id()
             != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
         {
@@ -339,7 +343,7 @@ impl AlegriaOwnerOperationV1Workflow {
             options,
         )
         .await?;
-        execute_checked(catalog, &invocation, input).map_err(fail)
+        execute_checked(kind, catalog, &invocation, input).map_err(fail)
     }
 }
 
@@ -372,11 +376,12 @@ impl SemanticHistoryActivities {
     ) -> Result<()> {
         let catalog = installed_catalog()?;
         // The operation Workflow records the patch before it schedules this Activity.
-        checked_input(catalog, invocation, true)?;
+        let kind = installed_kind()?;
+        checked_input(kind, catalog, invocation, true)?;
         let info = ctx.info();
         ensure!(
             info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
-                && info.task_queue == installed_mode()?.task_queue(),
+                && info.task_queue == kind.queue(),
             "History attestation belongs to the semantic owner Child"
         );
         let execution = TemporalExecutionIdentityV4 {
@@ -423,8 +428,8 @@ struct EmptyParameterSchema {
 }
 
 fn build_catalog(
+    kind: WorkerKind,
     build_id: &str,
-    mode: OwnerMode,
 ) -> Result<(TrustedRouteCatalog, CatalogDocument)> {
     ensure!(
         build_id.len() == 40
@@ -432,16 +437,15 @@ fn build_catalog(
             && build_id.bytes().any(|byte| byte != b'0'),
         "WORKER_BUILD_ID must be a nonzero 40-hex source SHA"
     );
-    let registry = mode.registry()?;
-    let mut schemas = mode.schemas()?;
-    schemas.retain(|_, schema| schema.schema.owner.as_str() == mode.owner());
+    let registry = kind.registry()?;
+    let mut schemas = kind.owner_schemas()?;
     let mut catalog = TrustedRouteCatalog::default();
     let mut entries = Vec::new();
-    for contract in registry
-        .catalog()
-        .contracts()
-        .filter(|contract| contract.owner.as_str() == mode.owner())
-    {
+    for contract in registry.catalog().contracts() {
+        ensure!(
+            contract.owner.as_str() == kind.owner(),
+            "pure owner must not export a different owner's contract"
+        );
         let owner_schema = schemas
             .remove(&contract.reference)
             .context("compiled semantic DTO schema missing")?;
@@ -451,7 +455,7 @@ fn build_catalog(
             owner: contract.owner.clone(),
             contract_hash: contract.fingerprint()?,
             workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
-            task_queue: mode.task_queue().to_owned(),
+            task_queue: kind.queue().to_owned(),
             build_id: build_id.to_owned(),
         };
         catalog.register(contract.clone(), route.clone())?;
@@ -479,10 +483,12 @@ fn build_catalog(
 }
 
 async fn run_worker() -> Result<()> {
-    let mode = installed_mode()?;
+    let kind = installed_kind()?;
     ensure!(
-        std::env::var(mode.opt_in()).as_deref() == Ok("true"),
-        "selected semantic owner requires its own explicit opt-in"
+        std::env::var(kind.opt_in()).as_deref() == Ok("true"),
+        "{} requires explicit {}=true",
+        kind.owner(),
+        kind.opt_in(),
     );
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     ensure!(
@@ -493,8 +499,8 @@ async fn run_worker() -> Result<()> {
     let connection = Connection::connect(
         ConnectionOptions::new(endpoint)
             .identity(format!(
-                "alegria-{}-owner:{}",
-                mode.owner(),
+                "alegria-{}-pure-owner:{}",
+                kind.owner(),
                 std::process::id()
             ))
             .build(),
@@ -507,7 +513,7 @@ async fn run_worker() -> Result<()> {
             .build()
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
-    let mut options = WorkerOptions::new(mode.task_queue())
+    let mut options = WorkerOptions::new(kind.queue())
         .register_activities(SemanticHistoryActivities {
             client: client.clone(),
             namespace,
@@ -523,9 +529,9 @@ async fn run_worker() -> Result<()> {
 }
 
 fn runtime_catalog(
+    kind: WorkerKind,
     compiled: TrustedRouteCatalog,
     document: &CatalogDocument,
-    mode: OwnerMode,
 ) -> Result<TrustedRouteCatalog> {
     let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") else {
         return Ok(compiled);
@@ -539,7 +545,7 @@ fn runtime_catalog(
             .into_iter()
             .next()
             .context("installed route missing")?;
-        if route.task_queue != mode.task_queue() && contract.owner.as_str() != mode.owner() {
+        if route.task_queue != kind.queue() && contract.owner.as_str() != kind.owner() {
             continue;
         }
         let local = document
@@ -562,11 +568,12 @@ fn runtime_catalog(
 }
 
 async fn replay_history(path: &Path) -> Result<()> {
+    let kind = installed_kind()?;
     let history = WorkflowHistory::from_json(&std::fs::read(path)?)
         .map_err(|error| anyhow::anyhow!("invalid semantic owner History: {error}"))?;
     let mut options = WorkflowReplayerOptions::new()
         .namespace("default".to_owned())
-        .task_queue(installed_mode()?.task_queue().to_owned())
+        .task_queue(kind.queue().to_owned())
         .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
     options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
@@ -575,14 +582,17 @@ async fn replay_history(path: &Path) -> Result<()> {
         .replay_workflow(history)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    println!("CI_TEMPORAL_SEMANTIC_PURE_OWNER_REPLAY=PASS");
+    println!(
+        "CI_TEMPORAL_SEMANTIC_PURE_OWNER_REPLAY=PASS owner={}",
+        kind.owner()
+    );
     Ok(())
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mode = OwnerMode::selected()?;
-    let (catalog, document) = build_catalog(&std::env::var("WORKER_BUILD_ID")?, mode)?;
+    let kind = WorkerKind::from_env()?;
+    let (catalog, document) = build_catalog(kind, &std::env::var("WORKER_BUILD_ID")?)?;
     let mut args = std::env::args_os().skip(1);
     let flag = args.next();
     if flag.as_deref() == Some(std::ffi::OsStr::new("--export-trusted-catalog-v3")) {
@@ -590,11 +600,11 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string(&document)?);
         return Ok(());
     }
-    OWNER_MODE
-        .set(mode)
-        .map_err(|_| anyhow::anyhow!("semantic owner mode already initialized"))?;
+    WORKER_KIND
+        .set(kind)
+        .map_err(|_| anyhow::anyhow!("semantic owner kind already initialized"))?;
     OWNER_CATALOG
-        .set(runtime_catalog(catalog, &document, mode)?)
+        .set(runtime_catalog(kind, catalog, &document)?)
         .map_err(|_| anyhow::anyhow!("semantic catalog already initialized"))?;
     if let Some(flag) = flag {
         ensure!(flag == "--replay-history", "unknown semantic owner command");
@@ -609,44 +619,54 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    const BUILD_ID: &str = "1111111111111111111111111111111111111111";
-
     #[test]
-    fn installed_owner_catalogs_keep_separate_identity_and_queue() {
-        let expectations = [
-            (OwnerMode::Semantic, 5),
-            (OwnerMode::SeoSignals, 1),
-            (OwnerMode::CommercialSignals, 1),
+    fn each_pure_owner_exports_only_its_own_pinned_v3_routes() {
+        let cases: &[(WorkerKind, &[&str])] = &[
+            (
+                WorkerKind::Semantic,
+                &[
+                    "semantic.canonicalize_mentions",
+                    "semantic.editorial_topics",
+                    "semantic.entity_spans",
+                    "semantic.layer_route",
+                    "semantic.operational_entities",
+                ],
+            ),
+            (WorkerKind::SeoSignals, &["semantic.seo_signals"]),
+            (
+                WorkerKind::CommercialSignals,
+                &["semantic.commercial_signals"],
+            ),
         ];
-        let mut all = std::collections::BTreeSet::new();
-        for (mode, expected_count) in expectations {
-            let (trusted, doc) = build_catalog(BUILD_ID, mode).unwrap();
-            assert_eq!(doc.entries.len(), expected_count);
-            assert_eq!(trusted.catalog().contracts().count(), expected_count);
-            for entry in doc.entries {
-                assert_eq!(entry.contract.owner.as_str(), mode.owner());
-                assert_eq!(entry.route.owner.as_str(), mode.owner());
-                assert_eq!(entry.route.task_queue, mode.task_queue());
-                assert_eq!(entry.route.build_id, BUILD_ID);
+        for (kind, expected) in cases {
+            let (trusted, document) = build_catalog(*kind, &"a".repeat(40)).unwrap();
+            assert_eq!(document.schema_revision, 3);
+            let names: Vec<_> = document
+                .entries
+                .iter()
+                .map(|entry| entry.contract.reference.id.as_str())
+                .collect();
+            assert_eq!(names.as_slice(), *expected);
+            for entry in &document.entries {
+                assert_eq!(entry.contract.owner.as_str(), kind.owner());
+                assert_eq!(entry.route.owner.as_str(), kind.owner());
+                assert_eq!(entry.route.task_queue, kind.queue());
+                assert_eq!(entry.route.build_id, "a".repeat(40));
                 assert_eq!(
-                    &entry.contract,
-                    trusted
-                        .catalog()
-                        .contract(&entry.contract.reference)
-                        .unwrap()
+                    entry.route.contract_hash,
+                    entry.contract.fingerprint().unwrap()
                 );
-                assert!(all.insert(entry.contract.reference));
+                entry.owner_schema.validate(&entry.contract).unwrap();
+                assert_eq!(
+                    trusted.catalog().contract(&entry.contract.reference),
+                    Some(&entry.contract)
+                );
             }
         }
-        assert_eq!(all.len(), 7);
-        assert_ne!(
-            OwnerMode::SeoSignals.opt_in(),
-            OwnerMode::CommercialSignals.opt_in()
-        );
     }
 
     #[test]
-    fn signal_worker_codec_is_strict_and_disjoint_from_semantic_owner() {
+    fn signal_owners_have_distinct_typed_codecs_and_reject_ambiguous_json() {
         let seo = OperationRef {
             id: "semantic.seo_signals".into(),
             revision: 1,
@@ -655,40 +675,33 @@ mod tests {
             id: "semantic.commercial_signals".into(),
             revision: 1,
         };
-        let seo_input = br#"{"section_id":"one","raw_text":"SERP keyword"}"#;
-        let commercial_input = br#"{"section_id":"two","raw_text":"Price service"}"#;
-
-        OwnerMode::SeoSignals.validate(&seo, seo_input).unwrap();
-        OwnerMode::CommercialSignals
-            .validate(&commercial, commercial_input)
+        let input = br#"{"section_id":"s1","raw_text":"SEO SERP keyword, service price"}"#;
+        WorkerKind::SeoSignals.validate(&seo, input).unwrap();
+        WorkerKind::CommercialSignals
+            .validate(&commercial, input)
             .unwrap();
-        assert!(OwnerMode::Semantic.validate(&seo, seo_input).is_err());
-        assert!(OwnerMode::SeoSignals
-            .validate(&commercial, commercial_input)
-            .is_err());
-        assert!(OwnerMode::CommercialSignals
-            .execute(&seo, seo_input)
-            .is_err());
-        for bad in [
-            br#"{"section_id":"one","raw_text":"SERP", "unknown":true}"#.as_slice(),
-            br#"{"section_id":"one","section_id":"two","raw_text":"SERP"}"#.as_slice(),
+        assert!(WorkerKind::Semantic.validate(&seo, input).is_err());
+        assert!(WorkerKind::SeoSignals.validate(&commercial, input).is_err());
+        assert!(WorkerKind::CommercialSignals.validate(&seo, input).is_err());
+        let seo_result = WorkerKind::SeoSignals.execute(&seo, input).unwrap();
+        let commercial_result = WorkerKind::CommercialSignals
+            .execute(&commercial, input)
+            .unwrap();
+        assert!(String::from_utf8_lossy(&seo_result).contains("keyword_signal"));
+        assert!(String::from_utf8_lossy(&seo_result).contains("ranking_signal"));
+        assert!(String::from_utf8_lossy(&commercial_result).contains("service_offer"));
+        assert!(String::from_utf8_lossy(&commercial_result).contains("commercial_price"));
+        assert_ne!(seo_result, commercial_result);
+        for malformed in [
+            br#"{"section_id":"x","section_id":"forged","raw_text":"SEO"}"#.as_slice(),
+            br#"{"section_id":"x","raw_text":"SEO","hidden":true}"#.as_slice(),
+            br#"[]"#.as_slice(),
         ] {
-            assert!(OwnerMode::SeoSignals.validate(&seo, bad).is_err());
+            assert!(WorkerKind::SeoSignals.validate(&seo, malformed).is_err());
+            assert!(WorkerKind::CommercialSignals
+                .validate(&commercial, malformed)
+                .is_err());
         }
-        // The separately typed adapter owns JSON decoding; this service
-        // checks only distinct, bounded wire output, never a second parser.
-        let seo_wire =
-            String::from_utf8(OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap()).unwrap();
-        assert!(seo_wire.contains("ranking_signal"));
-        assert!(seo_wire.contains("keyword_signal"));
-        let commercial_wire = String::from_utf8(
-            OwnerMode::CommercialSignals
-                .execute(&commercial, commercial_input)
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(commercial_wire.contains("service_offer"));
-        assert!(commercial_wire.contains("commercial_price"));
-        assert_ne!(seo_wire, commercial_wire);
+        assert!(WorkerKind::Semantic.execute(&seo, input).is_err());
     }
 }

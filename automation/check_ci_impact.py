@@ -237,6 +237,32 @@ class ImpactFixtures(unittest.TestCase):
             set(report["selected_suites"]),
         )
 
+    def test_new_native_temporal_test_helper_fails_closed_to_real_cargo_package_suites(self) -> None:
+        """An unlisted helper must not compile successfully while its E2E stays skipped."""
+        crate = "integration_qdrant_temporal_e2e"
+        owners = {**self.owners, f"app/rust/crates/{crate}": crate}
+        reverse = {**self.reverse, crate: set()}
+        path = f"app/rust/crates/{crate}/src/tests/new_one_node_helper.rs"
+        report = analyze([path], owners, reverse, head="HEAD", base="BASE")
+        expected = {
+            name for name, rule in SUITE_OWNERS.items()
+            if rule["command"][rule["command"].index("-p") + 1] == crate
+        }
+        self.assertEqual("scoped", report["scope"])
+        self.assertGreater(len(expected), 1)
+        self.assertEqual(expected, set(report["selected_suites"]))
+        for name in expected:
+            self.assertIn("unmapped source in native test package", " ".join(report["suite_reasons"][name]))
+
+        # Existing independently owned test files keep the precise selection;
+        # there is no blanket fan-out merely because a known E2E file changed.
+        known = analyze(
+            [f"app/rust/crates/{crate}/src/tests/native_temporal_truth_tests.rs"],
+            owners, reverse, head="HEAD", base="BASE",
+        )
+        self.assertIn("truth_native_v2", known["selected_suites"])
+        self.assertNotIn("dataforseo_native_v2", known["selected_suites"])
+
     def test_shared_real_provider_fixtures_fail_closed_across_both_e2e_crates(self) -> None:
         report = self.impact("app/rust/crates/integration_data_fixtures/src/postgres.rs")
         self.assertEqual(report["scope"], "full")
@@ -251,7 +277,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 68)
+                             for _, _, _, count in rows), 67)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -433,7 +459,7 @@ class ImpactFixtures(unittest.TestCase):
             ("truth_native_v2", "truth_native_v2_", 1),
         ))
         self.assertEqual(E2E_SHARD_RUNS["temporal_semantic"], (
-            ("semantic_pure_native_v2", "semantic_pure_native_v2_", 2),
+            ("semantic_pure_native_v2", "semantic_pure_native_v2_", 1),
         ))
         self.assertEqual(
             SUITE_OWNERS["semantic_pure_native_v2"]["runtime_binaries"]["INTEGRATION_SEMANTIC_PURE_OWNER_BIN"],
@@ -616,7 +642,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_69_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_68_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -635,7 +661,7 @@ class ImpactFixtures(unittest.TestCase):
             sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 43
         )
         self.assertEqual(
-            sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 26
+            sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25
         )  # Architecture regressions incl. live mixed E2E, catalog and Truth cert.
         self.assertEqual(
             [(name, test_filter) for rows in shards.values()

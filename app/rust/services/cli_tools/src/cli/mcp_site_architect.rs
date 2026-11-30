@@ -65,12 +65,11 @@ struct McpOwnerRunReport {
     next_action: String,
 }
 
-/// Successful read-only projection of the independently queried operator.
-/// This is an observation of native Temporal History, *not* an attested owner
-/// result or provider receipt. Its output schema is generated from the same
-/// Rust type used to serialize `structuredContent`.
+/// The status tool exposes only a bounded server-History observation, never a
+/// provider receipt, claim of source authentication, or permission to Start.
+/// Derive the MCP schema from this exact serialized response DTO.
 #[derive(serde::Serialize, schemars::JsonSchema)]
-struct McpRunStatusReadReport {
+struct McpReadStatusOutputV1 {
     status: String,
     operation: &'static str,
     #[schemars(schema_with = "mcp_canonical_uuid_schema")]
@@ -82,7 +81,7 @@ struct McpRunStatusReadReport {
     owner_result_count: usize,
     result_blake3: Option<String>,
     governance_currently_active: bool,
-    temporal_history_attestation: String,
+    temporal_history_attestation: &'static str,
     owner_receipt_attestation: &'static str,
     source_authentication: &'static str,
     execution_control: &'static str,
@@ -178,6 +177,56 @@ struct McpNeedEvidence {
     batch: seo_application::site_architect::ConsumerNeedEvidenceBatchV1,
 }
 
+/// A tool error is not a successful owner-validation or Temporal result.
+/// Keep its schema as a separate variant so callers cannot confuse a local
+/// preview with an admitted execution, while preserving the existing error
+/// wire format and its bounded, redacted diagnostics.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[allow(dead_code)] // Schema-only projection of the already emitted redacted problem wire.
+#[serde(deny_unknown_fields)]
+struct McpSafeProblem {
+    status: String,
+    code: String,
+    message: String,
+    next_action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incompatible_input: Option<Value>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[allow(dead_code)] // Only used to derive MCP outputSchema, not a second adapter.
+#[serde(untagged)]
+enum McpOperationOutput {
+    Inspection(seo_application::site_architect::OperationInspection),
+    Problem(McpSafeProblem),
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+#[serde(untagged)]
+enum McpToolsOutput {
+    Catalog(SiteArchitectToolsReportV1),
+    Problem(McpSafeProblem),
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+#[serde(untagged)]
+enum McpOneStepOutput {
+    Preview(SiteArchitectOneStepPreviewV1),
+    Problem(McpSafeProblem),
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+#[serde(untagged)]
+enum McpReadStatusOutput {
+    Observed(McpReadStatusOutputV1),
+    Problem(McpSafeProblem),
+}
+
 fn mcp_object_schema(fields: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
@@ -210,9 +259,9 @@ fn mcp_input_dto_schema<T: schemars::JsonSchema>() -> schemars::Schema {
 // Output schemas describe the serialized, typed root fields. Deep receipt,
 // matrix and History DTOs are available through the Rust contracts themselves;
 // serializing their entire nested definitions into each tools/list entry makes
-// one MCP response exceed the existing bounded catalog budget. Resolve each
-// root field's kind from the generated schema, without dangling $refs or a
-// second hand-written output registry.
+// one MCP response exceed the existing bounded catalog budget. Preserve
+// source-derived success/error union variants, but compact nested fields and
+// remove all $refs so a bounded catalog never advertises broken references.
 fn mcp_output_field_schema(
     field: &Value,
     definitions: &serde_json::Map<String, Value>,
@@ -254,13 +303,44 @@ fn mcp_output_field_schema(
             mcp_output_field_schema(items, definitions, ref_budget),
         );
     }
-    if summary.is_empty() {
-        // A recursive or unconstrained DTO field is deliberately opaque at
-        // the catalog boundary; its actual value remains typed in Rust.
-        json!({"type":"object"})
-    } else {
-        Value::Object(summary)
+    Value::Object(summary)
+}
+
+fn mcp_output_variant_schema(
+    field: &Value,
+    definitions: &serde_json::Map<String, Value>,
+) -> Value {
+    let mut current = field;
+    // Only follow references generated from our own Rust DTO, never an
+    // arbitrary caller-provided pointer. Ref cycles fail closed as an opaque
+    // output branch instead of leaving a dangling reference in MCP.
+    for _ in 0..8 {
+        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
+            break;
+        };
+        let Some(name) = reference.strip_prefix("#/$defs/") else {
+            break;
+        };
+        let Some(resolved) = definitions.get(name) else {
+            break;
+        };
+        current = resolved;
     }
+    let mut summary = json!({"type":"object"});
+    if let Some(properties) = current.get("properties").and_then(Value::as_object) {
+        let compact = properties
+            .iter()
+            .map(|(name, value)| {
+                (name.clone(), mcp_output_field_schema(value, definitions, 8))
+            })
+            .collect::<serde_json::Map<String, Value>>();
+        summary["properties"] = Value::Object(compact);
+        summary["additionalProperties"] = json!(false);
+    }
+    if let Some(required) = current.get("required") {
+        summary["required"] = required.clone();
+    }
+    summary
 }
 
 fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> Value {
@@ -269,24 +349,25 @@ fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> Value {
         .with(|settings| settings.meta_schema = None)
         .into_generator()
         .into_root_schema_for::<T>();
-    let mut schema =
+    let schema =
         serde_json::to_value(generated).expect("generated Rust output schema must serialize");
     let definitions = schema
         .get("$defs")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    if let Some(root) = schema.as_object_mut() {
-        root.remove("$defs");
-        root.remove("title");
-        root.remove("description");
-        if let Some(properties) = root.get_mut("properties").and_then(Value::as_object_mut) {
-            for field in properties.values_mut() {
-                *field = mcp_output_field_schema(field, &definitions, 8);
-            }
-        }
+    // `#[serde(untagged)]` response unions are represented as `anyOf`. Each
+    // variant is still sourced from its Rust output DTO, and no nested $defs
+    // is copied into the frequently requested MCP tools/list response.
+    if let Some(variants) = schema.get("anyOf").and_then(Value::as_array) {
+        return json!({
+            "type":"object",
+            "anyOf":variants.iter().map(|variant| {
+                mcp_output_variant_schema(variant, &definitions)
+            }).collect::<Vec<_>>()
+        });
     }
-    schema
+    mcp_output_variant_schema(&schema, &definitions)
 }
 
 fn mcp_site_architect_tools() -> Value {
@@ -295,28 +376,28 @@ fn mcp_site_architect_tools() -> Value {
             "name":"site_architect_tools", "title":"Available siteArchitect operations",
             "description":"Product action matrix by area and exact revision, installed owner contracts and typed next actions. Planned/source-declared/installed are distinct from owner validation, authorization or execution.",
             "inputSchema":mcp_object_schema(json!({}), &[]),
-            "outputSchema":mcp_output_dto_schema::<SiteArchitectToolsReport>(),
+            "outputSchema":mcp_output_dto_schema::<McpToolsOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_operation", "title":"Inspect one installed operation",
             "description":"Versioned ports, settings schema, explicit authoring stage, launch gates and next action. Local or JSON shape checks cannot authorize a provider call; settings never echoed.",
             "inputSchema":mcp_input_dto_schema::<McpOneOperation>(),
-            "outputSchema":mcp_output_dto_schema::<seo_application::site_architect::OperationInspection>(),
+            "outputSchema":mcp_output_dto_schema::<McpOperationOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_one_step", "title":"Check one operation as a Temporal recipe",
             "description":"Typed single-step DAG preview, not admission. User ACL, one-use grant, sources, owner ValidateOnly and History unverified.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
-            "outputSchema":mcp_output_dto_schema::<SiteArchitectOneStepPreview>(),
+            "outputSchema":mcp_output_dto_schema::<McpOneStepOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
             "description":"Read by canonical UUID through the tenant-bound Unix operator. Request include_progress to see validation and execution observations for unfinished or failed runs. Completed runs can include server timing evidence.",
             "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
-            "outputSchema":mcp_output_dto_schema::<McpRunStatusReadReport>(),
+            "outputSchema":mcp_output_dto_schema::<McpReadStatusOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
@@ -578,7 +659,10 @@ fn mcp_operator_read_result(
         Some(_) => return None,
         None => next_action,
     };
-    let result = McpRunStatusReadReport {
+    // Observed Temporal server timing fields remain read-only, not a provider
+    // latency/billing attestation or independent result readback. A single
+    // serialized type drives this wire response and its MCP outputSchema.
+    let result = McpReadStatusOutputV1 {
         status: report.status,
         operation: "read_operation_dag_run_v2",
         canonical_run_id,
@@ -588,8 +672,8 @@ fn mcp_operator_read_result(
         step_count,
         owner_result_count: valid_count,
         result_blake3: report.result_blake3,
-        governance_currently_active: report.governance_currently_active?,
-        temporal_history_attestation: report.temporal_history_attestation?,
+        governance_currently_active: report.governance_currently_active.unwrap_or(false),
+        temporal_history_attestation: expected_history_proof,
         owner_receipt_attestation: "not_independently_verified",
         source_authentication: "not_independently_attested",
         execution_control: "read_only_no_start_or_retry",
@@ -725,7 +809,7 @@ fn mcp_site_architect_call(
     catalog: &seo_application::site_architect::SiteArchitectCatalog,
 ) -> (Value, bool) {
     use seo_application::site_architect::{
-        compare_executions, describe_tools, diff_recipes, inspect_execution,
+        compare_executions, diff_recipes, inspect_execution,
         preview_consumer_need_evidence, preview_recipe, revise_recipe, suggest_compatible_inputs,
         SiteRecipe,
     };
@@ -964,7 +1048,7 @@ fn mcp_site_architect_call(
                 (mcp_site_architect_authoring_problem(), true),
             Ok(input) => match preview_consumer_need_evidence(&input.batch) {
                 Ok(assessment) => (json!(assessment), false),
-                Err(error) => (json!({
+                Err(_error) => (json!({
                     "status":"invalid", "code":"consumer_evidence_invalid",
                     "message":"Consumer evidence does not satisfy the installed typed source, hash or scope contract.",
                     "next_action":"Correct the typed source identities, hashes, tenant scope or bounded observations. Separate source/owner attestation remains required."
@@ -1129,11 +1213,11 @@ mod site_architect_mcp_tests {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
             for field in required_fields {
-                assert!(tool["outputSchema"]["properties"][field].is_object(), "{name}.{field}");
+                assert!(tool["outputSchema"]["anyOf"][0]["properties"][field].is_object(), "{name}.{field}");
             }
             // An authoring/status output must never falsely imply that its
             // presence provides a mutating Start capability.
-            assert!(tool["outputSchema"]["properties"].get("start_temporal").is_none());
+            assert!(tool["outputSchema"]["anyOf"][0]["properties"].get("start_temporal").is_none());
             assert!(tool["outputSchema"].get("$defs").is_none(), "{name}");
         }
         let catalog_output = tools
@@ -1141,11 +1225,11 @@ mod site_architect_mcp_tests {
             .find(|tool| tool["name"] == "site_architect_tools")
             .unwrap();
         assert_eq!(
-            catalog_output["outputSchema"]["properties"]["status"]["type"],
+            catalog_output["outputSchema"]["anyOf"][0]["properties"]["status"]["type"],
             "string"
         );
         assert_eq!(
-            catalog_output["outputSchema"]["properties"]["operations"]["type"],
+            catalog_output["outputSchema"]["anyOf"][0]["properties"]["operations"]["type"],
             "array"
         );
         let read_output = tools
@@ -1153,7 +1237,7 @@ mod site_architect_mcp_tests {
             .find(|tool| tool["name"] == "site_architect_run_status")
             .unwrap();
         assert_eq!(
-            read_output["outputSchema"]["properties"]["canonical_run_id"]["format"],
+            read_output["outputSchema"]["anyOf"][0]["properties"]["canonical_run_id"]["format"],
             "uuid"
         );
 
@@ -1162,7 +1246,7 @@ mod site_architect_mcp_tests {
         }));
         assert_eq!(operation["result"]["isError"], false);
         let tool = tools.iter().find(|tool| tool["name"] == "site_architect_operation").unwrap();
-        let declared = tool["outputSchema"]["properties"].as_object().unwrap();
+        let declared = tool["outputSchema"]["anyOf"][0]["properties"].as_object().unwrap();
         let actual = operation["result"]["structuredContent"].as_object().unwrap();
         assert!(actual.keys().all(|key| declared.contains_key(key)));
         assert_eq!(actual["owner_validate_only"], "required_not_run");
@@ -1174,7 +1258,7 @@ mod site_architect_mcp_tests {
             mcp_operator_read_result(&serialized, run_id, &catalog()).unwrap();
         assert!(!is_error);
         let declared = tools.iter().find(|tool| tool["name"] == "site_architect_run_status")
-            .unwrap()["outputSchema"]["properties"].as_object().unwrap().clone();
+            .unwrap()["outputSchema"]["anyOf"][0]["properties"].as_object().unwrap().clone();
         let actual = status.as_object().unwrap();
         assert!(actual.keys().all(|key| declared.contains_key(key)));
         assert_eq!(actual["owner_receipt_attestation"], "not_independently_verified");
@@ -1182,7 +1266,7 @@ mod site_architect_mcp_tests {
         let catalog_response = tool_call("site_architect_tools", json!({}));
         assert_eq!(catalog_response["result"]["isError"], false);
         let declared = tools.iter().find(|tool| tool["name"] == "site_architect_tools")
-            .unwrap()["outputSchema"]["properties"].as_object().unwrap().clone();
+            .unwrap()["outputSchema"]["anyOf"][0]["properties"].as_object().unwrap().clone();
         let actual = catalog_response["result"]["structuredContent"].as_object().unwrap();
         assert!(actual.keys().all(|key| declared.contains_key(key)));
         assert_eq!(actual["launch_readiness"]["mcp_start_exposed"], false);
@@ -1200,7 +1284,7 @@ mod site_architect_mcp_tests {
         }}));
         assert_eq!(one_step["result"]["isError"], false);
         let declared = tools.iter().find(|tool| tool["name"] == "site_architect_one_step")
-            .unwrap()["outputSchema"]["properties"].as_object().unwrap().clone();
+            .unwrap()["outputSchema"]["anyOf"][0]["properties"].as_object().unwrap().clone();
         let actual = one_step["result"]["structuredContent"].as_object().unwrap();
         assert!(actual.keys().all(|key| declared.contains_key(key)));
         assert_eq!(actual["owner_validate_only"], "required_not_run");
@@ -1218,6 +1302,41 @@ mod site_architect_mcp_tests {
         assert_eq!(schema["$defs"]["OperationNode"]["additionalProperties"], false);
         assert_eq!(schema["$defs"]["OperationNode"]["properties"]["inputs"]["type"], "object");
         assert_eq!(schema["$defs"]["OwnerResultV1"]["properties"]["receipt_bytes"]["items"]["type"], "integer");
+    }
+
+    #[test]
+    fn individual_operation_tools_advertise_their_actual_typed_result_dtos() {
+        let advertised = mcp_site_architect_tools();
+        let tools = advertised["tools"].as_array().unwrap();
+        for name in ["site_architect_tools", "site_architect_operation", "site_architect_one_step", "site_architect_run_status"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["outputSchema"];
+            assert_eq!(schema["type"], "object");
+            let variants = schema["anyOf"].as_array().expect("success/error variants");
+            assert_eq!(variants.len(), 2, "{name}");
+            assert!(schema.get("$defs").is_none(), "{name} must have no dangling $refs");
+            assert_eq!(variants[0]["type"], "object");
+            assert_eq!(variants[0]["additionalProperties"], false);
+            assert_eq!(variants[1]["type"], "object");
+            assert_eq!(variants[1]["additionalProperties"], false);
+            assert_eq!(variants[1]["properties"]["code"]["type"], "string");
+            assert_eq!(variants[1]["properties"]["next_action"]["type"], "string");
+        }
+        let one_step = tools.iter().find(|tool| tool["name"] == "site_architect_one_step").unwrap();
+        let schema = &one_step["outputSchema"];
+        assert_eq!(schema["anyOf"][0]["properties"]["preview"]["type"], "object");
+        let unknown = tool_call("site_architect_operation", json!({
+            "operation":{"id":"uninstalled.op","revision":1}
+        }));
+        assert_eq!(unknown["result"]["isError"], true);
+        let error_fields = &tools.iter()
+            .find(|tool| tool["name"] == "site_architect_operation")
+            .unwrap()["outputSchema"]["anyOf"][1]["properties"];
+        assert!(unknown["result"]["structuredContent"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| error_fields.get(key).is_some()));
     }
 
     fn catalog() -> seo_application::site_architect::SiteArchitectCatalog {
