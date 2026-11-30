@@ -469,7 +469,10 @@ mod tests {
             "input_sha256_hex":"ab".repeat(32),
             "signature_hex":"cd".repeat(32),
         });
-        assert_eq!(request_id_from_inline_proof(&serde_json::to_vec(&proof).unwrap()), Some(id));
+        assert_eq!(
+            request_id_from_inline_proof(&serde_json::to_vec(&proof).unwrap()),
+            Some(id)
+        );
         for bad_id in ["../escape", NIL_REQUEST_ID] {
             let mut invalid = proof.clone();
             invalid["request_id"] = serde_json::json!(bad_id);
@@ -560,7 +563,10 @@ mod tests {
         for (content_type, body) in [
             ("text/plain", Body::from("{}")),
             ("application/json", Body::from("{}")),
-            ("application/json", Body::from(vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1])),
+            (
+                "application/json",
+                Body::from(vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1]),
+            ),
         ] {
             let request = Request::builder()
                 .method("POST")

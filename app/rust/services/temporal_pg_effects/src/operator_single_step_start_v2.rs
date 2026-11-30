@@ -16,17 +16,16 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     compile_inline_pure_step_v1, decode_admission_signing_key_v1,
-    operation_dag_parent_workflow_id_v2,
-    preflight_issued_one_step_request_for_reservation_v1,
+    operation_dag_parent_workflow_id_v2, preflight_issued_one_step_request_for_reservation_v1,
     preflight_unadmitted_single_operation_v2_start, verify_external_source_record_v1,
     verify_signed_inline_pure_execution_v1, verify_signed_one_step_admission_v1,
-    verify_signed_one_step_status_v1, ArtifactId,
-    IndependentlyAuthenticatedOneStepPolicyV1, ObservedStepOutcome, OneStepRequestIssuanceStateV1,
-    OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId,
-    OperationRef, PlanHash, SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1,
-    TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1, TrustedRouteCatalog,
-    DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    verify_signed_one_step_status_v1, ArtifactId, IndependentlyAuthenticatedOneStepPolicyV1,
+    ObservedStepOutcome, OneStepRequestIssuanceStateV1, OneStepResourceLimitsV1,
+    OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId, OperationRef, PlanHash,
+    SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1, TrustedExternalSourceRecordV1,
+    TrustedOneStepRequestGrantV1, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
+    EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
@@ -2035,7 +2034,10 @@ pub(super) async fn admit_signed_inline_pure_execution_bytes(signed_bytes: &[u8]
     .context("executable operation not an installed pure step")?;
     let context =
         env::var(GRANTED_CONTEXT_ENV).context("missing independently pinned SQL context")?;
-    ensure!(bounded_context_key(&context), "invalid installed grant context");
+    ensure!(
+        bounded_context_key(&context),
+        "invalid installed grant context"
+    );
     let intent = GrantedSingleOperationStartIntentV1 {
         schema_revision: 1,
         request_id: verified.request_id,

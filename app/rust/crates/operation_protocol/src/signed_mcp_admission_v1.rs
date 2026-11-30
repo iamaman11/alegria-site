@@ -1096,24 +1096,48 @@ mod tests {
         };
         assert!(verify(&execution).is_ok());
         let approval = seal_inline_pure_approval_for_private_fixture_v1(
-            &start.request_id, &start.issuer, &start.audience, &start.subject,
-            1_900_000_000, &start.nonce, operation.clone(), input, &key,
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation.clone(),
+            input,
+            &key,
         );
         let preview = seal_inline_pure_preview_for_private_fixture_v1(
-            &start.request_id, &start.issuer, &start.audience, &start.subject,
-            1_900_000_000, &start.nonce, operation, input, &key,
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation,
+            input,
+            &key,
         );
         assert!(verify(&approval).is_err());
         assert!(verify(&preview).is_err());
         assert!(verify_signed_inline_pure_approval_v1(
-            &serde_json::to_vec(&execution).unwrap(), &key,
-            &start.issuer, &start.audience, &start.subject, 1_900_000_015,
-        ).is_err());
+            &serde_json::to_vec(&execution).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_015,
+        )
+        .is_err());
         assert!(verify_signed_one_step_admission_v1(
-            &serde_json::to_vec(&execution).unwrap(), &key,
-            &start.issuer, &start.audience, &start.subject,
-            &start.request_id, 1_900_000_015,
-        ).is_err());
+            &serde_json::to_vec(&execution).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_err());
         let mut tampered = execution.clone();
         tampered.input_json.push(' ');
         assert!(verify(&tampered).is_err());
@@ -1124,8 +1148,13 @@ mod tests {
         tampered.subject = "forged-user".into();
         assert!(verify(&tampered).is_err());
         assert!(verify_signed_inline_pure_execution_v1(
-            &serde_json::to_vec(&execution).unwrap(), &key,
-            &start.issuer, &start.audience, &start.subject, 1_900_000_030,
-        ).is_err());
+            &serde_json::to_vec(&execution).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_030,
+        )
+        .is_err());
     }
 }
