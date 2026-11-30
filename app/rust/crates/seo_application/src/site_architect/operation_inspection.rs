@@ -6,10 +6,10 @@ use operation_protocol::OperationRef;
 use serde::Serialize;
 
 use super::{
+    describe_tools,
     matrix::{ContractStatus, MatrixNextActionV1, MatrixOperation, ProposedPorts},
-    describe_tools, OperationAuthoringStageV1, OperationExecutionReadinessV1,
-    OwnerSchemaDescriptionV1, RecipeParameters, SiteArchitectCatalog, SiteArchitectError,
-    ToolDescription,
+    OperationAuthoringStageV1, OperationExecutionReadinessV1, OwnerSchemaDescriptionV1,
+    RecipeParameters, SiteArchitectCatalog, SiteArchitectError, ToolDescription,
 };
 
 /// A known product action without an installed typed owner. This is derived
