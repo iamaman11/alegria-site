@@ -202,6 +202,13 @@ export const signedInlinePurePreviewV1Schema = z.strictObject({
 });
 export type SignedInlinePurePreviewV1 = z.infer<typeof signedInlinePurePreviewV1Schema>;
 
+// Approval may be presented only to the independently credentialed SQL
+// approver. It cannot authenticate preview, grant issuance, or Temporal Start.
+export const signedInlinePureApprovalV1Schema = signedInlinePurePreviewV1Schema.extend({
+  scope: z.literal("site_architect.approve_pure"),
+});
+export type SignedInlinePureApprovalV1 = z.infer<typeof signedInlinePureApprovalV1Schema>;
+
 export const nativeInlinePurePreviewV1Schema = z.strictObject({
   schema_revision: z.literal(1), status: z.literal("candidate_only"),
   request_id: z.uuid(), operation: artifactRefSchema, input_schema: artifactRefSchema,

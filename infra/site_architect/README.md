@@ -388,6 +388,49 @@ verified principal, immutable policy ID and zero-provider limits. The
 principal is **not** inferred from an arbitrary JSON `principal_id` or
 an unsigned fixture. A human approver, authenticated to the *approver*
 SQL LOGIN and verified Access subject, records a specific one-use approval.
+
+#### Isolated Access-bound pure-step approval (opt-in; no live cutover)
+
+`one_step_access_approver` is a **separate binary/image** with no Start,
+provider client, grant issuer or business-root INSERT. Its entrypoint is
+`--approve-access-proof-v1 /absolute/0600/signed-approval.json` and requires
+`ALEGRIA_ENABLE_ONE_STEP_ACCESS_APPROVER_V1=true`. A previously authenticated
+Cloudflare Access Worker signs a canonical, 30-second proof with the independent
+`site_architect.approve_pure` HMAC scope, including the exact installed operation,
+raw input bytes (SHA-256), nonce, request UUID and verified Access subject.
+`site_architect.preview_pure` and `site_architect.run_one` proofs cannot be
+replayed here. The proof file is an operator-controlled, private handoff; the
+binary does **not** accept arbitrary network requests or unauthenticated JSON.
+
+Provision each environment independently (separate container/credentials):
+
+| Approver setting | Role |
+| --- | --- |
+| `ONE_STEP_ACCESS_APPROVER_DATABASE_URL_FILE` | Private 0600 DSN file containing *only* `sa_pilot_approver` LOGIN |
+| `ONE_STEP_ACCESS_APPROVER_TRUSTED_CATALOG_FILE` | Private exact installed owner catalog, never user-supplied |
+| `ONE_STEP_ACCESS_APPROVER_SIGNING_KEY_FILE` | Private 0600 HMAC key matching the verified Access signer |
+| `ONE_STEP_ACCESS_APPROVER_ISSUER`, `..._AUDIENCE`, `..._SUBJECT` | Verified and independently pinned Access identity |
+| `ONE_STEP_ACCESS_APPROVER_TENANT_ID`, `..._CONTEXT_KEY` | DBA-provisioned tenant/context |
+| `ONE_STEP_ACCESS_APPROVER_PRINCIPAL_ID`, `..._POLICY_ID` | DBA principal and policy; principal must equal verified Access subject |
+| `ONE_STEP_ACCESS_APPROVER_CURRENCY_CODE` | Three uppercase letters, matching the DBA policy ceiling |
+
+The role must have approval INSERT but no SELECT on the DBA policy or business
+root, and no mutations outside approvals. SQL SECURITY DEFINER guards check
+the separately minted business root, DBA ACL, exact plan hash, zero-effect
+budget and expiration. A successful response is `approved_not_granted` with
+an `authorization_event_id`; it is **not** owner ValidateOnly, a one-use grant,
+Temporal Start or a typed EX-02 result. Run this immediately after the separate
+business-root issuer and before the *different* request-grant issuer, within
+the 30-second proof and the live SQL root/approval TTL. The operator must
+reserve and start once; only exact Temporal History plus durable SQL result
+can confirm execution. Do not mount the three SQL DSNs into one process or
+compose a self-authorizing chain.
+
+The public MCP does not yet expose approval or automatically orchestrate
+business-root → approval → grant → Start. A further isolated end-to-end
+acceptance and authorized Cloudflare deployment are required before claiming
+self-service execution. Existing MCP tools remain unchanged.
+
 Only then may the **different** request-issuer binary use
 `--issue-request-v1` with its own DSN-file and exact GitHub-derived trusted
 catalog. The expected initial grant state is `unclaimed`, not running.
