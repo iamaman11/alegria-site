@@ -231,6 +231,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let issuer_role = format!("grant_issuer_{nonce}");
     let operator_role = format!("grant_operator_{nonce}");
     let reader_role = format!("grant_reader_{nonce}");
+    let history_role = format!("grant_history_{nonce}");
     let status_role = format!("grant_status_{nonce}");
     let governance_role = format!("grant_governance_{nonce}");
     const PASSWORD: &str = "disposable_native_one_step_grant_password";
@@ -241,10 +242,11 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
          CREATE ROLE {issuer_role} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
          CREATE ROLE {operator_role} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
          CREATE ROLE {reader_role} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {history_role} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION PASSWORD '{PASSWORD}';
          CREATE ROLE {status_role} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION PASSWORD '{PASSWORD}';
          CREATE ROLE {governance_role} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION PASSWORD '{PASSWORD}';
-         GRANT CONNECT ON DATABASE alegria TO {business_role},{source_role},{approver_role},{issuer_role},{operator_role},{reader_role},{status_role},{governance_role};
-         GRANT USAGE ON SCHEMA pipeline TO {business_role},{source_role},{approver_role},{issuer_role},{operator_role},{reader_role},{status_role},{governance_role};
+         GRANT CONNECT ON DATABASE alegria TO {business_role},{source_role},{approver_role},{issuer_role},{operator_role},{reader_role},{history_role},{status_role},{governance_role};
+         GRANT USAGE ON SCHEMA pipeline TO {business_role},{source_role},{approver_role},{issuer_role},{operator_role},{reader_role},{history_role},{status_role},{governance_role};
          GRANT USAGE ON SCHEMA raw TO {source_role};
          GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business_role};
          GRANT INSERT,UPDATE(revoked_at) ON pipeline.operation_dag_external_source_attestations_v1 TO {source_role};
@@ -255,7 +257,8 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
          GRANT INSERT ON pipeline.operation_dag_one_step_request_grants_v1 TO {issuer_role};
          GRANT SELECT ON pipeline.operation_dag_business_runs_v1,
              pipeline.operation_dag_external_source_attestations_v1 TO {reader_role};
-         GRANT SELECT ON pipeline.operation_dag_run_governance_v2 TO {reader_role};
+         GRANT SELECT ON pipeline.operation_dag_business_runs_v1,
+             pipeline.operation_dag_run_governance_v2 TO {history_role};
          GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {governance_role};
          GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance_role};
          GRANT SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {operator_role};
@@ -278,7 +281,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
              FROM {status_role};"
     )))
     .execute(&pg.pool).await.expect("DBA provisions separately credentialed grant owners");
-    for role in [&business_role, &source_role, &approver_role, &issuer_role, &operator_role, &reader_role, &status_role, &governance_role] {
+    for role in [&business_role, &source_role, &approver_role, &issuer_role, &operator_role, &reader_role, &history_role, &status_role, &governance_role] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role).bind(tenant).execute(&pg.pool).await.unwrap();
     }
@@ -314,6 +317,22 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     assert_eq!(
         source_raw_acl, (true, false, false, false, false),
         "source issuer must read captured raw HTML without write, delete, or truncate authority"
+    );
+    let (start_reader_governance, history_reader_governance): (bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege($1::name,
+                    'pipeline.operation_dag_run_governance_v2','SELECT'),
+                has_table_privilege($2::name,
+                    'pipeline.operation_dag_run_governance_v2','SELECT')",
+    )
+    .bind(&reader_role)
+    .bind(&history_role)
+    .fetch_one(&pg.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (start_reader_governance, history_reader_governance),
+        (false, true),
+        "root-only Start preflight and independent History reader must have separate SQL grants"
     );
     let (status_select, status_insert, status_update, status_reserve,
         status_unknown, status_confirm): (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
@@ -351,6 +370,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         (&issuer_role, [false, false, false, true]),
         (&operator_role, [false, false, false, false]),
         (&reader_role, [false, false, false, false]),
+        (&history_role, [false, false, false, false]),
         (&status_role, [false, false, false, false]),
         (&governance_role, [false, false, false, false]),
     ] {
@@ -465,6 +485,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let request_dsn = private.request("request-issuer-dsn", &role_dsn(&issuer_role));
     let operator_dsn = private.request("one-use-operator-dsn", &role_dsn(&operator_role));
     let reader_dsn = private.request("one-use-read-only-dsn", &role_dsn(&reader_role));
+    let history_dsn = private.request("one-use-history-read-only-dsn", &role_dsn(&history_role));
     let status_dsn = private.request("one-use-status-select-only-dsn", &role_dsn(&status_role));
     let governance_dsn = private.request("one-use-governance-issuer-dsn", &role_dsn(&governance_role));
     let limits_path = private.request("one-use-operator-max-limits", &serde_json::to_string(&maximum_limits).unwrap());
@@ -635,7 +656,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         .env_remove("DATABASE_URL")
         .output().expect("native SQL one-shot grant status reader");
     let read_grant_as = |principal: &str| read_grant_with(
-        principal, &reader_dsn, &temporal.namespace,
+        principal, &history_dsn, &temporal.namespace,
     );
     let before_start = read_grant_as("ci-authenticated-user");
     assert!(before_start.status.success(), "status reader rejected a live unclaimed grant: stdout={} stderr={}",
@@ -713,7 +734,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         .env("SITE_ARCHITECT_GRANTED_V1_RESERVER_LOGIN", &operator_role)
         .env("ALEGRIA_ENABLE_OPERATION_DAG_READ_V2", "true")
         .env("OPERATION_DAG_READ_V2_TENANT_ID", tenant)
-        .env("OPERATION_DAG_READ_V2_DATABASE_URL_FILE", &reader_dsn)
+        .env("OPERATION_DAG_READ_V2_DATABASE_URL_FILE", &history_dsn)
         .env("OPERATION_DAG_READ_V2_TEMPORAL_URL", &temporal.temporal_url)
         .env("OPERATION_DAG_READ_V2_TEMPORAL_NAMESPACE", &temporal.namespace)
         .env("OPERATION_DAG_READ_V2_TRUSTED_CATALOG_FILE", &operator_catalog)
@@ -887,7 +908,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
             .env("SITE_ARCHITECT_GRANTED_V1_PRINCIPAL_ID", principal)
             .env("SITE_ARCHITECT_GRANTED_V1_POLICY_ID", "ci-safe-zero-cost-v1")
             .env("SITE_ARCHITECT_GRANTED_V1_CONTEXT_KEY", &context)
-            .env("OPERATION_DAG_READ_V2_DATABASE_URL_FILE", &reader_dsn)
+            .env("OPERATION_DAG_READ_V2_DATABASE_URL_FILE", &history_dsn)
             .env("OPERATION_DAG_READ_V2_TEMPORAL_URL", &temporal.temporal_url)
             .env("OPERATION_DAG_READ_V2_TEMPORAL_NAMESPACE", namespace)
             .env("OPERATION_DAG_READ_V2_TRUSTED_CATALOG_FILE", &operator_catalog)
@@ -977,7 +998,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     assert_eq!(signed_verified["observation"]["step_outcome"], *step,
         "signed status must expose only the same independent one-step History projection");
     let wrong_namespace_status = read_grant_with(
-        "ci-authenticated-user", &reader_dsn, "ci-unrelated-temporal-namespace",
+        "ci-authenticated-user", &history_dsn, "ci-unrelated-temporal-namespace",
     );
     assert!(wrong_namespace_status.status.success());
     let wrong_namespace_status: serde_json::Value =
