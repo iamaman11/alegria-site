@@ -9,10 +9,10 @@ const publicRelease = process.env.SITE_ARCHITECT_ENABLE_PUBLIC_MCP === "yes";
 const technicalMcpResourceUrl = "https://alegria-site-architect-mcp.alegria-site.workers.dev/mcp";
 const accessIssuerUrl = process.env.SITE_ARCHITECT_ACCESS_ISSUER_URL;
 const accessAud = process.env.SITE_ARCHITECT_ACCESS_AUD;
-const admissionVpcServiceId = process.env.SITE_ARCHITECT_PRIVATE_ADMISSION_VPC_SERVICE_ID;
+const nativeVpcServiceId = process.env.SITE_ARCHITECT_NATIVE_VPC_SERVICE_ID;
 
-if (publicRelease && (!accessIssuerUrl || !accessAud || !admissionVpcServiceId)) {
-  throw new Error("Public MCP requires Access issuer and AUD, and private VPC Service");
+if (publicRelease && (!accessIssuerUrl || !accessAud || !nativeVpcServiceId)) {
+  throw new Error("Public MCP requires Access issuer and AUD, and native private VPC Service");
 }
 if (publicRelease && !accessIssuerUrl?.startsWith("https://")) {
   throw new Error("Public MCP Access issuer must use HTTPS");
@@ -29,13 +29,13 @@ export default defineConfig({
     observability: { enabled: true, traces: { enabled: true } },
     env: {
       // Set only with Cloudflare's secret management; never committed as text.
-      ADMISSION_SIGNING_KEY_HEX: bindings.secret(),
+      NATIVE_MCP_SIGNING_KEY_HEX: bindings.secret(),
       ACCESS_ALLOWED_EMAIL: bindings.secret(),
       ACCESS_AUD: accessAud ? bindings.text(accessAud) : undefined,
       ACCESS_ISSUER_URL: accessIssuerUrl ? bindings.text(accessIssuerUrl) : undefined,
       MCP_SERVER_URL: publicRelease ? bindings.text(technicalMcpResourceUrl) : undefined,
-      ONE_STEP_ADMISSION: admissionVpcServiceId
-        ? bindings.vpcService({ id: admissionVpcServiceId })
+      NATIVE_COMMAND: nativeVpcServiceId
+        ? bindings.vpcService({ id: nativeVpcServiceId })
         : undefined,
     },
   },

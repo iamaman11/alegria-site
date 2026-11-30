@@ -106,6 +106,15 @@ struct PureRecipeResult<'a> {
 }
 
 #[derive(Serialize)]
+struct PureRecipeAccepted<'a> {
+    status: &'static str,
+    request_id: &'a str,
+    step_count: usize,
+    parent_workflow_id: &'a str,
+    parent_workflow_run_id: &'a str,
+}
+
+#[derive(Serialize)]
 struct PureOperationStartAttempt<'a> {
     status: &'static str,
     request_id: &'a str,
@@ -248,6 +257,13 @@ pub(super) async fn read_run_from_env() -> Result<()> {
     let request_id = parse_local_request_id(
         &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
     )?;
+    let observation = observe_native_run(&request_id).await?;
+    println!("{}", serde_json::to_string(&observation)?);
+    Ok(())
+}
+
+pub(super) async fn observe_native_run(request_id: &str) -> Result<serde_json::Value> {
+    let request_id = parse_local_request_id(request_id)?;
     let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
     let client = installed_temporal_client().await?;
     let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
@@ -313,9 +329,7 @@ pub(super) async fn read_run_from_env() -> Result<()> {
         } else {
             None
         };
-    println!(
-        "{}",
-        serde_json::to_string(&PureRunObservation {
+    Ok(serde_json::to_value(&PureRunObservation {
             status: state,
             request_id: &request_id,
             parent_workflow_id: &workflow_id,
@@ -323,12 +337,10 @@ pub(super) async fn read_run_from_env() -> Result<()> {
             validation_children_started: validations,
             execution_children_started: executions,
             receipt: receipt.as_ref(),
-        })?
-    );
-    Ok(())
+        })?)
 }
 
-pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
+pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Result<()> {
     ensure!(
         env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
         "local pure operations are not enabled"
@@ -345,32 +357,57 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
         .lock()
         .take((max_command + 1) as u64)
         .read_to_end(&mut bytes)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    installed_tenant(&tenant)?;
-    let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
-    let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
-    // A native transport can print this identifier BEFORE an uncertain Docker
-    // exec/Temporal Start. A missing env retains the interactive CLI default.
     let request_id = match env::var(REQUEST_ID_ENV) {
         Ok(value) => parse_local_request_id(&value)?,
         Err(env::VarError::NotPresent) => Uuid::new_v4().to_string(),
         Err(error) => return Err(error.into()),
     };
+    let result = execute_native_start(&bytes, recipe_mode, await_result, &request_id).await?;
+    println!("{}", serde_json::to_string(&result)?);
+    Ok(())
+}
+
+pub(super) fn validate_native_input(bytes: &[u8], recipe_mode: bool, request_id: &str) -> Result<serde_json::Value> {
+    let (run, _) = compile_native_input(bytes, recipe_mode, request_id)?;
+    Ok(serde_json::json!({
+        "validation_level": "installed_pure_contract_and_dag_structure_only",
+        "step_count": run.plan.nodes.len(),
+        "plan_hash": run.plan.hash,
+        "owner_dto_validated": false,
+        "execution_started": false,
+    }))
+}
+
+fn compile_native_input(
+    bytes: &[u8], recipe_mode: bool, request_id: &str,
+) -> Result<(operation_protocol::OperationDagRunV6, Option<OperationRef>)> {
+    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    installed_tenant(&tenant)?;
+    let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
+    let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
+    parse_local_request_id(request_id)?;
     let (run, selected_operation) = if recipe_mode {
         let recipe = decode_recipe(&bytes)?;
-        let (run, _expected) = compile_inline_pure_recipe(&catalog, &tenant, &request_id, &recipe)
+        let (run, _expected) = compile_inline_pure_recipe(&catalog, &tenant, request_id, &recipe)
             .context("recipe contains an invalid or uninstalled pure operation")?;
         (run, None)
     } else {
         let command = decode_command(&bytes)?;
         let input = serde_json::to_vec(&command.input)?;
         let (run, _expected) =
-            compile_inline_pure_step_v1(&catalog, &tenant, &request_id, &command.operation, &input)
+            compile_inline_pure_step_v1(&catalog, &tenant, request_id, &command.operation, &input)
                 .context("operation is not an installed zero-effect pure step")?;
         (run, Some(command.operation))
     };
+    Ok((run, selected_operation))
+}
+
+pub(super) async fn execute_native_start(
+    bytes: &[u8], recipe_mode: bool, await_result: bool, request_id: &str,
+) -> Result<serde_json::Value> {
+    let (run, selected_operation) = compile_native_input(bytes, recipe_mode, request_id)?;
     let client = installed_temporal_client().await?;
-    let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
+    let workflow_id = operation_dag_parent_workflow_id_v2(request_id);
     // Print the exact immutable lookup ID before any uncertain network Start.
     // This is stderr diagnostics, not a second result or an authorization.
     eprintln!(
@@ -401,6 +438,18 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
         .run_id
         .clone()
         .context("missing server-issued Run ID")?;
+    if !await_result {
+        // A remote MCP transport must return a stable handle promptly; all
+        // later observations come from Temporal server History, not a local
+        // process or a retry of an uncertain Start.
+        return Ok(serde_json::to_value(&PureRecipeAccepted {
+                status: "accepted",
+                request_id,
+                step_count: run.plan.nodes.len(),
+                parent_workflow_id: &workflow_id,
+                parent_workflow_run_id: &server_run_id,
+            })?);
+    }
     let completed = timeout(
         Duration::from_secs(90),
         handle.get_result(WorkflowGetResultOptions::default()),
@@ -416,7 +465,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
         "Temporal result does not match the pure execution plan"
     );
     let result = if let Some(operation) = &selected_operation {
-        serde_json::to_string(&PureOperationResult {
+        serde_json::to_value(&PureOperationResult {
             status: "completed_temporal_result_owner_receipt_unverified",
             request_id: &request_id,
             operation,
@@ -425,7 +474,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
             receipt: &receipt,
         })?
     } else {
-        serde_json::to_string(&PureRecipeResult {
+        serde_json::to_value(&PureRecipeResult {
             status: "completed_temporal_result_owner_receipt_unverified",
             request_id: &request_id,
             step_count: expected_nodes,
@@ -434,8 +483,25 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
             receipt: &receipt,
         })?
     };
-    println!("{result}");
-    Ok(())
+    Ok(result)
+}
+
+pub(super) async fn cancel_native_run(request_id: &str) -> Result<serde_json::Value> {
+    let request_id = parse_local_request_id(request_id)?;
+    // Prove the exact parent exists before issuing a cancellation request.
+    let observation = observe_native_run(&request_id).await?;
+    let status = observation["status"].as_str().unwrap_or("unavailable");
+    ensure!(status == "temporal_running", "run is not cancellable in its observed state");
+    let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
+    let client = installed_temporal_client().await?;
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
+    timeout(Duration::from_secs(15), handle.cancel(
+        temporalio_client::WorkflowCancelOptions::builder()
+            .reason("site architect requested cancellation")
+            .build(),
+    )).await.context("Temporal cancellation outcome unknown")??;
+    Ok(serde_json::json!({"request_id": request_id, "parent_workflow_id": workflow_id,
+        "status": "cancel_requested", "cancellation_observed": false}))
 }
 
 #[cfg(test)]

@@ -102,6 +102,11 @@ pub use signed_mcp_admission_v1::{
 };
 
 mod site_architect_preflight;
+mod signed_native_mcp_v1;
+pub use signed_native_mcp_v1::{
+    verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
+    NATIVE_MCP_MAX_PAYLOAD_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
+};
 pub use site_architect_preflight::{
     preflight_unadmitted_single_operation_v2_start, preflight_unadmitted_site_architect_v2_start,
     preview_unadmitted_single_operation_v2_start, preview_unadmitted_site_architect_v2_start,

@@ -1,0 +1,168 @@
+//! Bounded, request-scoped transport authentication for the private pure MCP
+//! operator. This proof authenticates an already verified MCP caller; it is
+//! never a business approval, one-use SQL grant or user-selectable owner route.
+
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+pub const NATIVE_MCP_MAX_WIRE_BYTES: usize = 70_000;
+pub const NATIVE_MCP_MAX_PAYLOAD_BYTES: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeMcpAction {
+    ListOperations,
+    GetOperation,
+    Validate,
+    Execute,
+    ExecuteDag,
+    GetRun,
+    CancelRun,
+    Diagnostics,
+    CompareRuns,
+}
+
+impl NativeMcpAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ListOperations => "list_operations",
+            Self::GetOperation => "get_operation",
+            Self::Validate => "validate",
+            Self::Execute => "execute",
+            Self::ExecuteDag => "execute_dag",
+            Self::GetRun => "get_run",
+            Self::CancelRun => "cancel_run",
+            Self::Diagnostics => "diagnostics",
+            Self::CompareRuns => "compare_runs",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedNativeMcpCommandV1 {
+    pub schema_revision: u16,
+    pub request_id: String,
+    pub issuer: String,
+    pub resource: String,
+    pub subject: String,
+    pub action: NativeMcpAction,
+    pub issued_at_unix_seconds: i64,
+    pub expires_at_unix_seconds: i64,
+    pub nonce: String,
+    pub payload_json: String,
+    pub payload_sha256_hex: String,
+    pub signature_hex: String,
+}
+
+fn canonical_message(command: &SignedNativeMcpCommandV1) -> String {
+    format!(
+        "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        command.request_id,
+        command.issuer,
+        command.resource,
+        command.subject,
+        command.action.as_str(),
+        command.issued_at_unix_seconds,
+        command.expires_at_unix_seconds,
+        command.nonce,
+        command.payload_sha256_hex,
+    )
+}
+
+pub fn verify_signed_native_mcp_command_v1(
+    raw: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_resource: &str,
+    expected_subject: &str,
+    now: i64,
+) -> Result<SignedNativeMcpCommandV1, &'static str> {
+    if raw.is_empty() || raw.len() > NATIVE_MCP_MAX_WIRE_BYTES {
+        return Err("invalid_wire_size");
+    }
+    let command: SignedNativeMcpCommandV1 =
+        serde_json::from_slice(raw).map_err(|_| "invalid_wire")?;
+    if command.schema_revision != 1
+        || command.issuer != expected_issuer
+        || command.resource != expected_resource
+        || command.subject != expected_subject
+        || expected_issuer.len() > 512
+        || expected_resource.len() > 512
+        || expected_subject.len() > 256
+        || command.subject.is_empty()
+        || !command.subject.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+        || !command.issuer.starts_with("https://")
+        || !command.resource.starts_with("https://")
+        || !command.resource.ends_with("/mcp")
+        || command.payload_json.len() > NATIVE_MCP_MAX_PAYLOAD_BYTES
+        || Uuid::parse_str(&command.request_id).ok().is_none_or(|id| {
+            id.get_version_num() != 4 || id.to_string() != command.request_id
+        })
+        || Uuid::parse_str(&command.nonce).ok().is_none_or(|id| {
+            id.get_version_num() != 4 || id.to_string() != command.nonce
+        })
+        || command.issued_at_unix_seconds > now.saturating_add(5)
+        || command.expires_at_unix_seconds < now.saturating_sub(5)
+        || command.expires_at_unix_seconds.checked_sub(command.issued_at_unix_seconds) != Some(30)
+    {
+        return Err("untrusted_command");
+    }
+    let digest = Sha256::digest(command.payload_json.as_bytes());
+    let expected_hash = hex::decode(&command.payload_sha256_hex).map_err(|_| "invalid_hash")?;
+    if command.payload_sha256_hex.len() != 64 || expected_hash.as_slice() != digest.as_slice() {
+        return Err("payload_hash_mismatch");
+    }
+    let signature = hex::decode(&command.signature_hex).map_err(|_| "invalid_signature")?;
+    if command.signature_hex.len() != 64 {
+        return Err("invalid_signature");
+    }
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
+        .map_err(|_| "invalid_key")?;
+    mac.update(canonical_message(&command).as_bytes());
+    mac.verify_slice(&signature).map_err(|_| "signature_mismatch")?;
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_mcp_proof_rejects_mutated_payload_and_cross_action_replay() {
+        let key = [0xabu8; 32];
+        let mut command = SignedNativeMcpCommandV1 {
+            schema_revision: 1,
+            request_id: Uuid::new_v4().to_string(),
+            issuer: "https://auth.example.test".into(),
+            resource: "https://mcp.example.test/mcp".into(),
+            subject: "signed_subject".into(),
+            action: NativeMcpAction::ExecuteDag,
+            issued_at_unix_seconds: 1000,
+            expires_at_unix_seconds: 1030,
+            nonce: Uuid::new_v4().to_string(),
+            payload_json: "{\"steps\":[]}".into(),
+            payload_sha256_hex: hex::encode(Sha256::digest(b"{\"steps\":[]}")),
+            signature_hex: String::new(),
+        };
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&key).unwrap();
+        mac.update(canonical_message(&command).as_bytes());
+        command.signature_hex = hex::encode(mac.finalize().into_bytes());
+        let verify = |value: &SignedNativeMcpCommandV1, now| {
+            verify_signed_native_mcp_command_v1(
+                &serde_json::to_vec(value).unwrap(), &key,
+                "https://auth.example.test", "https://mcp.example.test/mcp", "signed_subject", now,
+            )
+        };
+        assert!(verify(&command, 1002).is_ok());
+        let mut changed = command.clone();
+        changed.action = NativeMcpAction::CancelRun;
+        assert!(verify(&changed, 1002).is_err());
+        let mut changed = command.clone();
+        changed.payload_json = "{\"steps\":[1]}".into();
+        assert!(verify(&changed, 1002).is_err());
+        assert!(verify(&command, 1040).is_err());
+    }
+}

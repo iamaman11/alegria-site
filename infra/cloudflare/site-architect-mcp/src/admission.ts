@@ -83,7 +83,7 @@ function signedInlinePureMessage(
   ].join("\n");
 }
 
-async function hmacHex(keyHex: string, message: string): Promise<string> {
+export async function hmacHex(keyHex: string, message: string): Promise<string> {
   if (!SIGNING_KEY_HEX.test(keyHex)) throw new Error("invalid installed HMAC key");
   const bytes = new Uint8Array(32);
   for (let i = 0; i < bytes.length; i++) {

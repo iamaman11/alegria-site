@@ -27,7 +27,9 @@ trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 qdrant_contracts = { path = "../../crates/qdrant_contracts", optional = true } # frozen V1 only
 serde = { workspace = true }
 futures-util = "0.3"
+hex = "0.4"
 anyhow = { workspace = true }
+axum = { version = "0.8.8", default-features = false, features = ["http1", "tokio", "json"] }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
