@@ -39,7 +39,7 @@ function createServer(subject: VerifiedSubject, releaseEnv: Env) {
   server.registerTool(
     "site_architect_request_status",
     {
-      description: "Read independent SQL grant and exact Temporal Start-history status for one approved request_id. Read-only: never starts, retries, confirms, authorizes or reports an owner/provider result.",
+      description: "Read independent SQL grant and exact Temporal History status for one approved request_id, including a typed step observation when independently available. Read-only: never starts, retries, confirms, authorizes or attests provider effects.",
       inputSchema: z.object({ request_id: z.uuid() }).strict(),
       outputSchema: statusToolOutputV1Schema,
     },

@@ -94,6 +94,24 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertIn("independent_runtime_admission_and_execution_receipt", row["missing_evidence"])
         self.assertIn("authenticated_user_start_and_readback", row["missing_evidence"])
 
+    def test_caller_claimed_runtime_attestation_is_not_structural_evidence(self) -> None:
+        for changed_field, value in (
+            ("runtime_ready", True),
+            ("owner_receipt_verified", "provider_verified"),
+            ("installed_build_attested", True),
+        ):
+            with self.subTest(changed_field=changed_field):
+                report = self.structural_audit()
+                report["operations"][0]["route_declared"] = True
+                report["operations"][0][changed_field] = value
+                with self.assertRaisesRegex(ValueError, "incomplete or unrecognized"):
+                    audit_operations(report)
+
+        report = self.structural_audit()
+        report["status"] = "runtime_verified"
+        with self.assertRaisesRegex(ValueError, "expected a V1 structural"):
+            audit_operations(report)
+
     def test_caller_audit_cannot_turn_a_proposed_only_port_into_rust_contract(self) -> None:
         report = self.structural_audit()
         report["operations"][0]["operation"]["id"] = "acquisition.pdf.parse"
@@ -184,6 +202,27 @@ class ActionMatrixTests(unittest.TestCase):
                                      capture_output=True, text=True, check=False)
             self.assertNotEqual(0, unknown.returncode)
             self.assertIn("not a selected action", unknown.stderr)
+
+    def test_required_route_gate_does_not_emit_success_shaped_coverage_on_failure(self) -> None:
+        script = Path(__file__).with_name("check_site_architect_action_matrix.py")
+        with tempfile.TemporaryDirectory() as folder:
+            audit_file = Path(folder) / "audit.json"
+            report = self.structural_audit()
+            audit_file.write_text(json.dumps(report), encoding="utf-8")
+            command = [sys.executable, str(script), "--catalog-audit", str(audit_file),
+                       "--coverage-json", "--require-route-for", "acquisition.classify_source_page@1"]
+            failed = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, failed.returncode)
+            self.assertEqual("", failed.stdout)
+            self.assertIn("missing source-declared structural V3 owner route", failed.stderr)
+
+            report["operations"][0]["route_declared"] = True
+            audit_file.write_text(json.dumps(report), encoding="utf-8")
+            passed = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(0, passed.returncode, passed.stderr)
+            output = json.loads(passed.stdout)
+            self.assertEqual(1, output["summary"]["owner_route_declared_in_structural_audit"])
+            self.assertEqual(0, output["summary"]["runtime_ready"])
 
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)

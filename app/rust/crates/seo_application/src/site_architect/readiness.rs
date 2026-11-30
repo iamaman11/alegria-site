@@ -134,14 +134,11 @@ pub fn summarize_local_execution_readiness(
                     == OperationGateV1::IndependentOwnerValidationRequired
             })
             .count(),
-        user_start_verified: tools
-            .iter()
-            .filter(|tool| tool.execution_readiness.user_start_verified)
-            .count(),
-        group_execution_verified: tools
-            .iter()
-            .filter(|tool| tool.execution_readiness.group_execution_verified)
-            .count(),
+        // A local catalog has no authenticated principal, owner History or
+        // receipt evidence. Even a caller-modified ToolDescription must not
+        // turn an authoring summary into a runtime acceptance assertion.
+        user_start_verified: 0,
+        group_execution_verified: 0,
     }
 }
 

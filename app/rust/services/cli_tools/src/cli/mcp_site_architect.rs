@@ -270,6 +270,7 @@ fn mcp_output_field_schema(
     field: &Value,
     definitions: &serde_json::Map<String, Value>,
     ref_budget: usize,
+    expand_step_fields: bool,
 ) -> Value {
     if ref_budget > 0 {
         if let Some(name) = field
@@ -278,7 +279,12 @@ fn mcp_output_field_schema(
             .and_then(|reference| reference.strip_prefix("#/$defs/"))
         {
             if let Some(definition) = definitions.get(name) {
-                return mcp_output_field_schema(definition, definitions, ref_budget - 1);
+                return mcp_output_field_schema(
+                    definition,
+                    definitions,
+                    ref_budget - 1,
+                    expand_step_fields,
+                );
             }
         }
     }
@@ -295,7 +301,14 @@ fn mcp_output_field_schema(
                 Value::Array(
                     branches
                         .iter()
-                        .map(|branch| mcp_output_field_schema(branch, definitions, ref_budget))
+                        .map(|branch| {
+                            mcp_output_field_schema(
+                                branch,
+                                definitions,
+                                ref_budget,
+                                expand_step_fields,
+                            )
+                        })
                         .collect(),
                 ),
             );
@@ -304,8 +317,34 @@ fn mcp_output_field_schema(
     if let Some(items) = field.get("items") {
         summary.insert(
             "items".to_owned(),
-            mcp_output_field_schema(items, definitions, ref_budget),
+            mcp_output_field_schema(items, definitions, ref_budget, expand_step_fields),
         );
+    }
+    // The per-step diagnostics are small and are the principal result that
+    // users need to interpret. Preserve their machine-readable state/failure
+    // enum and event/receipt field types, while keeping bulky provider/History
+    // payloads at the usual bounded root-only MCP schema depth.
+    if expand_step_fields {
+        if let Some(properties) = field.get("properties").and_then(Value::as_object) {
+            summary.insert(
+                "properties".to_owned(),
+                Value::Object(
+                    properties
+                        .iter()
+                        .map(|(name, value)| {
+                            (
+                                name.clone(),
+                                mcp_output_field_schema(value, definitions, ref_budget, false),
+                            )
+                        })
+                        .collect(),
+                ),
+            );
+            if let Some(required) = field.get("required") {
+                summary.insert("required".to_owned(), required.clone());
+            }
+            summary.insert("additionalProperties".to_owned(), json!(false));
+        }
     }
     Value::Object(summary)
 }
@@ -335,7 +374,10 @@ fn mcp_output_variant_schema(
         let compact = properties
             .iter()
             .map(|(name, value)| {
-                (name.clone(), mcp_output_field_schema(value, definitions, 8))
+                (
+                    name.clone(),
+                    mcp_output_field_schema(value, definitions, 8, name == "step_outcomes"),
+                )
             })
             .collect::<serde_json::Map<String, Value>>();
         summary["properties"] = Value::Object(compact);
@@ -1254,6 +1296,32 @@ mod site_architect_mcp_tests {
             read_output["outputSchema"]["anyOf"][0]["properties"]["canonical_run_id"]["format"],
             "uuid"
         );
+        // A ChatGPT client can reason about each operation's state and
+        // failure class from tools/list without an out-of-band handwritten
+        // enum table. The rest of the large History remains compact.
+        let outcome_schema =
+            &read_output["outputSchema"]["anyOf"][0]["properties"]["step_outcomes"];
+        let array_schema = if outcome_schema.get("items").is_some() {
+            outcome_schema
+        } else {
+            outcome_schema["anyOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|branch| branch["type"] == "array")
+                .unwrap()
+        };
+        let item = &array_schema["items"];
+        assert_eq!(item["type"], "object");
+        assert_eq!(item["additionalProperties"], false);
+        assert_eq!(item["properties"]["state"]["type"], "string");
+        let observed_states = item["properties"]["state"]["enum"].as_array().unwrap();
+        assert!(observed_states.contains(&json!("validation_failed")));
+        assert!(observed_states.contains(&json!("completed_owner_unverified")));
+        assert_eq!(item["properties"]["next_action"]["type"], "string");
+        assert!(item["properties"]["failure_kind"].is_object());
+        assert!(item["properties"]["observed_event_id"].is_object());
+        assert!(item["properties"]["receipt_blake3"].is_object());
 
         let operation = tool_call("site_architect_operation", json!({
             "operation":{"id":"semantic.entity_spans","revision":1}, "parameters":{}
@@ -1418,9 +1486,10 @@ mod site_architect_mcp_tests {
             tool["name"].as_str().is_some_and(|name| name.starts_with("site_architect_"))
         }));
         let catalog_bytes = replies[1]["result"].to_string().len();
-        // Root fields are generated from their Rust DTOs, with compact kinds
-        // rather than duplicated deep recursive receipt definitions.
-        assert!(catalog_bytes < 36 * 1024, "tools/list is {catalog_bytes} bytes");
+        // Root fields are generated from Rust DTOs. The bounded per-step
+        // state/failure enum is exposed in full, while deep receipts remain
+        // compact. Keep the complete tool catalog under 38 KiB.
+        assert!(catalog_bytes < 38 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [
             "site_architect_operation",
             "site_architect_one_step",
