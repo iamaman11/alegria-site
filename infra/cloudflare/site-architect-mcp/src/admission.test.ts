@@ -5,6 +5,9 @@ import {
   parseAdmissionReply,
   readOneStepStatus,
   readInstalledPureCatalog,
+  previewInlinePureStep,
+  sealInlinePurePreview,
+  signedInlinePurePreviewMessage,
   sealPureCatalog,
   sealOneStepAdmission,
   sealOneStepStatus,
@@ -127,6 +130,63 @@ test("catalog has a third HMAC scope and cannot invoke Start or status", async (
   const bytes = Uint8Array.from(catalog.signature_hex.match(/../g)!, (part) => Number.parseInt(part, 16));
   assert.equal(await crypto.subtle.verify("HMAC", key, bytes, new TextEncoder().encode(signedAdmissionMessage(unsigned))), true);
   assert.equal(await crypto.subtle.verify("HMAC", key, bytes, new TextEncoder().encode(signedAdmissionMessage({ ...unsigned, scope: "site_architect.run_one" }))), false);
+});
+
+test("inline pure preview binds exact Access subject, operation and UTF-8 input bytes", async () => {
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const inputJson = '{"section_id":"s1","raw_text":"one EUR"}';
+  const proof = await sealInlinePurePreview(
+    subject, requestId, operation, inputJson, signingKeyHex, 1_900_000_000,
+    "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d",
+  );
+  assert.equal(proof.scope, "site_architect.preview_pure");
+  assert.equal(proof.input_sha256_hex, "decc8916ad67b76e378340471e2a805249436aadad851c443840a62fb6aa886d");
+  assert.equal(proof.signature_hex, "c88aec2203bae18c31439ef4688a4bfcacdce3c79abd0d01f39be03562dce171");
+  const key = await crypto.subtle.importKey("raw", Uint8Array.from(signingKeyHex.match(/../g)!, (part) => parseInt(part, 16)), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const decode = (hex: string) => Uint8Array.from(hex.match(/../g)!, (part) => parseInt(part, 16));
+  const unsigned = (({ signature_hex: _removed, ...fields }) => fields)(proof);
+  assert.equal(await crypto.subtle.verify("HMAC", key, decode(proof.signature_hex), new TextEncoder().encode(signedInlinePurePreviewMessage(unsigned))), true);
+  assert.equal(await crypto.subtle.verify("HMAC", key, decode(proof.signature_hex), new TextEncoder().encode(signedInlinePurePreviewMessage({ ...unsigned, operation: { ...operation, revision: 2 } }))), false);
+  assert.equal(await crypto.subtle.verify("HMAC", key, decode(proof.signature_hex), new TextEncoder().encode(signedInlinePurePreviewMessage({ ...unsigned, subject: "forged-user" }))), false);
+  assert.notEqual(proof.signature_hex, (await sealOneStepAdmission(subject, requestId, signingKeyHex, 1_900_000_000)).signature_hex);
+  await assert.rejects(sealInlinePurePreview(subject, requestId, operation, "x".repeat(8193), signingKeyHex, 1_900_000_000));
+  await assert.rejects(sealInlinePurePreview(subject, requestId, { ...operation, revision: 0 }, inputJson, signingKeyHex, 1_900_000_000));
+});
+
+test("preview transport returns a candidate only after strict identity, operation and hash matching", async () => {
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const input = { section_id: "s1", raw_text: "текст без поставщика" };
+  let calls = 0;
+  const service: AdmissionService = { fetch: async (request) => {
+    calls++;
+    assert.equal(request.url, "http://admission.internal/v1/one-step/preview");
+    assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "manual");
+    const proof = await request.json() as Awaited<ReturnType<typeof sealInlinePurePreview>>;
+    assert.equal(proof.scope, "site_architect.preview_pure");
+    assert.equal(proof.subject, subject.subject);
+    assert.deepEqual(proof.operation, operation);
+    assert.deepEqual(JSON.parse(proof.input_json), input);
+    return Response.json({
+      schema_revision: 1, status: "candidate_only", request_id: proof.request_id,
+      operation, input_schema: { id: "semantic.entity_span_input", revision: 1 },
+      input_sha256_hex: proof.input_sha256_hex, plan_hash: "f".repeat(64),
+      owner_validation: "not_performed", sql_grant: "not_issued", execution: "not_started",
+    });
+  }};
+  const result = await previewInlinePureStep(service, subject, operation, input, signingKeyHex);
+  assert.equal(result.status, "candidate_only");
+  assert.equal(calls, 1);
+  const forged: AdmissionService = { fetch: async () => Response.json({
+    ...result, input_sha256_hex: "0".repeat(64),
+  }) };
+  assert.deepEqual(await previewInlinePureStep(forged, subject, operation, input, signingKeyHex), {
+    schema_revision: 1, status: "preview_unavailable", code: "unattested_preview_reply",
+  });
+  assert.equal((await previewInlinePureStep(service, undefined, operation, input, signingKeyHex)).status, "preview_unavailable");
+  assert.equal((await previewInlinePureStep(undefined, subject, operation, input, signingKeyHex)).status, "preview_unavailable");
+  assert.equal((await previewInlinePureStep(service, subject, operation, { text: "x".repeat(9_000) }, signingKeyHex)).status, "preview_unavailable");
+  assert.equal(calls, 1);
 });
 
 test("signed installed catalog is read-only, bounded and strict; failures remain unavailable", async () => {

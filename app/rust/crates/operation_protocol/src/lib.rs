@@ -85,10 +85,12 @@ pub use owner_validation::{
     OwnerValidationResultV1, OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_SCHEMA_REVISION_V1,
 };
 pub use signed_mcp_admission_v1::{
-    decode_admission_signing_key_v1, seal_one_step_admission_for_private_fixture_v1,
-    seal_one_step_catalog_for_private_fixture_v1, seal_one_step_status_for_private_fixture_v1,
+    decode_admission_signing_key_v1, seal_inline_pure_preview_for_private_fixture_v1,
+    seal_one_step_admission_for_private_fixture_v1, seal_one_step_catalog_for_private_fixture_v1,
+    seal_one_step_status_for_private_fixture_v1, verify_signed_inline_pure_preview_v1,
     verify_signed_one_step_admission_v1, verify_signed_one_step_catalog_v1,
-    verify_signed_one_step_status_v1, SignedOneStepAdmissionV1, VerifiedSignedOneStepAdmissionV1,
+    verify_signed_one_step_status_v1, SignedInlinePurePreviewV1, SignedOneStepAdmissionV1,
+    VerifiedSignedOneStepAdmissionV1,
 };
 
 mod site_architect_preflight;

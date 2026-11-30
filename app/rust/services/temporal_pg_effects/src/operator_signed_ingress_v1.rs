@@ -36,6 +36,7 @@ const PORT_ENV: &str = "SITE_ARCHITECT_SIGNED_INGRESS_V1_PORT";
 const INTENT_DIR_ENV: &str = "SITE_ARCHITECT_SIGNED_INGRESS_V1_INTENT_DIR";
 const KEY_FILE_ENV: &str = "SITE_ARCHITECT_SIGNED_ADMISSION_V1_KEY_FILE";
 const MAX_PROOF_BYTES: usize = 2048;
+const MAX_INLINE_PREVIEW_BYTES: usize = 16_384;
 const NIL_REQUEST_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 #[derive(Clone)]
@@ -260,6 +261,38 @@ async fn post_catalog(State(state): State<IngressState>, request: Request) -> Re
     }
 }
 
+/// Separately authenticated candidate authoring, never SQL/Temporal Start.
+/// In particular, a preview message cannot select an operator intent file or
+/// mint a one-use grant; only the installed native catalog supplies routes.
+async fn post_preview(State(state): State<IngressState>, request: Request) -> Response {
+    if request.uri().query().is_some()
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+    {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_INLINE_PREVIEW_BYTES).await else {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    };
+    let Ok(_permit) = state.status_permit.clone().try_acquire_owned() else {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::SERVICE_UNAVAILABLE);
+    };
+    match operator_single_step_start_v2::preview_signed_installed_pure_operation_bytes(&bytes) {
+        Ok(body) => {
+            let mut response = Response::new(Body::from(body));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            secure_json_response(response)
+        }
+        Err(_) => status_refusal(NIL_REQUEST_ID, StatusCode::FORBIDDEN),
+    }
+}
+
 /// Never creates a public listener. A local cloudflared/approved private
 /// connector must share the loopback network namespace with this ingress.
 pub(super) async fn serve_private_ingress() -> Result<()> {
@@ -288,6 +321,7 @@ pub(super) async fn serve_private_ingress() -> Result<()> {
             .route("/v1/one-step", post(post_admission))
             .route("/v1/one-step/status", post(post_status))
             .route("/v1/one-step/catalog", post(post_catalog))
+            .route("/v1/one-step/preview", post(post_preview))
             .with_state(state),
     )
     .await?;
@@ -407,6 +441,23 @@ mod tests {
                 .body(Body::from(bad_body))
                 .unwrap();
             let response = post_status(State(state.clone()), request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        for (content_type, body) in [
+            ("text/plain", Body::from("{}")),
+            (
+                "application/json",
+                Body::from(vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1]),
+            ),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/one-step/preview")
+                .header(header::CONTENT_TYPE, content_type)
+                .body(body)
+                .unwrap();
+            let response = post_preview(State(state.clone()), request).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         }

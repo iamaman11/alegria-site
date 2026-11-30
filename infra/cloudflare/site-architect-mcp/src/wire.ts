@@ -187,3 +187,40 @@ export const pureCatalogReplyV1Schema = z.discriminatedUnion("status", [
 export const pureCatalogToolOutputV1Schema = z.strictObject({
   schema_revision: z.literal(1), result: pureCatalogReplyV1Schema,
 });
+
+// Non-executable preview is a separate HMAC domain. The native owner is the
+// only authority for interpreting the concrete input DTO; this envelope only
+// binds the exact UTF-8 bytes and installed operation to an Access subject.
+export const signedInlinePurePreviewV1Schema = z.strictObject({
+  schema_revision: z.literal(1), request_id: z.uuid(), issuer: z.string(),
+  audience: z.string(), subject: z.string(), scope: z.literal("site_architect.preview_pure"),
+  issued_at_unix_seconds: z.number().int().safe(), expires_at_unix_seconds: z.number().int().safe(),
+  nonce: z.uuid(), operation: artifactRefSchema,
+  input_json: z.string().min(2).max(8192),
+  input_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
+  signature_hex: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type SignedInlinePurePreviewV1 = z.infer<typeof signedInlinePurePreviewV1Schema>;
+
+export const nativeInlinePurePreviewV1Schema = z.strictObject({
+  schema_revision: z.literal(1), status: z.literal("candidate_only"),
+  request_id: z.uuid(), operation: artifactRefSchema, input_schema: artifactRefSchema,
+  input_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
+  plan_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  owner_validation: z.literal("not_performed"),
+  sql_grant: z.literal("not_issued"), execution: z.literal("not_started"),
+});
+export const inlinePurePreviewReplyV1Schema = z.discriminatedUnion("status", [
+  nativeInlinePurePreviewV1Schema,
+  z.strictObject({
+    schema_revision: z.literal(1), status: z.literal("preview_unavailable"),
+    code: z.enum([
+      "verified_identity_unavailable", "private_admission_not_configured",
+      "private_admission_signing_key_not_configured", "invalid_operation_or_input",
+      "preview_signature_unavailable", "preview_outcome_unconfirmed", "unattested_preview_reply",
+    ]),
+  }),
+]);
+export const inlinePurePreviewToolOutputV1Schema = z.strictObject({
+  schema_revision: z.literal(1), result: inlinePurePreviewReplyV1Schema,
+});

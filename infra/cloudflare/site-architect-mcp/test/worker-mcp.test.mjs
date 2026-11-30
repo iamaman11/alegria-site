@@ -20,7 +20,7 @@ export default {
     const aud = request.headers.get("X-Fixture-Audience");
     if (!aud) return worker.fetch(request, env, ctx);
     const admissionMode = request.headers.get("X-Fixture-Admission");
-    const fixtureEnv = ["reserved", "status", "catalog"].includes(admissionMode) ? {
+    const fixtureEnv = ["reserved", "status", "catalog", "preview"].includes(admissionMode) ? {
       ...env,
       ADMISSION_SIGNING_KEY_HEX: "ab".repeat(32),
       ONE_STEP_ADMISSION: {
@@ -39,6 +39,23 @@ export default {
                 output_schema: { id: "semantic.entity_span_output", revision: 1 },
                 owner: "semantic_extraction", effect_policy: "zero_effect",
               }],
+            });
+          }
+          if (admissionMode === "preview") {
+            if (path !== "/v1/one-step/preview" || proof.scope !== "site_architect.preview_pure") {
+              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
+            }
+            if (proof.operation.id !== "semantic.entity_spans" || proof.operation.revision !== 1
+              || JSON.parse(proof.input_json).section_id !== "s1") {
+              return Response.json({ code: "invalid_preview_input" }, { status: 403 });
+            }
+            return Response.json({
+              schema_revision: 1, status: "candidate_only", request_id,
+              operation: proof.operation,
+              input_schema: { id: "semantic.entity_span_input", revision: 1 },
+              input_sha256_hex: proof.input_sha256_hex,
+              plan_hash: "f".repeat(64), owner_validation: "not_performed",
+              sql_grant: "not_issued", execution: "not_started",
             });
           }
           if (admissionMode === "status") {
@@ -154,7 +171,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal((await send("/mcp", undefined, protocol, "tools/list")).status, 403);
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
       const listed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/list"));
-      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_list_operations", "site_architect_request_status", "site_architect_run_one"]);
+      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_list_operations", "site_architect_prepare_one", "site_architect_request_status", "site_architect_run_one"]);
       for (const tool of listed.tools) {
         assert.equal(tool.outputSchema.type, "object");
         assert.deepEqual(tool.outputSchema.required, ["schema_revision", "result"]);
@@ -170,6 +187,24 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.notEqual(installed.isError, true);
       assert.equal(installed.structuredContent.result.status, "available");
       assert.equal(installed.structuredContent.result.operations[0].operation.id, "semantic.entity_spans");
+      const prepareArgs = {
+        operation: { id: "semantic.entity_spans", revision: 1 },
+        input: { section_id: "s1", raw_text: "текст без поставщика" },
+      };
+      const noPreview = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_prepare_one", arguments: prepareArgs,
+      }));
+      assert.equal(noPreview.isError, true);
+      assert.equal(noPreview.structuredContent.result.code, "private_admission_not_configured");
+      const prepared = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_prepare_one", arguments: prepareArgs,
+      }, "preview"));
+      assert.notEqual(prepared.isError, true, JSON.stringify(prepared));
+      assert.equal(prepared.structuredContent.result.status, "candidate_only");
+      assert.deepEqual(prepared.structuredContent.result.operation, prepareArgs.operation);
+      assert.equal(prepared.structuredContent.result.owner_validation, "not_performed");
+      assert.equal(prepared.structuredContent.result.sql_grant, "not_issued");
+      assert.equal(prepared.structuredContent.result.execution, "not_started");
       const called = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
         name: "site_architect_run_one",
         arguments: { request_id: "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca" },

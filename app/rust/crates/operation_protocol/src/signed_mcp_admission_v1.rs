@@ -9,7 +9,7 @@
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -20,6 +20,165 @@ const SIGNED_MCP_ADMISSION_MAX_BYTES_V1: usize = 2048;
 const START_SCOPE: &str = "site_architect.run_one";
 const STATUS_SCOPE: &str = "site_architect.status_one";
 const CATALOG_SCOPE: &str = "site_architect.catalog";
+const PREVIEW_SCOPE: &str = "site_architect.preview_pure";
+const MAX_INLINE_PREVIEW_BYTES: usize = 16_384;
+const MAX_INLINE_INPUT_JSON_BYTES: usize = 8_192;
+
+fn input_sha256_hex(input_json: &str) -> String {
+    Sha256::digest(input_json.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A separate, non-executable scope for authoring one installed pure step.
+/// `input_json` is opaque to this HMAC protocol: its concrete schema belongs
+/// to the native owner. The signature binds the exact UTF-8 bytes and pinned
+/// operation, so a valid proof cannot be mixed with a different payload.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedInlinePurePreviewV1 {
+    pub schema_revision: u16,
+    pub request_id: String,
+    pub issuer: String,
+    pub audience: String,
+    pub subject: String,
+    pub scope: String,
+    pub issued_at_unix_seconds: i64,
+    pub expires_at_unix_seconds: i64,
+    pub nonce: String,
+    pub operation: crate::OperationRef,
+    pub input_json: String,
+    pub input_sha256_hex: String,
+    pub signature_hex: String,
+}
+
+fn preview_message(value: &SignedInlinePurePreviewV1) -> String {
+    format!(
+        "site-architect-inline-preview-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        value.request_id,
+        value.issuer,
+        value.audience,
+        value.subject,
+        value.scope,
+        value.issued_at_unix_seconds,
+        value.expires_at_unix_seconds,
+        value.nonce,
+        value.operation.id.as_str(),
+        value.operation.revision,
+        value.input_sha256_hex,
+    )
+}
+
+pub fn seal_inline_pure_preview_for_private_fixture_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    operation: crate::OperationRef,
+    input_json: &str,
+    key: &[u8; 32],
+) -> SignedInlinePurePreviewV1 {
+    let input_sha256_hex = input_sha256_hex(input_json);
+    let mut record = SignedInlinePurePreviewV1 {
+        schema_revision: SIGNED_MCP_ADMISSION_REVISION_V1,
+        request_id: request_id.into(),
+        issuer: issuer.into(),
+        audience: audience.into(),
+        subject: subject.into(),
+        scope: PREVIEW_SCOPE.into(),
+        issued_at_unix_seconds,
+        expires_at_unix_seconds: issued_at_unix_seconds + SIGNED_MCP_ADMISSION_TTL_SECONDS_V1,
+        nonce: nonce.into(),
+        operation,
+        input_json: input_json.into(),
+        input_sha256_hex,
+        signature_hex: String::new(),
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("fixed 32-byte HMAC key");
+    mac.update(preview_message(&record).as_bytes());
+    record.signature_hex = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    record
+}
+
+pub fn verify_signed_inline_pure_preview_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    now_unix_seconds: i64,
+) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
+    use SignedMcpAdmissionErrorV1::*;
+    if bytes.is_empty() || bytes.len() > MAX_INLINE_PREVIEW_BYTES {
+        return Err(InvalidWire);
+    }
+    let record: SignedInlinePurePreviewV1 =
+        serde_json::from_slice(bytes).map_err(|_| InvalidWire)?;
+    let canonical = serde_json::to_vec(&record).map_err(|_| InvalidWire)?;
+    if canonical.as_slice() != bytes
+        || record.schema_revision != SIGNED_MCP_ADMISSION_REVISION_V1
+        || !canonical_uuid(&record.request_id, true)
+        || !canonical_uuid(&record.nonce, true)
+        || !bounded_https(&record.issuer, false)
+        || !bounded_https(&record.audience, true)
+        || !bounded_subject(&record.subject)
+        || record.scope != PREVIEW_SCOPE
+        || record.operation.id.as_str().is_empty()
+        || record.operation.id.as_str().len() > 128
+        || !record
+            .operation
+            .id
+            .as_str()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        || record.operation.revision == 0
+        || record.input_json.is_empty()
+        || record.input_json.len() > MAX_INLINE_INPUT_JSON_BYTES
+        || !record.input_json.starts_with('{')
+        || !record.input_json.ends_with('}')
+    {
+        return Err(InvalidWire);
+    }
+    if record.issuer != expected_issuer
+        || record.audience != expected_audience
+        || record.subject != installed_subject
+    {
+        return Err(Mismatch);
+    }
+    if record.issued_at_unix_seconds <= 0
+        || record
+            .expires_at_unix_seconds
+            .checked_sub(record.issued_at_unix_seconds)
+            != Some(SIGNED_MCP_ADMISSION_TTL_SECONDS_V1)
+        || now_unix_seconds
+            < record
+                .issued_at_unix_seconds
+                .saturating_sub(SIGNED_MCP_ADMISSION_CLOCK_SKEW_SECONDS_V1)
+        || now_unix_seconds >= record.expires_at_unix_seconds
+    {
+        return Err(NotActive);
+    }
+    let expected_hash = input_sha256_hex(&record.input_json);
+    if record.input_sha256_hex != expected_hash {
+        return Err(InvalidSignature);
+    }
+    let signature = hex_bytes(&record.signature_hex).ok_or(InvalidSignature)?;
+    if signature.len() != 32 {
+        return Err(InvalidSignature);
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("fixed 32-byte HMAC key");
+    mac.update(preview_message(&record).as_bytes());
+    mac.verify_slice(&signature).map_err(|_| InvalidSignature)?;
+    Ok(record)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -602,6 +761,80 @@ mod tests {
             &start.subject,
             &start.request_id,
             1_900_000_015,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn preview_is_bound_to_exact_user_operation_input_and_non_start_scope() {
+        let (start, key) = sample();
+        let preview = seal_inline_pure_preview_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            crate::OperationRef {
+                id: crate::OperationId("semantic.entity_spans".into()),
+                revision: 1,
+            },
+            r#"{"section_id":"s1","raw_text":"one EUR"}"#,
+            &key,
+        );
+        // Independently calculated with Node crypto HMAC-SHA256.
+        assert_eq!(
+            preview.input_sha256_hex,
+            "decc8916ad67b76e378340471e2a805249436aadad851c443840a62fb6aa886d"
+        );
+        assert_eq!(
+            preview.signature_hex,
+            "c88aec2203bae18c31439ef4688a4bfcacdce3c79abd0d01f39be03562dce171"
+        );
+        let verified = |value: &SignedInlinePurePreviewV1| {
+            verify_signed_inline_pure_preview_v1(
+                &serde_json::to_vec(value).unwrap(),
+                &key,
+                &start.issuer,
+                &start.audience,
+                &start.subject,
+                1_900_000_015,
+            )
+        };
+        assert!(verified(&preview).is_ok());
+        let mut tampered = preview.clone();
+        tampered.input_json.push(' ');
+        assert!(verified(&tampered).is_err());
+        let mut tampered = preview.clone();
+        tampered.operation.revision = 2;
+        assert!(verified(&tampered).is_err());
+        let mut tampered = preview.clone();
+        tampered.subject = "forged-user".into();
+        assert!(verified(&tampered).is_err());
+        let mut tampered = preview.clone();
+        tampered.scope = START_SCOPE.into();
+        assert!(verified(&tampered).is_err());
+        let mut tampered = preview.clone();
+        tampered.input_sha256_hex = "00".repeat(32);
+        assert!(verified(&tampered).is_err());
+        assert!(verify_signed_one_step_admission_v1(
+            &serde_json::to_vec(&preview).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_err());
+        assert!(verified(&preview).is_ok());
+        assert!(verify_signed_inline_pure_preview_v1(
+            &serde_json::to_vec(&preview).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_030,
         )
         .is_err());
     }

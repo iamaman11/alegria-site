@@ -26,6 +26,18 @@ chosen by ambient CLI credentials or a release-time environment variable.
   execution. Its own HMAC scope `site_architect.catalog` cannot be replayed
   against Start or status. The native listener additionally requires
   `ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1=true` for discovery.
+- `site_architect_prepare_one({operation,input})` is a separate **read-only
+  candidate preview**, not an execution command. The Worker signs its pinned
+  operation, exact UTF-8 input SHA-256, verified Access subject and 30-second
+  nonce in a fourth HMAC domain, `site_architect.preview_pure`. Native Rust
+  verifies all of them and compiles the chosen installed zero-effect contract
+  to a sealed V2 plan. Its response explicitly states `candidate_only`,
+  `owner_validation:not_performed`, `sql_grant:not_issued` and
+  `execution:not_started`. The generic protocol never decodes an owner DTO;
+  actual typed ValidateOnly and a separate one-use SQL grant remain mandatory.
+  No new owner is hardcoded into the Worker and no route/tenant/budget is
+  accepted from MCP parameters. The preview shares the disabled-by-default
+  native self-service feature gate with catalog discovery.
 - A **dedicated Cloudflare Access application with Managed OAuth** authenticates
   the MCP client using the configured human IdP and an email-specific Allow
   policy. No second OAuth Authorization Server Worker exists. The directly
@@ -33,9 +45,9 @@ chosen by ambient CLI credentials or a release-time environment variable.
   application audience, the independently configured allowed email and the
   Access-verified opaque `user_uuid`. Headers and MCP JSON never establish
   identity. The allowed email is a provisioned Worker **secret**, not source.
-- This pilot has one mutating capability, `site_architect.run_one`, and two
-  read-only capabilities, `site_architect.status_one` and
-  `site_architect.catalog`. Their
+- This pilot has one mutating capability, `site_architect.run_one`, and three
+  read-only capabilities, `site_architect.status_one`,
+  `site_architect.catalog` and `site_architect.preview_pure`. Their
   fixed and mutually exclusive HMAC `scope` values identify the native
   operation; they are **not OAuth access-token scopes granted per tool**.
   Access policy + the native single-subject/tenant/SQL grant must enforce it
