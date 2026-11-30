@@ -857,3 +857,5 @@ pub use receipts::{
 
 #[cfg(test)]
 mod receipts_tests;
+
+// CI canary only: exercise exact-source scoped impact for the parallel artifact E2E pipeline.

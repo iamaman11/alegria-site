@@ -883,3 +883,5 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 }
+
+// CI canary only: verify trusted-catalog dependent native Temporal E2E suites.

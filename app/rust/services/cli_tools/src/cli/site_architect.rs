@@ -1010,3 +1010,5 @@ mod site_architect_cli_tests {
         assert!(!error.to_string().contains("SENTINEL-PRIVATE-API-KEY"));
     }
 }
+
+// CI canary only: verify one-step native owners consume precompiled executables.
