@@ -425,6 +425,10 @@ the 30-second proof and the live SQL root/approval TTL. The operator must
 reserve and start once; only exact Temporal History plus durable SQL result
 can confirm execution. Do not mount the three SQL DSNs into one process or
 compose a self-authorizing chain.
+If the SQL COMMIT acknowledgment is lost, the report is
+`approval_outcome_unknown`, never `approval_refused`: reconcile the exact
+request through an independent authorized SQL read before attempting any
+further issuance. Unique `request_id` prevents replay from approving twice.
 
 The public MCP does not yet expose approval or automatically orchestrate
 business-root → approval → grant → Start. A further isolated end-to-end

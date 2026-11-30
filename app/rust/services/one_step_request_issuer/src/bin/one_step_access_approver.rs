@@ -229,7 +229,7 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
     ensure!(changed == 1, "approval event was not uniquely inserted");
     tx.commit()
         .await
-        .context("approval SQL commit outcome unknown; do not retry")?;
+        .context("approval_phase_commit_unknown")?;
     println!(
         "{}",
         access_approval_json::approved(run_id, event_id, expected.plan_hash.as_str())
@@ -245,13 +245,21 @@ async fn main() -> Result<()> {
             "usage: one_step_access_approver --approve-access-proof-v1 ABSOLUTE_PRIVATE_PROOF"
         );
     }
-    if approve_from_private_proof(Path::new(&args[2]))
-        .await
-        .is_err()
-    {
+    if let Err(failure) = approve_from_private_proof(Path::new(&args[2])).await {
         // SQL errors, private paths, Access identities and credentials must
-        // never be echoed by a user-triggered approval path.
-        println!("{}", access_approval_json::refused());
+        // never be echoed by a user-triggered approval path. A lost SQL COMMIT
+        // acknowledgment is NOT refusal: a unique approval may now exist.
+        let commit_unknown = failure
+            .chain()
+            .any(|cause| cause.to_string() == "approval_phase_commit_unknown");
+        println!(
+            "{}",
+            if commit_unknown {
+                access_approval_json::outcome_unknown()
+            } else {
+                access_approval_json::refused()
+            }
+        );
         anyhow::bail!("Access approval failed (redacted)");
     }
     Ok(())
@@ -270,5 +278,13 @@ mod tests {
         assert!(limits_for_pure_input(0, "USD").is_err());
         assert!(limits_for_pure_input(8193, "USD").is_err());
         assert!(limits_for_pure_input(67, "usd").is_err());
+    }
+
+    #[test]
+    fn lost_approval_commit_ack_is_never_reported_as_refusal() {
+        let problem = anyhow::anyhow!("mock SQL ack missing").context("approval_phase_commit_unknown");
+        assert!(problem.chain().any(|cause| cause.to_string() == "approval_phase_commit_unknown"));
+        assert!(access_approval_json::outcome_unknown().contains("approval_outcome_unknown"));
+        assert!(!access_approval_json::outcome_unknown().contains("approval_refused"));
     }
 }

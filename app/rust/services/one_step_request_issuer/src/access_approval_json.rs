@@ -45,3 +45,13 @@ pub(crate) fn refused() -> String {
     })
     .expect("fixed refusal report serialization")
 }
+
+pub(crate) fn outcome_unknown() -> String {
+    serde_json::to_string(&Refused {
+        schema_revision: 1,
+        operation: "approve_inline_pure_one_step_v1",
+        status: "approval_outcome_unknown",
+        execution: "not_started",
+    })
+    .expect("fixed uncertain report serialization")
+}
