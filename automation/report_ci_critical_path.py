@@ -88,6 +88,10 @@ SCOPED_E2E_JOB = "rust-scoped-native-e2e"
 SCOPED_E2E_PREPARE_STEP = "Prepare exact selected scoped native E2E suite"
 SCOPED_E2E_LIVE_STEP = "Execute exact selected scoped native E2E suite"
 SCOPED_E2E_SUITE_ID = re.compile(r"[a-z][a-z0-9_]{1,63}\Z")
+SCOPED_COMPILER_STEPS = {
+    "rust-scoped-runtime-compiler": "Compile selected scoped runtime owners and attest their executable bytes",
+    "rust-scoped-harness-compiler": "Compile exact selected scoped E2E harness executables",
+}
 
 
 def timestamp(value: str | None) -> datetime | None:
@@ -178,6 +182,7 @@ def analyze(
     completed.sort(key=lambda row: row["finished_at"], reverse=True)
 
     scoped_paths: list[dict] = []
+    scoped_producer_paths: list[dict] = []
     scoped_not_applicable = False
     if expected_scoped_suites is not None:
         if (not isinstance(expected_scoped_suites, list)
@@ -193,6 +198,10 @@ def analyze(
             raise ValueError("not_applicable cannot accompany a selected native E2E suite")
         if scoped_not_applicable:
             expected_scoped_suites = []
+            for producer_name in SCOPED_COMPILER_STEPS:
+                producer = by_name.get(producer_name)
+                if producer is not None and producer.get("conclusion") != "skipped":
+                    raise ValueError(f"unselected scoped compiler unexpectedly executed: {producer_name}")
         expected_names = {f"{SCOPED_E2E_JOB} ({suite})" for suite in expected_scoped_suites}
         observed_names = {name for name in by_name if name.startswith(f"{SCOPED_E2E_JOB} (")}
         # GitHub may materialize a skipped matrix under its sentinel, an
@@ -219,14 +228,37 @@ def analyze(
             impact_finished = timestamp(impact.get("completed_at")) if impact else None
             if not impact or impact.get("conclusion") != "success" or not impact_finished:
                 raise ValueError("scoped E2E jobs have no successful exact-source impact prerequisite")
+            producer_finishes: list[tuple[str, datetime]] = []
+            for producer_name, compile_step in SCOPED_COMPILER_STEPS.items():
+                producer = by_name.get(producer_name)
+                if producer is None or producer.get("conclusion") != "success":
+                    raise ValueError(f"scoped E2E has no successful compiler prerequisite {producer_name}")
+                producer_started = timestamp(producer.get("started_at"))
+                producer_finished = timestamp(producer.get("completed_at"))
+                if not producer_started or not producer_finished or producer_started < impact_finished:
+                    raise ValueError(f"scoped compiler {producer_name} started before successful impact")
+                compile_started, compile_finished = observed_step(producer, compile_step)
+                if producer_finished < compile_finished:
+                    raise ValueError(f"scoped compiler {producer_name} finished before its actual compile step")
+                producer_finishes.append((producer_name, producer_finished))
+                scoped_producer_paths.append({
+                    "owner": producer_name,
+                    "setup_before_compile_seconds": seconds(producer_started, compile_started),
+                    "cargo_and_attestation_step_seconds": seconds(compile_started, compile_finished),
+                    "post_compile_publish_seconds": seconds(compile_finished, producer_finished),
+                    "event_to_ready_seconds": seconds(created, producer_finished),
+                    "event_to_compile_finish_seconds": seconds(created, compile_finished),
+                    "job_seconds": seconds(producer_started, producer_finished),
+                })
+            last_compiler, compiler_ready = max(producer_finishes, key=lambda entry: entry[1])
             for suite in expected_scoped_suites:
                 name = f"{SCOPED_E2E_JOB} ({suite})"
                 runner = by_name[name]
                 if runner.get("conclusion") != "success":
                     raise ValueError(f"selected scoped native E2E did not succeed: {name}")
                 started, finished = timestamp(runner.get("started_at")), timestamp(runner.get("completed_at"))
-                if not started or not finished or started < impact_finished:
-                    raise ValueError(f"selected scoped E2E started before successful impact: {name}")
+                if not started or not finished or started < compiler_ready:
+                    raise ValueError(f"selected scoped E2E started before both successful compilers: {name}")
                 setup_started, setup_finished = observed_step(runner, SCOPED_E2E_PREPARE_STEP)
                 live_started, live_finished = observed_step(runner, SCOPED_E2E_LIVE_STEP)
                 if setup_finished > live_started:
@@ -234,14 +266,18 @@ def analyze(
                 scoped_paths.append({
                     "suite": suite,
                     "job": name,
+                    "last_compiler": last_compiler,
+                    "compiler_ready_seconds": seconds(created, compiler_ready),
+                    "compiler_to_runner_gap_seconds": seconds(compiler_ready, started),
                     "event_to_job_start_seconds": seconds(created, started),
                     "runner_bootstrap_seconds": seconds(started, setup_started),
                     "runner_prepare_step_seconds": seconds(setup_started, setup_finished),
                     "runner_pre_suite_gap_seconds": seconds(setup_finished, live_started),
-                    # The scoped runner prepares workers and executes the real
-                    # suite inside one source-bound step. Until these become
-                    # separate steps this is NOT pure provider execution time.
-                    "prepare_and_live_e2e_step_seconds": seconds(live_started, live_finished),
+                    # The new scoped runner only executes installed,
+                    # content-verified native executables. Its Cargo compile
+                    # and owner binary build stages completed in the two
+                    # separately observed compiler jobs above.
+                    "real_e2e_step_seconds": seconds(live_started, live_finished),
                     "runner_epilogue_seconds": seconds(live_finished, finished),
                     "job_seconds": seconds(started, finished),
                     "event_to_e2e_finish_seconds": seconds(created, finished),
@@ -303,6 +339,7 @@ def analyze(
         "finishers": completed[:6],
         "measured_paths": paths,
         "scoped_native_paths": scoped_paths,
+        "scoped_compiler_paths": scoped_producer_paths,
         "scoped_native_selection_verified": expected_scoped_suites is not None,
         "scoped_native_skipped_not_applicable": scoped_not_applicable,
         "observed_over_180_seconds": seconds(created, observed_at) > 180,
@@ -335,21 +372,31 @@ def to_summary(report: dict) -> str:
                 f"{path['e2e_job_seconds']:.1f}s | {path['event_to_e2e_finish_seconds']:.1f}s |"
             )
     if report["scoped_native_selection_verified"] and not report["scoped_native_skipped_not_applicable"]:
+        rows += ["", "Both exact-SHA scoped artifact producers (independent compiler runners):", "",
+                 "| Producer | Setup | Compile + attestation | Publish | Ready since event |",
+                 "| --- | ---: | ---: | ---: | ---: |"]
+        for producer in report["scoped_compiler_paths"]:
+            rows.append(
+                f"| `{producer['owner']}` | {producer['setup_before_compile_seconds']:.1f}s | "
+                f"{producer['cargo_and_attestation_step_seconds']:.1f}s | "
+                f"{producer['post_compile_publish_seconds']:.1f}s | "
+                f"{producer['event_to_ready_seconds']:.1f}s |"
+            )
         rows += ["", "Exact-SHA selected scoped native E2E jobs (independent matrix runners):", "",
-                 "| Suite | Bootstrap | Setup | Pre-suite gap | Build + E2E | Epilogue | End since event |",
+                 "| Suite | Compiler ready | Handoff gap | Bootstrap | Setup | Physical E2E | End since event |",
                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
         for path in report["scoped_native_paths"]:
             rows.append(
-                f"| `{path['suite']}` | {path['runner_bootstrap_seconds']:.1f}s | "
+                f"| `{path['suite']}` | {path['compiler_ready_seconds']:.1f}s | "
+                f"{path['compiler_to_runner_gap_seconds']:.1f}s | "
+                f"{path['runner_bootstrap_seconds']:.1f}s | "
                 f"{path['runner_prepare_step_seconds']:.1f}s | "
-                f"{path['runner_pre_suite_gap_seconds']:.1f}s | "
-                f"{path['prepare_and_live_e2e_step_seconds']:.1f}s | "
-                f"{path['runner_epilogue_seconds']:.1f}s | "
+                f"{path['real_e2e_step_seconds']:.1f}s | "
                 f"{path['event_to_e2e_finish_seconds']:.1f}s |"
             )
         rows += ["", "All scoped E2E selections matched successful exact-SHA matrix jobs. "
-                 "The measured step includes owner preparation and physical E2E; "
-                 "do not label it provider-only execution time."]
+                 "Both independent compiler producers completed before each physical runner; "
+                 "the measured E2E step executes precompiled, verified binaries only."]
     if report["scoped_native_skipped_not_applicable"]:
         rows += ["", "Scoped native E2E was not selected by the exact-source impact plan; "
                  "the GitHub matrix sentinel did not execute a physical suite."]

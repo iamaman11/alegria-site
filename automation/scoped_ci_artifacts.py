@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Build and install selected, SHA-attested Rust binaries for scoped native E2E.
+
+Both compiler owners derive their bundles from the *same* canonical impact
+report. They are independent GitHub jobs; the physical E2E consumers cannot
+compile, select a different suite, or silently omit a required executable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from cargo_feedback import run_cargo
+from ci_impact import (
+    ROOT, SUITE_OWNERS, WORKSPACE, scoped_native_e2e_suites_for_report,
+    suite_commands_by_ci_job,
+)
+from rust_ci_artifacts import (
+    KINDS, assert_source_sha, install as install_ci_artifact,
+    package as package_ci_artifact,
+)
+
+
+FORMAT = "alegria-rust-scoped-ci-plan@1"
+HARNESS_KIND_BY_PACKAGE = {
+    "integration_harness": "harness",
+    "integration_pg_v3_e2e": "pg_harness",
+    "integration_outbox_e2e": "outbox_harness",
+    "integration_graph_e2e": "graph_harness",
+    "integration_qdrant_e2e": "qdrant_harness",
+    "integration_qdrant_temporal_e2e": "qdrant_temporal_harness",
+    "integration_temporal_e2e": "temporal_harness",
+    "integration_pg_app_e2e": "pg_app_harness",
+}
+RUNTIME_KIND_ORDER = (
+    "v3", "acquisition_pure", "seo_steps_pure", "truth_pure",
+    "semantic_pure", "one_step_request_issuer", "qdrant_effects",
+    "dataforseo_effects", "legacy", "legacy_qdrant_parent",
+)
+HARNESS_KIND_ORDER = tuple(HARNESS_KIND_BY_PACKAGE.values())
+RUNTIME_KIND_BY_BINARY = {
+    binary: kind for kind in RUNTIME_KIND_ORDER for binary in KINDS[kind]
+}
+PURE_KIND_PACKAGES = {
+    "acquisition_pure": ("temporal_acquisition_pure", "acquisition_source_issuer"),
+    "seo_steps_pure": ("temporal_seo_steps_pure",),
+    "truth_pure": ("temporal_truth_pure",),
+    "semantic_pure": ("temporal_semantic_pure",),
+    "one_step_request_issuer": ("one_step_request_issuer",),
+}
+RUNTIME_COMMANDS = {
+    "v3": (
+        "cargo", "build", "--locked", "--no-default-features",
+        "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
+        "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
+    ),
+    "qdrant_effects": (
+        "cargo", "build", "--locked", "-p", "temporal_qdrant_effects",
+        "--bin", "temporal_qdrant_effects",
+    ),
+    "dataforseo_effects": (
+        "cargo", "build", "--locked", "-p", "temporal_dataforseo",
+        "--bin", "temporal_dataforseo",
+    ),
+    "legacy": (
+        "cargo", "build", "--locked", "-p", "temporal_worker", "-p", "outbox_worker",
+        "--bin", "temporal_worker", "--bin", "outbox_worker",
+    ),
+    "legacy_qdrant_parent": (
+        "cargo", "build", "--locked", "-p", "temporal_orchestrator",
+        "--bin", "temporal_orchestrator",
+        "--features", "legacy-qdrant-v1,legacy-workflows",
+    ),
+}
+
+
+def planned_artifacts_for_report(report: dict) -> dict[str, list[str]]:
+    """Fail closed if an exact selected suite has no immutable binary mapping."""
+    suites = scoped_native_e2e_suites_for_report(report)
+    if suites == ["not_applicable"] or not suites:
+        raise ValueError("unselected scoped E2E cannot publish arbitrary compiler bundles")
+    assignments = suite_commands_by_ci_job(report)["architecture-and-rust"]
+    if suites != [name for name, _ in assignments]:
+        raise ValueError("scoped artifact plan diverged from the source-owned suite selection")
+    if set(RUNTIME_KIND_ORDER) != set(KINDS) - set(HARNESS_KIND_ORDER):
+        raise ValueError("new Rust runtime artifact kind requires an explicit build recipe")
+    if len(RUNTIME_KIND_BY_BINARY) != sum(len(KINDS[kind]) for kind in RUNTIME_KIND_ORDER):
+        raise ValueError("runtime executable belongs to more than one artifact kind")
+
+    harnesses: set[str] = set()
+    runtimes: set[str] = set()
+    for name, command in assignments:
+        canonical = SUITE_OWNERS[name]
+        if (len(command) != 11 or tuple(command) != canonical["command"]
+                or tuple(command[:3]) != ("cargo", "test", "-p")
+                or tuple(command[4:7]) != ("--features", "e2e", "--lib")
+                or tuple(command[8:]) != ("--locked", "--", "--nocapture")
+                or not isinstance(command[7], str) or not command[7]
+                or command[7].startswith("-")):
+            raise ValueError(f"suite {name} has an unrecognized canonical E2E command")
+        kind = HARNESS_KIND_BY_PACKAGE.get(command[3])
+        if kind is None:
+            raise ValueError(f"no verified E2E harness for suite {name}")
+        harnesses.add(kind)
+        binaries = canonical.get("runtime_binaries", {})
+        aliases = canonical.get("stage_binaries", {})
+        if (not isinstance(binaries, dict) or not isinstance(aliases, dict)
+                or any(alias not in binaries.values()
+                       or alias != "temporal_orchestrator_legacy_qdrant_v1"
+                       or original != "temporal_orchestrator"
+                       for alias, original in aliases.items())):
+            raise ValueError(f"suite {name} has invalid feature-distinct runtime aliases")
+        for binary in binaries.values():
+            runtime_kind = RUNTIME_KIND_BY_BINARY.get(binary)
+            if runtime_kind is None:
+                raise ValueError(f"suite {name} has no exact-source Rust runtime for {binary}")
+            runtimes.add(runtime_kind)
+
+    return {
+        "suites": suites,
+        "runtime": [kind for kind in RUNTIME_KIND_ORDER if kind in runtimes],
+        "harness": [kind for kind in HARNESS_KIND_ORDER if kind in harnesses],
+    }
+
+
+def role_manifest(role: str, report: dict) -> dict:
+    if role not in ("runtime", "harness"):
+        raise ValueError("unknown selected compiler role")
+    plan = planned_artifacts_for_report(report)
+    return {
+        "format": FORMAT,
+        "source_sha": report["source_sha"],
+        "role": role,
+        "suites": plan["suites"],
+        "kinds": plan[role],
+    }
+
+
+def pure_packages_for_kinds(kinds: list[str]) -> list[str]:
+    packages: list[str] = []
+    for kind in kinds:
+        for package in PURE_KIND_PACKAGES.get(kind, ()):
+            if package not in packages:
+                packages.append(package)
+    return packages
+
+
+def scoped_harness_compile_command(package: str) -> list[str]:
+    if package not in HARNESS_KIND_BY_PACKAGE:
+        raise ValueError("unrecognized native E2E harness package")
+    return ["cargo", "test", "-p", package, "--features", "e2e", "--lib", "--locked", "--no-run"]
+
+
+def produce(role: str, report: dict, output: Path) -> dict:
+    """Compile only required artifacts; never mix legacy features with V3."""
+    manifest = role_manifest(role, report)
+    source_sha = manifest["source_sha"]
+    assert_source_sha(source_sha)
+    if output.exists() or output.is_symlink():
+        raise ValueError("refuse to overwrite a pre-existing scoped compiler artifact")
+    output.mkdir(parents=True, exist_ok=False)
+    kinds = manifest["kinds"]
+    if role == "runtime":
+        # Default provider-free and legacy feature modes share Cargo's binary
+        # filename. Pack V3 *before* compiling historical mode in this job.
+        for kind in RUNTIME_KIND_ORDER:
+            if kind in kinds and kind in RUNTIME_COMMANDS and kind != "legacy_qdrant_parent":
+                command = list(RUNTIME_COMMANDS[kind])
+                print("CI_SCOPED_RUNTIME_BUILD kind=" + kind + " COMMAND=" + " ".join(command), flush=True)
+                run_cargo(command, cwd=WORKSPACE)
+                package_ci_artifact(kind, source_sha, output / kind)
+        pure_packages = pure_packages_for_kinds(kinds)
+        if pure_packages:
+            command = ["cargo", "build", "--locked"]
+            for package in pure_packages:
+                command.extend(("-p", package))
+            command.append("--bins")
+            print("CI_SCOPED_RUNTIME_BUILD kinds=pure COMMAND=" + " ".join(command), flush=True)
+            run_cargo(command, cwd=WORKSPACE)
+            for kind in kinds:
+                if kind in PURE_KIND_PACKAGES:
+                    package_ci_artifact(kind, source_sha, output / kind)
+        if "legacy_qdrant_parent" in kinds:
+            command = list(RUNTIME_COMMANDS["legacy_qdrant_parent"])
+            print("CI_SCOPED_RUNTIME_BUILD kind=legacy_qdrant_parent COMMAND="
+                  + " ".join(command), flush=True)
+            run_cargo(command, cwd=WORKSPACE)
+            package_ci_artifact("legacy_qdrant_parent", source_sha,
+                                output / "legacy_qdrant_parent")
+    else:
+        # Different package kinds compile once each, independent of worker
+        # feature builds; shared Cargo target caches unmodified dependencies.
+        from run_scoped_cargo_feedback import precompiled_verify_executable
+
+        for kind in kinds:
+            package = next(package for package, value in HARNESS_KIND_BY_PACKAGE.items()
+                           if value == kind)
+            command = scoped_harness_compile_command(package)
+            print("CI_SCOPED_HARNESS_BUILD kind=" + kind + " COMMAND=" + " ".join(command), flush=True)
+            measurement = run_cargo(command, cwd=WORKSPACE)
+            binary = precompiled_verify_executable(measurement, package=package)
+            package_ci_artifact(kind, source_sha, output / kind, harness=binary)
+    (output / "plan.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"CI_SCOPED_ARTIFACT_PRODUCE=PASS role={role} kinds={len(kinds)}"
+          f" suites={len(manifest['suites'])} source_sha={source_sha}", flush=True)
+    return manifest
+
+
+def verify_role_bundle(role: str, report: dict, directory: Path) -> dict:
+    """Plan itself is not trusted; compare every field to checked-out source."""
+    expected = role_manifest(role, report)
+    if not directory.is_dir() or directory.is_symlink():
+        raise ValueError(f"missing real scoped {role} compiler directory")
+    plan_file = directory / "plan.json"
+    if not plan_file.is_file() or plan_file.is_symlink():
+        raise ValueError(f"missing scoped {role} artifact plan")
+    actual = json.loads(plan_file.read_text(encoding="utf-8"))
+    if actual != expected:
+        raise ValueError(f"scoped {role} artifact plan differs from source-owned required kinds")
+    if set(path.name for path in directory.iterdir()) != {"plan.json", *expected["kinds"]}:
+        raise ValueError(f"scoped {role} artifact includes missing or unselected kinds")
+    for kind in expected["kinds"]:
+        if (directory / kind).is_symlink() or not (directory / kind).is_dir():
+            raise ValueError(f"invalid scoped {role} artifact directory for {kind}")
+    return expected
+
+
+def install_selected(report: dict, runtime_dir: Path, harness_dir: Path) -> dict:
+    source_sha = report["source_sha"]
+    assert_source_sha(source_sha)
+    runtimes = verify_role_bundle("runtime", report, runtime_dir)
+    harnesses = verify_role_bundle("harness", report, harness_dir)
+    for kind in runtimes["kinds"]:
+        install_ci_artifact(kind, source_sha, runtime_dir / kind)
+    for kind in harnesses["kinds"]:
+        install_ci_artifact(kind, source_sha, harness_dir / kind)
+    print(f"CI_SCOPED_ARTIFACT_INSTALL=PASS runtime={len(runtimes['kinds'])} "
+          f"harness={len(harnesses['kinds'])} suites={len(runtimes['suites'])}", flush=True)
+    return {"runtime": runtimes["kinds"], "harness": harnesses["kinds"]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--role", choices=("runtime", "harness"))
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--runtime-dir", type=Path)
+    parser.add_argument("--harness-dir", type=Path)
+    args = parser.parse_args(argv)
+    report = json.loads(args.report.read_text(encoding="utf-8"))
+    if args.install:
+        if args.role is not None or args.output is not None or not args.runtime_dir or not args.harness_dir:
+            raise ValueError("install mode requires only both exact-source artifact directories")
+        install_selected(report, args.runtime_dir, args.harness_dir)
+    else:
+        if args.role is None or args.output is None or args.runtime_dir or args.harness_dir:
+            raise ValueError("compiler mode requires one role and a fresh output directory")
+        produce(args.role, report, args.output)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+        print(f"CI_SCOPED_ARTIFACT=FAIL {error}", file=sys.stderr)
+        raise SystemExit(1) from error

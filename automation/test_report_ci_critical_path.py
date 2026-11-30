@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import unittest
 
 from report_ci_critical_path import (
-    COMPILER_STEPS, LIVE_E2E_STEPS, SCOPED_E2E_LIVE_STEP,
+    COMPILER_STEPS, LIVE_E2E_STEPS, SCOPED_COMPILER_STEPS, SCOPED_E2E_LIVE_STEP,
     SCOPED_E2E_PREPARE_STEP, analyze, timestamp, to_summary,
 )
 
@@ -56,13 +56,25 @@ def scoped_job(suite: str, job_start: str, setup_start: str, setup_end: str,
 
 SCOPED_JOBS = [
     JOBS[0],
-    scoped_job("acquisition_native_v2", "2026-11-25T14:00:22Z",
-               "2026-11-25T14:00:24Z", "2026-11-25T14:00:32Z",
-               "2026-11-25T14:00:35Z", "2026-11-25T14:02:10Z",
+    {**job("rust-scoped-runtime-compiler", "2026-11-25T14:00:22Z",
+           "2026-11-25T14:01:40Z"), "steps": [
+               {"name": SCOPED_COMPILER_STEPS["rust-scoped-runtime-compiler"],
+                "started_at": "2026-11-25T14:00:35Z",
+                "completed_at": "2026-11-25T14:01:35Z", "conclusion": "success"},
+           ]},
+    {**job("rust-scoped-harness-compiler", "2026-11-25T14:00:23Z",
+           "2026-11-25T14:01:35Z"), "steps": [
+               {"name": SCOPED_COMPILER_STEPS["rust-scoped-harness-compiler"],
+                "started_at": "2026-11-25T14:00:33Z",
+                "completed_at": "2026-11-25T14:01:30Z", "conclusion": "success"},
+           ]},
+    scoped_job("acquisition_native_v2", "2026-11-25T14:01:42Z",
+               "2026-11-25T14:01:50Z", "2026-11-25T14:01:58Z",
+               "2026-11-25T14:02:01Z", "2026-11-25T14:02:10Z",
                "2026-11-25T14:02:12Z"),
-    scoped_job("semantic_pure_native_v2", "2026-11-25T14:00:25Z",
-               "2026-11-25T14:00:27Z", "2026-11-25T14:00:37Z",
-               "2026-11-25T14:00:38Z", "2026-11-25T14:03:04Z",
+    scoped_job("semantic_pure_native_v2", "2026-11-25T14:01:45Z",
+               "2026-11-25T14:01:50Z", "2026-11-25T14:02:00Z",
+               "2026-11-25T14:02:01Z", "2026-11-25T14:03:04Z",
                "2026-11-25T14:03:08Z"),
     JOBS[-1],
 ]
@@ -76,15 +88,20 @@ class CriticalPathEvidence(unittest.TestCase):
         )
         self.assertTrue(report["scoped_native_selection_verified"])
         self.assertEqual(len(report["scoped_native_paths"]), 2)
+        self.assertEqual(len(report["scoped_compiler_paths"]), 2)
+        self.assertEqual(report["scoped_compiler_paths"][0]["cargo_and_attestation_step_seconds"], 60.0)
         acquired, semantic = report["scoped_native_paths"]
         self.assertEqual(acquired["runner_prepare_step_seconds"], 8.0)
-        self.assertEqual(acquired["prepare_and_live_e2e_step_seconds"], 95.0)
+        self.assertEqual(acquired["real_e2e_step_seconds"], 9.0)
+        self.assertEqual(acquired["compiler_ready_seconds"], 91.0)
+        self.assertEqual(acquired["compiler_to_runner_gap_seconds"], 2.0)
         self.assertEqual(acquired["event_to_e2e_finish_seconds"], 123.0)
         self.assertEqual(semantic["event_to_e2e_finish_seconds"], 179.0)
         self.assertTrue(report["observed_over_180_seconds"])
         self.assertFalse(report["observed_over_300_seconds"])
         self.assertIn("independent matrix runners", to_summary(report))
-        self.assertIn("owner preparation and physical E2E", to_summary(report))
+        self.assertIn("Both independent compiler producers", to_summary(report))
+        self.assertIn("Physical E2E", to_summary(report))
         self.assertFalse(report["event_to_green_180_confirmed"])
 
     def test_scoped_native_selection_cannot_be_partially_observed(self) -> None:
@@ -104,7 +121,7 @@ class CriticalPathEvidence(unittest.TestCase):
             analyze(RUN, failed, NOW,
                     expected_scoped_suites=["acquisition_native_v2", "semantic_pure_native_v2"])
         invalid = [
-            dict(row, steps=[dict(step, started_at="2026-11-25T14:00:31Z")
+            dict(row, steps=[dict(step, started_at="2026-11-25T14:01:57Z")
                              if step["name"] == SCOPED_E2E_LIVE_STEP else step
                              for step in row["steps"]])
             if row["name"].endswith("(acquisition_native_v2)") else row
@@ -113,6 +130,41 @@ class CriticalPathEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "before runner setup finished"):
             analyze(RUN, invalid, NOW,
                     expected_scoped_suites=["acquisition_native_v2", "semantic_pure_native_v2"])
+
+    def test_scoped_both_compilers_are_required_and_successful(self) -> None:
+        suites = ["acquisition_native_v2", "semantic_pure_native_v2"]
+        for producer in SCOPED_COMPILER_STEPS:
+            with self.subTest(missing=producer):
+                missing = [row for row in SCOPED_JOBS if row["name"] != producer]
+                with self.assertRaisesRegex(ValueError, "successful compiler prerequisite"):
+                    analyze(RUN, missing, NOW, expected_scoped_suites=suites)
+            with self.subTest(failed=producer):
+                failed = [dict(row, conclusion="failure") if row["name"] == producer
+                          else row for row in SCOPED_JOBS]
+                with self.assertRaisesRegex(ValueError, "successful compiler prerequisite"):
+                    analyze(RUN, failed, NOW, expected_scoped_suites=suites)
+            with self.subTest(missing_step=producer):
+                missing_step = [dict(row, steps=[]) if row["name"] == producer
+                                else row for row in SCOPED_JOBS]
+                with self.assertRaisesRegex(ValueError, "missing successful source-verified step"):
+                    analyze(RUN, missing_step, NOW, expected_scoped_suites=suites)
+
+    def test_scoped_compilers_cannot_start_before_impact_or_end_after_consumers(self) -> None:
+        suites = ["acquisition_native_v2", "semantic_pure_native_v2"]
+        inverted_impact = [
+            dict(row, started_at="2026-11-25T14:00:20Z")
+            if row["name"] == "rust-scoped-runtime-compiler" else row
+            for row in SCOPED_JOBS
+        ]
+        with self.assertRaisesRegex(ValueError, "started before successful impact"):
+            analyze(RUN, inverted_impact, NOW, expected_scoped_suites=suites)
+        inverted_consumer = [
+            dict(row, started_at="2026-11-25T14:01:39Z")
+            if row["name"].endswith("(acquisition_native_v2)") else row
+            for row in SCOPED_JOBS
+        ]
+        with self.assertRaisesRegex(ValueError, "started before both successful compilers"):
+            analyze(RUN, inverted_consumer, NOW, expected_scoped_suites=suites)
 
     def test_unselected_scoped_matrix_sentinel_never_claims_a_suite(self) -> None:
         for display in (
@@ -128,9 +180,13 @@ class CriticalPathEvidence(unittest.TestCase):
                 self.assertTrue(report["scoped_native_selection_verified"])
                 self.assertTrue(report["scoped_native_skipped_not_applicable"])
                 self.assertFalse(report["scoped_native_paths"])
+                self.assertFalse(report["scoped_compiler_paths"])
                 self.assertIn("did not execute a physical suite", to_summary(report))
                 with self.assertRaisesRegex(ValueError, "unexpectedly executed"):
                     analyze(RUN, [JOBS[0], dict(skipped, conclusion="success"), JOBS[-1]], NOW,
+                            expected_scoped_suites=["not_applicable"])
+                with self.assertRaisesRegex(ValueError, "unselected scoped compiler unexpectedly executed"):
+                    analyze(RUN, [JOBS[0], SCOPED_JOBS[1], skipped, JOBS[-1]], NOW,
                             expected_scoped_suites=["not_applicable"])
         for display in (
             "rust-scoped-native-e2e (not_applicable)",

@@ -17,7 +17,8 @@ import report_sccache_failures as sccache_reporter
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "a" * 40
 OWNERS = (
-    "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e", "verify",
+    "architecture-and-rust", "rust-scoped-cargo-tests",
+    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "verify",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",
     "rust-e2e-pg-harness", "rust-e2e-outbox-harness",
@@ -29,12 +30,15 @@ OWNERS = (
 # the prior invariant: every PR runner reads trusted-main objects only.
 READERS = OWNERS[1:]
 SOURCE_BOUND_COMPILERS = frozenset({
+    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",
     "rust-e2e-pg-harness", "rust-e2e-outbox-harness",
     "rust-e2e-truth-harness",
 })
-SCOPED_OWNERS = ("rust-scoped-cargo-tests", "rust-scoped-native-e2e")
+SCOPED_OWNERS = ("rust-scoped-cargo-tests", "rust-scoped-runtime-compiler",
+                 "rust-scoped-harness-compiler")
+SCOPED_PHYSICAL_E2E = "rust-scoped-native-e2e"
 
 
 def validate_cache_policy(workflow: str) -> None:
@@ -51,6 +55,32 @@ def validate_cache_policy(workflow: str) -> None:
                 break
             body.append(line)
         blocks[owner] = "\n".join(body)
+    physical_marker = f"  {SCOPED_PHYSICAL_E2E}:\n"
+    if workflow.count(physical_marker) != 1:
+        raise ValueError("missing unique physical scoped E2E runner")
+    physical_lines = workflow.split(physical_marker, 1)[1].splitlines()
+    physical_body: list[str] = []
+    for line in physical_lines:
+        if line.startswith("  ") and not line.startswith("    ") and line.rstrip().endswith(":"):
+            break
+        physical_body.append(line)
+    physical = "\n".join(physical_body)
+    # The physical job intentionally has NO Rust compiler, Cargo registry,
+    # or sccache environment. Only the two exact-source producers may compile.
+    if any(marker in physical for marker in (
+        "RUSTC_WRAPPER", "SCCACHE_GHA_ENABLED", "CARGO_PROFILE_",
+        "actions/cache", "rust-toolchain", "cargo build", "cargo test",
+        "--scoped-suite ",
+    )) or any(marker not in physical for marker in (
+        "needs: [impact, rust-scoped-runtime-compiler, rust-scoped-harness-compiler]",
+        "needs.rust-scoped-runtime-compiler.result == 'success'",
+        "needs.rust-scoped-harness-compiler.result == 'success'",
+        "--scoped-precompiled-suite",
+        "--runtime-dir", "--harness-dir", "--install",
+        'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"',
+        "name: ci-owner-impact",
+    )):
+        raise ValueError("scoped physical E2E must execute only verified precompiled binaries")
     saver, verify = blocks["architecture-and-rust"], blocks["verify"]
     # The trusted-main compiler cache is useful only when its rustc profile
     # matches the PR reader. A one-sided DEBUG=0 change silently invalidates
@@ -105,12 +135,17 @@ def validate_cache_policy(workflow: str) -> None:
                 if owner == "rust-scoped-cargo-tests"
                 else "needs.impact.outputs.cargo_scope != 'full'"
             )
+            exact_sha_check = (
+                'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"'
+                if owner == "rust-scoped-cargo-tests" else
+                'test "$CI_PLAN_SHA" = "$GITHUB_SHA"'
+            )
             expected = (
                 "needs: impact",
                 scope_condition,
                 f"contains(fromJSON(needs.impact.outputs.selected_ci_jobs), '{owner}')",
                 "CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}",
-                'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"',
+                exact_sha_check,
                 "name: ci-owner-impact",
                 "--report automation/reports/ci_impact.json",
             )
@@ -118,9 +153,9 @@ def validate_cache_policy(workflow: str) -> None:
                     or "continue-on-error: true" in block
                     or (owner == "rust-scoped-cargo-tests" and
                         ("ref: ${{ github.sha }}" not in block or "--scoped-test-only" not in block))
-                    or (owner == "rust-scoped-native-e2e" and
-                        ("git fetch --depth=1 origin \"${GITHUB_SHA}\"" not in block
-                         or "--scoped-suite" not in block))):
+                    or (owner in {"rust-scoped-runtime-compiler", "rust-scoped-harness-compiler"}
+                        and ("ref: ${{ github.sha }}" not in block
+                             or f"--role {'runtime' if owner.endswith('runtime-compiler') else 'harness'}" not in block))):
                 raise ValueError(f"{owner} must use the exact selected scoped source and fail closed")
     if ("--compile-harness-only" not in blocks["rust-e2e-truth-harness"]
             or any("--compile-harness-only" in block for name, block in blocks.items()
@@ -276,7 +311,8 @@ class CargoCachePolicy(unittest.TestCase):
         original = (ROOT / ".github/workflows/ci.yml").read_text()
         for owner, marker in (
             ("rust-scoped-cargo-tests", "--scoped-test-only"),
-            ("rust-scoped-native-e2e", "--scoped-suite"),
+            ("rust-scoped-runtime-compiler", "--role runtime"),
+            ("rust-scoped-harness-compiler", "--role harness"),
         ):
             with self.subTest(owner=owner):
                 start = original.index(f"  {owner}:\n")
@@ -285,10 +321,19 @@ class CargoCachePolicy(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "exact selected scoped source"):
                     validate_cache_policy(changed)
                 changed = prefix + rest.replace(
-                    'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"',
+                    'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"' if owner == "rust-scoped-cargo-tests"
+                    else 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"',
                     'echo unchecked-CI-plan-SHA', 1,
                 )
                 with self.assertRaisesRegex(ValueError, "exact selected scoped source"):
+                    validate_cache_policy(changed)
+        physical_start = original.index(f"  {SCOPED_PHYSICAL_E2E}:\n")
+        for marker in ("--scoped-precompiled-suite", "--runtime-dir", "--harness-dir"):
+            with self.subTest(physical=marker):
+                changed = original[:physical_start] + original[physical_start:].replace(
+                    marker, "--skip-tests", 1,
+                )
+                with self.assertRaisesRegex(ValueError, "only verified precompiled binaries"):
                     validate_cache_policy(changed)
 
     def test_metrics_distinguish_uncached_target_and_missing_registry(self) -> None:

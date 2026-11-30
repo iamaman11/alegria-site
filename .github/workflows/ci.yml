@@ -286,6 +286,7 @@ jobs:
         run: |
           python3 automation/check_ci_impact.py
           python3 automation/check_rust_ci_artifacts.py
+          python3 automation/check_scoped_ci_artifacts.py
           python3 automation/check_dev_rust_feedback.py
           python3 automation/check_owner_rebuild.py
           python3 automation/test_native_dag_owner_isolation.py
@@ -587,15 +588,145 @@ jobs:
           path: automation/reports/scoped_cargo_feedback_tests.json
           if-no-files-found: ignore
 
-  # Scoped plans used to serialize all selected physical suites after Cargo
-  # check/tests on the architecture runner (13 minutes in #875). Each suite
-  # is independently selected by the exact-source impact report and now runs
-  # on its own disposable runner, concurrently with unaffected Cargo checks.
-  # No suite is optional: the aggregate matrix result is owned by the gate.
+  # Scoped Rust owner binaries and E2E harnesses are two *independent* exact-
+  # source producers. Building them concurrently avoids the previous serial
+  # owner-build -> test-harness compile chain on every physical E2E runner.
+  # Reuse the same SHA256/size-verified rust_ci_artifacts.py transport as full
+  # CI; there is no shared writable target directory or cross-feature binary.
+  rust-scoped-runtime-compiler:
+    needs: impact
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-runtime-compiler') && needs.impact.outputs.cargo_scope != 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "on"
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+      RUSTC_WRAPPER: sccache
+      SQLX_OFFLINE: "true"
+      CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact scoped runtime compiler source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
+      - name: Install native Rust owner compiler prerequisites
+        run: bash automation/install_ci_native_tools.sh ripgrep protoc
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.1"
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.16.0"
+      - name: Authorize read-only Rust compiler object cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error('Rust cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
+      - uses: actions/download-artifact@v7
+        with:
+          name: ci-owner-impact
+          path: automation/reports/
+      - name: Compile selected scoped runtime owners and attest their executable bytes
+        run: |
+          python3 automation/scoped_ci_artifacts.py \
+            --role runtime --report automation/reports/ci_impact.json \
+            --output automation/reports/rust-scoped-runtime
+      - name: Publish source-verified scoped runtime bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-scoped-runtime-${{ github.sha }}
+          path: automation/reports/rust-scoped-runtime/
+          if-no-files-found: error
+
+  rust-scoped-harness-compiler:
+    needs: impact
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-harness-compiler') && needs.impact.outputs.cargo_scope != 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "on"
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+      RUSTC_WRAPPER: sccache
+      SQLX_OFFLINE: "true"
+      CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact scoped harness compiler source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
+      - name: Install native Rust harness compiler prerequisites
+        run: bash automation/install_ci_native_tools.sh protoc
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.1"
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.16.0"
+      - name: Authorize read-only Rust compiler object cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error('Rust cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
+      - uses: actions/download-artifact@v7
+        with:
+          name: ci-owner-impact
+          path: automation/reports/
+      - name: Compile exact selected scoped E2E harness executables
+        run: |
+          python3 automation/scoped_ci_artifacts.py \
+            --role harness --report automation/reports/ci_impact.json \
+            --output automation/reports/rust-scoped-harness
+      - name: Publish source-verified scoped harness bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-scoped-harness-${{ github.sha }}
+          path: automation/reports/rust-scoped-harness/
+          if-no-files-found: error
+
+  # Every exact-source selected physical suite executes on an independent
+  # runner, but NEVER rebuilds Rust: it consumes both parallel producer jobs'
+  # immutable, content-attested executables. The aggregate matrix and both
+  # compiler producers are required by the same mandatory gate.
   rust-scoped-native-e2e:
     name: rust-scoped-native-e2e (${{ matrix.suite }})
-    needs: impact
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-native-e2e') && needs.impact.outputs.cargo_scope != 'full'
+    needs: [impact, rust-scoped-runtime-compiler, rust-scoped-harness-compiler]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && needs.rust-scoped-runtime-compiler.result == 'success' && needs.rust-scoped-harness-compiler.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-native-e2e') && needs.impact.outputs.cargo_scope != 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -605,14 +736,6 @@ jobs:
         suite: ${{ fromJSON(needs.impact.outputs.scoped_native_e2e_suites) }}
     env:
       PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "on"
-      SCCACHE_GHA_RW_MODE: READ_ONLY
-      SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
-      RUSTC_WRAPPER: sccache
-      SQLX_OFFLINE: "true"
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
       CI_EXPECTED_SCOPED_SUITES: ${{ needs.impact.outputs.scoped_native_e2e_suites }}
@@ -631,45 +754,23 @@ jobs:
           git fetch --depth=1 origin "refs/pull/${CI_PR_NUMBER}/head"
           test "$(git rev-parse FETCH_HEAD)" = "${CI_SOURCE_SHA}"
 
-      - name: Install native scoped E2E build tools
-        run: bash automation/install_ci_native_tools.sh ripgrep protoc
-
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
-
-      - name: Restore Cargo sources without concurrent cache writers
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-registry-${{ runner.os }}-
-
-      - name: Cache Rust compiler outputs
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.16.0"
-
-      - name: Authorize scoped E2E sccache reads
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const url = process.env.ACTIONS_RESULTS_URL;
-            const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            if (!url || !token) {
-              throw new Error('GitHub Actions cache service credentials are unavailable');
-            }
-            core.exportVariable('ACTIONS_RESULTS_URL', url);
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
-
       - name: Download this run's exact-source impact selection
         uses: actions/download-artifact@v7
         with:
           name: ci-owner-impact
           path: automation/reports/
+
+      - name: Download separately compiled source-verified runtime owners
+        uses: actions/download-artifact@v7
+        with:
+          name: rust-scoped-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-scoped-runtime
+
+      - name: Download separately compiled source-verified E2E harnesses
+        uses: actions/download-artifact@v7
+        with:
+          name: rust-scoped-harness-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-scoped-harness
 
       - name: Verify exact scoped suite selection
         env:
@@ -707,13 +808,20 @@ jobs:
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
           npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
 
+      - name: Verify and install both exact-source scoped compiler bundles
+        run: |
+          python3 automation/scoped_ci_artifacts.py --install \
+            --report automation/reports/ci_impact.json \
+            --runtime-dir "$RUNNER_TEMP/rust-scoped-runtime" \
+            --harness-dir "$RUNNER_TEMP/rust-scoped-harness"
+
       - name: Execute exact selected scoped native E2E suite
         env:
           CI_SCOPED_SUITE: ${{ matrix.suite }}
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json \
-            --scoped-suite "$CI_SCOPED_SUITE"
+            --scoped-precompiled-suite "$CI_SCOPED_SUITE"
 
       - name: Publish scoped native E2E feedback
         if: always()
@@ -2503,6 +2611,8 @@ jobs:
       - impact
       - architecture-and-rust
       - rust-scoped-cargo-tests
+      - rust-scoped-runtime-compiler
+      - rust-scoped-harness-compiler
       - rust-scoped-native-e2e
       - rust-e2e-graph-harness
       - rust-e2e-qdrant-harness
@@ -2610,6 +2720,7 @@ jobs:
           token = os.environ["GITHUB_TOKEN"]
           expected_jobs = {
               "impact",
+              "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
               "architecture-and-rust", "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
               "rust-e2e-qdrant-temporal-harness", "rust-e2e-qdrant-effects-binaries",
               "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",

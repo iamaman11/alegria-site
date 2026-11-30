@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from cargo_feedback import run_cargo, workspace_artifact
 from ci_impact import (
-    SCHEMA_VERSION, SUITE_OWNERS, WORKER_E2E_PREPARE, OUTBOX_E2E_PREPARE,
+    CI_PR_OWNERS, SCHEMA_VERSION, SUITE_OWNERS, WORKER_E2E_PREPARE, OUTBOX_E2E_PREPARE,
     suite_commands_by_ci_job, suite_commands_for_report,
 )
 from run_scoped_cargo_feedback import (
@@ -360,6 +360,105 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                         ["pure_dag_v3"], "--scoped-suite", "pure_dag_v3",
                         observed_tests=observed,
                     )
+
+    def run_precompiled_scoped_stage(
+        self, *, selected: list[str] | None = None, name: str = "pure_dag_v3",
+        executable_kind: str = "file", scope: str = "scoped",
+        extra_args: list[str] | None = None,
+    ) -> tuple[dict, list[tuple[str, str, int]], str]:
+        """No-Cargo simulation of the separately verified artifact consumer."""
+        report = self.report(selected if selected is not None else [name])
+        report.update({"analysis": scope, "scope": scope})
+        report["head_sha"] = report["source_sha"]
+        report["suite_reasons"] = {suite: ["synthetic source selection"]
+                                   for suite in report["selected_suites"]}
+        report["selected_ci_jobs"] = ["architecture-and-rust", "rust-scoped-native-e2e"]
+        if scope == "scoped":
+            report["selected_ci_jobs"].append("rust-scoped-cargo-tests")
+        report["ci_job_status"] = {
+            owner: "required" if owner in report["selected_ci_jobs"] else "not_applicable"
+            for owner in CI_PR_OWNERS
+        }
+        executions: list[tuple[str, str, int]] = []
+
+        def execute(
+            suite: str, command: list[str], executable: Path,
+            environment: dict[str, str], _lock: threading.Lock,
+            *, expected_tests: int,
+        ) -> dict:
+            self.assertEqual(command, list(SUITE_OWNERS[suite]["command"]))
+            self.assertEqual(environment, {})
+            self.assertEqual(executable.name, "integration_temporal_e2e-ci-exact")
+            executions.append((suite, executable.name, expected_tests))
+            return {"suite": suite, "matched_tests": expected_tests, "exit_code": 0}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report_path = root / "impact.json"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            executable = root / "app/rust/target/debug/deps/integration_temporal_e2e-ci-exact"
+            if executable_kind in ("file", "symlink"):
+                executable.parent.mkdir(parents=True)
+                if executable_kind == "symlink":
+                    target = root / "untrusted-executable"
+                    target.write_bytes(b"fake E2E executable")
+                    target.chmod(0o755)
+                    executable.symlink_to(target)
+                else:
+                    executable.write_bytes(b"fake E2E executable")
+                    executable.chmod(0o755)
+            with (
+                patch("run_scoped_cargo_feedback.ROOT", root),
+                patch("run_scoped_cargo_feedback.WORKSPACE", root / "app/rust"),
+                patch("run_scoped_cargo_feedback.subprocess.check_output",
+                      return_value="exact-test-source-sha\n"),
+                patch("run_scoped_cargo_feedback.suite_runtime_environment", return_value={}),
+                patch("run_scoped_cargo_feedback.run_precompiled_e2e_suite",
+                      side_effect=execute),
+                patch("run_scoped_cargo_feedback.run_cargo",
+                      side_effect=AssertionError("precompiled consumer must not execute Cargo")),
+                patch.object(sys, "argv", [
+                    "runner", "--report", str(report_path),
+                    "--scoped-precompiled-suite", name, *(extra_args or []),
+                ]),
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                self.assertEqual(run_scoped_cargo_feedback(), 0)
+                feedback = output.getvalue()
+            evidence = json.loads((root / "automation/reports" /
+                                   f"scoped_cargo_feedback_suite_{name}.json").read_text(encoding="utf-8"))
+            return evidence, executions, feedback
+
+    def test_scoped_precompiled_suite_executes_exact_verified_test_without_cargo(self) -> None:
+        evidence, executions, feedback = self.run_precompiled_scoped_stage(
+            selected=["pure_dag_v3", "seo_steps_native_v2"],
+        )
+        self.assertEqual(executions, [
+            ("pure_dag_v3", "integration_temporal_e2e-ci-exact", 1),
+        ])
+        self.assertEqual(evidence["execution_mode"], "scoped_one_precompiled_native_suite")
+        self.assertEqual(evidence["executed_suites"], ["pure_dag_v3"])
+        self.assertEqual(evidence["selected_suites"], ["pure_dag_v3", "seo_steps_native_v2"])
+        self.assertEqual(evidence["measurements"][0]["matched_tests"], 1)
+        self.assertIn("CI_SCOPED_E2E_PREBUILT=PASS suite=pure_dag_v3", feedback)
+        self.assertNotIn("CI_SUITE_PREPARE=", feedback)
+
+    def test_scoped_precompiled_suite_keeps_fixture_only_scope_none(self) -> None:
+        evidence, executions, _ = self.run_precompiled_scoped_stage(scope="none")
+        self.assertEqual(evidence["impact"], "none")
+        self.assertEqual(len(executions), 1)
+
+    def test_scoped_precompiled_suite_refuses_missing_or_symlinked_harness(self) -> None:
+        for artifact_kind in ("missing", "symlink"):
+            with self.subTest(artifact_kind=artifact_kind):
+                with self.assertRaisesRegex(ValueError, "verified installed"):
+                    self.run_precompiled_scoped_stage(executable_kind=artifact_kind)
+
+    def test_scoped_precompiled_suite_refuses_unselected_or_conflicting_modes(self) -> None:
+        with self.assertRaisesRegex(ValueError, "not selected"):
+            self.run_precompiled_scoped_stage(selected=["seo_steps_native_v2"])
+        with self.assertRaisesRegex(ValueError, "must be exclusive"):
+            self.run_precompiled_scoped_stage(extra_args=["--scoped-suite", "pure_dag_v3"])
 
     def test_scoped_matrix_selection_refuses_unselected_or_malformed_source(self) -> None:
         report = self.report(["pure_dag_v3"])

@@ -19,7 +19,8 @@ from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNERS = (
-    "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e",
+    "architecture-and-rust", "rust-scoped-cargo-tests",
+    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "rust-scoped-native-e2e",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness",
@@ -34,6 +35,9 @@ OWNERS = (
     "windows-operator-smoke",
 )
 assert set(OWNERS) == set(CI_PR_OWNERS) and len(OWNERS) == len(CI_PR_OWNERS)
+SCOPED_COMPILER_JOBS = (
+    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
+)
 
 
 def check() -> None:
@@ -132,7 +136,7 @@ def check() -> None:
         assert f"  {owner}:\n" in workflow, owner
         assert f"      - {owner}\n" in gate, owner
         assert f"contains(fromJSON(needs.impact.outputs.selected_ci_jobs), '{owner}')" in workflow, owner
-    assert len(re.findall(r"(?m)^    if: github.event_name == 'pull_request' && needs\.impact\.result == 'success' && contains\(", workflow)) == len(OWNERS)
+    assert len(re.findall(r"(?m)^    if: github.event_name == 'pull_request' && needs\.impact\.result == 'success'", workflow)) == len(OWNERS)
     # The real Outbox quarantine fence must be a required PR architecture
     # regression, not merely an opt-in comprehensive/deep check.
     architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-scoped-cargo-tests:\n", 1)[0]
@@ -297,24 +301,29 @@ def check() -> None:
     assert 'git fetch --depth=1 origin "refs/pull/${CI_PR_NUMBER}/head"' in architecture
     assert 'test "$(git rev-parse FETCH_HEAD)" = "${CI_SOURCE_SHA}"' in architecture
 
-    # Three independently gated owners must cover every source-selected
-    # scoped command. The architecture job checks dependent consumers, the
-    # Cargo test job runs direct unit tests and each native E2E runs in a
-    # separate matrix slot. A scope=none change may still select physical E2E.
-    scoped_tests = workflow.split("  rust-scoped-cargo-tests:\n", 1)[1].split(
-        "  rust-scoped-native-e2e:\n", 1
-    )[0]
-    scoped_e2e = workflow.split("  rust-scoped-native-e2e:\n", 1)[1].split(
-        "  rust-e2e-graph-harness:\n", 1
-    )[0]
+    # Five independently gated owners cover every source-selected scoped
+    # command. Architecture checks dependents, Cargo runs direct unit tests,
+    # runtime/harness compile concurrently, and physical E2E executes only
+    # content-verified binaries. scope=none may still select physical E2E.
+    def scoped_job(name: str) -> str:
+        """Find one YAML job without coupling assertions to layout/order."""
+        tail = workflow.split(f"  {name}:\n", 1)[1]
+        return re.split(r"(?m)^  [a-z][a-z0-9_-]*:$", tail, maxsplit=1)[0]
+
+    scoped_tests = scoped_job("rust-scoped-cargo-tests")
+    scoped_e2e = scoped_job("rust-scoped-native-e2e")
     assert "--scoped-test-only" in scoped_tests and "--scoped-check-only" not in scoped_tests
-    assert "--scoped-suite \"$CI_SCOPED_SUITE\"" in scoped_e2e
+    assert '--scoped-precompiled-suite "$CI_SCOPED_SUITE"' in scoped_e2e
+    assert '--scoped-suite "$CI_SCOPED_SUITE"' not in scoped_e2e
     assert "Publish scoped Cargo unit-test feedback" in scoped_tests
     assert "Publish scoped native E2E feedback" in scoped_e2e
     assert "path: automation/reports/scoped_cargo_feedback_tests.json" in scoped_tests
     assert "path: automation/reports/scoped_cargo_feedback_suite_*.json" in scoped_e2e
     assert "--scoped-cargo-only" not in architecture + scoped_tests + scoped_e2e
-    assert "needs: impact\n" in scoped_tests and "needs: impact\n" in scoped_e2e
+    assert "needs: impact\n" in scoped_tests
+    assert (
+        "needs: [impact, rust-scoped-runtime-compiler, rust-scoped-harness-compiler]"
+    ) in scoped_e2e
     assert "cargo_scope == 'scoped'" in scoped_tests
     assert "cargo_scope != 'full'" in scoped_e2e
     assert "suite: ${{ fromJSON(needs.impact.outputs.scoped_native_e2e_suites) }}" in scoped_e2e
@@ -329,13 +338,55 @@ def check() -> None:
     for job in (scoped_tests, scoped_e2e):
         assert "uses: actions/download-artifact@v7" in job
         assert "name: ci-owner-impact" in job
+        assert "sudo install -d -o root -g root -m 0755 /etc/alegria" in job
+        assert "npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund" in job
+        assert "continue-on-error" not in job
+    for job in (scoped_tests,):
         assert "uses: actions/cache/restore@v4" in job
         assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
         assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
         assert "uses: actions/github-script@v8" in job
-        assert "sudo install -d -o root -g root -m 0755 /etc/alegria" in job
-        assert "npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund" in job
+    # A scoped physical consumer must only execute precompiled exact-source
+    # tests. All compilation belongs to two producer owners that run in
+    # parallel; expensive compiler cache/toolchain setup must not leak back
+    # into the six independently scheduled physical E2E slots.
+    for removed in (
+        "cargo build", "cargo test", "--scoped-suite", "rust-toolchain@",
+        "mozilla-actions/sccache-action@", "actions/cache/restore@",
+        "RUSTC_WRAPPER", "SCCACHE_GHA", "install_ci_native_tools.sh",
+    ):
+        assert removed not in scoped_e2e, removed
+    assert "scoped_ci_artifacts.py --install \\" in scoped_e2e
+    assert "--report automation/reports/ci_impact.json" in scoped_e2e
+    assert "python3 automation/scoped_ci_artifacts.py" in scoped_e2e
+    for name, role in zip(SCOPED_COMPILER_JOBS, ("runtime", "harness")):
+        job = scoped_job(name)
+        assert "needs: impact\n" in job
+        assert "needs.impact.result == 'success'" in job
+        assert f"contains(fromJSON(needs.impact.outputs.selected_ci_jobs), '{name}')" in job
+        assert "cargo_scope != 'full'" in job
+        assert 'ref: ${{ github.sha }}' in job
+        assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in job
+        assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in job
+        assert "CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}" in job
+        assert "name: ci-owner-impact" in job
+        assert "uses: actions/download-artifact@v7" in job
+        assert "uses: actions/upload-artifact@v7" in job
+        assert "uses: actions/cache/restore@v4" in job
+        assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
+        assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
+        assert "uses: actions/github-script@v8" in job
+        assert f"--role {role}" in job
+        assert "python3 automation/scoped_ci_artifacts.py" in job
+        assert f"name: rust-scoped-{role}-${{{{ github.sha }}}}" in job
+        assert f"--output automation/reports/rust-scoped-{role}" in job
         assert "continue-on-error" not in job
+        assert f"name: rust-scoped-{role}-${{{{ github.sha }}}}" in scoped_e2e
+    assert "needs.rust-scoped-runtime-compiler.result == 'success'" in scoped_e2e
+    assert "needs.rust-scoped-harness-compiler.result == 'success'" in scoped_e2e
+    for name in SCOPED_COMPILER_JOBS:
+        assert f"      - {name}\n" in gate
+        assert f'"{name}"' in gate
     for required in ("rust-scoped-cargo-tests", "rust-scoped-native-e2e"):
         assert f"      - {required}\n" in gate
     assert "scoped_native_e2e_suites: ${{ steps.decide.outputs.scoped_native_e2e_suites }}" in workflow
