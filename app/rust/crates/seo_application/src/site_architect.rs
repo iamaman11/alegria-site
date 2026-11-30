@@ -857,3 +857,4 @@ pub use receipts::{
 
 #[cfg(test)]
 mod receipts_tests;
+// CI scoped E2E canary: independent provider-free Cargo compilation verification.

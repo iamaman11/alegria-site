@@ -883,3 +883,4 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 }
+// CI scoped E2E canary: trusted owner source-only selection verification.

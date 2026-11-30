@@ -1010,3 +1010,4 @@ mod site_architect_cli_tests {
         assert!(!error.to_string().contains("SENTINEL-PRIVATE-API-KEY"));
     }
 }
+// CI scoped E2E canary: simple site architect source-only selection verification.
