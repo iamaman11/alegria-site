@@ -1486,9 +1486,10 @@ mod site_architect_mcp_tests {
             tool["name"].as_str().is_some_and(|name| name.starts_with("site_architect_"))
         }));
         let catalog_bytes = replies[1]["result"].to_string().len();
-        // Root fields are generated from their Rust DTOs, with compact kinds
-        // rather than duplicated deep recursive receipt definitions.
-        assert!(catalog_bytes < 36 * 1024, "tools/list is {catalog_bytes} bytes");
+        // Root fields are generated from Rust DTOs. The bounded per-step
+        // state/failure enum is exposed in full, while deep receipts remain
+        // compact. Keep the complete tool catalog under 38 KiB.
+        assert!(catalog_bytes < 38 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [
             "site_architect_operation",
             "site_architect_one_step",
