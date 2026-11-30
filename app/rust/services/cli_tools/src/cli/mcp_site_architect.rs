@@ -374,97 +374,97 @@ fn mcp_site_architect_tools() -> Value {
     json!({"tools":[
         {
             "name":"site_architect_tools", "title":"Available siteArchitect operations",
-            "description":"Product action matrix by area and exact revision, installed owner contracts and typed next actions. Planned/source-declared/installed are distinct from owner validation, authorization or execution.",
+            "description":"List proposed/installed operations, typed contracts and next actions. Catalog status is not execution proof.",
             "inputSchema":mcp_object_schema(json!({}), &[]),
             "outputSchema":mcp_output_dto_schema::<McpToolsOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_operation", "title":"Inspect one installed operation",
-            "description":"Versioned ports, settings schema, explicit authoring stage, launch gates and next action. Local or JSON shape checks cannot authorize a provider call; settings never echoed.",
+            "description":"Inspect typed ports, settings and readiness gates. No authorization or secret echo.",
             "inputSchema":mcp_input_dto_schema::<McpOneOperation>(),
             "outputSchema":mcp_output_dto_schema::<McpOperationOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_one_step", "title":"Check one operation as a Temporal recipe",
-            "description":"Typed single-step DAG preview, not admission. User ACL, one-use grant, sources, owner ValidateOnly and History unverified.",
+            "description":"Preview one-node Temporal DAG; source, owner validation and grant remain unverified.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "outputSchema":mcp_output_dto_schema::<McpOneStepOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
-            "description":"Read by canonical UUID through the tenant-bound Unix operator. Request include_progress to see validation and execution observations for unfinished or failed runs. Completed runs can include server timing evidence.",
+            "description":"Read exact run UUID via tenant-bound Unix operator; optional progress and server History, not owner receipt proof.",
             "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
             "outputSchema":mcp_output_dto_schema::<McpReadStatusOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":site_architect_docker::STATUS_TOOL, "title":"Read local Docker Engine status",
-            "description":"Report Engine API availability and existing container counts on Windows. To verify a new container launch, use the separate Docker probe.",
+            "description":"Read Windows Docker Engine availability and container counts; probe startup separately.",
             "inputSchema":mcp_input_dto_schema::<site_architect_docker::StatusInput>(),
             "outputSchema":mcp_output_dto_schema::<site_architect_docker::EngineReport>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":site_architect_docker::PROBE_TOOL, "title":"Verify local Docker startup",
-            "description":"RUN, OBSERVE or REMOVE an isolated startup probe using a preloaded Linux hello-world image ID. Use OBSERVE with the same operation ID after an uncertain result. REMOVE applies only to an owned exited probe.",
+            "description":"RUN/OBSERVE/REMOVE an owned hello-world probe. OBSERVE uncertain outcomes by ID; REMOVE only exited owned probes.",
             "inputSchema":mcp_input_dto_schema::<site_architect_docker::ProbeInput>(),
             "outputSchema":mcp_output_dto_schema::<site_architect_docker::ProbeReport>(),
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_new", "title":"Create a blank research recipe",
-            "description":"Create a blank scoped recipe; drafts cannot run.",
+            "description":"Create a scoped draft; cannot run.",
             "inputSchema":mcp_input_dto_schema::<McpNewRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_prepare_step", "title":"Prepare a typed one-step draft",
-            "description":"Select an exact trusted operation contract; return an unbound one-step draft and versioned required input artifact identities. No owner DTO validation, source or Start is invented.",
+            "description":"Prepare an unbound draft for a versioned trusted operation; no source, validation or Start.",
             "inputSchema":mcp_input_dto_schema::<McpPrepareStep>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_edit", "title":"Edit typed research steps",
-            "description":"Atomically edit typed recipe and preview; no auto-connections or executable grant.",
+            "description":"Edit typed draft atomically; no auto-linking or grant.",
             "inputSchema":mcp_input_dto_schema::<McpEditRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_check", "title":"Validate a research recipe",
-            "description":"Validate installed contracts, typed DAG ports/dependencies/settings locally; non-admitted preview.",
+            "description":"Check local typed DAG compatibility; not admission.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_diff", "title":"Compare research recipe hypotheses",
-            "description":"Hash-only typed recipe comparison; no live provider data or measured SEO outcomes.",
+            "description":"Compare recipe hashes; no live outcome claims.",
             "inputSchema":mcp_input_dto_schema::<McpTwoRecipes>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_connections", "title":"Find compatible typed step connections",
-            "description":"Exact-schema source/upstream binding hints, excluding immediate cycles. Not validated or granted.",
+            "description":"Suggest exact-schema bindings without cycles; not admitted.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_inspect", "title":"Inspect a saved typed execution receipt",
-            "description":"Locally inspect sealed V2 plan/receipt JSON, never file paths. Hash diagnostics; no external attestation.",
+            "description":"Inspect sealed V2 plan and receipt in memory; no paths or attestation.",
             "inputSchema":mcp_input_dto_schema::<McpSavedExecution>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_compare_results", "title":"Compare two saved execution receipts",
-            "description":"Compare two sealed V2 receipts, same tenant and exact sources. Hash-only; History unverified. No paths.",
+            "description":"Compare two sealed V2 receipts by hash; no History attestation.",
             "inputSchema":mcp_input_dto_schema::<McpCompareExecutions>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_evidence", "title":"Assess independent consumer needs evidence",
-            "description":"Group independent claimed primary consumer sources, excluding snippets/mirrors. No source/provider attestation.",
+            "description":"Group primary consumer-source claims; no provider attestation.",
             "inputSchema":mcp_input_dto_schema::<McpNeedEvidence>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         }
