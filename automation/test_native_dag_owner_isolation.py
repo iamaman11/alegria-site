@@ -22,6 +22,14 @@ from check_rust_adapter_boundaries import (
 )
 
 
+def resolved_package_version(manifest: dict, workspace: dict) -> str:
+    """Resolve Cargo's workspace-inherited package release for lock checks."""
+    declared = manifest["package"]["version"]
+    if declared == {"workspace": True}:
+        return workspace["workspace"]["package"]["version"]
+    return declared
+
+
 def missing_workspace_lock_dependencies(rust_root: Path) -> list[str]:
     """Detect missing lock entries for *every* local Cargo path dependency.
 
@@ -42,7 +50,7 @@ def missing_workspace_lock_dependencies(rust_root: Path) -> list[str]:
         owner_path = rust_root / relative / "Cargo.toml"
         manifest = tomllib.loads(owner_path.read_text())
         package = manifest["package"]
-        key = (package["name"], package["version"])
+        key = (package["name"], resolved_package_version(manifest, workspace))
         locked_owner = locked_packages.get(key)
         if locked_owner is None:
             missing.append(f"{package['name']}: package missing from Cargo.lock")
@@ -80,14 +88,15 @@ class NativeDagIsolationTests(unittest.TestCase):
             (RUST_ROOT / "crates/projection_contracts/Cargo.toml").read_text()
         )
         lock = tomllib.loads((RUST_ROOT / "Cargo.lock").read_text())
+        release = workspace["workspace"]["package"]["version"]
         packages = {entry["name"]: entry for entry in lock["package"]
-                    if entry.get("version") == "0.1.0"}
+                    if entry.get("version") == release}
         locked = packages["projection_contracts"]
         self.assertEqual(
             {entry.split(" ", 1)[0] for entry in locked["dependencies"]},
             set(manifest["dependencies"]),
         )
-        self.assertEqual(locked["version"], manifest["package"]["version"])
+        self.assertEqual(locked["version"], resolved_package_version(manifest, workspace))
         self.assertEqual(missing_workspace_lock_dependencies(RUST_ROOT), [])
 
     def test_optional_new_owner_dependency_missing_from_lock_is_caught(self) -> None:
@@ -141,9 +150,11 @@ class NativeDagIsolationTests(unittest.TestCase):
         """
         from check_rust_adapter_boundaries import RUST_ROOT
 
+        workspace = tomllib.loads((RUST_ROOT / "Cargo.toml").read_text())
+        release = workspace["workspace"]["package"]["version"]
         lock = tomllib.loads((RUST_ROOT / "Cargo.lock").read_text())
         locked = {entry["name"]: set(entry.get("dependencies", []))
-                  for entry in lock["package"] if entry.get("version") == "0.1.0"}
+                  for entry in lock["package"] if entry.get("version") == release}
         for name in (
             "integration_pg_v3_e2e", "integration_qdrant_temporal_e2e",
             "integration_temporal_fixtures", "temporal_gateway",
