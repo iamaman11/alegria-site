@@ -677,8 +677,8 @@ mod tests {
         }
         // The separately typed adapter owns JSON decoding; this service
         // checks only distinct, bounded wire output, never a second parser.
-        let seo_wire = String::from_utf8(OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap())
-            .unwrap();
+        let seo_wire =
+            String::from_utf8(OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap()).unwrap();
         assert!(seo_wire.contains("ranking_signal"));
         assert!(seo_wire.contains("keyword_signal"));
         let commercial_wire = String::from_utf8(
