@@ -1078,8 +1078,12 @@ async fn semantic_pure_native_v2_individual_seven_owner_routes() {
             let view: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
             assert_eq!(view["status"], "temporal_completed_owner_unverified");
             assert_eq!(view["owner_result_count"], 1);
-            let trace: operation_protocol::OperationDagReadTraceV1 =
-                serde_json::from_value(view["trace"].clone()).unwrap();
+            // The native read operator deliberately omits the legacy V1
+            // trace for a single-node DAG. Per-step server History and phase
+            // diagnostics are reported through the V2 read extension.
+            assert!(view["trace"].is_null());
+            let trace: operation_protocol::OperationDagReadTraceV2 =
+                serde_json::from_value(view["trace_v2"].clone()).unwrap();
             assert!(trace.has_valid_shape(1));
             assert_eq!(trace.steps[0].operation, reference);
         }
