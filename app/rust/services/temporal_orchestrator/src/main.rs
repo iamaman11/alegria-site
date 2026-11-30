@@ -29,6 +29,7 @@ use trusted_owner_catalog as owner_catalog;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
 mod replay;
+mod direct_pure;
 mod workflow;
 
 // Frozen historical queue names. Keep them unchanged for live Histories and
@@ -312,6 +313,11 @@ async fn main() -> Result<()> {
     // A replay-only invocation must not require provider secrets or database.
     let mut args = env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == std::ffi::OsStr::new("--run-pure-one") {
+            anyhow::ensure!(args.next().is_none(), "unexpected pure operation arguments");
+            direct_pure::run_from_stdin().await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--healthcheck") {
             anyhow::ensure!(args.next().is_none(), "unexpected healthcheck arguments");
             check_orchestrator_dependency_health().await?;

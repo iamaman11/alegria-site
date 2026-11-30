@@ -5542,6 +5542,7 @@ dependencies = [
  "tracing-subscriber",
  "trusted_owner_catalog",
  "url",
+ "uuid",
 ]
 
 [[package]]
