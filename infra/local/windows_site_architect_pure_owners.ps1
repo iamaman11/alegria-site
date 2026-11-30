@@ -1,6 +1,6 @@
 #requires -Version 7.0
 <#
-GitHub-only, fail-closed lifecycle for the two independent native Temporal V2
+GitHub-only, fail-closed lifecycle for the three independent native Temporal V2
 siteArchitect pilot owners. Status/Install/Update/Remove; no Windows build,
 provider access, SQL credential, grant issuance, or Workflow Start.
 Every owner release gets an immutable, root-owned catalog volume. Remove
@@ -25,6 +25,7 @@ $namespace = 'site-architect-pilot'
 $helper = 'temporalio/admin-tools:1.32.2'
 $acquisition = 'alegria_site_architect_acquisition_pilot_v1'
 $orchestrator = 'alegria_site_architect_orchestrator_pilot_v1'
+$semantic = 'alegria_site_architect_semantic_pilot_v1'
 $composeArgs = @('compose', '-p', $project, '--project-directory', $root, '-f', $compose)
 
 function Assert-Exit([string]$Stage) {
@@ -97,6 +98,7 @@ function Volumes {
 function Test-ExactManagedOwner([object]$Data, [string]$Name) {
     $service = if ($Name -ceq $script:acquisition) { 'acquisition' }
         elseif ($Name -ceq $script:orchestrator) { 'orchestrator' }
+        elseif ($Name -ceq $script:semantic) { 'semantic' }
         else { throw "Unknown native owner: $Name" }
     return $Data.Config.Labels.'com.docker.compose.project' -ceq $script:project -and
         $Data.Config.Labels.'com.docker.compose.service' -ceq $service -and
@@ -172,7 +174,7 @@ function Assert-Canonical-Source([string]$SourceSha) {
     Assert-Exit 'native owner release must be in accepted main history'
 }
 function Assert-Owner-Images([string]$SourceSha) {
-    foreach ($owner in @('acquisition','orchestrator')) {
+    foreach ($owner in @('acquisition','orchestrator','semantic')) {
         $image = 'alegria-site-architect-' + $owner + ':' + $SourceSha
         $label = Invoke-GuardedDocker -Stage "image_provenance_$owner" `
             -Arguments @('image','inspect',$image,'--format',
@@ -186,8 +188,11 @@ function Assert-Owner-Images([string]$SourceSha) {
         }
         $entry = Invoke-GuardedDocker -Stage "image_entrypoint_$owner" `
             -Arguments @('image','inspect',$image,'--format','{{json .Config.Entrypoint}}')
-        $expected = if ($owner -eq 'acquisition') { '["/usr/local/bin/temporal_acquisition_pure"]' }
-            else { '["/usr/local/bin/temporal_orchestrator"]' }
+        $expected = switch ($owner) {
+            acquisition { '["/usr/local/bin/temporal_acquisition_pure"]' }
+            orchestrator { '["/usr/local/bin/temporal_orchestrator"]' }
+            semantic { '["/usr/local/bin/temporal_semantic_pure"]' }
+        }
         if ($entry -cne $expected) { throw "Unexpected owner binary $owner" }
     }
     Invoke-GuardedDocker -Stage 'temporal_admin_helper_image' `
@@ -195,12 +200,19 @@ function Assert-Owner-Images([string]$SourceSha) {
 }
 function Assert-Trusted-Catalog([string]$SourceSha) {
     $script:catalogVolume = 'alegria_site_architect_catalog_pilot_' + $SourceSha
-    $image = 'alegria-site-architect-acquisition:' + $SourceSha
-    $json = Invoke-GuardedDocker -Stage 'export_trusted_catalog' -Mutating -TimeoutSeconds 40 `
+    $acquisitionImage = 'alegria-site-architect-acquisition:' + $SourceSha
+    $acquisitionJson = Invoke-GuardedDocker -Stage 'export_acquisition_catalog' -Mutating -TimeoutSeconds 40 `
         -Arguments @('run','--rm','--network','none','--read-only','--cap-drop','ALL',
             '--security-opt','no-new-privileges','--env',('WORKER_BUILD_ID=' + $SourceSha),
-            $image,'--export-trusted-catalog-v3')
-    $document = $json | ConvertFrom-Json
+            $acquisitionImage,'--export-trusted-catalog-v3')
+    $semanticImage = 'alegria-site-architect-semantic:' + $SourceSha
+    $semanticJson = Invoke-GuardedDocker -Stage 'export_semantic_catalog' -Mutating -TimeoutSeconds 40 `
+        -Arguments @('run','--rm','--network','none','--read-only','--cap-drop','ALL',
+            '--security-opt','no-new-privileges','--env',('WORKER_BUILD_ID=' + $SourceSha),
+            '--env','ALEGRIA_SEMANTIC_PURE_WORKER_KIND=semantic',
+            $semanticImage,'--export-trusted-catalog-v3')
+    $document = $acquisitionJson | ConvertFrom-Json
+    $semanticDocument = $semanticJson | ConvertFrom-Json
     $expectedIds = @('acquisition.classify_source_page', 'acquisition.evaluate_dom_blocks',
         'acquisition.prepare_entity_span_input')
     $expandedIds = $expectedIds + @('acquisition.html.section')
@@ -219,6 +231,31 @@ function Assert-Trusted-Catalog([string]$SourceSha) {
             throw 'Owner route is not pinned to the exact GitHub binary'
         }
     }
+    $semanticIds = @('semantic.canonicalize_mentions', 'semantic.editorial_topics',
+        'semantic.entity_spans', 'semantic.layer_route', 'semantic.operational_entities')
+    $exportedSemanticIds = @($semanticDocument.entries | ForEach-Object { $_.contract.reference.id } | Sort-Object)
+    if ($semanticDocument.schema_revision -ne 3 -or
+        ($exportedSemanticIds -join ',') -cne (($semanticIds | Sort-Object) -join ',')) {
+        throw 'Owner catalog differs from the approved semantic extraction contract set'
+    }
+    foreach ($entry in $semanticDocument.entries) {
+        if ($entry.route.build_id -cne $SourceSha -or
+            $entry.route.task_queue -cne 'alegria-semantic-pure-owner-v1' -or
+            $entry.contract.owner -cne 'semantic_extraction' -or
+            $entry.route.owner -cne 'semantic_extraction' -or
+            $entry.contract.reference.revision -ne 1) {
+            throw 'Semantic route is not pinned to the exact GitHub binary and owner queue'
+        }
+    }
+    $combinedEntries = @($document.entries) + @($semanticDocument.entries)
+    $combinedIds = @($combinedEntries | ForEach-Object { $_.contract.reference.id } | Sort-Object -Unique)
+    if ($combinedEntries.Count -ne $combinedIds.Count) {
+        throw 'Duplicate owner route in combined trusted catalog'
+    }
+    # The installed immutable trust root must contain both independently
+    # exported, exact-SHA route sets; never accept an operator-edited catalog.
+    $json = ([ordered]@{ schema_revision = 3; entries = $combinedEntries } |
+        ConvertTo-Json -Depth 100 -Compress)
     $expectedHash = [Convert]::ToHexString(
         [Security.Cryptography.SHA256]::HashData(
             [Text.Encoding]::UTF8.GetBytes($json.Trim()))).ToLowerInvariant()
@@ -239,7 +276,7 @@ function Assert-Trusted-Catalog([string]$SourceSha) {
             '--entrypoint','/bin/sh',$script:helper,'-c',
             'set -eu; test "$(stat -c "%a|%u:%g" /etc/alegria)" = "755|0:0"; test "$(stat -c "%a|%u:%g" /etc/alegria/acquisition-catalog.json)" = "444|0:0"; tr -d "\r\n" < /etc/alegria/acquisition-catalog.json | sha256sum | cut -d " " -f1')
     if ($onDisk -cne $expectedHash) { throw 'Installed trusted catalog differs from GitHub native export' }
-    Write-Output "CATALOG=PASS SOURCE_SHA=$SourceSha ENTRIES=$($ids.Count)"
+    Write-Output "CATALOG=PASS SOURCE_SHA=$SourceSha ENTRIES=$($combinedEntries.Count)"
 }
 
 if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'Docker CLI absent from B:' }
@@ -248,7 +285,7 @@ Invoke-GuardedDocker -Stage 'docker_engine_info' -Arguments @('info','--format',
 if ($Action -eq 'Status') {
     Assert-ExpectedDockerDesktop
     $network = Resolve-SiteArchitectPilotNetwork $docker
-    foreach ($name in @($acquisition, $orchestrator)) {
+    foreach ($name in @($acquisition, $orchestrator, $semantic)) {
         $data = Container $name
         if (-not $data) { Write-Output "CONTAINER=$name STATUS=absent"; continue }
         Assert-Confined $data $name
@@ -269,7 +306,7 @@ $env:SITE_ARCHITECT_PILOT_NETWORK = $network
 $before = @(Volumes)
 if ($Action -eq 'Remove') {
     $installed = $null
-    foreach ($name in @($acquisition, $orchestrator)) {
+    foreach ($name in @($acquisition, $orchestrator, $semantic)) {
         $data = Container $name
         if ($data -and -not (Test-ExactManagedOwner $data $name)) {
             throw "Refuse to remove an unmanaged native owner: $name"
@@ -280,7 +317,7 @@ if ($Action -eq 'Remove') {
         Write-Output "REMOVE=ALREADY_ABSENT PROJECT=$project VOLUMES_PRESERVED=$($before.Count)"
         exit 0
     }
-    if ($installed.Config.Image -cnotmatch '^alegria-site-architect-(?:acquisition|orchestrator):([a-f0-9]{40})$') {
+    if ($installed.Config.Image -cnotmatch '^alegria-site-architect-(?:acquisition|orchestrator|semantic):([a-f0-9]{40})$') {
         throw 'Installed managed owner image is not an exact GitHub revision'
     }
     $env:SITE_ARCHITECT_OWNER_IMAGE_SHA = $Matches[1]
@@ -307,10 +344,11 @@ $net = Invoke-GuardedDocker -Stage 'isolated_temporal_network' `
 if ($net -cne 'true') { throw 'Owner network must be internal and not exposed to providers' }
 
 $unmanaged = @()
-foreach ($name in @($acquisition, $orchestrator)) {
+foreach ($name in @($acquisition, $orchestrator, $semantic)) {
     $data = Container $name
     if ($Action -eq 'Update' -and
-        (-not $data -or -not (Test-ExactManagedOwner $data $name))) {
+        (($name -cne $semantic -and -not $data) -or
+         ($data -and -not (Test-ExactManagedOwner $data $name)))) {
         throw "Update requires a fully Compose-managed native owner: $name"
     }
     if ($data -and -not (Test-ExactManagedOwner $data $name)) {
@@ -326,7 +364,7 @@ Assert-Trusted-Catalog $Commit
 # A native mutex prevents overlapping installer commands, not independent
 # Temporal starters. Read live workflows again before any container removal.
 Assert-No-Open-Workflows
-foreach ($name in @($orchestrator, $acquisition)) {
+foreach ($name in @($orchestrator, $acquisition, $semantic)) {
     if ($name -in $unmanaged) {
         Invoke-GuardedDocker -Stage 'retire_unmanaged_native_owner' -Mutating -TimeoutSeconds 35 `
             -Arguments @('rm','-f',$name) | Out-Null
@@ -335,7 +373,7 @@ foreach ($name in @($orchestrator, $acquisition)) {
 $up = @('up','-d','--no-build','--pull','never','--wait','--wait-timeout','60')
 # No forced restart when the already attested image and config are unchanged.
 Invoke-Compose $up
-foreach ($name in @($acquisition, $orchestrator)) {
+foreach ($name in @($acquisition, $orchestrator, $semantic)) {
     $data = Container $name
     if (-not $data -or $data.State.Status -cne 'running' -or
         -not (Test-ExactManagedOwner $data $name) -or

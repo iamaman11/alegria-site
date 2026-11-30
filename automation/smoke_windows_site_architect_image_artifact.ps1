@@ -10,10 +10,10 @@ try {
     [IO.File]::WriteAllBytes($archive, [byte[]](1, 2, 3, 4, 5))
     $checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $root 'site-architect-images.tar.gz.sha256'), "$checksum  site-architect-images.tar.gz`n")
-    $owners = @('pg', 'orchestrator', 'acquisition', 'request-issuer', 'source-issuer')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')
     $images = @(for ($i = 0; $i -lt $owners.Count; $i++) {
         $owner = $owners[$i]
-        [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + ([string]([char](98 + $i)) * 64))}
+        [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + ([string]([char](97 + $i)) * 64))}
     })
     $manifest = [ordered]@{
         schema_revision = 2
@@ -25,7 +25,7 @@ try {
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
 
     $ok = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
-    if ($ok.Images.Count -ne 5) { throw 'Positive fixture did not pass' }
+    if ($ok.Images.Count -ne 6) { throw 'Positive fixture did not pass' }
 
     $manifest.schema_revision = 1
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
@@ -49,16 +49,16 @@ try {
     }
     $manifest.archive_sha256 = $checksum
 
-    $manifest.images[1].image_id = 'sha256:' + ('f' * 64)
+    $manifest.images[1].image_id = 'sha256:' + ('9' * 64)
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
     $modifiedSidecar = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
     # Pure schema/hash parsing has no signature authority: this modified
     # but structurally valid sidecar MUST be checked by independent signed
     # manifest attestation in the installer even on the no-op path.
-    if ($modifiedSidecar.Images[1].image_id -cne ('sha256:' + ('f' * 64))) {
+    if ($modifiedSidecar.Images[1].image_id -cne ('sha256:' + ('9' * 64))) {
         throw 'Adversarial sidecar image identity fixture was not exercised'
     }
-    $manifest.images[1].image_id = 'sha256:' + ('c' * 64)
+    $manifest.images[1].image_id = 'sha256:' + ('b' * 64)
 
     $manifest.images[2].tag = 'wrong:tag'
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))

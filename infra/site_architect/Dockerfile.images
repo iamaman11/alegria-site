@@ -1,5 +1,5 @@
 # CI-only build: Windows imports attested images and must never compile sources.
-# One builder compiles the five independently deployable siteArchitect owners.
+# One builder compiles the six independently deployable siteArchitect owners.
 FROM rust:1.100.0-slim-bookworm AS builder
 
 WORKDIR /app
@@ -16,7 +16,7 @@ COPY app ./app
 RUN cargo build --release --locked --no-default-features \
     --manifest-path /app/app/rust/Cargo.toml \
     -p temporal_pg_effects -p temporal_orchestrator \
-    -p temporal_acquisition_pure -p one_step_request_issuer \
+    -p temporal_acquisition_pure -p temporal_semantic_pure -p one_step_request_issuer \
     -p acquisition_source_issuer --bins
 
 FROM debian:bookworm-slim AS runtime
@@ -39,6 +39,11 @@ FROM runtime AS acquisition
 COPY --from=builder /app/app/rust/target/release/temporal_acquisition_pure /usr/local/bin/temporal_acquisition_pure
 LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_acquisition_pure"]
+
+FROM runtime AS semantic
+COPY --from=builder /app/app/rust/target/release/temporal_semantic_pure /usr/local/bin/temporal_semantic_pure
+LABEL by.alegria.site-architect-healthcheck-v1="true"
+ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]
 
 FROM runtime AS request-issuer
 COPY --from=builder /app/app/rust/target/release/one_step_request_issuer /usr/local/bin/one_step_request_issuer

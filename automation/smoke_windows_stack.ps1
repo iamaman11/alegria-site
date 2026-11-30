@@ -622,7 +622,7 @@ if ($verifyPos -lt 0 -or $archiveVerifyPos -lt 0 -or
     [regex]::Matches($imageSource, '--source-digest').Count -lt 2 -or
     [regex]::Matches($imageSource, '--source-ref').Count -lt 2 -or
     [regex]::Matches($imageSource, '--deny-self-hosted-runners').Count -lt 2) {
-    throw 'No-op or Docker load may not bypass independent signed archive + five image-ID manifest provenance'
+    throw 'No-op or Docker load may not bypass independent signed archive + six image-ID manifest provenance'
 }
 $mutexAcquirePos = $imageSource.IndexOf("[System.Threading.Mutex]::new(`$false, 'Global\AlegriaSiteArchitectImageImport')")
 $cacheLookupPos = $imageSource.IndexOf('$destination = Join-Path $downloadRoot')
@@ -674,12 +674,13 @@ $ownersCompose = [System.IO.File]::ReadAllText(
     (Join-Path $PSScriptRoot '../infra/site_architect/compose.pure-owners-pilot.yml'))
 $transportCompose = [System.IO.File]::ReadAllText(
     (Join-Path $PSScriptRoot '../infra/site_architect/compose.transport-pilot.yml'))
-if ([regex]::Matches($ownersCompose, '(?m)^    healthcheck:').Count -ne 2 -or
+if ([regex]::Matches($ownersCompose, '(?m)^    healthcheck:').Count -ne 3 -or
     [regex]::Matches($transportCompose, '(?m)^    healthcheck:').Count -ne 1) {
     throw 'Each native pilot owner needs a real healthcheck; cloudflared has no fake provider health'
 }
 foreach ($probe in @('/usr/local/bin/temporal_acquisition_pure',
-        '/usr/local/bin/temporal_orchestrator')) {
+        '/usr/local/bin/temporal_orchestrator',
+        '/usr/local/bin/temporal_semantic_pure')) {
     if (-not $ownersCompose.Contains($probe)) { throw "Native owner healthcheck missing: $probe" }
 }
 if (-not $transportCompose.Contains('/usr/local/bin/temporal_pg_effects') -or
@@ -796,7 +797,9 @@ if ($ownerOwnership.Count -ne 1) { throw 'Owners must verify exact Compose servi
 $script:project = 'alegria-site-architect-owners'
 $script:acquisition = 'alegria_site_architect_acquisition_pilot_v1'
 $script:orchestrator = 'alegria_site_architect_orchestrator_pilot_v1'
+$script:semantic = 'alegria_site_architect_semantic_pilot_v1'
 if (-not (Test-ExactManagedOwner (New-LabeledPilotFixture 'alegria-site-architect-owners' 'acquisition' 'False') $script:acquisition) -or
+    -not (Test-ExactManagedOwner (New-LabeledPilotFixture 'alegria-site-architect-owners' 'semantic' 'False') $script:semantic) -or
     (Test-ExactManagedOwner (New-LabeledPilotFixture 'alegria-site-architect-transport' 'acquisition' 'False') $script:acquisition) -or
     (Test-ExactManagedOwner (New-LabeledPilotFixture 'alegria-site-architect-owners' 'orchestrator' 'False') $script:acquisition) -or
     (Test-ExactManagedOwner (New-LabeledPilotFixture 'alegria-site-architect-owners' 'acquisition' 'True') $script:acquisition)) {

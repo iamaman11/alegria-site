@@ -30,7 +30,7 @@ function Read-SiteArchitect-Verified-ImageArchive {
     }
 
     $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
-    $owners = @('pg', 'orchestrator', 'acquisition', 'request-issuer', 'source-issuer')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')
     $revisionNumeric = $manifest.schema_revision -is [int] -or $manifest.schema_revision -is [long]
     if (-not $revisionNumeric -or $manifest.schema_revision -ne 2 -or
         $manifest.source_sha -cne $ExpectedSha -or $manifest.images -isnot [array] -or
@@ -50,7 +50,7 @@ function Read-SiteArchitect-Verified-ImageArchive {
         }
     }
     if (@($manifest.images | ForEach-Object { $_.image_id } | Sort-Object -Unique).Count -ne $owners.Count) {
-        throw 'siteArchitect owners must have five distinct native image IDs'
+        throw 'siteArchitect owners must have six distinct native image IDs'
     }
     return [pscustomobject]@{
         Archive = $archive

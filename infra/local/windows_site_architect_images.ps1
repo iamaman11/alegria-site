@@ -80,10 +80,11 @@ $entrypoints = @{
     pg = 'temporal_pg_effects'
     orchestrator = 'temporal_orchestrator'
     acquisition = 'temporal_acquisition_pure'
+    semantic = 'temporal_semantic_pure'
     'request-issuer' = 'one_step_request_issuer'
     'source-issuer' = 'acquisition_source_issuer'
 }
-$healthcheckOwners = @('pg', 'orchestrator', 'acquisition')
+$healthcheckOwners = @('pg', 'orchestrator', 'acquisition', 'semantic')
 $healthcheckCapable = @{}
 function Read-InstalledImage([object]$ExpectedImage, [string]$ExpectedSha) {
     # One bounded native inspect per tag: image ID, provenance and entrypoint
@@ -220,7 +221,7 @@ foreach ($image in $receipt.Images) {
 }
 if ($alreadyImported -eq $receipt.Images.Count) {
     # Reapplying an exact accepted GitHub release is a strict container-safe
-    # no-op after verifying all five local IDs, labels and binaries.
+    # no-op after verifying all six local IDs, labels and binaries.
     $capability = Get-HealthcheckCapability
     Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=UNCHANGED SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$alreadyImported HEALTHCHECK_CAPABILITY=$capability PILOT_ADMISSION=NOT_CHECKED CACHE_REUSED=$cached PATH=$destination"
 } else {

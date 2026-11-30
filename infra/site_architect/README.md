@@ -1,7 +1,7 @@
 # siteArchitect native owner images — GitHub-only release
 
 The canonical source is `iamaman11/alegria-site`. Windows is an **installer**,
-not a Docker or Rust build host. These five native owners are independent
+not a Docker or Rust build host. These six native images are independent
 release images, not an alias for the existing Temporal Worker:
 
 | Owner | Immutable release image |
@@ -9,6 +9,7 @@ release images, not an alias for the existing Temporal Worker:
 | PostgreSQL effects / signed ingress | `alegria-site-architect-pg:<full-source-SHA>` |
 | Temporal DAG orchestrator | `alegria-site-architect-orchestrator:<full-source-SHA>` |
 | Acquisition | `alegria-site-architect-acquisition:<full-source-SHA>` |
+| Semantic extraction (EX-02) | `alegria-site-architect-semantic:<full-source-SHA>` |
 | One-step request issuer | `alegria-site-architect-request-issuer:<full-source-SHA>` |
 | Source issuer | `alegria-site-architect-source-issuer:<full-source-SHA>` |
 
@@ -32,9 +33,9 @@ After the source changes have passed PR CI and merged into `main`:
 
 The installer writes downloads only beneath `B:\Alegria\runtime` in a
 deterministic cache identified by release SHA and GitHub run ID. It checks
-the exact GitHub run and five owner identities, verifies archive checksum and
+the exact GitHub run and six owner identities, verifies archive checksum and
 the **exact workflow signer** for two GitHub attestations: the Docker archive
-and a signed schema-v2 manifest that binds its five image IDs to the exact
+and a signed schema-v2 manifest that binds its six image IDs to the exact
 archive SHA256. Both signatures are required before any `docker image load`;
 after import, image IDs, SHA labels and entrypoints are read back.
 A verified, unchanged import skips image load; a corrupt or interrupted cache
@@ -48,7 +49,7 @@ and must not be retried blindly. It never compiles code,
 creates containers, changes Cloudflare policies or grants a Temporal Start.
 
 Current Compose pilot services require native `--healthcheck` support on the
-PostgreSQL ingress, Orchestrator and Acquisition images. Newly built images
+PostgreSQL ingress, Orchestrator, Acquisition and Semantic images. Newly built images
 advertise `by.alegria.site-architect-healthcheck-v1=true`; historical images
 (including the previously imported pilot release) do not. **Do not promote
 legacy images under these Compose files.** Trigger a fresh attested GitHub
@@ -104,16 +105,16 @@ This Compose stack intentionally has no SQL credentials, tenant grants,
 Temporal connection or published port. Its sole purpose is exercising
 Access → Worker → VPC Service → Tunnel → localhost ingress in **fail-closed**
 mode. A healthy Tunnel or HTTP 400 on malformed proof is *not* proof of an
-accepted one-use SQL grant or a Temporal Start. The remaining four attested
-native owners are not started by this transport installer.
+accepted one-use SQL grant or a Temporal Start. The remaining five attested
+native images are not started by this transport installer.
 
 ## Windows B: independent native pure-owner pilot lifecycle
 
-The *other* long-lived part of the isolated pilot has two native containers:
-Acquisition and the typed V2 DAG Orchestrator. The separate, GitHub-built
+The *other* long-lived part of the isolated pilot has three native containers:
+Acquisition, Semantic extraction and the typed V2 DAG Orchestrator. The separate, GitHub-built
 request/source issuers are deliberately **one-shot authorization commands**,
 not permanently running daemons. The PostgreSQL image hosts the private
-signed ingress already described above. Each of the five release artifacts
+signed ingress already described above. Each of the six release artifacts
 thus retains its real ownership boundary.
 
 Create the separate `site-architect-pilot` **Temporal namespace** once, with
@@ -122,9 +123,9 @@ network `<temporal-project>_temporal_pure_control` must already exist as an
 **internal-only** Compose bridge attached to the Temporal server. The Windows
 operator resolves the project and verifies the bridge from Docker inventory. No port is
 published, no provider can be contacted, and the base `default` namespace is
-not used by these two new workers.
+not used by these three new workers.
 
-From a clean checkout of the current canonical GitHub `main`, with the two
+From a clean checkout of the current canonical GitHub `main`, with the three
 attested native images already loaded on B:, use:
 
 ```powershell
@@ -134,7 +135,7 @@ pwsh -NoProfile -File infra/local/windows_site_architect_pure_owners.ps1 -Action
 pwsh -NoProfile -File infra/local/windows_site_architect_pure_owners.ps1 -Action Remove
 ```
 
-The two pure owners expose native `--healthcheck` commands that validate
+The three pure owners expose native `--healthcheck` commands that validate
 approved local configuration/catalog and bounded TCP reachability of Temporal,
 not registration of task-queue pollers or a completed Workflow. Their Compose
 lifecycles use bounded `up --wait` and exact running/healthy readback. All
@@ -143,21 +144,23 @@ mutex and refuse ambiguous timeout outcomes. This does not create a cross-
 principal authorization lease: no external issuer, private intent or Temporal
 workflow may be presumed inactive simply because Docker is healthy.
 
-`Install` exports the approved Acquisition V3 routes **from the native
-GitHub image itself**. It accepts the original three-route set and the expanded
-set with HTML section extraction, and provisions a per-source-SHA, root-owned, immutable
-`/etc/alegria` catalog volume. Subsequent runs check the exact catalog hash,
-ownership and permissions without replacing it. The two independent workers
+`Install` exports the approved Acquisition and Semantic V3 routes **from their
+separate native GitHub images**. It accepts the original three-route Acquisition
+set or the expanded set with HTML section extraction, and exactly five Semantic
+extraction routes including `semantic.entity_spans@1`. It provisions one combined
+per-source-SHA, root-owned, immutable `/etc/alegria` catalog volume. Subsequent
+runs check the exact catalog hash, ownership and permissions without replacing it.
+The three independent workers
 use the dedicated Temporal namespace and internal-only control network. The
 first migration of manually launched v1 pilot workers requires the additional
-explicit `-AdoptExistingOwners` switch; only those two exact containers are
+explicit `-AdoptExistingOwners` switch; only those exact owner containers are
 replaced, after confirming no running pilot Workflow. Repeated `Install` is
 non-recreating. `Update` refuses to interrupt a running Workflow. `Remove`
 preserves all Docker volumes, Temporal History and database data.
 
 **Not authorized by this owner lifecycle:** creating SQL users/policies,
 issuing one-use approvals/grants, accepting a remote MCP user login, performing
-Temporal Start, or claiming more than the three compiled Acquisition routes
+Temporal Start, or claiming more than the image-exported approved routes
 as ready. Those are separate, physical acceptance gates for issue #94.
 
 ## ACQ-01: isolated synthetic Temporal smoke (no SQL roles)

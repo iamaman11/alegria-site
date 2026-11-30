@@ -205,6 +205,22 @@ def check() -> None:
     assert "docker buildx build --load --platform linux/amd64" in site_architect
     assert "uses: actions/attest@v4" in site_architect
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
+    # EX-02 requires a separate signed native owner, not only a CI harness
+    # binary. All release lists and the Windows importer must agree on six IDs.
+    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer)" in site_architect
+    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')" in site_architect
+    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer; do" in site_architect
+    assert "semantic:temporal_semantic_pure" in site_architect
+    native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
+    assert "-p temporal_semantic_pure" in native_dockerfile
+    assert "FROM runtime AS semantic" in native_dockerfile
+    assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
+    image_verify = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
+    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')" in image_verify
+    owner_compose = (ROOT / "infra/site_architect/compose.pure-owners-pilot.yml").read_text(encoding="utf-8")
+    assert "  semantic:\n" in owner_compose
+    assert "alegria_site_architect_semantic_pilot_v1" in owner_compose
+    assert '["CMD", "/usr/local/bin/temporal_semantic_pure", "--healthcheck"]' in owner_compose
     assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1" in workflow
     assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1" in workflow
     windows = workflow.split("  windows-operator-smoke:\n", 1)[1].split("  gate:\n", 1)[0]
