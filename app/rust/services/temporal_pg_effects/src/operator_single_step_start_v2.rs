@@ -1881,7 +1881,10 @@ pub(super) fn preview_signed_installed_pure_operation_bytes(
         "sql_grant": "not_issued",
         "execution": "not_started",
     }))?;
-    ensure!(result.len() <= 2_048, "operation preview reply exceeds bound");
+    ensure!(
+        result.len() <= 2_048,
+        "operation preview reply exceeds bound"
+    );
     Ok(result)
 }
 

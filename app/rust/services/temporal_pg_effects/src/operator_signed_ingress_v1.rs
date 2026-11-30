@@ -446,7 +446,10 @@ mod tests {
         }
         for (content_type, body) in [
             ("text/plain", Body::from("{}")),
-            ("application/json", Body::from(vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1])),
+            (
+                "application/json",
+                Body::from(vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1]),
+            ),
         ] {
             let request = Request::builder()
                 .method("POST")
