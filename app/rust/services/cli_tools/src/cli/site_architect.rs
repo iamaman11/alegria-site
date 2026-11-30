@@ -788,20 +788,17 @@ mod site_architect_cli_tests {
         let catalog = site_architect_installed_catalog().unwrap();
         let operations = describe_tools(&catalog).unwrap();
         let readiness = site_architect_launch_readiness(&operations);
-        assert_eq!(readiness["status"], "catalog_and_authoring_only");
+        assert_eq!(readiness.status, "catalog_and_authoring_only");
+        assert_eq!(readiness.counts.installed_versioned_operations, operations.len());
+        assert_eq!(readiness.counts.user_start_verified_by_this_adapter, 0);
+        assert!(!readiness.mcp_start_exposed);
+        assert_eq!(readiness.composition.single_operation, "typed_preview_only");
+        assert_eq!(readiness.composition.multi_operation, "typed_dag_preview_only");
         assert_eq!(
-            readiness["counts"]["installed_versioned_operations"],
-            operations.len()
-        );
-        assert_eq!(readiness["counts"]["user_start_verified_by_this_adapter"], 0);
-        assert_eq!(readiness["mcp_start_exposed"], false);
-        assert_eq!(readiness["composition"]["single_operation"], "typed_preview_only");
-        assert_eq!(readiness["composition"]["multi_operation"], "typed_dag_preview_only");
-        assert_eq!(
-            readiness["launch_gates"]["authenticated_chatgpt_principal_and_tenant_acl"],
+            readiness.launch_gates.authenticated_chatgpt_principal_and_tenant_acl,
             "not_proven_here"
         );
-        assert_eq!(readiness["launch_gates"]["provider_receipt_and_metering"], "not_proven_here");
+        assert_eq!(readiness.launch_gates.provider_receipt_and_metering, "not_proven_here");
     }
 
     #[test]

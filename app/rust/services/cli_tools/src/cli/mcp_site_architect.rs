@@ -708,7 +708,7 @@ fn mcp_site_architect_call(
     catalog: &seo_application::site_architect::SiteArchitectCatalog,
 ) -> (Value, bool) {
     use seo_application::site_architect::{
-        compare_executions, describe_tools, diff_recipes, inspect_execution,
+        compare_executions, diff_recipes, inspect_execution,
         preview_consumer_need_evidence, preview_recipe, revise_recipe, suggest_compatible_inputs,
         SiteRecipe,
     };
@@ -947,7 +947,7 @@ fn mcp_site_architect_call(
                 (mcp_site_architect_authoring_problem(), true),
             Ok(input) => match preview_consumer_need_evidence(&input.batch) {
                 Ok(assessment) => (json!(assessment), false),
-                Err(error) => (json!({
+                Err(_error) => (json!({
                     "status":"invalid", "code":"consumer_evidence_invalid",
                     "message":"Consumer evidence does not satisfy the installed typed source, hash or scope contract.",
                     "next_action":"Correct the typed source identities, hashes, tenant scope or bounded observations. Separate source/owner attestation remains required."
