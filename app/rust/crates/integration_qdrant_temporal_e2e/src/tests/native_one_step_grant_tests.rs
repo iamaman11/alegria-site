@@ -16,8 +16,13 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     };
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, owner_content_hash, OneStepResourceLimitsV1,
-        Operation, OperationDagReceiptV1, PlanHash, SiteArchitectExpectedStartV1,
+        Operation, OperationDagReceiptV1, PinnedOwnerRouteV1, PlanHash,
+        SiteArchitectExpectedStartV1, TrustedRouteCatalog,
         OPERATION_DAG_PARENT_QUEUE_V2, SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+    };
+    use seo_domain::extraction::{
+        entity_spans,
+        operations::{EntitySpans, PureExtractionOperation},
     };
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
     use seo_steps::owner_pure_operations::{
@@ -88,6 +93,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     for (label, migration) in [
         ("immutable raw source", include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql")),
         ("separate user grant", include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
+        ("EX-02 pure grant allowlist", include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -155,8 +161,53 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let contract = routes.catalog().contract(&run.pinned_routes[0].operation).unwrap();
     let owner_pin = &schemas[&contract.reference];
     owner_pin.validate(contract).unwrap();
+    // EX-02 is a real independent pure semantic owner. Import the exact
+    // source-verified route and DTO schema from its *own* native binary, not
+    // a caller-authored contract or a duplicate operation registry.
+    let semantic_owner_bin = binary("INTEGRATION_SEMANTIC_PURE_OWNER_BIN");
+    let semantic_export = Command::new(&semantic_owner_bin)
+        .arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID", &build_id)
+        .env_remove("ALEGRIA_SEMANTIC_PURE_WORKER_KIND")
+        .output().expect("semantic owner exports its strict installed catalog");
+    assert!(semantic_export.status.success(),
+        "semantic export: stdout={} stderr={}",
+        String::from_utf8_lossy(&semantic_export.stdout),
+        String::from_utf8_lossy(&semantic_export.stderr));
+    let semantic_export: serde_json::Value =
+        serde_json::from_slice(&semantic_export.stdout).unwrap();
+    assert_eq!(semantic_export["schema_revision"], 3);
+    let semantic_contract = EntitySpans::contract();
+    let semantic_entry = semantic_export["entries"].as_array().unwrap().iter()
+        .find(|entry| entry["contract"]["reference"]["id"]
+            == semantic_contract.reference.id.as_str())
+        .expect("EX-02 installed in independent semantic owner").clone();
+    let semantic_route: PinnedOwnerRouteV1 =
+        serde_json::from_value(semantic_entry["route"].clone()).unwrap();
+    assert_eq!(semantic_route.operation, semantic_contract.reference);
+    assert_eq!(semantic_route.task_queue, "alegria-semantic-pure-owner-v1");
+    let semantic_input = entity_spans::EntitySpanInput {
+        section_id: "user-inline-ex02".into(),
+        raw_text: "Изготовление кухни на заказ — 15 дней. Замер стоит 80 EUR.".into(),
+    };
+    assert!(serde_json::from_value::<entity_spans::EntitySpanInput>(serde_json::json!({
+        "section_id": "user-inline-ex02", "raw_text": 42,
+    })).is_err(), "EX-02 never coerces a number into typed source text");
+    let (mut semantic_run, _) = seo_steps_native_v2_case(
+        semantic_contract.clone(), serde_json::to_vec(&semantic_input).unwrap(), &build_id,
+    );
+    let mut semantic_routes = TrustedRouteCatalog::default();
+    semantic_routes.register(semantic_contract.clone(), semantic_route).unwrap();
+    semantic_run.pinned_routes = semantic_routes
+        .trusted_snapshot_for([&semantic_contract.reference]).unwrap();
+    // Inline test text is sufficient to exercise EX-02, but it is not an
+    // independently attested crawl/source and must not claim such authority.
+    let provenance = "ci-inline-user-text-unverified".to_owned();
+    semantic_run.plan.external_artifacts.get_mut(&"source".into()).unwrap().provenance =
+        provenance.clone();
+    semantic_run.admitted.get_mut(&"source".into()).unwrap().provenance = provenance;
     // The exact same granted Start bridge must also serve separately compiled
-    // pure SEO and Truth owners. Only trusted source contracts are installed;
+    // pure SEO, Truth and semantic owners. Only trusted source contracts are installed;
     // source-free experiments are not misrepresented as authenticated facts.
     let mut pure_cases = vec![
         seo_steps_native_v2_case(
@@ -184,6 +235,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
             br#"{"run_id":"grant-truth","facts":[{"subject_key":"fee","predicate_key":"amount","value_normalized":"80 EUR","source_key":"source-a","confidence":0.96},{"subject_key":"fee","predicate_key":"amount","value_normalized":"120 EUR","source_key":"source-b","confidence":0.94}]}"#.to_vec(),
             &build_id,
         ),
+        (semantic_run, semantic_routes),
     ];
     for (pure_run, pure_routes) in &mut pure_cases {
         pure_run.plan.scope.tenant_id = tenant.to_owned();
@@ -208,6 +260,11 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     for (pure_run, pure_routes) in &pure_cases {
         let route = &pure_run.pinned_routes[0];
         let pure_contract = pure_routes.catalog().contract(&route.operation).unwrap();
+        if route.operation == semantic_contract.reference {
+            assert_eq!(semantic_entry["contract"], serde_json::to_value(pure_contract).unwrap());
+            catalog_entries.push(semantic_entry.clone());
+            continue;
+        }
         let pin = seo_pins.get(&route.operation)
             .or_else(|| truth_pins.get(&route.operation)).unwrap();
         pin.validate(pure_contract).unwrap();
@@ -477,6 +534,13 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         .env("TEMPORAL_NAMESPACE", &temporal.namespace)
         .env_remove("DATABASE_URL")
         .spawn().expect("strict independent Truth ValidateOnly and owner")));
+    let _semantic_owner = ChildGuard(Some(Command::new(&semantic_owner_bin)
+        .env("ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1", "true")
+        .env("WORKER_BUILD_ID", &build_id)
+        .env("TEMPORAL_URL", &temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+        .env_remove("DATABASE_URL")
+        .spawn().expect("strict independent EX-02 semantic ValidateOnly and owner")));
     let client = connect_client(&temporal.temporal_url,
         format!("ci-one-step-grant-{request_id}"), &temporal.namespace).await.unwrap();
 
@@ -1073,7 +1137,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     ).bind(request_id).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(final_confirmed_state, "start_confirmed");
 
-    // Five separately routable pure operations now cross exactly the same
+    // Six separately routable pure operations now cross exactly the same
     // independently authenticated, tenant-bound SQL grant -> one-use reserve
     // -> native Temporal Start path. This is NOT a remote ChatGPT OAuth test,
     // source attestation, or permission for a paid provider effect.
@@ -1205,6 +1269,20 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         assert_eq!(pure_receipt.produced_evidence.len(), 1);
         assert!(serde_json::from_slice::<serde_json::Value>(
             &pure_receipt.artifacts[&"result".into()].payload).unwrap().is_object());
+        if pure_contract.reference == semantic_contract.reference {
+            let typed: entity_spans::EntitySpanOutput = serde_json::from_slice(
+                &pure_receipt.artifacts[&"result".into()].payload,
+            ).expect("EX-02 must emit its declared output DTO");
+            assert_eq!(
+                serde_json::to_value(&typed).unwrap(),
+                serde_json::to_value(EntitySpans::evaluate(&semantic_input)).unwrap(),
+                "independent EX-02 Result must equal the pure typed owner result",
+            );
+            assert!(typed.mentions.iter().any(|item|
+                item.raw_text == "15 дней" && item.entity_type == "timeline"));
+            assert!(typed.mentions.iter().any(|item|
+                item.raw_text == "80 EUR" && item.entity_type == "fee"));
+        }
         let history = pure_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
             .into_events().await.expect("real pure grant parent History");
         for prefix in ["alegria-owner-validate-v1-", "alegria-owner-operation-v2-"] {
@@ -1213,6 +1291,16 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
                 Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
                     if a.workflow_id.starts_with(prefix)
             )).count(), 1, "{index}: one native {prefix} child in server History");
+        }
+        if pure_contract.reference == semantic_contract.reference {
+            let semantic_child = history.iter().find_map(|event| match &event.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-operation-v2-") => Some(a),
+                _ => None,
+            }).expect("EX-02 has a real owner Child in server History");
+            assert_eq!(semantic_child.task_queue.as_ref().unwrap().name,
+                "alegria-semantic-pure-owner-v1",
+                "EX-02 must dispatch to its independent typed owner");
         }
         assert_eq!(history.iter().filter(|event| matches!(
             &event.attributes,

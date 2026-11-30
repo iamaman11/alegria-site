@@ -472,10 +472,12 @@ ONE_STEP_GRANT_NATIVE_V1_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_acquisition_pure",
     "-p", "temporal_seo_steps_pure", "-p", "temporal_truth_pure",
+    "-p", "temporal_semantic_pure",
     "-p", "temporal_pg_effects", "-p", "acquisition_source_issuer",
     "-p", "one_step_request_issuer",
     "--bin", "temporal_orchestrator", "--bin", "temporal_acquisition_pure",
     "--bin", "temporal_seo_steps_pure", "--bin", "temporal_truth_pure",
+    "--bin", "temporal_semantic_pure",
     "--bin", "temporal_pg_effects", "--bin", "acquisition_source_issuer",
     "--bin", "one_step_request_issuer",
 )
@@ -484,6 +486,7 @@ ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES = {
     "INTEGRATION_ONE_STEP_REQUEST_ISSUER_BIN": "one_step_request_issuer",
     "INTEGRATION_SEO_STEPS_PURE_OWNER_BIN": "temporal_seo_steps_pure",
     "INTEGRATION_TRUTH_PURE_OWNER_BIN": "temporal_truth_pure",
+    "INTEGRATION_SEMANTIC_PURE_OWNER_BIN": "temporal_semantic_pure",
 }
 PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     **PG_V3_TEMPORAL_RUNTIME_BINARIES,
@@ -591,6 +594,7 @@ SUITE_OWNERS = {
     "one_step_grant_pg_v1": {
         "paths": {
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
+            "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/one_step_request_grant_pg_tests.rs",
         },
@@ -1073,6 +1077,7 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_qdrant_temporal_e2e/Cargo.toml",
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_one_step_grant_tests.rs",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
+            "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
             "infra/cloudflare/site-architect-mcp/src/admission.ts",
             "infra/cloudflare/site-architect-mcp/test/loopback-admission.ts",
         },
@@ -1081,6 +1086,7 @@ SUITE_OWNERS = {
             "app/rust/services/acquisition_source_issuer/",
             "app/rust/services/temporal_pg_effects/",
             "app/rust/services/temporal_acquisition_pure/",
+            "app/rust/services/temporal_semantic_pure/",
             "app/rust/services/temporal_orchestrator/",
             "app/rust/crates/operation_protocol/",
             "app/rust/crates/acquisition/",
@@ -1088,6 +1094,7 @@ SUITE_OWNERS = {
         ),
         "lock_crates": {"one_step_request_issuer", "acquisition_source_issuer",
                         "temporal_pg_effects", "temporal_acquisition_pure",
+                        "temporal_semantic_pure", "seo_domain", "source_section_contracts",
                         "temporal_orchestrator", "operation_protocol", "acquisition",
                         "integration_qdrant_temporal_e2e"},
         "on_unknown_global_input": True,

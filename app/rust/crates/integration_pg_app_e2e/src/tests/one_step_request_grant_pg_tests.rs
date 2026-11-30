@@ -16,6 +16,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("independent V2 business root", include_str!("../../../../../db/migrations/20261125_0022_pg_owner_v2_admission.sql")),
         ("trusted raw source", include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql")),
         ("one-use user Start grant", include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
+        ("EX-02 zero-budget pure input", include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -432,10 +433,93 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         "currency_code": "USD",
         "max_charge_minor_units": 0,
     });
-    for (operation, input_limits, permitted) in [
-        ("acquisition.classify_source_page", limits.clone(), false),
-        ("seo_steps.extract_procedural_rules", limits.clone(), true),
-        ("seo_steps.normalize_serp_queries", nonzero_provider_limits, false),
+    let nonzero_effect_limits = serde_json::json!({
+        "max_admitted_source_bytes": 65536,
+        "max_effect_dispatches": 1,
+        "max_provider_requests": 0,
+        "currency_code": "USD",
+        "max_charge_minor_units": 0,
+    });
+    let nonzero_charge_limits = serde_json::json!({
+        "max_admitted_source_bytes": 65536,
+        "max_effect_dispatches": 0,
+        "max_provider_requests": 0,
+        "currency_code": "USD",
+        "max_charge_minor_units": 1,
+    });
+    let multi_source_expected = serde_json::json!({
+        "schema_revision": 1,
+        "plan_hash": "e".repeat(64),
+        "command_hashes": {"one_step": "b".repeat(64)},
+        "source_payload_hashes": {
+            "source": "f".repeat(64),
+            "extra": "a".repeat(64),
+        },
+    });
+    for (operation, revision, pinned_expected, input_limits, permitted) in [
+        (
+            "acquisition.classify_source_page",
+            1,
+            source_expected.clone(),
+            limits.clone(),
+            false,
+        ),
+        (
+            "seo_steps.extract_procedural_rules",
+            1,
+            source_expected.clone(),
+            limits.clone(),
+            true,
+        ),
+        (
+            "seo_steps.normalize_serp_queries",
+            1,
+            source_expected.clone(),
+            nonzero_provider_limits.clone(),
+            false,
+        ),
+        (
+            "semantic.entity_spans",
+            1,
+            source_expected.clone(),
+            limits.clone(),
+            true,
+        ),
+        (
+            "semantic.entity_spans",
+            1,
+            source_expected.clone(),
+            nonzero_provider_limits,
+            false,
+        ),
+        (
+            "semantic.entity_spans",
+            1,
+            source_expected.clone(),
+            nonzero_effect_limits,
+            false,
+        ),
+        (
+            "semantic.entity_spans",
+            1,
+            source_expected.clone(),
+            nonzero_charge_limits,
+            false,
+        ),
+        (
+            "semantic.entity_spans",
+            2,
+            source_expected,
+            limits.clone(),
+            false,
+        ),
+        (
+            "semantic.entity_spans",
+            1,
+            multi_source_expected,
+            limits.clone(),
+            false,
+        ),
     ] {
         let next_run_id = Uuid::new_v4();
         let next_request_id = Uuid::new_v4();
@@ -454,17 +538,17 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             .bind(next_approval_id).bind(next_request_id).bind(next_run_id)
             .bind(&tenant).bind("authenticated-ci-principal")
             .bind("ci-bounded-approval-v1").bind(&context)
-            .bind(operation).bind(1_i32)
+            .bind(operation).bind(revision)
             .bind(&next_parent_id).bind(&next_plan_hash)
-            .bind(source_expected.to_string()).bind(input_limits.to_string())
+            .bind(pinned_expected.to_string()).bind(input_limits.to_string())
             .execute(&approver_pool).await.unwrap();
         sqlx::query(grant_insert)
             .bind(next_approval_id).bind(next_request_id).bind(next_run_id)
             .bind(&tenant).bind("authenticated-ci-principal")
             .bind("ci-bounded-approval-v1").bind(&context)
-            .bind(operation).bind(1_i32)
+            .bind(operation).bind(revision)
             .bind(&next_parent_id).bind(&next_plan_hash)
-            .bind(source_expected.to_string()).bind(input_limits.to_string())
+            .bind(pinned_expected.to_string()).bind(input_limits.to_string())
             .execute(&issuer_pool).await.unwrap();
         let reserved: bool = sqlx::query_scalar(reserve)
             .bind(next_request_id).bind(next_run_id).bind(&tenant)

@@ -563,6 +563,17 @@ class ImpactFixtures(unittest.TestCase):
             "temporal_truth_pure",
         )
         self.assertEqual(
+            SUITE_OWNERS["one_step_grant_native_v1"]["runtime_binaries"]["INTEGRATION_SEMANTIC_PURE_OWNER_BIN"],
+            "temporal_semantic_pure",
+        )
+        self.assertIn(
+            "temporal_semantic_pure", SUITE_OWNERS["one_step_grant_native_v1"]["prepare"]
+        )
+        self.assertIn(
+            "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
+            SUITE_OWNERS["one_step_grant_native_v1"]["paths"],
+        )
+        self.assertEqual(
             SUITE_OWNERS["acquisition_native_v2"]["runtime_binaries"]["INTEGRATION_ACQUISITION_SOURCE_ISSUER_BIN"],
             "acquisition_source_issuer",
         )
