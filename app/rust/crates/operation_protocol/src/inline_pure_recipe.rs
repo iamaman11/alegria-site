@@ -343,7 +343,7 @@ mod tests {
         routes
     }
 
-    fn recipe() -> InlinePureRecipe {
+    fn example_recipe() -> InlinePureRecipe {
         InlinePureRecipe {
             steps: vec![
                 InlinePureRecipeStep {
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn composes_two_installed_pure_owners_with_a_real_typed_produced_edge() {
         let installed = installed();
-        let recipe = recipe();
+        let recipe = example_recipe();
         let (run, expected) = compile_inline_pure_recipe(
             &installed,
             "tenant",
@@ -407,25 +407,25 @@ mod tests {
     fn uninstalled_invalid_ports_or_cycle_never_compile() {
         let installed = installed();
         let run_id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
-        let mut recipe = recipe();
+        let mut recipe = example_recipe();
         recipe.steps[1].inputs.clear();
         assert_eq!(
             compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
             InlinePureRecipeError::InvalidBinding
         );
-        let mut recipe = recipe();
+        let mut recipe = example_recipe();
         recipe.steps[1].operation.id = "provider.unknown".into();
         assert_eq!(
             compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
             InlinePureRecipeError::OperationNotEligible
         );
-        let mut recipe = recipe();
+        let mut recipe = example_recipe();
         recipe.steps[0].after.insert("normalize".into());
         assert_eq!(
             compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
             InlinePureRecipeError::ContractMismatch
         );
-        let mut recipe = recipe();
+        let mut recipe = example_recipe();
         recipe.steps[0].inputs.insert(
             "input".into(),
             InlinePureSource::Literal {
