@@ -1098,7 +1098,7 @@ fn mcp_site_architect_message(
         "initialize" => {
             json!({"protocolVersion":SITE_ARCHITECT_MCP_PROTOCOL,
                 "capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"alegria-siteArchitect","version":env!("CARGO_PKG_VERSION")},
+                "serverInfo":{"name":SITE_ARCHITECT_PRODUCT_NAME,"version":SITE_ARCHITECT_PRODUCT_VERSION},
                 "instructions":"Local siteArchitect: trusted catalog, typed DAG authoring, one-step launch diagnostics, saved receipts, optional independently credentialed Temporal History, and local Windows Docker startup diagnostics. This stdio server does not issue user authorization, consume one-use grants, or start Temporal workflows."})
         }
         "ping" => json!({}),
@@ -1393,7 +1393,8 @@ mod site_architect_mcp_tests {
             .map(|line| serde_json::from_slice(line).unwrap())
             .collect();
         assert_eq!(replies.len(), 3);
-        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "alegria-siteArchitect");
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], SITE_ARCHITECT_PRODUCT_NAME);
+        assert_eq!(replies[0]["result"]["serverInfo"]["version"], SITE_ARCHITECT_PRODUCT_VERSION);
         assert_eq!(
             replies[0]["result"]["capabilities"]["tools"]["listChanged"],
             false

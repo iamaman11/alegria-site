@@ -2,8 +2,9 @@
 
 `siteArchitect` — единое название инструмента. CLI использует `site-architect`,
 Rust API — `site_architect` / `SiteArchitect*`, переменные окружения оператора —
-`SITE_ARCHITECT_SINGLE_V2_*`, MCP публикует `site_architect_*`, а имя сервера —
-`alegria-siteArchitect`. Это не второй DAG. Переименование не изменяет
+`SITE_ARCHITECT_SINGLE_V2_*`, MCP публикует `site_architect_*`, а оба MCP-сервера
+сообщают имя `siteArchitect` и одну версию продукта из Cargo workspace.
+Это не второй DAG. Переименование не изменяет
 существующие идентификаторы уже записанных Temporal Workflow и SQL-таблиц.
 
 ## Зачем
@@ -37,6 +38,7 @@ HTTP-стенда.** До установки соответствующего в
 Команды штатного бинарника `cli_tools` (запускать из корня репозитория):
 
 ```bash
+cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect version
 cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect tools
 cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect operation --id semantic.entity_spans --revision 1
 cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect one-step --recipe-file docs/site_architect_single_step_v1.json
@@ -45,6 +47,15 @@ cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect dif
 cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect inspect --plan-file saved-plan.json --receipt-file saved-v2-receipt.json
 cargo run --manifest-path app/rust/Cargo.toml -p cli_tools -- site-architect compare-results --first-plan-file a-plan.json --first-receipt-file a-v2-receipt.json --second-plan-file b-plan.json --second-receipt-file b-v2-receipt.json
 ```
+
+`site-architect version` выводит короткий JSON `{ "name": "siteArchitect", "version": "0.1.0" }`
+без загрузки каталога, Docker, Temporal и секретов. Это **версия продукта**;
+`operation_id@revision`, `schema_revision` и `V1`–`V6` в именах исторических
+DTO — отдельные закреплённые версии контрактов. `site-architect tools` и
+локальный MCP `site_architect_tools` добавляют тот же объект `product` к
+сводке каталога. `cli_tools --version` также сообщает версию Cargo-пакета.
+Конкретный установленный Docker build по-прежнему проверяется по Git SHA,
+а не по одному только номеру выпуска.
 
 `operation` выбирает **строго установленную** версию операции по `--id` и
 `--revision`; для отдельной проверки настроек допустим дополнительный
