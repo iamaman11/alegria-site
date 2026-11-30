@@ -514,7 +514,10 @@ mod tests {
         assert_eq!(failed["state"], "execution_failed");
         assert_eq!(failed["failure_kind"], "canceled");
         assert_eq!(failed["observed_event_id"], 20);
-        assert!(failed["next_action"].as_str().unwrap().contains("reconcile"));
+        assert!(failed["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("reconcile"));
     }
 
     #[test]
@@ -526,7 +529,10 @@ mod tests {
             execution: OperationDagReadChildProgressV1::Completed { event_id: 9 },
         };
         let incomplete = serde_json::to_value(step.observed_outcome()).unwrap();
-        assert_eq!(incomplete["state"], "execution_completed_receipt_not_observed");
+        assert_eq!(
+            incomplete["state"],
+            "execution_completed_receipt_not_observed"
+        );
         assert!(incomplete.get("receipt_blake3").is_none());
 
         let completed = serde_json::to_value(valid_trace().steps[0].observed_outcome()).unwrap();
