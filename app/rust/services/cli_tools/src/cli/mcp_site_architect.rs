@@ -207,12 +207,86 @@ fn mcp_input_dto_schema<T: schemars::JsonSchema>() -> schemars::Schema {
         .into_root_schema_for::<T>()
 }
 
-fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> schemars::Schema {
-    schemars::generate::SchemaSettings::draft2020_12()
+// Output schemas describe the serialized, typed root fields. Deep receipt,
+// matrix and History DTOs are available through the Rust contracts themselves;
+// serializing their entire nested definitions into each tools/list entry makes
+// one MCP response exceed the existing bounded catalog budget. Resolve each
+// root field's kind from the generated schema, without dangling $refs or a
+// second hand-written output registry.
+fn mcp_output_field_schema(
+    field: &Value,
+    definitions: &serde_json::Map<String, Value>,
+    ref_budget: usize,
+) -> Value {
+    if ref_budget > 0 {
+        if let Some(name) = field
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+        {
+            if let Some(definition) = definitions.get(name) {
+                return mcp_output_field_schema(definition, definitions, ref_budget - 1);
+            }
+        }
+    }
+    let mut summary = serde_json::Map::new();
+    for key in ["type", "format", "enum", "const"] {
+        if let Some(value) = field.get(key) {
+            summary.insert(key.to_owned(), value.clone());
+        }
+    }
+    for alternative in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = field.get(alternative).and_then(Value::as_array) {
+            summary.insert(
+                alternative.to_owned(),
+                Value::Array(
+                    branches
+                        .iter()
+                        .map(|branch| mcp_output_field_schema(branch, definitions, ref_budget))
+                        .collect(),
+                ),
+            );
+        }
+    }
+    if let Some(items) = field.get("items") {
+        summary.insert(
+            "items".to_owned(),
+            mcp_output_field_schema(items, definitions, ref_budget),
+        );
+    }
+    if summary.is_empty() {
+        // A recursive or unconstrained DTO field is deliberately opaque at
+        // the catalog boundary; its actual value remains typed in Rust.
+        json!({"type":"object"})
+    } else {
+        Value::Object(summary)
+    }
+}
+
+fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> Value {
+    let generated = schemars::generate::SchemaSettings::draft2020_12()
         .for_serialize()
         .with(|settings| settings.meta_schema = None)
         .into_generator()
-        .into_root_schema_for::<T>()
+        .into_root_schema_for::<T>();
+    let mut schema =
+        serde_json::to_value(generated).expect("generated Rust output schema must serialize");
+    let definitions = schema
+        .get("$defs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(root) = schema.as_object_mut() {
+        root.remove("$defs");
+        root.remove("title");
+        root.remove("description");
+        if let Some(properties) = root.get_mut("properties").and_then(Value::as_object_mut) {
+            for field in properties.values_mut() {
+                *field = mcp_output_field_schema(field, &definitions, 8);
+            }
+        }
+    }
+    schema
 }
 
 fn mcp_site_architect_tools() -> Value {
@@ -1060,7 +1134,28 @@ mod site_architect_mcp_tests {
             // An authoring/status output must never falsely imply that its
             // presence provides a mutating Start capability.
             assert!(tool["outputSchema"]["properties"].get("start_temporal").is_none());
+            assert!(tool["outputSchema"].get("$defs").is_none(), "{name}");
         }
+        let catalog_output = tools
+            .iter()
+            .find(|tool| tool["name"] == "site_architect_tools")
+            .unwrap();
+        assert_eq!(
+            catalog_output["outputSchema"]["properties"]["status"]["type"],
+            "string"
+        );
+        assert_eq!(
+            catalog_output["outputSchema"]["properties"]["operations"]["type"],
+            "array"
+        );
+        let read_output = tools
+            .iter()
+            .find(|tool| tool["name"] == "site_architect_run_status")
+            .unwrap();
+        assert_eq!(
+            read_output["outputSchema"]["properties"]["canonical_run_id"]["format"],
+            "uuid"
+        );
 
         let operation = tool_call("site_architect_operation", json!({
             "operation":{"id":"semantic.entity_spans","revision":1}, "parameters":{}
@@ -1189,7 +1284,8 @@ mod site_architect_mcp_tests {
             tool["name"].as_str().is_some_and(|name| name.starts_with("site_architect_"))
         }));
         let catalog_bytes = replies[1]["result"].to_string().len();
-        // Full nested DTO schemas are emitted for each MCP tool independently.
+        // Root fields are generated from their Rust DTOs, with compact kinds
+        // rather than duplicated deep recursive receipt definitions.
         assert!(catalog_bytes < 36 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [
             "site_architect_operation",
