@@ -430,10 +430,20 @@ If the SQL COMMIT acknowledgment is lost, the report is
 request through an independent authorized SQL read before attempting any
 further issuance. Unique `request_id` prevents replay from approving twice.
 
-The public MCP does not yet expose approval or automatically orchestrate
-business-root → approval → grant → Start. A further isolated end-to-end
-acceptance and authorized Cloudflare deployment are required before claiming
-self-service execution. Existing MCP tools remain unchanged.
+The public MCP does not expose approval or automatically orchestrate
+business-root → approval → grant → Start. The **source-only**
+`site_architect_execute_one({request_id,operation,input})` path signs a
+distinct Access-bound 30-second execution proof and forwards the exact
+selected pure JSON to native `POST /v1/one-step/execute`. The independently
+configured operator compiles it from the installed catalog in memory and
+requires the already-issued SQL business root and matching one-use grant.
+Its source bytes are canonicalized in the Worker for stable hashing, but
+an input mismatch, wrong subject, missing grant or duplicate UUID cannot
+create authority. The proof cannot be replayed as approval, preview or the
+legacy Start proof. This new path is opt-in and **not deployed**. A further
+isolated end-to-end acceptance and authorized Cloudflare deployment are
+required before claiming self-service execution; typed EX-02 output requires
+an independently verified owner receipt, not just Temporal Start History.
 
 Only then may the **different** request-issuer binary use
 `--issue-request-v1` with its own DSN-file and exact GitHub-derived trusted

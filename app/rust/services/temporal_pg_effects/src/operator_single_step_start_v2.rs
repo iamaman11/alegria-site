@@ -15,10 +15,12 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    decode_admission_signing_key_v1, operation_dag_parent_workflow_id_v2,
+    compile_inline_pure_step_v1, decode_admission_signing_key_v1,
+    operation_dag_parent_workflow_id_v2,
     preflight_issued_one_step_request_for_reservation_v1,
     preflight_unadmitted_single_operation_v2_start, verify_external_source_record_v1,
-    verify_signed_one_step_admission_v1, verify_signed_one_step_status_v1, ArtifactId,
+    verify_signed_inline_pure_execution_v1, verify_signed_one_step_admission_v1,
+    verify_signed_one_step_status_v1, ArtifactId,
     IndependentlyAuthenticatedOneStepPolicyV1, ObservedStepOutcome, OneStepRequestIssuanceStateV1,
     OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId,
     OperationRef, PlanHash, SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1,
@@ -1974,6 +1976,93 @@ pub(super) async fn admit_signed_one_step_bytes(
         Ok(()) => Ok(true),
         Err(_) if stage.requires_reconciliation() => Ok(false),
         Err(_) => anyhow::bail!("signed one-step Start refused before any SQL/Temporal effect"),
+    }
+}
+
+/// A separate short-lived, input-bound Access scope replaces the operator
+/// intent *file*, not the independently issued SQL grant. The native trusted
+/// catalog supplies the command/route; the independently credentialed SQL
+/// approver, issuer, business-root owner and one-use Start LOGIN are still
+/// mandatory. No client-provided tenant, route, policy or budget is honored.
+pub(super) async fn admit_signed_inline_pure_execution_bytes(signed_bytes: &[u8]) -> Result<bool> {
+    ensure!(
+        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1")
+            .ok()
+            .as_deref()
+            == Some("true"),
+        "inline pure execution must be explicitly enabled"
+    );
+    let issuer = env::var(SIGNED_ADMISSION_ISSUER_ENV).context("missing installed OAuth issuer")?;
+    let audience =
+        env::var(SIGNED_ADMISSION_RESOURCE_ENV).context("missing installed MCP resource")?;
+    let subject =
+        env::var(SIGNED_ADMISSION_SUBJECT_ENV).context("missing installed OAuth subject")?;
+    let principal =
+        env::var(GRANTED_PRINCIPAL_ENV).context("missing independently pinned SQL principal")?;
+    ensure!(
+        subject == principal,
+        "OAuth identity and installed SQL grant principal differ"
+    );
+    let key_file =
+        env::var(SIGNED_ADMISSION_KEY_FILE_ENV).context("missing installed admission key")?;
+    let key_bytes = operator_dag_governance::read_private_operator_file(
+        Path::new(&key_file),
+        "remote executable pure input HMAC key",
+    )?;
+    let key = decode_admission_signing_key_v1(&key_bytes)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("operator clock invalid")?
+        .as_secs();
+    let verified = verify_signed_inline_pure_execution_v1(
+        signed_bytes,
+        &key,
+        &issuer,
+        &audience,
+        &subject,
+        i64::try_from(now)?,
+    )
+    .context("signed executable operation or input digest not verified")?;
+    let config = checked_operator_config(|key| env::var(key).ok())?;
+    let catalog = operator_dag_governance::read_operator_owned_catalog(Path::new(&config.catalog))?;
+    let (run, expected) = compile_inline_pure_step_v1(
+        &catalog,
+        &config.tenant,
+        &verified.request_id,
+        &verified.operation,
+        verified.input_json.as_bytes(),
+    )
+    .context("executable operation not an installed pure step")?;
+    let context =
+        env::var(GRANTED_CONTEXT_ENV).context("missing independently pinned SQL context")?;
+    ensure!(bounded_context_key(&context), "invalid installed grant context");
+    let intent = GrantedSingleOperationStartIntentV1 {
+        schema_revision: 1,
+        request_id: verified.request_id,
+        intent: SingleOperationStartIntentV1 {
+            schema_revision: 1,
+            run,
+            context_key: context,
+            expected,
+            expires_at_unix_seconds: now.saturating_add(180),
+        },
+    };
+    let authorized = AuthorizedSignedIntent(serde_json::to_vec(&intent)?);
+    let mut stage = SingleStartStage::OperatorConfiguration;
+    let mut run_id = None;
+    let mut parent_workflow_id = None;
+    match try_start_from_private_request(
+        PrivateStartSource::AuthorizedSigned(&authorized),
+        StartMode::IndependentlyGranted,
+        &mut stage,
+        &mut run_id,
+        &mut parent_workflow_id,
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(_) if stage.requires_reconciliation() => Ok(false),
+        Err(_) => anyhow::bail!("inline one-use pure Start refused before SQL/Temporal effect"),
     }
 }
 

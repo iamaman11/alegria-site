@@ -500,12 +500,19 @@ sharing that Task Queue with any worker lacking the exact registered Type.
 
 ## Private signed siteArchitect ingress (opt-in, not deployed)
 
-The same `temporal_pg_effects` binary can serve two strictly scoped routes on
+The same `temporal_pg_effects` binary can serve multiple strictly scoped routes on
 **one** private loopback HTTP listener, without starting another scheduler or
 sharing the MCP Worker's privileges:
 
 - `POST /v1/one-step`: the existing one-use Start proof; separately approved
   private intent, grant reservation and native Temporal Start.
+- `POST /v1/one-step/execute`: a **different** 30-second
+  `site_architect.execute_pure` HMAC scope, requiring the independently
+  installed `ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1=true` gate. It
+  recompiles the selected pure input from trusted catalog **as data, not Rust
+  source** into a canonical in-memory intent, then exercises the exact same
+  independently granted one-use SQL and Temporal Start gate. It does not
+  create a business root, approval or grant and cannot start without them.
 - `POST /v1/one-step/status`: a **read-only** proof under the different
   `site_architect.status_one` HMAC scope, with the exact `request_id` only.
   The native reader independently requires
@@ -515,7 +522,7 @@ sharing the MCP Worker's privileges:
   replays Start. Cross-scope proofs fail closed. A refused/unavailable status
   cannot be interpreted as a completed or failed owner effect.
 
-Both routes are disabled unless the private listener is explicitly enabled:
+All routes are disabled unless the private listener is explicitly enabled:
 
 ```sh
 ALEGRIA_ENABLE_SITE_ARCHITECT_SIGNED_INGRESS_V1=true \

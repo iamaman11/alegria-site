@@ -38,6 +38,21 @@ chosen by ambient CLI credentials or a release-time environment variable.
   No new owner is hardcoded into the Worker and no route/tenant/budget is
   accepted from MCP parameters. The preview shares the disabled-by-default
   native self-service feature gate with catalog discovery.
+- `site_architect_execute_one({request_id,operation,input})` is a separate
+  **mutating but non-authorizing** path. The Worker deterministically sorts
+  nested JSON object keys so the exact input has stable UTF-8 bytes for the
+  preapproved source payload hash; it signs the Access identity, request UUID,
+  installed operation revision and input SHA-256 using the distinct
+  `site_architect.execute_pure` HMAC domain. The native private
+  `POST /v1/one-step/execute` independently verifies the signature, compiles
+  the pure step from its installed catalog into an in-memory canonical intent
+  (no per-request Rust rebuild or private intent file), then requires the
+  **preexisting** independently minted matching business root, SQL approval,
+  one-shot grant, principal policy and zero-effect limits before calling the
+  existing Temporal Start. It is disabled without
+  `ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1=true`. It cannot approve or
+  issue any of these SQL records. A mismatching input or request ID fails
+  closed. No auto-replay follows an ambiguous Start.
 - A **dedicated Cloudflare Access application with Managed OAuth** authenticates
   the MCP client using the configured human IdP and an email-specific Allow
   policy. No second OAuth Authorization Server Worker exists. The directly
@@ -45,8 +60,10 @@ chosen by ambient CLI credentials or a release-time environment variable.
   application audience, the independently configured allowed email and the
   Access-verified opaque `user_uuid`. Headers and MCP JSON never establish
   identity. The allowed email is a provisioned Worker **secret**, not source.
-- This pilot has one mutating capability, `site_architect.run_one`, and three
-  read-only capabilities, `site_architect.status_one`,
+- This source has two independently scoped mutating capabilities,
+  `site_architect.run_one` (operator-authored file) and
+  `site_architect.execute_pure` (selected input with preexisting grant),
+  plus three read-only capabilities, `site_architect.status_one`,
   `site_architect.catalog` and `site_architect.preview_pure`. Their
   fixed and mutually exclusive HMAC `scope` values identify the native
   operation; they are **not OAuth access-token scopes granted per tool**.
@@ -55,7 +72,7 @@ chosen by ambient CLI credentials or a release-time environment variable.
   Access app without revisiting granular authorization. A model-provided
   bearer, tenant, principal, policy, operation, source, grant, endpoint or
   budget cannot establish authority.
-- The only mutating tool accepts an opaque `request_id` UUID. `ONE_STEP_ADMISSION`
+- The legacy mutating tool accepts an opaque `request_id` UUID. `ONE_STEP_ADMISSION`
   is an optional **Workers VPC Service binding** to a fixed, private HTTP
   ingress behind Cloudflare Tunnel; no binding means no Start.
   It receives only a 30-second HMAC-SHA256 proof over the configured Access
@@ -91,13 +108,15 @@ chosen by ambient CLI credentials or a release-time environment variable.
   ambiguous-outcome state; and then hand off to the **existing native Temporal
   operator**. Binding alone is not authorization. Never expose the backend as
   a publicly callable proxy or trust unsigned identity headers.
-- Native `compile_inline_pure_step_v1` now builds a sealed V2 one-step plan
+- Native `compile_inline_pure_step_v1` builds a sealed V2 one-step plan
   from a selected installed `operation@revision` and bounded JSON input.
   This common authoring function is independent of a concrete step, and
   rejects effectful operations and caller-supplied routes. It does **not**
   issue SQL grants, authenticate an external source or execute a Workflow.
-  Public self-service execute/auto-grant and typed result are not yet enabled;
-  the current Start tool still needs an independently approved `request_id`.
+  The new exact-input execute tool has **no automatic authorization chain**;
+  both Start variants require independent SQL authorization. The deployed
+  public Worker must not be updated until an isolated physical acceptance of
+  root → approval → grant → Start → independently checked Temporal History.
 - `request_reserved` means only that a bounded request was reserved, **not**
   that Temporal Start was accepted or work completed. Any transport error or
   malformed admission reply is `start_outcome_unknown`; **never auto-retry**.

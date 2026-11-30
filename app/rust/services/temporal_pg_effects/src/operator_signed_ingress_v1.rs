@@ -20,7 +20,7 @@ use axum::{
 };
 use operation_protocol::{
     signed_mcp_admission_v1::{IngressDispositionV1, IngressReplyV1},
-    SignedOneStepAdmissionV1,
+    SignedInlinePurePreviewV1, SignedOneStepAdmissionV1,
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -132,6 +132,16 @@ fn request_id_from_proof(bytes: &[u8]) -> Option<String> {
     (!id.is_nil() && id.to_string() == proof.request_id).then_some(proof.request_id)
 }
 
+fn request_id_from_inline_proof(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_INLINE_PREVIEW_BYTES {
+        return None;
+    }
+    let proof: SignedInlinePurePreviewV1 = serde_json::from_slice(bytes).ok()?;
+    let id = Uuid::parse_str(&proof.request_id).ok()?;
+    (!id.is_nil() && id.get_version_num() == 4 && id.to_string() == proof.request_id)
+        .then_some(proof.request_id)
+}
+
 async fn post_admission(State(state): State<IngressState>, request: Request) -> Response {
     if request.uri().query().is_some()
         || request
@@ -173,6 +183,64 @@ async fn post_admission(State(state): State<IngressState>, request: Request) -> 
     // retains Unix no-follow/mode or Windows no-reparse/private-ACL checks.
     let intent_path = state.intent_dir.join(format!("{request_id}.json"));
     match operator_single_step_start_v2::admit_signed_one_step_bytes(&bytes, &intent_path).await {
+        Err(_) => reply(
+            &request_id,
+            IngressDispositionV1::AdmissionDenied,
+            StatusCode::OK,
+        ),
+        Ok(true) => reply(
+            &request_id,
+            IngressDispositionV1::RequestReserved,
+            StatusCode::OK,
+        ),
+        Ok(false) => reply(
+            &request_id,
+            IngressDispositionV1::OutcomeUnknown,
+            StatusCode::OK,
+        ),
+    }
+}
+
+/// Execute the exact selected installed pure step under a previously issued,
+/// independent one-shot SQL grant. No operator intent file is needed for this
+/// authenticated path; it still cannot mint a business root, SQL approval or
+/// grant. The 30-second execution signature is not a preview/approval proof.
+async fn post_inline_execution(State(state): State<IngressState>, request: Request) -> Response {
+    if request.uri().query().is_some()
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+    {
+        return reply(
+            NIL_REQUEST_ID,
+            IngressDispositionV1::UntrustedRequest,
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_INLINE_PREVIEW_BYTES).await else {
+        return reply(
+            NIL_REQUEST_ID,
+            IngressDispositionV1::UntrustedRequest,
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let Some(request_id) = request_id_from_inline_proof(&bytes) else {
+        return reply(
+            NIL_REQUEST_ID,
+            IngressDispositionV1::UntrustedRequest,
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let Ok(_permit) = state.start_permit.clone().try_acquire_owned() else {
+        return reply(
+            &request_id,
+            IngressDispositionV1::OperatorBusy,
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+    };
+    match operator_single_step_start_v2::admit_signed_inline_pure_execution_bytes(&bytes).await {
         Err(_) => reply(
             &request_id,
             IngressDispositionV1::AdmissionDenied,
@@ -319,6 +387,7 @@ pub(super) async fn serve_private_ingress() -> Result<()> {
         listener,
         Router::new()
             .route("/v1/one-step", post(post_admission))
+            .route("/v1/one-step/execute", post(post_inline_execution))
             .route("/v1/one-step/status", post(post_status))
             .route("/v1/one-step/catalog", post(post_catalog))
             .route("/v1/one-step/preview", post(post_preview))
@@ -380,6 +449,33 @@ mod tests {
             assert!(request_id_from_proof(&serde_json::to_vec(&rejected).unwrap()).is_none());
         }
         assert!(request_id_from_proof(&vec![b'a'; MAX_PROOF_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn executable_input_requires_canonical_v4_request_id_and_bounded_proof() {
+        let id = Uuid::new_v4().to_string();
+        let proof = serde_json::json!({
+            "schema_revision":1,
+            "request_id":id,
+            "issuer":"https://issuer.example.org",
+            "audience":"https://mcp.example.org/mcp",
+            "subject":"human",
+            "scope":"site_architect.execute_pure",
+            "issued_at_unix_seconds":1900000000i64,
+            "expires_at_unix_seconds":1900000030i64,
+            "nonce":Uuid::new_v4().to_string(),
+            "operation":{"id":"semantic.entity_spans","revision":1},
+            "input_json":"{\"section_id\":\"s1\",\"raw_text\":\"EUR\"}",
+            "input_sha256_hex":"ab".repeat(32),
+            "signature_hex":"cd".repeat(32),
+        });
+        assert_eq!(request_id_from_inline_proof(&serde_json::to_vec(&proof).unwrap()), Some(id));
+        for bad_id in ["../escape", NIL_REQUEST_ID] {
+            let mut invalid = proof.clone();
+            invalid["request_id"] = serde_json::json!(bad_id);
+            assert!(request_id_from_inline_proof(&serde_json::to_vec(&invalid).unwrap()).is_none());
+        }
+        assert!(request_id_from_inline_proof(&vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1]).is_none());
     }
 
     #[cfg(unix)]
@@ -458,6 +554,21 @@ mod tests {
                 .body(body)
                 .unwrap();
             let response = post_preview(State(state.clone()), request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        for (content_type, body) in [
+            ("text/plain", Body::from("{}")),
+            ("application/json", Body::from("{}")),
+            ("application/json", Body::from(vec![b'x'; MAX_INLINE_PREVIEW_BYTES + 1])),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/one-step/execute")
+                .header(header::CONTENT_TYPE, content_type)
+                .body(body)
+                .unwrap();
+            let response = post_inline_execution(State(state.clone()), request).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         }

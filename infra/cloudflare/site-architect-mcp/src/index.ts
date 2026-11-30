@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import packageInfo from "../package.json" with { type: "json" };
-import { admitOneStep, previewInlinePureStep, readInstalledPureCatalog, readOneStepStatus, type VerifiedSubject } from "./admission.js";
+import { admitOneStep, executeInlinePureStep, previewInlinePureStep, readInstalledPureCatalog, readOneStepStatus, type VerifiedSubject } from "./admission.js";
 import { verifiedAccessSubject } from "./access.js";
 import { inlinePurePreviewToolOutputV1Schema, pureCatalogToolOutputV1Schema, startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
 
@@ -82,6 +82,33 @@ function createServer(subject: VerifiedSubject, releaseEnv: Env) {
   );
 
   server.registerTool(
+    "site_architect_execute_one",
+    {
+      description: "Execute one exact Access-identity-bound, installed pure operation and JSON input under an independently issued one-use SQL grant for this request_id. No SQL approval, grant or business root is issued here. Only a reservation acknowledgement is returned; read exact Temporal History with site_architect_request_status. Requires explicit native opt-in.",
+      inputSchema: z.strictObject({
+        request_id: z.uuid(),
+        operation: z.strictObject({
+          id: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
+          revision: z.number().int().min(1).max(4_294_967_295),
+        }),
+        input: z.record(z.string(), z.json()),
+      }),
+      outputSchema: startToolOutputV1Schema,
+    },
+    async ({ request_id, operation, input }) => {
+      const result = await executeInlinePureStep(
+        releaseEnv.ONE_STEP_ADMISSION, subject, request_id, operation, input,
+        releaseEnv.ADMISSION_SIGNING_KEY_HEX,
+      );
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        structuredContent: { schema_revision: 1, result },
+        isError: result.status !== "request_reserved",
+      };
+    },
+  );
+
+  server.registerTool(
     "site_architect_request_status",
     {
       description: "Read independent SQL grant and exact Temporal History status for one approved request_id, including a typed step observation when independently available. Read-only: never starts, retries, confirms, authorizes or attests provider effects.",
@@ -123,9 +150,8 @@ export default {
       return new Response("Access identity required", { status: 403 });
     }
     // Request-local factory: no mutable global identity and no second OAuth
-    // server. One mutating MCP Start tool plus a separately signed read-only
-    // status tool; neither can issue new SQL grants or provider operations.
-    // the native operator still requires its own signed one-use SQL grant.
+    // server. Both Start scopes consume preexisting one-use SQL grants; neither
+    // grants new authority or selects an uninstalled provider operation.
     // Both MCP wire generations pass through the Access check above on every
     // request. The older transport also uses the same request-local factory.
     const mcp = createMcpHandler(() => createServer(subject, runtimeEnv), { legacy: "stateless" });

@@ -4,6 +4,7 @@ import {
   inlinePurePreviewReplyV1Schema, nativeInlinePurePreviewV1Schema,
   type SignedOneStepAdmissionV1, type SignedOneStepStatusV1, type SignedPureCatalogV1,
   type SignedInlinePurePreviewV1, type SignedInlinePureApprovalV1,
+  type SignedInlinePureExecutionV1,
 } from "./wire.ts";
 import type { z } from "zod";
 export type { SignedOneStepAdmissionV1 } from "./wire.ts";
@@ -23,6 +24,7 @@ const PRIVATE_ADMISSION_URL = "http://admission.internal/v1/one-step";
 const PRIVATE_STATUS_URL = "http://admission.internal/v1/one-step/status";
 const PRIVATE_CATALOG_URL = "http://admission.internal/v1/one-step/catalog";
 const PRIVATE_PREVIEW_URL = "http://admission.internal/v1/one-step/preview";
+const PRIVATE_EXECUTE_URL = "http://admission.internal/v1/one-step/execute";
 const ATTESTATION_TTL_SECONDS = 30;
 const MAX_ADMISSION_REPLY_BYTES = 2048;
 const MAX_STATUS_REPLY_BYTES = 4096;
@@ -63,8 +65,14 @@ export function signedInlinePureApprovalMessage(
   return signedInlinePureMessage(proof, "site-architect-inline-approval-v1");
 }
 
+export function signedInlinePureExecutionMessage(
+  proof: Omit<SignedInlinePureExecutionV1, "signature_hex">,
+): string {
+  return signedInlinePureMessage(proof, "site-architect-inline-execution-v1");
+}
+
 function signedInlinePureMessage(
-  proof: Omit<SignedInlinePurePreviewV1 | SignedInlinePureApprovalV1, "signature_hex">,
+  proof: Omit<SignedInlinePurePreviewV1 | SignedInlinePureApprovalV1 | SignedInlinePureExecutionV1, "signature_hex">,
   domain: string,
 ): string {
   return [
@@ -107,12 +115,23 @@ export async function sealInlinePureApproval(
     "site_architect.approve_pure", "site-architect-inline-approval-v1") as Promise<SignedInlinePureApprovalV1>;
 }
 
+/** Execute requires an existing SQL grant and is never an approval proof. */
+export async function sealInlinePureExecution(
+  subject: VerifiedSubject, requestId: string, operation: PureOperationRef,
+  inputJson: string, signingKeyHex: string, issuedAtUnixSeconds: number,
+  nonce = crypto.randomUUID(),
+): Promise<SignedInlinePureExecutionV1> {
+  return sealInlinePureProof(subject, requestId, operation, inputJson,
+    signingKeyHex, issuedAtUnixSeconds, nonce,
+    "site_architect.execute_pure", "site-architect-inline-execution-v1") as Promise<SignedInlinePureExecutionV1>;
+}
+
 async function sealInlinePureProof(
   subject: VerifiedSubject, requestId: string, operation: PureOperationRef,
   inputJson: string, signingKeyHex: string, issuedAtUnixSeconds: number,
-  nonce: string, scope: "site_architect.preview_pure" | "site_architect.approve_pure",
+  nonce: string, scope: "site_architect.preview_pure" | "site_architect.approve_pure" | "site_architect.execute_pure",
   domain: string,
-): Promise<SignedInlinePurePreviewV1 | SignedInlinePureApprovalV1> {
+): Promise<SignedInlinePurePreviewV1 | SignedInlinePureApprovalV1 | SignedInlinePureExecutionV1> {
   if (!validRequestId(requestId) || !validVerifiedSubject(subject)
     || !UUID.test(nonce) || nonce === "00000000-0000-0000-0000-000000000000"
     || !Number.isSafeInteger(issuedAtUnixSeconds) || issuedAtUnixSeconds <= 0
@@ -227,6 +246,31 @@ export function validVerifiedSubject(subject: VerifiedSubject): boolean {
   }
 }
 
+/** Stable bytes for preview → independently granted Start. Reordered JSON
+ * object keys must never change the SQL-pinned source payload digest. */
+export function canonicalInlineInputJson(input: Record<string, unknown>): string {
+  let nodes = 0;
+  const normalize = (value: unknown, depth: number): unknown => {
+    if (++nodes > 4096 || depth > 32) throw new Error("unbounded inline JSON");
+    if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (Array.isArray(value)) return value.map((part) => normalize(part, depth + 1));
+    if (typeof value === "object" && value) {
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) throw new Error("untrusted inline JSON object");
+      return Object.fromEntries(Object.keys(value).sort().map((key) =>
+        [key, normalize((value as Record<string, unknown>)[key], depth + 1)]));
+    }
+    throw new Error("invalid inline JSON value");
+  };
+  const canonical = JSON.stringify(normalize(input, 0));
+  if (!canonical.startsWith("{") || !canonical.endsWith("}")
+    || new TextEncoder().encode(canonical).byteLength > MAX_INLINE_INPUT_JSON_BYTES) {
+    throw new Error("inline JSON envelope exceeds fixed budget");
+  }
+  return canonical;
+}
+
 // An admission response must be a small, sealed DTO. Unknown/error responses
 // are always ambiguous once a request was sent: never automatically replay.
 export function parseAdmissionReply(raw: unknown, requestId: string): StartReply {
@@ -301,6 +345,56 @@ export async function admitOneStep(
       // every redirect without sending the signed body to another destination.
       redirect: "manual",
       signal: AbortSignal.timeout(10_000),
+    }));
+    if (!response.ok || response.redirected
+      || Number(response.headers.get("content-length") ?? "0") > MAX_ADMISSION_REPLY_BYTES) {
+      return reply(requestId, "start_outcome_unknown", "admission_outcome_unconfirmed");
+    }
+    const text = await readBoundedAdmissionReply(response);
+    if (text === undefined) return reply(requestId, "start_outcome_unknown", "unattested_admission_reply");
+    return parseAdmissionReply(JSON.parse(text) as unknown, requestId);
+  } catch {
+    return reply(requestId, "start_outcome_unknown", "admission_outcome_unconfirmed");
+  }
+}
+
+/** Execute one exact pure input. The private operator must find an already
+ * approved, independently issued one-use SQL grant plus business root for
+ * this request ID and compiled plan; neither is minted by this transport. */
+export async function executeInlinePureStep(
+  service: AdmissionService | undefined,
+  subject: VerifiedSubject | undefined,
+  requestId: string,
+  operation: PureOperationRef,
+  input: Record<string, unknown>,
+  signingKeyHex: string | undefined,
+): Promise<StartReply> {
+  if (!validRequestId(requestId)) return reply(requestId, "launch_blocked", "invalid_request_id");
+  if (!subject || !validVerifiedSubject(subject)) {
+    return reply(requestId, "launch_blocked", "verified_identity_unavailable");
+  }
+  if (!service) return reply(requestId, "launch_blocked", "private_admission_not_configured");
+  if (!signingKeyHex || !SIGNING_KEY_HEX.test(signingKeyHex)) {
+    return reply(requestId, "launch_blocked", "private_admission_signing_key_not_configured");
+  }
+  let body: string;
+  try {
+    const inputJson = canonicalInlineInputJson(input);
+    body = JSON.stringify(await sealInlinePureExecution(
+      subject, requestId, operation, inputJson, signingKeyHex, Math.floor(Date.now() / 1000),
+    ));
+    if (new TextEncoder().encode(body).byteLength > MAX_INLINE_PREVIEW_BYTES) {
+      return reply(requestId, "launch_blocked", "invalid_operation_input");
+    }
+  } catch {
+    return reply(requestId, "launch_blocked", "invalid_operation_input");
+  }
+  // Once dispatch begins, an error is ambiguous; no replay or fallback to
+  // the file-backed run_one. Exact status is read through the separate scope.
+  try {
+    const response = await service.fetch(new Request(PRIVATE_EXECUTE_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body, redirect: "manual", signal: AbortSignal.timeout(10_000),
     }));
     if (!response.ok || response.redirected
       || Number(response.headers.get("content-length") ?? "0") > MAX_ADMISSION_REPLY_BYTES) {
@@ -429,7 +523,7 @@ export async function previewInlinePureStep(
   }
   let proof: SignedInlinePurePreviewV1;
   try {
-    const inputJson = JSON.stringify(input);
+    const inputJson = canonicalInlineInputJson(input);
     proof = await sealInlinePurePreview(
       subject, crypto.randomUUID(), operation, inputJson,
       signingKeyHex, Math.floor(Date.now() / 1000),
