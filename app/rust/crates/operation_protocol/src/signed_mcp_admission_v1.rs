@@ -21,6 +21,7 @@ const START_SCOPE: &str = "site_architect.run_one";
 const STATUS_SCOPE: &str = "site_architect.status_one";
 const CATALOG_SCOPE: &str = "site_architect.catalog";
 const PREVIEW_SCOPE: &str = "site_architect.preview_pure";
+const APPROVAL_SCOPE: &str = "site_architect.approve_pure";
 const MAX_INLINE_PREVIEW_BYTES: usize = 16_384;
 const MAX_INLINE_INPUT_JSON_BYTES: usize = 8_192;
 
@@ -53,9 +54,10 @@ pub struct SignedInlinePurePreviewV1 {
     pub signature_hex: String,
 }
 
-fn preview_message(value: &SignedInlinePurePreviewV1) -> String {
+fn inline_message(value: &SignedInlinePurePreviewV1, domain: &str) -> String {
     format!(
-        "site-architect-inline-preview-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        domain,
         value.request_id,
         value.issuer,
         value.audience,
@@ -81,6 +83,60 @@ pub fn seal_inline_pure_preview_for_private_fixture_v1(
     input_json: &str,
     key: &[u8; 32],
 ) -> SignedInlinePurePreviewV1 {
+    seal_inline_pure_for_private_fixture_v1(
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        operation,
+        input_json,
+        key,
+        PREVIEW_SCOPE,
+        "site-architect-inline-preview-v1",
+    )
+}
+
+pub fn seal_inline_pure_approval_for_private_fixture_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    operation: crate::OperationRef,
+    input_json: &str,
+    key: &[u8; 32],
+) -> SignedInlinePurePreviewV1 {
+    seal_inline_pure_for_private_fixture_v1(
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        operation,
+        input_json,
+        key,
+        APPROVAL_SCOPE,
+        "site-architect-inline-approval-v1",
+    )
+}
+
+fn seal_inline_pure_for_private_fixture_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    operation: crate::OperationRef,
+    input_json: &str,
+    key: &[u8; 32],
+    scope: &str,
+    domain: &str,
+) -> SignedInlinePurePreviewV1 {
     let input_sha256_hex = input_sha256_hex(input_json);
     let mut record = SignedInlinePurePreviewV1 {
         schema_revision: SIGNED_MCP_ADMISSION_REVISION_V1,
@@ -88,7 +144,7 @@ pub fn seal_inline_pure_preview_for_private_fixture_v1(
         issuer: issuer.into(),
         audience: audience.into(),
         subject: subject.into(),
-        scope: PREVIEW_SCOPE.into(),
+        scope: scope.into(),
         issued_at_unix_seconds,
         expires_at_unix_seconds: issued_at_unix_seconds + SIGNED_MCP_ADMISSION_TTL_SECONDS_V1,
         nonce: nonce.into(),
@@ -98,7 +154,7 @@ pub fn seal_inline_pure_preview_for_private_fixture_v1(
         signature_hex: String::new(),
     };
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("fixed 32-byte HMAC key");
-    mac.update(preview_message(&record).as_bytes());
+    mac.update(inline_message(&record, domain).as_bytes());
     record.signature_hex = mac
         .finalize()
         .into_bytes()
@@ -116,6 +172,51 @@ pub fn verify_signed_inline_pure_preview_v1(
     installed_subject: &str,
     now_unix_seconds: i64,
 ) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
+    verify_signed_inline_pure_v1(
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        now_unix_seconds,
+        PREVIEW_SCOPE,
+        "site-architect-inline-preview-v1",
+    )
+}
+
+/// Distinct human-approval intent, **never** a Start authorization. A
+/// separately credentialed SQL approver still checks the DBA policy and
+/// independently issued business root before inserting an approval.
+pub fn verify_signed_inline_pure_approval_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    now_unix_seconds: i64,
+) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
+    verify_signed_inline_pure_v1(
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        now_unix_seconds,
+        APPROVAL_SCOPE,
+        "site-architect-inline-approval-v1",
+    )
+}
+
+fn verify_signed_inline_pure_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    now_unix_seconds: i64,
+    scope: &str,
+    domain: &str,
+) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
     use SignedMcpAdmissionErrorV1::*;
     if bytes.is_empty() || bytes.len() > MAX_INLINE_PREVIEW_BYTES {
         return Err(InvalidWire);
@@ -130,7 +231,7 @@ pub fn verify_signed_inline_pure_preview_v1(
         || !bounded_https(&record.issuer, false)
         || !bounded_https(&record.audience, true)
         || !bounded_subject(&record.subject)
-        || record.scope != PREVIEW_SCOPE
+        || record.scope != scope
         || record.operation.id.as_str().is_empty()
         || record.operation.id.as_str().len() > 128
         || !record
@@ -175,7 +276,7 @@ pub fn verify_signed_inline_pure_preview_v1(
         return Err(InvalidSignature);
     }
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("fixed 32-byte HMAC key");
-    mac.update(preview_message(&record).as_bytes());
+    mac.update(inline_message(&record, domain).as_bytes());
     mac.verify_slice(&signature).map_err(|_| InvalidSignature)?;
     Ok(record)
 }
@@ -835,6 +936,80 @@ mod tests {
             &start.audience,
             &start.subject,
             1_900_000_030,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn approval_has_its_own_signature_domain_and_cannot_replay_preview_or_start() {
+        let (start, key) = sample();
+        let operation = crate::OperationRef {
+            id: crate::OperationId("semantic.entity_spans".into()),
+            revision: 1,
+        };
+        let approval = seal_inline_pure_approval_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation.clone(),
+            r#"{"section_id":"s1","raw_text":"one EUR"}"#,
+            &key,
+        );
+        let verify_approval = |value: &SignedInlinePurePreviewV1| {
+            verify_signed_inline_pure_approval_v1(
+                &serde_json::to_vec(value).unwrap(),
+                &key,
+                &start.issuer,
+                &start.audience,
+                &start.subject,
+                1_900_000_015,
+            )
+        };
+        assert!(verify_approval(&approval).is_ok());
+        assert!(verify_signed_inline_pure_preview_v1(
+            &serde_json::to_vec(&approval).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_015,
+        )
+        .is_err());
+        let mut tampered = approval.clone();
+        tampered.scope = PREVIEW_SCOPE.into();
+        assert!(verify_approval(&tampered).is_err());
+        let mut tampered = approval.clone();
+        tampered.input_json.push(' ');
+        assert!(verify_approval(&tampered).is_err());
+        let mut tampered = approval.clone();
+        tampered.operation.revision = 2;
+        assert!(verify_approval(&tampered).is_err());
+        let mut tampered = approval.clone();
+        tampered.subject = "forged-user".into();
+        assert!(verify_approval(&tampered).is_err());
+        let preview = seal_inline_pure_preview_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation,
+            r#"{"section_id":"s1","raw_text":"one EUR"}"#,
+            &key,
+        );
+        assert!(verify_approval(&preview).is_err());
+        assert!(verify_signed_one_step_admission_v1(
+            &serde_json::to_vec(&approval).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
         )
         .is_err());
     }

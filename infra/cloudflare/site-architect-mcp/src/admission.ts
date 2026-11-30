@@ -3,7 +3,7 @@ import {
   installedPureCatalogV1Schema, pureCatalogReplyV1Schema,
   inlinePurePreviewReplyV1Schema, nativeInlinePurePreviewV1Schema,
   type SignedOneStepAdmissionV1, type SignedOneStepStatusV1, type SignedPureCatalogV1,
-  type SignedInlinePurePreviewV1,
+  type SignedInlinePurePreviewV1, type SignedInlinePureApprovalV1,
 } from "./wire.ts";
 import type { z } from "zod";
 export type { SignedOneStepAdmissionV1 } from "./wire.ts";
@@ -54,8 +54,21 @@ type PureOperationRef = { id: string; revision: number };
 export function signedInlinePurePreviewMessage(
   proof: Omit<SignedInlinePurePreviewV1, "signature_hex">,
 ): string {
+  return signedInlinePureMessage(proof, "site-architect-inline-preview-v1");
+}
+
+export function signedInlinePureApprovalMessage(
+  proof: Omit<SignedInlinePureApprovalV1, "signature_hex">,
+): string {
+  return signedInlinePureMessage(proof, "site-architect-inline-approval-v1");
+}
+
+function signedInlinePureMessage(
+  proof: Omit<SignedInlinePurePreviewV1 | SignedInlinePureApprovalV1, "signature_hex">,
+  domain: string,
+): string {
   return [
-    "site-architect-inline-preview-v1", proof.request_id, proof.issuer,
+    domain, proof.request_id, proof.issuer,
     proof.audience, proof.subject, proof.scope, proof.issued_at_unix_seconds,
     proof.expires_at_unix_seconds, proof.nonce, proof.operation.id,
     proof.operation.revision, proof.input_sha256_hex, "",
@@ -78,6 +91,28 @@ export async function sealInlinePurePreview(
   inputJson: string, signingKeyHex: string, issuedAtUnixSeconds: number,
   nonce = crypto.randomUUID(),
 ): Promise<SignedInlinePurePreviewV1> {
+  return sealInlinePureProof(subject, requestId, operation, inputJson,
+    signingKeyHex, issuedAtUnixSeconds, nonce,
+    "site_architect.preview_pure", "site-architect-inline-preview-v1") as Promise<SignedInlinePurePreviewV1>;
+}
+
+/** Approval proof alone does not issue a grant or authorize Temporal Start. */
+export async function sealInlinePureApproval(
+  subject: VerifiedSubject, requestId: string, operation: PureOperationRef,
+  inputJson: string, signingKeyHex: string, issuedAtUnixSeconds: number,
+  nonce = crypto.randomUUID(),
+): Promise<SignedInlinePureApprovalV1> {
+  return sealInlinePureProof(subject, requestId, operation, inputJson,
+    signingKeyHex, issuedAtUnixSeconds, nonce,
+    "site_architect.approve_pure", "site-architect-inline-approval-v1") as Promise<SignedInlinePureApprovalV1>;
+}
+
+async function sealInlinePureProof(
+  subject: VerifiedSubject, requestId: string, operation: PureOperationRef,
+  inputJson: string, signingKeyHex: string, issuedAtUnixSeconds: number,
+  nonce: string, scope: "site_architect.preview_pure" | "site_architect.approve_pure",
+  domain: string,
+): Promise<SignedInlinePurePreviewV1 | SignedInlinePureApprovalV1> {
   if (!validRequestId(requestId) || !validVerifiedSubject(subject)
     || !UUID.test(nonce) || nonce === "00000000-0000-0000-0000-000000000000"
     || !Number.isSafeInteger(issuedAtUnixSeconds) || issuedAtUnixSeconds <= 0
@@ -96,12 +131,12 @@ export async function sealInlinePurePreview(
   const unsigned = {
     schema_revision: 1 as const, request_id: requestId,
     issuer: subject.issuer, audience: subject.resource, subject: subject.subject,
-    scope: "site_architect.preview_pure" as const,
+    scope,
     issued_at_unix_seconds: issuedAtUnixSeconds,
     expires_at_unix_seconds: issuedAtUnixSeconds + ATTESTATION_TTL_SECONDS,
     nonce, operation, input_json: inputJson, input_sha256_hex,
   };
-  const signature_hex = await hmacHex(signingKeyHex, signedInlinePurePreviewMessage(unsigned));
+  const signature_hex = await hmacHex(signingKeyHex, signedInlinePureMessage(unsigned, domain));
   return { ...unsigned, signature_hex };
 }
 

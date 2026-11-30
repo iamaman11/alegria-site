@@ -49,6 +49,12 @@ FROM runtime AS request-issuer
 COPY --from=builder /app/app/rust/target/release/one_step_request_issuer /usr/local/bin/one_step_request_issuer
 ENTRYPOINT ["/usr/local/bin/one_step_request_issuer"]
 
+# Separate process/credential volume: never colocate its approver DSN with
+# the grant issuer, business-root issuer or Temporal Start operator.
+FROM runtime AS access-approver
+COPY --from=builder /app/app/rust/target/release/one_step_access_approver /usr/local/bin/one_step_access_approver
+ENTRYPOINT ["/usr/local/bin/one_step_access_approver"]
+
 FROM runtime AS source-issuer
 COPY --from=builder /app/app/rust/target/release/acquisition_source_issuer /usr/local/bin/acquisition_source_issuer
 ENTRYPOINT ["/usr/local/bin/acquisition_source_issuer"]

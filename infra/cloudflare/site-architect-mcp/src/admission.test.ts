@@ -8,6 +8,8 @@ import {
   previewInlinePureStep,
   sealInlinePurePreview,
   signedInlinePurePreviewMessage,
+  sealInlinePureApproval,
+  signedInlinePureApprovalMessage,
   sealPureCatalog,
   sealOneStepAdmission,
   sealOneStepStatus,
@@ -151,6 +153,28 @@ test("inline pure preview binds exact Access subject, operation and UTF-8 input 
   assert.notEqual(proof.signature_hex, (await sealOneStepAdmission(subject, requestId, signingKeyHex, 1_900_000_000)).signature_hex);
   await assert.rejects(sealInlinePurePreview(subject, requestId, operation, "x".repeat(8193), signingKeyHex, 1_900_000_000));
   await assert.rejects(sealInlinePurePreview(subject, requestId, { ...operation, revision: 0 }, inputJson, signingKeyHex, 1_900_000_000));
+});
+
+test("SQL-approval proof has a separate HMAC domain and cannot replay a preview", async () => {
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const input = '{"section_id":"s1","raw_text":"one EUR"}';
+  const nonce = "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d";
+  const approval = await sealInlinePureApproval(subject, requestId, operation,
+    input, signingKeyHex, 1_900_000_000, nonce);
+  const preview = await sealInlinePurePreview(subject, requestId, operation,
+    input, signingKeyHex, 1_900_000_000, nonce);
+  assert.equal(approval.scope, "site_architect.approve_pure");
+  assert.notEqual(approval.signature_hex, preview.signature_hex);
+  const key = await crypto.subtle.importKey("raw", Uint8Array.from(signingKeyHex.match(/../g)!,
+    (part) => parseInt(part, 16)), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const decode = (hex: string) => Uint8Array.from(hex.match(/../g)!, (part) => parseInt(part, 16));
+  const unsigned = (({ signature_hex: _removed, ...fields }) => fields)(approval);
+  const verify = (message: string) => crypto.subtle.verify("HMAC", key,
+    decode(approval.signature_hex), new TextEncoder().encode(message));
+  assert.equal(await verify(signedInlinePureApprovalMessage(unsigned)), true);
+  assert.equal(await verify(signedInlinePurePreviewMessage({ ...unsigned, scope: "site_architect.preview_pure" })), false);
+  assert.equal(await verify(signedInlinePureApprovalMessage({ ...unsigned, subject: "forged-user" })), false);
+  assert.equal(await verify(signedInlinePureApprovalMessage({ ...unsigned, input_sha256_hex: "0".repeat(64) })), false);
 });
 
 test("preview transport returns a candidate only after strict identity, operation and hash matching", async () => {
