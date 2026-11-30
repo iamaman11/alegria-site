@@ -6,10 +6,10 @@
 //! A 30-second Worker HMAC proves the configured Access subject and exact
 //! operation/input. It is not owner ValidateOnly, a grant, or a Start permit.
 
-#[path = "../catalog.rs"]
-mod catalog;
 #[path = "../access_approval_json.rs"]
 mod access_approval_json;
+#[path = "../catalog.rs"]
+mod catalog;
 #[path = "../private_file.rs"]
 mod private_file;
 
@@ -230,7 +230,10 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
     tx.commit()
         .await
         .context("approval SQL commit outcome unknown; do not retry")?;
-    println!("{}", access_approval_json::approved(run_id, event_id, expected.plan_hash.as_str()));
+    println!(
+        "{}",
+        access_approval_json::approved(run_id, event_id, expected.plan_hash.as_str())
+    );
     Ok(())
 }
 
