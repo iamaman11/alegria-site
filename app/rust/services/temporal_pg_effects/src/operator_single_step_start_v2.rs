@@ -1762,36 +1762,59 @@ pub(super) async fn read_signed_granted_single_status_bytes(
 }
 
 #[derive(Clone, Copy)]
-enum SignedScope { Start, Status, Catalog }
+enum SignedScope {
+    Start,
+    Status,
+    Catalog,
+}
 
 /// Catalog disclosure is read-only and comes strictly from the operator's
 /// installed trusted registry; a caller cannot substitute a contract or task
 /// queue. This is an inventory, never an authorization to Start a step.
 pub(super) fn read_signed_installed_pure_catalog_bytes(signed_bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!(
-        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1").ok().as_deref() == Some("true"),
+        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1")
+            .ok()
+            .as_deref()
+            == Some("true"),
         "self-service operation discovery not explicitly enabled"
     );
     verify_signed_request_id(signed_bytes, SignedScope::Catalog)?;
     let config = checked_operator_config(|key| env::var(key).ok())?;
-    let installed = operator_dag_governance::read_operator_owned_catalog(Path::new(&config.catalog))?;
-    let available = installed.catalog().contracts().filter(|contract| {
-        contract.idempotency == operation_protocol::IdempotencyPolicy::Pure
-            && contract.effects.is_empty()
-            && contract.inputs.len() == 1 && contract.inputs.contains_key(&"input".into())
-            && contract.outputs.len() == 1 && contract.outputs.contains_key(&"output".into())
-    }).map(|contract| serde_json::json!({
-        "operation": contract.reference,
-        "input_schema": contract.inputs[&"input".into()],
-        "output_schema": contract.outputs[&"output".into()],
-        "owner": contract.owner,
-        "effect_policy": "zero_effect",
-    })).collect::<Vec<_>>();
-    ensure!(available.len() <= 64, "installed pure catalog exceeds discovery bound");
+    let installed =
+        operator_dag_governance::read_operator_owned_catalog(Path::new(&config.catalog))?;
+    let available = installed
+        .catalog()
+        .contracts()
+        .filter(|contract| {
+            contract.idempotency == operation_protocol::IdempotencyPolicy::Pure
+                && contract.effects.is_empty()
+                && contract.inputs.len() == 1
+                && contract.inputs.contains_key(&"input".into())
+                && contract.outputs.len() == 1
+                && contract.outputs.contains_key(&"output".into())
+        })
+        .map(|contract| {
+            serde_json::json!({
+                "operation": contract.reference,
+                "input_schema": contract.inputs[&"input".into()],
+                "output_schema": contract.outputs[&"output".into()],
+                "owner": contract.owner,
+                "effect_policy": "zero_effect",
+            })
+        })
+        .collect::<Vec<_>>();
+    ensure!(
+        available.len() <= 64,
+        "installed pure catalog exceeds discovery bound"
+    );
     let result = serde_json::to_vec(&serde_json::json!({
         "schema_revision": 1, "status": "available", "operations": available,
     }))?;
-    ensure!(result.len() <= 16_384, "installed pure catalog exceeds response bound");
+    ensure!(
+        result.len() <= 16_384,
+        "installed pure catalog exceeds response bound"
+    );
     Ok(result)
 }
 
@@ -1844,8 +1867,13 @@ fn verify_signed_request_id(signed_bytes: &[u8], scope: SignedScope) -> Result<S
             now,
         ),
         SignedScope::Catalog => operation_protocol::verify_signed_one_step_catalog_v1(
-            signed_bytes, &key, &issuer, &audience, &subject,
-            &signed.request_id, now,
+            signed_bytes,
+            &key,
+            &issuer,
+            &audience,
+            &subject,
+            &signed.request_id,
+            now,
         ),
     };
     verified.context("remote MCP ingress signature, scope or identity invalid")?;

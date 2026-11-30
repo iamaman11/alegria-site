@@ -230,8 +230,11 @@ async fn post_status(State(state): State<IngressState>, request: Request) -> Res
 /// connection, grant, private intent or Temporal RPC occurs on this route.
 async fn post_catalog(State(state): State<IngressState>, request: Request) -> Response {
     if request.uri().query().is_some()
-        || request.headers().get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()) != Some("application/json")
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
     {
         return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
     }
@@ -248,7 +251,8 @@ async fn post_catalog(State(state): State<IngressState>, request: Request) -> Re
         Ok(body) => {
             let mut response = Response::new(Body::from(body));
             response.headers_mut().insert(
-                header::CONTENT_TYPE, HeaderValue::from_static("application/json"),
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
             );
             secure_json_response(response)
         }
