@@ -8,6 +8,8 @@
 
 #[path = "../catalog.rs"]
 mod catalog;
+#[path = "../access_approval_json.rs"]
+mod access_approval_json;
 #[path = "../private_file.rs"]
 mod private_file;
 
@@ -228,15 +230,7 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
     tx.commit()
         .await
         .context("approval SQL commit outcome unknown; do not retry")?;
-    println!(
-        "{}",
-        serde_json::json!({
-            "schema_revision":1,"operation":"approve_inline_pure_one_step_v1",
-            "status":"approved_not_granted","request_id":run_id,
-            "authorization_event_id":event_id,"plan_hash":expected.plan_hash,
-            "execution":"not_started"
-        })
-    );
+    println!("{}", access_approval_json::approved(run_id, event_id, expected.plan_hash.as_str()));
     Ok(())
 }
 
@@ -254,13 +248,7 @@ async fn main() -> Result<()> {
     {
         // SQL errors, private paths, Access identities and credentials must
         // never be echoed by a user-triggered approval path.
-        println!(
-            "{}",
-            serde_json::json!({
-                "schema_revision":1,"operation":"approve_inline_pure_one_step_v1",
-                "status":"approval_refused","execution":"not_started"
-            })
-        );
+        println!("{}", access_approval_json::refused());
         anyhow::bail!("Access approval failed (redacted)");
     }
     Ok(())
