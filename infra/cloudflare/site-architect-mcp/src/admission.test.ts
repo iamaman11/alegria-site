@@ -155,6 +155,92 @@ test("status transport recognizes six independently constrained SQL/Temporal sta
   }
 });
 
+test("independently observed one-step History is returned without promoting provider effects", async () => {
+  const step = {
+    operation: { id: "semantic.entity_spans", revision: 1 },
+    state: "completed_owner_unverified",
+    receipt_blake3: "c".repeat(64),
+    next_action: "Independently verify the owner receipt and source before using the output.",
+  };
+  const nativeStatus = {
+    ...safeNativeStatus,
+    status: "temporal_start_history_verified_grant_confirmed",
+    grant_state: "start_confirmed",
+    temporal_start_history_attestation: "exact_server_history_matches_independent_sql_governance",
+    parent_workflow_run_id: "temporal-server-run-003",
+    step_outcome: step,
+  };
+  let calls = 0;
+  const service: AdmissionService = { fetch: async (request) => {
+    calls++;
+    assert.equal(request.url, "http://admission.internal/v1/one-step/status");
+    assert.equal((await request.json() as { scope: string }).scope, "site_architect.status_one");
+    return Response.json(nativeStatus);
+  }};
+  assert.deepEqual(await readOneStepStatus(service, subject, requestId, signingKeyHex), {
+    request_id: requestId, status: "observed", observation: nativeStatus,
+  });
+  assert.equal(calls, 1);
+  assert.equal(nativeStatus.execution, "not_confirmed");
+  assert.equal(nativeStatus.owner_admission, "not_issued_by_status");
+});
+
+test("one-step observation rejects forged states, unverified phases and receipt claims", async () => {
+  const completed = {
+    operation: { id: "semantic.entity_spans", revision: 1 },
+    state: "completed_owner_unverified",
+    receipt_blake3: "c".repeat(64),
+    next_action: "Independently verify the owner receipt and source before using the output.",
+  };
+  const failed = {
+    operation: { id: "semantic.entity_spans", revision: 1 },
+    instance: "one_step",
+    state: "validation_failed",
+    failure_kind: "timed_out",
+    observed_event_id: 17,
+    next_action: "Correct the operation input or owner configuration before a new authorized Start.",
+  };
+  const verified = {
+    ...safeNativeStatus,
+    status: "temporal_start_history_verified_grant_confirmed",
+    grant_state: "start_confirmed",
+    temporal_start_history_attestation: "exact_server_history_matches_independent_sql_governance",
+    parent_workflow_run_id: "temporal-server-run-004",
+    step_outcome: completed,
+  };
+  const goodFailed: AdmissionService = { fetch: async () => Response.json({ ...verified, step_outcome: failed }) };
+  assert.equal((await readOneStepStatus(goodFailed, subject, requestId, signingKeyHex)).status, "observed");
+
+  const bad = [
+    { ...safeNativeStatus, step_outcome: completed }, // No independently attested Temporal History.
+    { ...verified, step_outcome: { ...completed, state: "provider_verified" } },
+    { ...verified, step_outcome: { ...completed, receipt_blake3: "not-a-digest" } },
+    { ...verified, step_outcome: { ...completed, receipt_blake3: undefined } },
+    { ...verified, step_outcome: { ...completed, instance: "one_step" } },
+    { ...verified, step_outcome: { ...completed, observed_event_id: 33 } },
+    { ...verified, step_outcome: { ...completed, failure_kind: "failed" } },
+    { ...verified, step_outcome: { ...completed, next_action: "Untrusted\nnewline" } },
+    { ...verified, step_outcome: { ...completed, next_action: "x".repeat(257) } },
+    { ...verified, step_outcome: { ...completed, provider_token: "untrusted" } },
+    { ...verified, step_outcome: { ...completed, operation: { id: "unexpected\noperation", revision: 1 } } },
+    { ...verified, step_outcome: { ...failed, failure_kind: "provider_failure" } },
+    { ...verified, step_outcome: { ...failed, failure_kind: undefined } },
+    { ...verified, step_outcome: { ...failed, observed_event_id: undefined } },
+    { ...verified, step_outcome: { ...failed, observed_event_id: 0 } },
+    { ...verified, step_outcome: { ...failed, receipt_blake3: "d".repeat(64) } },
+    { ...verified, step_outcome: { ...failed, instance: undefined } },
+  ];
+  for (const value of bad) {
+    let calls = 0;
+    const service: AdmissionService = { fetch: async () => { calls++; return Response.json(value); } };
+    const result = await readOneStepStatus(service, subject, requestId, signingKeyHex);
+    assert.deepEqual(result, {
+      request_id: requestId, status: "status_unavailable", code: "unattested_status_reply",
+    }, JSON.stringify(value.step_outcome));
+    assert.equal(calls, 1, "an untrusted read must not retry");
+  }
+});
+
 test("status cannot dispatch without identity, canonical request ID, service or signer", async () => {
   let calls = 0;
   const service: AdmissionService = { fetch: async () => { calls++; throw Error("must not be called"); } };

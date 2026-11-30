@@ -342,8 +342,6 @@ def main() -> int:
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"FAIL catalog audit: {error}", file=sys.stderr)
             return 1
-    if args.coverage_json:
-        print(json.dumps(coverage(manifest, audited, catalog_routes), indent=2))
     incomplete = selected - (declared & audited)
     if args.require_complete_v3 and incomplete:
         print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(incomplete))}", file=sys.stderr)
@@ -361,7 +359,11 @@ def main() -> int:
     if missing_routes:
         print(f"FAIL missing source-declared structural V3 owner route: {', '.join(sorted(missing_routes))}", file=sys.stderr)
         return 1
+    # A required evidence gate must fail *before* producing a complete-looking
+    # machine-readable report. Otherwise a downstream reader can accidentally
+    # consume the JSON body while ignoring the non-zero process exit code.
     if args.coverage_json:
+        print(json.dumps(coverage(manifest, audited, catalog_routes), indent=2))
         return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "

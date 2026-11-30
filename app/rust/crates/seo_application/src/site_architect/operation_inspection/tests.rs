@@ -12,7 +12,7 @@ use crate::operation_adapter::semantic_extraction_registry;
 use crate::site_architect::{
     installed_semantic_operation_catalog, OperationAuthoringStageV1,
     OperationExecutionReadinessStatusV1, OperationGateV1, OperationNextActionV1,
-    OperationReadinessSummaryStatusV1,
+    OperationReadinessSummaryStatusV1, summarize_local_execution_readiness,
 };
 
 #[test]
@@ -300,4 +300,23 @@ fn every_installed_catalog_operation_stays_nonexecuting_without_independent_evid
         assert!(!readiness.user_start_verified);
         assert!(!readiness.group_execution_verified);
     }
+}
+
+#[test]
+fn catalog_only_summary_refuses_unattested_execution_counts() {
+    let catalog = registry();
+    let mut tools = describe_tools(&catalog).unwrap();
+    assert!(!tools.is_empty());
+    // Tool descriptions are public presentation objects. Their mutable flags
+    // are not an authenticated owner, grant or Temporal receipt attestation.
+    tools[0].execution_readiness.user_start_verified = true;
+    tools[0].execution_readiness.group_execution_verified = true;
+    let summary = summarize_local_execution_readiness(&tools);
+    assert_eq!(
+        summary.status,
+        OperationReadinessSummaryStatusV1::InstalledCatalogOnly
+    );
+    assert_eq!(summary.installed_versioned_operations, tools.len());
+    assert_eq!(summary.user_start_verified, 0);
+    assert_eq!(summary.group_execution_verified, 0);
 }

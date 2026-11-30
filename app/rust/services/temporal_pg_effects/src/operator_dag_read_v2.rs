@@ -23,7 +23,8 @@ use operation_protocol::{
     OperationDagReadChildPhaseV2, OperationDagReadChildProgressV1,
     OperationDagReadEffectAttestationV2, OperationDagReadProgressStepV1,
     OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
-    OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, OwnerResultV1,
+    OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, ObservedStepOutcome,
+    OperationRef, OwnerResultV1,
     OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
     DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES, DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
     DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
@@ -522,6 +523,64 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
         "verified native V2 status exceeds existing reply budget"
     );
     Ok(inspection)
+}
+
+/// An internal, independently authenticated read for a previously scoped
+/// one-use request. The request_id -> canonical run identity and exact
+/// operation/plan must have come from the tenant/principal-scoped SQL grant,
+/// never from the remote MCP caller. This does not expose a new listener or
+/// promote a Temporal Child completion into provider/receipt attestation.
+pub(super) struct ObservedGrantedOneStepProof {
+    pub parent_workflow_run_id: String,
+    pub parent_start_sha256: String,
+    pub outcome: Option<ObservedStepOutcome>,
+}
+
+pub(super) async fn observed_granted_one_step(
+    canonical_run_id: Uuid,
+    expected_plan_hash: &str,
+    expected_operation: &OperationRef,
+) -> Result<ObservedGrantedOneStepProof> {
+    let report = read_verified_run_locator(RunLocator {
+        canonical_run_id,
+        include_progress: Some(true),
+    })
+    .await?;
+    let outcome = project_granted_one_step(&report, expected_plan_hash, expected_operation)?;
+    Ok(ObservedGrantedOneStepProof {
+        parent_workflow_run_id: report.parent_workflow_run_id,
+        parent_start_sha256: report.parent_start_sha256,
+        outcome,
+    })
+}
+
+fn project_granted_one_step(
+    report: &SafeRunInspection,
+    expected_plan_hash: &str,
+    expected_operation: &OperationRef,
+) -> Result<Option<ObservedStepOutcome>> {
+    ensure!(
+        report.step_count == 1
+            && report.plan_hash == expected_plan_hash
+            && expected_operation.revision > 0,
+        "grant and independently attested Temporal one-step plan differ"
+    );
+    let outcome = if let Some(trace) = &report.trace_v2 {
+        ensure!(trace.has_valid_shape(1), "invalid completed one-step trace");
+        trace.steps.first().map(|step| step.observed_outcome())
+    } else if let Some(progress) = &report.progress {
+        ensure!(progress.has_valid_shape(1), "invalid one-step progress");
+        progress.steps.first().map(|step| step.observed_outcome())
+    } else {
+        None
+    };
+    if let Some(observed) = &outcome {
+        ensure!(
+            &observed.operation == expected_operation,
+            "observed one-step operation differs from independently issued grant"
+        );
+    }
+    Ok(outcome)
 }
 
 fn classify_server_result(
@@ -1337,6 +1396,66 @@ mod tests {
         assert!(!json.contains("payload"));
         assert!(!json.contains("provider_success"));
         assert!(!json.contains("command_bytes"));
+    }
+
+    #[test]
+    fn granted_projection_requires_one_matching_sql_scoped_operation_and_plan() {
+        use operation_protocol::{ObservedFailureKind, ObservedStepState};
+
+        let operation = OperationRef {
+            id: "acquisition.classify_source_page".into(),
+            revision: 1,
+        };
+        let plan_hash = "a".repeat(64);
+        let mut report = SafeRunInspection {
+            operation: OPERATION,
+            status: "temporal_failed_owner_unverified",
+            canonical_run_id: Uuid::new_v4(),
+            parent_workflow_run_id: Uuid::new_v4().to_string(),
+            plan_hash: plan_hash.clone(),
+            parent_start_sha256: "b".repeat(64),
+            step_count: 1,
+            owner_result_count: 0,
+            result_blake3: None,
+            trace: None,
+            trace_v2: None,
+            progress: Some(OperationDagReadProgressV1 {
+                schema_revision: DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
+                steps: vec![OperationDagReadProgressStepV1 {
+                    instance: "only".into(),
+                    operation: operation.clone(),
+                    validation: OperationDagReadChildProgressV1::Failed { event_id: 7 },
+                    execution: OperationDagReadChildProgressV1::NotObserved,
+                }],
+            }),
+            governance_currently_active: false,
+            temporal_history_attestation: "independent_native_server_start",
+            owner_receipt_attestation: "not_independently_verified",
+            source_authentication: "not_independently_attested",
+            next_action: "Inspect ValidateOnly History.",
+        };
+        let observed = project_granted_one_step(&report, &plan_hash, &operation)
+            .unwrap()
+            .expect("verified Validation failure");
+        assert_eq!(observed.state, ObservedStepState::ValidationFailed);
+        assert_eq!(observed.failure_kind, Some(ObservedFailureKind::Failed));
+        assert_eq!(observed.observed_event_id, Some(7));
+        assert!(observed.receipt_blake3.is_none());
+
+        assert!(project_granted_one_step(&report, &"f".repeat(64), &operation).is_err());
+        assert!(project_granted_one_step(
+            &report,
+            &plan_hash,
+            &OperationRef { id: "semantic.entity_spans".into(), revision: 1 }
+        )
+        .is_err());
+        report.step_count = 2;
+        assert!(project_granted_one_step(&report, &plan_hash, &operation).is_err());
+        report.step_count = 1;
+        report.progress = None;
+        assert!(project_granted_one_step(&report, &plan_hash, &operation)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

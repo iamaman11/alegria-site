@@ -21,7 +21,8 @@ use operation_protocol::{
     verify_signed_one_step_admission_v1, verify_signed_one_step_status_v1, ArtifactId,
     IndependentlyAuthenticatedOneStepPolicyV1, OneStepRequestIssuanceStateV1,
     OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId,
-    OperationRef, PlanHash, SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1,
+    ObservedStepOutcome, OperationRef, PlanHash, SignedOneStepAdmissionV1,
+    SiteArchitectExpectedStartV1,
     TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
@@ -660,6 +661,7 @@ struct GrantedStartStatusLocatorV1 {
 struct GrantedStatusSnapshot {
     state: PersistedGrantedStartState,
     canonical_run_id: uuid::Uuid,
+    operation: OperationRef,
     workflow_id: String,
     plan_hash: String,
     reservation_nonce: Option<uuid::Uuid>,
@@ -821,7 +823,8 @@ async fn checked_granted_status_snapshot(
     request_id: uuid::Uuid,
 ) -> Result<GrantedStatusSnapshot> {
     let row = sqlx::query(
-        "SELECT run_id,tenant_id,context_key,parent_workflow_id,plan_hash,state,
+        "SELECT run_id,tenant_id,context_key,operation_id,operation_revision,
+                parent_workflow_id,plan_hash,state,
                 issued_by::text AS issuer,session_user::text AS reader,
                 reserved_by::text AS reserver,reservation_nonce,
                 (revoked_at IS NULL AND expires_at > clock_timestamp()) AS authorization_active
@@ -854,10 +857,15 @@ async fn checked_granted_status_snapshot(
         "one-shot grant issuer/reserver or persistence state is untrusted"
     );
     let canonical_run_id: uuid::Uuid = row.try_get("run_id")?;
+    let operation = OperationRef {
+        id: OperationId(row.try_get::<String, _>("operation_id")?),
+        revision: u32::try_from(row.try_get::<i32, _>("operation_revision")?)?,
+    };
     let workflow_id: String = row.try_get("parent_workflow_id")?;
     let plan_hash: String = row.try_get("plan_hash")?;
     ensure!(
         !canonical_run_id.is_nil()
+            && operation.revision > 0
             && workflow_id == operation_dag_parent_workflow_id_v2(&canonical_run_id.to_string())
             && plan_hash.len() == 64
             && plan_hash
@@ -870,6 +878,7 @@ async fn checked_granted_status_snapshot(
     Ok(GrantedStatusSnapshot {
         state,
         canonical_run_id,
+        operation,
         workflow_id,
         plan_hash,
         reservation_nonce: nonce,
@@ -891,6 +900,10 @@ struct SafeGrantedStartStatusV1 {
     temporal_start_history_attestation: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_workflow_run_id: Option<String>,
+    /// A bounded, provider-free projection of independently read V2 server
+    /// History. Absent unless the request-scoped Start is itself attested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_outcome: Option<ObservedStepOutcome>,
     execution: &'static str,
     owner_admission: &'static str,
     next_action: &'static str,
@@ -965,30 +978,44 @@ async fn try_read_granted_single_status(
     )
     .await
     .context("one-shot status grant read timed out")??;
-    let attested_server_run = if snapshot.state.requires_history_inspection() {
+    let (attested_server_run, observed_step) = if snapshot.state.requires_history_inspection() {
         // A separate SELECT-only tenant login reads independently issued
         // governance. Any credential, History or hash mismatch produces NO
         // positive attestation; the grant remains SQL-canonical and consumed.
-        timeout(
-            Duration::from_secs(30),
-            independently_attest_granted_parent_start_history(
-                &policy.tenant,
-                &policy.context,
-                snapshot.canonical_run_id,
-                &snapshot.workflow_id,
-                &snapshot.plan_hash,
-                &snapshot.status_reader_login,
-                &policy.trusted_reserver,
+        // Run the separate exact V2 operation-history read concurrently so
+        // this optional diagnostic never adds another serial 30s wait to the
+        // bounded signed status RPC. Neither task may mutate grant or Start.
+        let (start, step) = tokio::join!(
+            timeout(
+                Duration::from_secs(30),
+                independently_attest_granted_parent_start_history(
+                    &policy.tenant,
+                    &policy.context,
+                    snapshot.canonical_run_id,
+                    &snapshot.workflow_id,
+                    &snapshot.plan_hash,
+                    &snapshot.status_reader_login,
+                    &policy.trusted_reserver,
+                ),
             ),
+            timeout(
+                Duration::from_secs(30),
+                operator_dag_read_v2::observed_granted_one_step(
+                    snapshot.canonical_run_id,
+                    &snapshot.plan_hash,
+                    &snapshot.operation,
+                ),
+            ),
+        );
+        (
+            start.ok().and_then(|result| result.ok()).flatten(),
+            step.ok().and_then(|result| result.ok()),
         )
-        .await
-        .ok()
-        .and_then(|result| result.ok())
-        .flatten()
     } else {
-        None
+        (None, None)
     };
     let exact_server_history = attested_server_run.is_some();
+    let step_outcome = verified_start_step_outcome(attested_server_run.as_ref(), observed_step);
     Ok(SafeGrantedStartStatusV1 {
         schema_revision: 1,
         operation: "site_architect_read_granted_single_v1",
@@ -1004,10 +1031,29 @@ async fn try_read_granted_single_status(
             "unavailable_or_unverified"
         },
         parent_workflow_run_id: attested_server_run.map(|proof| proof.parent_workflow_run_id),
+        step_outcome,
         execution: "not_confirmed",
         owner_admission: "not_issued_by_status",
         next_action: snapshot.state.next_action(exact_server_history),
     })
+}
+
+fn verified_start_step_outcome(
+    start: Option<&GrantedParentStartProof>,
+    read: Option<operator_dag_read_v2::ObservedGrantedOneStepProof>,
+) -> Option<ObservedStepOutcome> {
+    // Even two independently valid read-only reports must attest the SAME
+    // immutable server Run ID and exact Start input. A stale/reused V2 run
+    // cannot furnish a Child observation for another granted request.
+    match (start, read) {
+        (Some(start), Some(read))
+            if start.parent_workflow_run_id == read.parent_workflow_run_id
+                && start.parent_start_sha256 == read.parent_start_sha256 =>
+        {
+            read.outcome
+        }
+        _ => None,
+    }
 }
 
 /// History verification and grant confirmation deliberately form a separate
@@ -2244,6 +2290,88 @@ mod tests {
         assert!(confirmed.next_action(true).contains("provider receipt"));
         assert!(PersistedGrantedStartState::from_sql("start_submitted").is_err());
         assert!(PersistedGrantedStartState::from_sql("completed").is_err());
+    }
+
+    #[test]
+    fn signed_request_status_exposes_step_only_after_independent_start_history() {
+        use operation_protocol::{ObservedFailureKind, ObservedStepState};
+
+        let observed = ObservedStepOutcome {
+            operation: OperationRef {
+                id: "acquisition.classify_source_page".into(),
+                revision: 1,
+            },
+            instance: Some("only".into()),
+            state: ObservedStepState::ValidationFailed,
+            failure_kind: Some(ObservedFailureKind::Failed),
+            observed_event_id: Some(12),
+            receipt_blake3: None,
+            next_action: "Correct the operation input or owner configuration before a new authorized Start.",
+        };
+        let start = GrantedParentStartProof {
+            parent_workflow_run_id: uuid::Uuid::new_v4().to_string(),
+            parent_start_sha256: "a".repeat(64),
+        };
+        let read = |run_id: String, sha: String, outcome: Option<ObservedStepOutcome>| {
+            operator_dag_read_v2::ObservedGrantedOneStepProof {
+                parent_workflow_run_id: run_id,
+                parent_start_sha256: sha,
+                outcome,
+            }
+        };
+        assert!(verified_start_step_outcome(
+            None,
+            Some(read(
+                start.parent_workflow_run_id.clone(),
+                start.parent_start_sha256.clone(),
+                Some(observed.clone()),
+            )),
+        )
+        .is_none());
+        assert!(verified_start_step_outcome(Some(&start), None).is_none());
+        assert!(verified_start_step_outcome(
+            Some(&start),
+            Some(read(
+                uuid::Uuid::new_v4().to_string(),
+                start.parent_start_sha256.clone(),
+                Some(observed.clone()),
+            )),
+        )
+        .is_none());
+        assert!(verified_start_step_outcome(
+            Some(&start),
+            Some(read(
+                start.parent_workflow_run_id.clone(),
+                "b".repeat(64),
+                Some(observed.clone()),
+            )),
+        )
+        .is_none());
+        assert!(verified_start_step_outcome(
+            Some(&start),
+            Some(read(
+                start.parent_workflow_run_id.clone(),
+                start.parent_start_sha256.clone(),
+                None,
+            )),
+        )
+        .is_none());
+        let verified = verified_start_step_outcome(
+            Some(&start),
+            Some(read(
+                start.parent_workflow_run_id.clone(),
+                start.parent_start_sha256.clone(),
+                Some(observed),
+            )),
+        )
+        .unwrap();
+        let outcome = serde_json::to_value(&verified).unwrap();
+        assert_eq!(outcome["state"], "validation_failed");
+        assert_eq!(outcome["failure_kind"], "failed");
+        assert_eq!(outcome["observed_event_id"], 12);
+        assert!(outcome.get("receipt_blake3").is_none());
+        assert!(outcome.get("provider_result").is_none());
+        assert!(outcome.get("source_bytes").is_none());
     }
 
     #[test]

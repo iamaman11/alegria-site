@@ -44,6 +44,46 @@ export const startToolOutputV1Schema = z.strictObject({
   result: startReplyV1Schema,
 });
 
+// Same public observation vocabulary as operation_protocol::ObservedStepOutcome.
+// It is an exact Temporal History projection, never proof of a provider effect.
+const observedStepStateSchema = z.enum([
+  "waiting_for_validation", "validating", "validation_failed", "waiting_for_execution",
+  "executing", "execution_failed", "execution_completed_receipt_not_observed",
+  "completed_owner_unverified",
+]);
+const observedFailureKindSchema = z.enum([
+  "start_failed", "failed", "canceled", "timed_out", "terminated",
+]);
+
+export const observedStepOutcomeSchema = z.strictObject({
+  operation: z.strictObject({
+    id: z.string().regex(/^[A-Za-z0-9._-]{1,256}$/),
+    revision: z.number().int().min(1).max(4_294_967_295),
+  }),
+  instance: z.string().regex(/^[A-Za-z0-9._-]{1,256}$/).optional(),
+  state: observedStepStateSchema,
+  failure_kind: observedFailureKindSchema.optional(),
+  observed_event_id: z.number().int().positive().safe().optional(),
+  receipt_blake3: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  // This explanation belongs to the native protocol owner. The Worker only
+  // bounds and redacts control characters; it does not maintain a second
+  // language-dependent catalog of diagnostic sentences.
+  next_action: z.string().min(1).max(256).regex(/^[\x20-\x7e]+$/),
+}).superRefine((value, ctx) => {
+  const completed = value.state === "completed_owner_unverified";
+  const failed = value.state === "validation_failed" || value.state === "execution_failed";
+  const waiting = value.state === "waiting_for_validation";
+  if (Boolean(value.receipt_blake3) !== completed || Boolean(value.instance) === completed) {
+    ctx.addIssue({ code: "custom", path: ["receipt_blake3"], message: "inconsistent receipt or step identity" });
+  }
+  if (Boolean(value.failure_kind) !== failed) {
+    ctx.addIssue({ code: "custom", path: ["failure_kind"], message: "inconsistent failure state" });
+  }
+  if (Boolean(value.observed_event_id) !== (!waiting && !completed)) {
+    ctx.addIssue({ code: "custom", path: ["observed_event_id"], message: "inconsistent Temporal event" });
+  }
+});
+
 export const nativeRequestStatusV1Schema = z.strictObject({
   schema_revision: z.literal(1),
   operation: z.literal("site_architect_read_granted_single_v1"),
@@ -61,6 +101,7 @@ export const nativeRequestStatusV1Schema = z.strictObject({
   parent_workflow_run_id: z.string().min(1).max(256).optional(),
   execution: z.literal("not_confirmed"),
   owner_admission: z.literal("not_issued_by_status"),
+  step_outcome: observedStepOutcomeSchema.optional(),
   next_action: z.string().min(1).max(1024),
 }).superRefine((value, ctx) => {
   // Rust derives this ID from the immutable run UUID. Do not treat an
@@ -83,6 +124,12 @@ export const nativeRequestStatusV1Schema = z.strictObject({
   if (Boolean(value.parent_workflow_run_id) !== historyVerified
     || (historyVerified && !["start_outcome_unknown", "start_confirmed"].includes(value.grant_state))) {
     ctx.addIssue({ code: "custom", path: ["parent_workflow_run_id"], message: "inconsistent Temporal attestation" });
+  }
+  // The native operator obtains this projection only by reading an exact
+  // independently governed V2 run. A SQL-only or Start-only status cannot
+  // assert any Child phase, receipt or next action.
+  if (value.step_outcome && !historyVerified) {
+    ctx.addIssue({ code: "custom", path: ["step_outcome"], message: "step evidence without verified History" });
   }
 });
 
