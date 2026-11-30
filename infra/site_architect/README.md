@@ -243,6 +243,24 @@ and confirm server Temporal History/receipt. Do not treat the fixture's own
 hashes or successful export as independent authorization evidence. Production
 and real-source Start remain **NO-GO**.
 
+## Prepare ACQ-01 from a captured page
+
+The native Acquisition binary accepts one JSON object on stdin with
+`--prepare-pilot-classify-source-v1`. Pin `WORKER_BUILD_ID` to the installed
+owner image. Pass the same fields used by the offline fixture in the
+`parameters` object. In `source` pass `url`, `final_url`, `content_type`,
+`status_code`, `raw_html`, `raw_html_bytes` and `content_hash` (the BLAKE3 of
+the exact stored UTF-8 HTML bytes). Read those fields from the tenant's
+captured row. The native transform checks the snapshot and computes the
+typed input and plan hashes. Its output reports
+`captured_source_prepared_not_authorized_not_started` and includes the source
+issuer, request issuer and private Start candidate intents.
+
+The source issuer must independently re-read that row under its tenant-bound
+SQL identity. The request issuer still requires a separate human approval of
+the exact request and plan. The preparation command opens no connection and
+does not write or grant anything.
+
 ## ACQ-01 Windows B: operator-prepared, seven-owner physical admission
 
 The repeatable preparation command is separate from container lifecycle,

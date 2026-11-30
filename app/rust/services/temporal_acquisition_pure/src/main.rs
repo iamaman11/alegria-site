@@ -522,6 +522,19 @@ async fn main() -> Result<()> {
             println!("{document}");
             return Ok(());
         }
+        if argument == "--prepare-pilot-classify-source-v1" {
+            ensure!(
+                args.next().is_none(),
+                "expected captured source JSON on stdin"
+            );
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            let document = pilot_classify_fixture_json::prepare_captured_source_from_reader(
+                std::io::stdin().lock(),
+                &build_id,
+            )?;
+            println!("{document}");
+            return Ok(());
+        }
         if argument == "--export-trusted-catalog-v3" {
             ensure!(args.next().is_none(), "unexpected catalog export arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;

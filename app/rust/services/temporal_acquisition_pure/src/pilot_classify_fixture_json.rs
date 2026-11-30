@@ -1,8 +1,6 @@
-//! Test-only JSON boundary for offline authoring of a *non-authorizing* one-step Acquisition
-//! fixture. The fixture is pinned to synthetic .test HTML, one approved
-//! operation and a zero-provider budget. No SQL, Temporal, network or grant
-//! effect occurs here. Distinct real SQL principals and an independently
-//! authenticated Access subject are still required before any Start.
+//! Offline preparation of a single Acquisition plan for the isolated pilot.
+//! The source issuer independently reads and validates the stored HTML. This
+//! module prepares candidate intents and has no authority to issue a grant.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -31,8 +29,12 @@ const PILOT_TENANT: &str = "site-architect-pilot";
 const PILOT_SOURCE_URL: &str = "https://ci-native-source.example.test/approved-directory";
 const PILOT_RAW_HTML: &str = "<html><head><title>Approved directory</title></head><body><main><p>Locations and requirements</p></main></body></html>";
 const MAX_INPUT_BYTES: u64 = 4096;
+const MAX_ADMITTED_SOURCE_BYTES: usize = 65_536;
+// Allow JSON escaping of the owner's 2 MiB maximum captured HTML size.
+const MAX_CAPTURE_INPUT_BYTES: u64 = 12 * 1024 * 1024 + MAX_INPUT_BYTES;
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 struct PilotFixtureParametersV1 {
     schema_revision: u16,
@@ -45,6 +47,40 @@ struct PilotFixtureParametersV1 {
     expires_at_unix_seconds: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapturedSourceInputV1 {
+    parameters: PilotFixtureParametersV1,
+    source: CapturedHtmlInputV1,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapturedHtmlInputV1 {
+    url: String,
+    final_url: String,
+    content_type: String,
+    status_code: i16,
+    raw_html: String,
+    raw_html_bytes: i32,
+    content_hash: String,
+}
+
+impl CapturedHtmlInputV1 {
+    fn into_snapshot(self, page_id: i64) -> CapturedHtmlPageV1 {
+        CapturedHtmlPageV1 {
+            page_id,
+            url: self.url,
+            final_url: Some(self.final_url),
+            content_type: Some(self.content_type),
+            status_code: Some(self.status_code),
+            raw_html: Some(self.raw_html),
+            raw_html_bytes: Some(self.raw_html_bytes),
+            content_hash: Some(self.content_hash),
+        }
+    }
+}
+
 fn checked_uuid(value: &str) -> Result<()> {
     let id = Uuid::parse_str(value).context("pilot fixture requires a UUID")?;
     ensure!(
@@ -55,6 +91,31 @@ fn checked_uuid(value: &str) -> Result<()> {
 }
 
 fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<serde_json::Value> {
+    let snapshot = CapturedHtmlPageV1 {
+        page_id: parameters.source_page_id,
+        url: PILOT_SOURCE_URL.to_owned(),
+        final_url: Some(PILOT_SOURCE_URL.to_owned()),
+        content_type: Some("text/html".to_owned()),
+        status_code: Some(200),
+        raw_html: Some(PILOT_RAW_HTML.to_owned()),
+        raw_html_bytes: Some(i32::try_from(PILOT_RAW_HTML.len())?),
+        content_hash: Some(owner_content_hash(PILOT_RAW_HTML.as_bytes())),
+    };
+    let mut document = prepare(parameters, &snapshot, build_id)?;
+    document["status"] = "synthetic_fixture_not_authorized_not_started".into();
+    let source = document["source_snapshot"]
+        .as_object_mut()
+        .context("pilot snapshot is not an object")?;
+    source.remove("final_url");
+    source.insert("raw_html".to_owned(), PILOT_RAW_HTML.into());
+    Ok(document)
+}
+
+fn prepare(
+    parameters: &PilotFixtureParametersV1,
+    snapshot: &CapturedHtmlPageV1,
+    build_id: &str,
+) -> Result<serde_json::Value> {
     ensure!(
         parameters.schema_revision == 1,
         "wrong pilot fixture schema"
@@ -67,19 +128,19 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
                 .context_key
                 .bytes()
                 .all(|byte| { byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' }),
-        "pilot context is not a restricted synthetic context"
+        "invalid isolated pilot context"
     );
-    for id in [
+    let identifiers = [
         &parameters.source_record_id,
         &parameters.run_id,
         &parameters.request_id,
         &parameters.authorization_event_id,
-    ] {
+    ];
+    for id in identifiers {
         checked_uuid(id)?;
     }
     ensure!(
-        parameters.run_id != parameters.request_id
-            && parameters.request_id != parameters.authorization_event_id,
+        identifiers.into_iter().collect::<BTreeSet<_>>().len() == identifiers.len(),
         "pilot identifiers must be separate"
     );
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -94,17 +155,11 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
         routes.catalog().contract(&installed.reference).is_some(),
         "compiled pilot Acquisition contract is absent"
     );
-    let raw_hash = owner_content_hash(PILOT_RAW_HTML.as_bytes());
-    let transformed = classify_source_page_payload_from_pinned_html_v1(&CapturedHtmlPageV1 {
-        page_id: parameters.source_page_id,
-        url: PILOT_SOURCE_URL.to_owned(),
-        final_url: Some(PILOT_SOURCE_URL.to_owned()),
-        content_type: Some("text/html".to_owned()),
-        status_code: Some(200),
-        raw_html: Some(PILOT_RAW_HTML.to_owned()),
-        raw_html_bytes: Some(i32::try_from(PILOT_RAW_HTML.len())?),
-        content_hash: Some(raw_hash.clone()),
-    })?;
+    let transformed = classify_source_page_payload_from_pinned_html_v1(snapshot)?;
+    ensure!(
+        transformed.payload.len() <= MAX_ADMITTED_SOURCE_BYTES,
+        "typed capture exceeds the pilot source budget"
+    );
     let scope = RunScope {
         tenant_id: PILOT_TENANT.to_owned(),
         run_id: parameters.run_id.clone(),
@@ -180,7 +235,7 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
     };
     preflight_unadmitted_single_operation_v2_start(&run, &routes, &expected)?;
     let limits = OneStepResourceLimitsV1 {
-        max_admitted_source_bytes: 65536,
+        max_admitted_source_bytes: MAX_ADMITTED_SOURCE_BYTES as u32,
         max_effect_dispatches: 0,
         max_provider_requests: 0,
         currency_code: "USD".to_owned(),
@@ -201,23 +256,78 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
     })?;
     let source_snapshot = serde_json::json!({
         "source_page_id": parameters.source_page_id,
-        "url": PILOT_SOURCE_URL,
-        "raw_html": PILOT_RAW_HTML,
-        "content_hash": raw_hash,
-        "raw_html_bytes": PILOT_RAW_HTML.len(),
-        "content_type": "text/html",
-        "status_code": 200,
+        "url": &snapshot.url,
+        "final_url": &snapshot.final_url,
+        "content_hash": transformed.raw_content_hash,
+        "raw_html_bytes": snapshot.raw_html_bytes,
+        "content_type": &snapshot.content_type,
+        "status_code": snapshot.status_code,
     });
-    let exact_start = serde_json::json!({
-        "schema_revision": 1,
-        "run": &run,
-        "context_key": &parameters.context_key,
-        "expected": &expected,
-        "expires_at_unix_seconds": u64::try_from(parameters.expires_at_unix_seconds)?,
-    });
+    #[derive(serde::Serialize)]
+    struct ExactStart<'a> {
+        schema_revision: u16,
+        run: &'a OperationDagRunV6,
+        context_key: &'a str,
+        expected: &'a SiteArchitectExpectedStartV1,
+        expires_at_unix_seconds: u64,
+    }
+    #[derive(serde::Serialize)]
+    struct PrivateStart<'a> {
+        schema_revision: u16,
+        request_id: &'a str,
+        intent: ExactStart<'a>,
+    }
+    let private_start = PrivateStart {
+        schema_revision: 1,
+        request_id: &parameters.request_id,
+        intent: ExactStart {
+            schema_revision: 1,
+            run: &run,
+            context_key: &parameters.context_key,
+            expected: &expected,
+            expires_at_unix_seconds: u64::try_from(parameters.expires_at_unix_seconds)?,
+        },
+    };
+    #[derive(serde::Serialize)]
+    struct SourceIntent<'a> {
+        schema_revision: u16,
+        run: &'a OperationDagRunV6,
+        context_key: &'a str,
+        source_page_id: i64,
+        expires_at_unix_seconds: i64,
+    }
+    #[derive(serde::Serialize)]
+    struct RequestIntent<'a> {
+        schema_revision: u16,
+        request_id: &'a str,
+        authorization_event_id: &'a str,
+        run: &'a OperationDagRunV6,
+        expected: &'a SiteArchitectExpectedStartV1,
+        context_key: &'a str,
+        expires_at_unix_seconds: i64,
+    }
+    let source_intent = SourceIntent {
+        schema_revision: 1,
+        run: &run,
+        context_key: &parameters.context_key,
+        source_page_id: parameters.source_page_id,
+        expires_at_unix_seconds: parameters.expires_at_unix_seconds,
+    };
+    let request_intent = RequestIntent {
+        schema_revision: 1,
+        request_id: &parameters.request_id,
+        authorization_event_id: &parameters.authorization_event_id,
+        run: &run,
+        expected: &expected,
+        context_key: &parameters.context_key,
+        expires_at_unix_seconds: parameters.expires_at_unix_seconds,
+    };
+    let source_intent_canonical_json = serde_json::to_string(&source_intent)?;
+    let request_intent_canonical_json = serde_json::to_string(&request_intent)?;
+    let private_start_canonical_json = serde_json::to_string(&private_start)?;
     Ok(serde_json::json!({
         "schema_revision": 1,
-        "status": "synthetic_fixture_not_authorized_not_started",
+        "status": "captured_source_prepared_not_authorized_not_started",
         "tenant_id": PILOT_TENANT,
         "operation": &installed.reference,
         "build_id": build_id,
@@ -232,27 +342,12 @@ fn generate(parameters: &PilotFixtureParametersV1, build_id: &str) -> Result<ser
         "resource_limits": limits,
         "run": &run,
         "expected": &expected,
-        "source_issuer_intent": {
-            "schema_revision": 1,
-            "run": &run,
-            "context_key": &parameters.context_key,
-            "source_page_id": parameters.source_page_id,
-            "expires_at_unix_seconds": parameters.expires_at_unix_seconds,
-        },
-        "request_issuer_intent": {
-            "schema_revision": 1,
-            "request_id": &parameters.request_id,
-            "authorization_event_id": &parameters.authorization_event_id,
-            "run": &run,
-            "expected": &expected,
-            "context_key": &parameters.context_key,
-            "expires_at_unix_seconds": parameters.expires_at_unix_seconds,
-        },
-        "private_start_intent": {
-            "schema_revision": 1,
-            "request_id": &parameters.request_id,
-            "intent": exact_start,
-        },
+        "source_issuer_intent": source_intent,
+        "source_issuer_intent_canonical_json": source_intent_canonical_json,
+        "request_issuer_intent": request_intent,
+        "request_issuer_intent_canonical_json": request_intent_canonical_json,
+        "private_start_intent": private_start,
+        "private_start_intent_canonical_json": private_start_canonical_json,
     }))
 }
 
@@ -273,6 +368,24 @@ pub(super) fn export_pilot_fixture_from_reader(
     );
     let parameters: PilotFixtureParametersV1 = serde_json::from_slice(&bytes)?;
     generate(&parameters, build_id)
+}
+
+pub(super) fn prepare_captured_source_from_reader(
+    reader: impl Read,
+    build_id: &str,
+) -> Result<serde_json::Value> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_CAPTURE_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_CAPTURE_INPUT_BYTES,
+        "captured source input too large"
+    );
+    let input: CapturedSourceInputV1 = serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("invalid captured source JSON"))?;
+    let snapshot = input.source.into_snapshot(input.parameters.source_page_id);
+    prepare(&input.parameters, &snapshot, build_id)
 }
 
 #[cfg(test)]
@@ -332,6 +445,126 @@ mod tests {
             document["private_start_intent"]["intent"]["run"],
             document["run"]
         );
+    }
+
+    #[test]
+    fn prepares_real_snapshot_and_rejects_substituted_bytes() {
+        let mut input = serde_json::json!({
+            "parameters": params(),
+            "source": {
+                "url": "https://www.eeas.europa.eu/belarus/travel-study_en",
+                "final_url": "https://www.eeas.europa.eu/belarus/travel-study_en",
+                "content_type": "text/html",
+                "status_code": 200,
+                "raw_html": PILOT_RAW_HTML,
+                "raw_html_bytes": PILOT_RAW_HTML.len(),
+                "content_hash": owner_content_hash(PILOT_RAW_HTML.as_bytes()),
+            }
+        });
+        let bytes = serde_json::to_vec(&input).unwrap();
+        let doc = prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).unwrap();
+        assert_eq!(
+            doc["status"],
+            "captured_source_prepared_not_authorized_not_started"
+        );
+        assert!(doc["source_snapshot"].get("raw_html").is_none());
+        assert_eq!(doc["source_issuer_intent"]["source_page_id"], 42);
+        assert_eq!(
+            doc["source_issuer_intent"]["run"],
+            doc["request_issuer_intent"]["run"]
+        );
+        assert_eq!(doc["run"], doc["private_start_intent"]["intent"]["run"]);
+        for name in [
+            "source_issuer_intent",
+            "request_issuer_intent",
+            "private_start_intent",
+        ] {
+            let canonical = doc[format!("{name}_canonical_json")].as_str().unwrap();
+            assert!(canonical.starts_with(r#"{"schema_revision":1,"#));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(canonical).unwrap(),
+                doc[name]
+            );
+        }
+        assert_eq!(doc["resource_limits"]["max_effect_dispatches"], 0);
+
+        input["source"]["content_hash"] = "0".repeat(64).into();
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err());
+    }
+
+    #[test]
+    fn captured_source_rejects_invalid_capture_metadata_and_extra_fields() {
+        let source = serde_json::json!({
+            "parameters": params(),
+            "source": {
+                "url": PILOT_SOURCE_URL,
+                "final_url": PILOT_SOURCE_URL,
+                "content_type": "text/html",
+                "status_code": 200,
+                "raw_html": PILOT_RAW_HTML,
+                "raw_html_bytes": PILOT_RAW_HTML.len(),
+                "content_hash": owner_content_hash(PILOT_RAW_HTML.as_bytes()),
+            }
+        });
+        for (field, value) in [
+            (
+                "raw_html_bytes",
+                serde_json::json!(PILOT_RAW_HTML.len() + 1),
+            ),
+            ("content_type", serde_json::json!("application/json")),
+            ("status_code", serde_json::json!(404)),
+            ("final_url", serde_json::json!("file:///local-page")),
+        ] {
+            let mut invalid = source.clone();
+            invalid["source"][field] = value;
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            assert!(
+                prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err(),
+                "accepted invalid capture field {field}"
+            );
+        }
+        let mut unexpected = source.clone();
+        unexpected["source"]["unexpected"] = true.into();
+        let bytes = serde_json::to_vec(&unexpected).unwrap();
+        assert!(prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err());
+
+        let mut duplicate = source;
+        let run_id = duplicate["parameters"]["run_id"].clone();
+        duplicate["parameters"]["request_id"] = run_id;
+        let bytes = serde_json::to_vec(&duplicate).unwrap();
+        assert!(prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err());
+    }
+
+    #[test]
+    fn captured_source_rejects_raw_and_typed_payload_over_budget() {
+        for html in [
+            format!(
+                "<html><body><main>{}</main></body></html>",
+                "x".repeat(2 * 1024 * 1024)
+            ),
+            format!(
+                "<html><body><main>{}</main></body></html>",
+                "word ".repeat(15_000)
+            ),
+        ] {
+            let input = serde_json::json!({
+                "parameters": params(),
+                "source": {
+                    "url": PILOT_SOURCE_URL,
+                    "final_url": PILOT_SOURCE_URL,
+                    "content_type": "text/html",
+                    "status_code": 200,
+                    "raw_html_bytes": html.len(),
+                    "content_hash": owner_content_hash(html.as_bytes()),
+                    "raw_html": html,
+                }
+            });
+            let bytes = serde_json::to_vec(&input).unwrap();
+            assert!(
+                prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err()
+            );
+        }
     }
 
     #[test]

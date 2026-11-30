@@ -711,7 +711,12 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
             .arg(ingress_port.to_string()).arg(request_id.to_string())
             .arg(&signer_key_file).arg(scenario)
             .output().expect("run Node private ingress fixture (Node >=24)");
-        assert!(output.status.success(), "private ingress fixture failed for {scenario}");
+        assert!(
+            output.status.success(),
+            "private ingress fixture failed for {scenario}: status={} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
         serde_json::from_slice(&output.stdout).expect("private ingress returns a bounded JSON reply")
     };
     for scenario in ["wrong-subject", "bad-signature", "expired"] {
