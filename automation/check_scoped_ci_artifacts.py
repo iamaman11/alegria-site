@@ -15,7 +15,8 @@ from scoped_ci_artifacts import (
     HARNESS_KIND_BY_PACKAGE, RUNTIME_KIND_BY_BINARY,
     RUNTIME_KIND_ORDER, main, planned_artifacts_for_report, produce,
     pure_packages_for_kinds, role_manifest, scoped_harness_compile_command,
-    install_selected, verify_role_bundle,
+    install_selected, verify_role_bundle, assert_safe_combined_features,
+    provider_free_combined_command, RUNTIME_COMMANDS,
 )
 
 
@@ -147,6 +148,42 @@ class ScopedArtifactPlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             role_manifest("arbitrary", report_for("cms_review_revision"))
 
+    def test_combined_command_is_provider_free_and_includes_each_selected_pure_binary(self) -> None:
+        packages = [
+            "temporal_acquisition_pure", "acquisition_source_issuer",
+            "temporal_seo_steps_pure", "temporal_truth_pure",
+            "temporal_semantic_pure", "one_step_request_issuer",
+        ]
+        command = provider_free_combined_command(packages)
+        self.assertEqual(command[:4], ["cargo", "build", "--locked", "--no-default-features"])
+        self.assertEqual(command[-1], "--bins")
+        self.assertNotIn("--features", command)
+        self.assertEqual([command[i + 1] for i, token in enumerate(command) if token == "-p"], [
+            "temporal_orchestrator", "temporal_pg_effects", *packages,
+        ])
+
+    def test_featureful_package_or_default_temporal_cannot_enter_combined_graph(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unreviewed package"):
+            provider_free_combined_command(["temporal_dataforseo"])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            provider_free_combined_command(["temporal_truth_pure", "temporal_truth_pure"])
+        generic = {
+            "package": {"name": "temporal_orchestrator"},
+            "features": {"default": [], "legacy-qdrant-v1": [], "legacy-workflows": []},
+        }
+        with patch("scoped_ci_artifacts.tomllib.loads", side_effect=[
+            {**generic, "features": {**generic["features"], "default": ["legacy-workflows"]}},
+        ]):
+            with self.assertRaisesRegex(ValueError, "generic Temporal"):
+                assert_safe_combined_features(["temporal_truth_pure"])
+        with patch("scoped_ci_artifacts.tomllib.loads", side_effect=[
+            generic,
+            {"package": {"name": "temporal_pg_effects"}},
+            {"package": {"name": "temporal_truth_pure"}, "features": {"default": ["legacy-workflows"]}},
+        ]):
+            with self.assertRaisesRegex(ValueError, "unreviewed Cargo features"):
+                assert_safe_combined_features(["temporal_truth_pure"])
+
 
 class ScopedArtifactProducerTests(unittest.TestCase):
     def test_pure_owners_are_compiled_together_and_v3_before_all_legacy(self) -> None:
@@ -162,14 +199,37 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                 manifest = produce("runtime", source, output)
             self.assertEqual(json.loads((output / "plan.json").read_text()), manifest)
             self.assertEqual([call.args[0] for call in pack.call_args_list], [
-                "v3", "qdrant_effects", "acquisition_pure", "semantic_pure",
+                "v3", "acquisition_pure", "semantic_pure", "qdrant_effects",
                 "legacy_qdrant_parent",
             ])
-            self.assertEqual(len(command_log), 4)
+            self.assertEqual(len(command_log), 3)
             self.assertIn("--no-default-features", command_log[0])
-            self.assertEqual(command_log[2][:3], ["cargo", "build", "--locked"])
-            self.assertEqual(command_log[2][-1], "--bins")
-            self.assertIn("--features", command_log[3])
+            self.assertEqual(command_log[0][-1], "--bins")
+            self.assertNotIn("--features", command_log[0])
+            self.assertIn("--features", command_log[-1])
+
+    def test_single_mode_remains_canonical_when_only_v3_or_pure_selected(self) -> None:
+        scenarios = [
+            ({"INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator"}, "v3"),
+            ({"INTEGRATION_SEO_STEPS_PURE_OWNER_BIN": "temporal_seo_steps_pure"}, "pure"),
+        ]
+        for binaries, mode in scenarios:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                commands = []
+                with (patch.dict(SUITE_OWNERS["seo_steps_native_v2"], {
+                          "runtime_binaries": binaries,
+                      }),
+                      patch("scoped_ci_artifacts.assert_source_sha"),
+                      patch("scoped_ci_artifacts.run_cargo",
+                            side_effect=lambda command, **_: commands.append(command)),
+                      patch("scoped_ci_artifacts.package_ci_artifact")):
+                    produce("runtime", report_for("seo_steps_native_v2"), Path(directory) / "output")
+                self.assertEqual(len(commands), 1)
+                if mode == "v3":
+                    self.assertEqual(commands[0], list(RUNTIME_COMMANDS["v3"]))
+                else:
+                    self.assertNotIn("--no-default-features", commands[0])
+                    self.assertEqual(commands[0][-1], "--bins")
 
     def test_no_runtime_kind_still_publishes_nonempty_verified_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -12,6 +12,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import tomllib
 
 from cargo_feedback import run_cargo
 from ci_impact import (
@@ -51,6 +52,10 @@ PURE_KIND_PACKAGES = {
     "semantic_pure": ("temporal_semantic_pure",),
     "one_step_request_issuer": ("one_step_request_issuer",),
 }
+COMBINABLE_FEATURELESS_PACKAGES = frozenset({
+    "temporal_pg_effects",
+    *(package for packages in PURE_KIND_PACKAGES.values() for package in packages),
+})
 RUNTIME_COMMANDS = {
     "v3": (
         "cargo", "build", "--locked", "--no-default-features",
@@ -148,6 +153,45 @@ def pure_packages_for_kinds(kinds: list[str]) -> list[str]:
     return packages
 
 
+def assert_safe_combined_features(selected_pure_packages: list[str]) -> None:
+    """A single Cargo graph may not silently enable historical parent modes.
+
+    `--no-default-features` is intentionally shared by every selected -p in a
+    combined command. The independent pure owners and PG effects must have no
+    package features at all; the generic Temporal parent must default to no
+    legacy features. New features require an explicit review of the graph.
+    """
+    if not selected_pure_packages or len(selected_pure_packages) != len(set(selected_pure_packages)):
+        raise ValueError("combined Cargo feature proof requires distinct selected pure packages")
+    if not set(selected_pure_packages) <= COMBINABLE_FEATURELESS_PACKAGES - {"temporal_pg_effects"}:
+        raise ValueError("unreviewed package cannot join provider-free Cargo feature graph")
+    temporal_manifest = tomllib.loads(
+        (WORKSPACE / "services/temporal_orchestrator/Cargo.toml").read_text(encoding="utf-8")
+    )
+    features = temporal_manifest.get("features")
+    if (temporal_manifest.get("package", {}).get("name") != "temporal_orchestrator"
+            or not isinstance(features, dict) or features.get("default") != []
+            or "legacy-qdrant-v1" not in features or "legacy-workflows" not in features):
+        raise ValueError("generic Temporal may no longer be combined with pure owners")
+    for package in ["temporal_pg_effects", *selected_pure_packages]:
+        manifest = tomllib.loads(
+            (WORKSPACE / "services" / package / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        if (manifest.get("package", {}).get("name") != package
+                or manifest.get("features") not in (None, {})):
+            raise ValueError(f"Rust package {package} gained unreviewed Cargo features")
+
+
+def provider_free_combined_command(pure_packages: list[str]) -> list[str]:
+    """Build generic parent and selected pure bins once without feature union."""
+    assert_safe_combined_features(pure_packages)
+    command = ["cargo", "build", "--locked", "--no-default-features"]
+    for package in ["temporal_orchestrator", "temporal_pg_effects", *pure_packages]:
+        command.extend(("-p", package))
+    command.append("--bins")
+    return command
+
+
 def scoped_harness_compile_command(package: str) -> list[str]:
     if package not in HARNESS_KIND_BY_PACKAGE:
         raise ValueError("unrecognized native E2E harness package")
@@ -164,16 +208,28 @@ def produce(role: str, report: dict, output: Path) -> dict:
     output.mkdir(parents=True, exist_ok=False)
     kinds = manifest["kinds"]
     if role == "runtime":
+        pure_packages = pure_packages_for_kinds(kinds)
+        combined = "v3" in kinds and bool(pure_packages)
         # Default provider-free and legacy feature modes share Cargo's binary
         # filename. Pack V3 *before* compiling historical mode in this job.
+        if combined:
+            command = provider_free_combined_command(pure_packages)
+            print("CI_SCOPED_RUNTIME_BUILD kinds=v3+pure COMMAND=" + " ".join(command), flush=True)
+            run_cargo(command, cwd=WORKSPACE)
+            # Pack the provider-free Temporal executable first, before a later
+            # explicitly featured legacy-Qdrant parent could overwrite it.
+            package_ci_artifact("v3", source_sha, output / "v3")
+            for kind in kinds:
+                if kind in PURE_KIND_PACKAGES:
+                    package_ci_artifact(kind, source_sha, output / kind)
         for kind in RUNTIME_KIND_ORDER:
-            if kind in kinds and kind in RUNTIME_COMMANDS and kind != "legacy_qdrant_parent":
+            if (kind in kinds and kind in RUNTIME_COMMANDS
+                    and kind != "legacy_qdrant_parent" and not (combined and kind == "v3")):
                 command = list(RUNTIME_COMMANDS[kind])
                 print("CI_SCOPED_RUNTIME_BUILD kind=" + kind + " COMMAND=" + " ".join(command), flush=True)
                 run_cargo(command, cwd=WORKSPACE)
                 package_ci_artifact(kind, source_sha, output / kind)
-        pure_packages = pure_packages_for_kinds(kinds)
-        if pure_packages:
+        if pure_packages and not combined:
             command = ["cargo", "build", "--locked"]
             for package in pure_packages:
                 command.extend(("-p", package))
