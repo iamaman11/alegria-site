@@ -369,8 +369,7 @@ mod tests {
         canonical_owner_dispatch_input_bytes, checked_execution_key, owner_child_workflow_id_v2,
         ArtifactId, BoundArtifactV1, CheckedDispatch, OperationInstanceId, OperationOwnerId,
         PlanHash, ProducedArtifactEvidenceV1, RunScope, TemporalExecutionIdentityV4,
-        OWNER_INVOCATION_SCHEMA_REVISION,
-        OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use std::collections::BTreeSet;
 
@@ -583,7 +582,9 @@ mod tests {
             TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         invocation.verify_integrity(catalog).unwrap();
         let error = verify_owner_invocation(&invocation).unwrap_err();
-        assert!(error.to_string().contains("independently attested Temporal History"));
+        assert!(error
+            .to_string()
+            .contains("independently attested Temporal History"));
     }
 
     #[test]

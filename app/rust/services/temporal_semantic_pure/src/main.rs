@@ -136,7 +136,10 @@ impl WorkerKind {
 }
 
 fn installed_kind() -> Result<WorkerKind> {
-    WORKER_KIND.get().copied().context("semantic owner kind is unavailable")
+    WORKER_KIND
+        .get()
+        .copied()
+        .context("semantic owner kind is unavailable")
 }
 
 fn fail(error: impl std::fmt::Display) -> WorkflowTermination {
@@ -315,7 +318,8 @@ impl AlegriaOwnerOperationV1Workflow {
                 .any(|bound| matches!(bound.source, ArtifactBinding::Produced { .. }))
             && ctx.patched(ENTITY_SPANS_PRODUCED_PATCH);
         let kind = installed_kind().map_err(fail)?;
-        let input = checked_input(kind, catalog, &invocation, spans_produced_enabled).map_err(fail)?;
+        let input =
+            checked_input(kind, catalog, &invocation, spans_produced_enabled).map_err(fail)?;
         if ctx.info().workflow_id()
             != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
         {
@@ -418,7 +422,10 @@ struct EmptyParameterSchema {
     additional_properties: bool,
 }
 
-fn build_catalog(kind: WorkerKind, build_id: &str) -> Result<(TrustedRouteCatalog, CatalogDocument)> {
+fn build_catalog(
+    kind: WorkerKind,
+    build_id: &str,
+) -> Result<(TrustedRouteCatalog, CatalogDocument)> {
     ensure!(
         build_id.len() == 40
             && build_id.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -570,7 +577,10 @@ async fn replay_history(path: &Path) -> Result<()> {
         .replay_workflow(history)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    println!("CI_TEMPORAL_SEMANTIC_PURE_OWNER_REPLAY=PASS owner={}", kind.owner());
+    println!(
+        "CI_TEMPORAL_SEMANTIC_PURE_OWNER_REPLAY=PASS owner={}",
+        kind.owner()
+    );
     Ok(())
 }
 
@@ -637,7 +647,10 @@ mod tests {
                 assert_eq!(entry.route.owner.as_str(), kind.owner());
                 assert_eq!(entry.route.task_queue, kind.queue());
                 assert_eq!(entry.route.build_id, "a".repeat(40));
-                assert_eq!(entry.route.contract_hash, entry.contract.fingerprint().unwrap());
+                assert_eq!(
+                    entry.route.contract_hash,
+                    entry.contract.fingerprint().unwrap()
+                );
                 entry.owner_schema.validate(&entry.contract).unwrap();
                 assert_eq!(
                     trusted.catalog().contract(&entry.contract.reference),
@@ -663,9 +676,7 @@ mod tests {
             .validate(&commercial, input)
             .unwrap();
         assert!(WorkerKind::Semantic.validate(&seo, input).is_err());
-        assert!(WorkerKind::SeoSignals
-            .validate(&commercial, input)
-            .is_err());
+        assert!(WorkerKind::SeoSignals.validate(&commercial, input).is_err());
         assert!(WorkerKind::CommercialSignals.validate(&seo, input).is_err());
         let seo_result = WorkerKind::SeoSignals.execute(&seo, input).unwrap();
         let commercial_result = WorkerKind::CommercialSignals

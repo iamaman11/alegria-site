@@ -758,7 +758,10 @@ mod tests {
             let repeated = verify_owner_invocation(&invocation).unwrap();
             assert_eq!(first.receipt_bytes, repeated.receipt_bytes);
             assert_eq!(first.outputs, repeated.outputs);
-            assert_eq!(first.dispatch_execution_key, invocation.checked_dispatch.execution_key);
+            assert_eq!(
+                first.dispatch_execution_key,
+                invocation.checked_dispatch.execution_key
+            );
             assert_eq!(first.outputs.len(), 1);
 
             let installed = contract(&operation).unwrap();
@@ -811,7 +814,11 @@ mod tests {
 
         for (field, denied_value, expected_failure) in [
             ("/page/title", "Login", "PageDisallowsExtraction"),
-            ("/block/block_role", "navigation", "BlockDisallowsExtraction"),
+            (
+                "/block/block_role",
+                "navigation",
+                "BlockDisallowsExtraction",
+            ),
             ("/block/dom_block_id", "  ", "InvalidBlockId"),
             ("/block/text", "  ", "BlankRawText"),
         ] {
