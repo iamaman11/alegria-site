@@ -19,10 +19,9 @@ use operation_protocol::{
     preflight_issued_one_step_request_for_reservation_v1,
     preflight_unadmitted_single_operation_v2_start, verify_external_source_record_v1,
     verify_signed_one_step_admission_v1, verify_signed_one_step_status_v1, ArtifactId,
-    IndependentlyAuthenticatedOneStepPolicyV1, OneStepRequestIssuanceStateV1,
+    IndependentlyAuthenticatedOneStepPolicyV1, ObservedStepOutcome, OneStepRequestIssuanceStateV1,
     OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId,
-    ObservedStepOutcome, OperationRef, PlanHash, SignedOneStepAdmissionV1,
-    SiteArchitectExpectedStartV1,
+    OperationRef, PlanHash, SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1,
     TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
@@ -2306,7 +2305,8 @@ mod tests {
             failure_kind: Some(ObservedFailureKind::Failed),
             observed_event_id: Some(12),
             receipt_blake3: None,
-            next_action: "Correct the operation input or owner configuration before a new authorized Start.",
+            next_action:
+                "Correct the operation input or owner configuration before a new authorized Start.",
         };
         let start = GrantedParentStartProof {
             parent_workflow_run_id: uuid::Uuid::new_v4().to_string(),

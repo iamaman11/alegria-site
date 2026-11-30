@@ -19,13 +19,12 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
-    owner_validation_child_workflow_id_v1, ArtifactBinding, ExecutionPlan, OperationDagMachine,
-    OperationDagReadChildPhaseV2, OperationDagReadChildProgressV1,
+    owner_validation_child_workflow_id_v1, ArtifactBinding, ExecutionPlan, ObservedStepOutcome,
+    OperationDagMachine, OperationDagReadChildPhaseV2, OperationDagReadChildProgressV1,
     OperationDagReadEffectAttestationV2, OperationDagReadProgressStepV1,
     OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
-    OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, ObservedStepOutcome,
-    OperationRef, OwnerResultV1,
-    OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
+    OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, OperationRef,
+    OwnerResultV1, OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
     DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES, DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
     DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
@@ -1446,7 +1445,10 @@ mod tests {
         assert!(project_granted_one_step(
             &report,
             &plan_hash,
-            &OperationRef { id: "semantic.entity_spans".into(), revision: 1 }
+            &OperationRef {
+                id: "semantic.entity_spans".into(),
+                revision: 1
+            }
         )
         .is_err());
         report.step_count = 2;
