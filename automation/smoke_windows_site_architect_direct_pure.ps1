@@ -7,6 +7,23 @@ $result = & $script -Action Validate -CommandJson $valid
 if ($result -cne 'PURE_COMMAND=STRUCTURALLY_VALID_NOT_STARTED OWNER_DTO=NOT_VALIDATED') {
     throw "offline pure command did not validate: $result"
 }
+# Dot-source the offline validation path to expose the pure environment
+# constructor without loading Docker or starting any Workflow.
+. $script -Action Validate -CommandJson $valid | Out-Null
+$sha = '79aaec65624fb5f10d00062074d6d8836473181d'
+foreach ($testCase in @(
+    @{ Role = 'orchestrator'; Count = 6 },
+    @{ Role = 'semantic'; Count = 4 },
+    @{ Role = 'acquisition'; Count = 3 }
+)) {
+    $pairs = @(Get-ExpectedPureOwnerEnvironment $testCase.Role $sha)
+    if ($pairs.Count -ne $testCase.Count -or
+        $pairs -cnotcontains "WORKER_BUILD_ID=$sha" -or
+        $pairs -cnotcontains 'TEMPORAL_URL=http://temporal-server:7233' -or
+        $pairs -cnotcontains 'TEMPORAL_NAMESPACE=site-architect-pilot') {
+        throw "pure owner $($testCase.Role) environment strings were not independent"
+    }
+}
 foreach ($invalid in @(
     '{}',
     '{"operation":{"id":"semantic.entity_spans","revision":1},"input":[],"tenant":"attacker"}',
