@@ -13,6 +13,7 @@ use operation_protocol::{
     PortId, PLAN_SCHEMA_REVISION,
 };
 pub use operation_protocol::{
+    ObservedStepOutcome,
     ExecutionPlan, OperationDagReadProgressV1, OperationDagReadTraceV1, OperationDagReadTraceV2,
     OperationDagReceiptV1, OperationRef, RunScope, DAG_MAX_NODES, DAG_READ_MAX_REPLY_BYTES,
 };

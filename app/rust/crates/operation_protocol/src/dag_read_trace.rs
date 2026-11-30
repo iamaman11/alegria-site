@@ -56,6 +56,153 @@ pub enum OperationDagReadChildProgressV1 {
     Terminated { event_id: i64 },
 }
 
+/// A compact, read-only projection for the operator UI and MCP. It is never
+/// persisted in Temporal History and cannot attest an owner/provider effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ObservedStepState {
+    WaitingForValidation,
+    Validating,
+    ValidationFailed,
+    WaitingForExecution,
+    Executing,
+    ExecutionFailed,
+    ExecutionCompletedReceiptNotObserved,
+    CompletedOwnerUnverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ObservedFailureKind {
+    StartFailed,
+    Failed,
+    Canceled,
+    TimedOut,
+    Terminated,
+}
+
+/// Only facts already observed in the server's bounded Temporal projection.
+/// A digest is a locator for later independent receipt verification, not proof
+/// that external billing, data, source authentication or owner effects passed.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ObservedStepOutcome {
+    pub operation: OperationRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<OperationInstanceId>,
+    pub state: ObservedStepState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<ObservedFailureKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_event_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_blake3: Option<String>,
+    pub next_action: &'static str,
+}
+
+fn failure_kind(progress: OperationDagReadChildProgressV1) -> Option<ObservedFailureKind> {
+    match progress {
+        OperationDagReadChildProgressV1::StartFailed { .. } => {
+            Some(ObservedFailureKind::StartFailed)
+        }
+        OperationDagReadChildProgressV1::Failed { .. } => Some(ObservedFailureKind::Failed),
+        OperationDagReadChildProgressV1::Canceled { .. } => Some(ObservedFailureKind::Canceled),
+        OperationDagReadChildProgressV1::TimedOut { .. } => Some(ObservedFailureKind::TimedOut),
+        OperationDagReadChildProgressV1::Terminated { .. } => Some(ObservedFailureKind::Terminated),
+        _ => None,
+    }
+}
+
+impl OperationDagReadProgressStepV1 {
+    /// Derive one understandable state without claiming a successful receipt
+    /// from a mere ChildCompleted event. Call only after has_valid_shape.
+    pub fn observed_outcome(&self) -> ObservedStepOutcome {
+        use OperationDagReadChildProgressV1 as P;
+        let (state, failure, event_id, next_action) = if self.execution.failed() {
+            (
+                ObservedStepState::ExecutionFailed,
+                failure_kind(self.execution),
+                self.execution.event_id(),
+                "Inspect the execution Child event and reconcile any external effect before retrying.",
+            )
+        } else if self.validation.failed() {
+            (
+                ObservedStepState::ValidationFailed,
+                failure_kind(self.validation),
+                self.validation.event_id(),
+                "Correct the operation input or owner configuration before a new authorized Start.",
+            )
+        } else {
+            match self.execution {
+                P::Completed { event_id } => (
+                    ObservedStepState::ExecutionCompletedReceiptNotObserved,
+                    None,
+                    Some(event_id),
+                    "Read the parent completion and independently verify the owner receipt.",
+                ),
+                P::Initiated { event_id } | P::Running { event_id } => (
+                    ObservedStepState::Executing,
+                    None,
+                    Some(event_id),
+                    "Wait for the same execution Child; do not start it again.",
+                ),
+                _ => match self.validation {
+                    P::Completed { event_id } => (
+                        ObservedStepState::WaitingForExecution,
+                        None,
+                        Some(event_id),
+                        "Wait for the admitted execution Child on this run.",
+                    ),
+                    P::Initiated { event_id } | P::Running { event_id } => (
+                        ObservedStepState::Validating,
+                        None,
+                        Some(event_id),
+                        "Wait for the native owner ValidateOnly Child on this run.",
+                    ),
+                    _ => (
+                        ObservedStepState::WaitingForValidation,
+                        None,
+                        None,
+                        "Wait for the native owner ValidateOnly Child on this run.",
+                    ),
+                },
+            }
+        };
+        ObservedStepOutcome {
+            operation: self.operation.clone(),
+            instance: Some(self.instance.clone()),
+            state,
+            failure_kind: failure,
+            observed_event_id: event_id,
+            receipt_blake3: None,
+            next_action,
+        }
+    }
+}
+
+impl OperationDagReadStepV1 {
+    /// The parent completed and emitted the child's result digest; the owner
+    /// receipt and provider effects still require independent verification.
+    pub fn observed_outcome(&self) -> ObservedStepOutcome {
+        completed_step_outcome(&self.operation, &self.receipt_blake3)
+    }
+}
+
+fn completed_step_outcome(operation: &OperationRef, receipt_blake3: &str) -> ObservedStepOutcome {
+    ObservedStepOutcome {
+        operation: operation.clone(),
+        instance: None,
+        state: ObservedStepState::CompletedOwnerUnverified,
+        failure_kind: None,
+        observed_event_id: None,
+        receipt_blake3: Some(receipt_blake3.to_owned()),
+        next_action: "Independently verify the owner receipt and source before using the output.",
+    }
+}
+
 impl OperationDagReadChildProgressV1 {
     pub fn event_id(self) -> Option<i64> {
         match self {
@@ -189,6 +336,12 @@ pub struct OperationDagReadTraceV2 {
     /// effect, billed cost or durable owner receipt.
     pub effect_receipt_attestation: OperationDagReadEffectAttestationV2,
     pub steps: Vec<OperationDagReadStepV2>,
+}
+
+impl OperationDagReadStepV2 {
+    pub fn observed_outcome(&self) -> ObservedStepOutcome {
+        completed_step_outcome(&self.operation, &self.receipt_blake3)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -333,5 +486,54 @@ mod tests {
         trace.steps.pop();
         trace.steps[0].receipt_blake3 = "not-a-digest".to_owned();
         assert!(!trace.has_valid_shape(1));
+    }
+
+    #[test]
+    fn observed_step_projects_failure_stage_and_kind_without_owner_claims() {
+        let mut step = OperationDagReadProgressStepV1 {
+            instance: OperationInstanceId::from("extract"),
+            operation: valid_trace().steps[0].operation.clone(),
+            validation: OperationDagReadChildProgressV1::NotObserved,
+            execution: OperationDagReadChildProgressV1::NotObserved,
+        };
+        let waiting = serde_json::to_value(step.observed_outcome()).unwrap();
+        assert_eq!(waiting["state"], "waiting_for_validation");
+        assert!(waiting.get("failure_kind").is_none());
+        assert!(waiting.get("receipt_blake3").is_none());
+
+        step.validation = OperationDagReadChildProgressV1::TimedOut { event_id: 12 };
+        let failed = serde_json::to_value(step.observed_outcome()).unwrap();
+        assert_eq!(failed["state"], "validation_failed");
+        assert_eq!(failed["failure_kind"], "timed_out");
+        assert_eq!(failed["observed_event_id"], 12);
+        assert!(failed.get("receipt_blake3").is_none());
+
+        step.validation = OperationDagReadChildProgressV1::Completed { event_id: 12 };
+        step.execution = OperationDagReadChildProgressV1::Canceled { event_id: 20 };
+        let failed = serde_json::to_value(step.observed_outcome()).unwrap();
+        assert_eq!(failed["state"], "execution_failed");
+        assert_eq!(failed["failure_kind"], "canceled");
+        assert_eq!(failed["observed_event_id"], 20);
+        assert!(failed["next_action"].as_str().unwrap().contains("reconcile"));
+    }
+
+    #[test]
+    fn child_completion_is_not_promoted_to_attested_owner_result() {
+        let step = OperationDagReadProgressStepV1 {
+            instance: OperationInstanceId::from("extract"),
+            operation: valid_trace().steps[0].operation.clone(),
+            validation: OperationDagReadChildProgressV1::Completed { event_id: 4 },
+            execution: OperationDagReadChildProgressV1::Completed { event_id: 9 },
+        };
+        let incomplete = serde_json::to_value(step.observed_outcome()).unwrap();
+        assert_eq!(incomplete["state"], "execution_completed_receipt_not_observed");
+        assert!(incomplete.get("receipt_blake3").is_none());
+
+        let completed = serde_json::to_value(valid_trace().steps[0].observed_outcome()).unwrap();
+        assert_eq!(completed["state"], "completed_owner_unverified");
+        assert_eq!(completed["receipt_blake3"], "b".repeat(64));
+        assert!(completed.get("failure_kind").is_none());
+        assert!(completed.get("instance").is_none());
+        assert!(!completed.to_string().contains("provider_verified"));
     }
 }

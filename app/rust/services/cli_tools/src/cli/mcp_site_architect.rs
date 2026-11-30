@@ -92,6 +92,10 @@ struct McpReadStatusOutputV1 {
     trace_v2: Option<seo_application::site_architect::OperationDagReadTraceV2>,
     #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<seo_application::site_architect::OperationDagReadProgressV1>,
+    /// UI-friendly summary derived only from independently checked server
+    /// History observations, never an owner/provider attestation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_outcomes: Option<Vec<seo_application::site_architect::ObservedStepOutcome>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -662,6 +666,15 @@ fn mcp_operator_read_result(
     // Observed Temporal server timing fields remain read-only, not a provider
     // latency/billing attestation or independent result readback. A single
     // serialized type drives this wire response and its MCP outputSchema.
+    let step_outcomes = if let Some(progress) = &report.progress {
+        Some(progress.steps.iter().map(|step| step.observed_outcome()).collect())
+    } else if let Some(trace) = &report.trace_v2 {
+        Some(trace.steps.iter().map(|step| step.observed_outcome()).collect())
+    } else {
+        report.trace.as_ref().map(|trace| {
+            trace.steps.iter().map(|step| step.observed_outcome()).collect()
+        })
+    };
     let result = McpReadStatusOutputV1 {
         status: report.status,
         operation: "read_operation_dag_run_v2",
@@ -682,6 +695,7 @@ fn mcp_operator_read_result(
         // Observed server timings are not provider latency or billing proof.
         trace_v2: report.trace_v2,
         progress: report.progress,
+        step_outcomes,
     };
     Some((json!(result), false))
 }
@@ -1753,6 +1767,8 @@ mod site_architect_mcp_tests {
         assert!(!is_error);
         assert_eq!(status["status"], "temporal_completed_owner_unverified");
         assert_eq!(status["owner_result_count"], 1);
+        assert!(status.get("step_outcomes").is_none(),
+            "a one-step parent without a trace must not invent its operation");
         assert_eq!(status["execution_control"], "read_only_no_start_or_retry");
         assert_eq!(
             status["owner_receipt_attestation"],
@@ -1778,6 +1794,10 @@ mod site_architect_mcp_tests {
         report = safe_owner_report(run_id);
         report["untrusted_secret"] = json!("SENTINEL-PRIVATE-API-KEY");
         assert!(read(&report).is_none());
+        report = safe_owner_report(run_id);
+        report["step_outcomes"] = json!([{"state":"provider_verified"}]);
+        assert!(read(&report).is_none(),
+            "caller-supplied outcome claims are never accepted from the private transport");
     }
 
     #[test]
@@ -1807,6 +1827,10 @@ mod site_architect_mcp_tests {
         assert!(!is_error);
         assert_eq!(decoded["trace_v2"], report["trace_v2"]);
         assert_eq!(decoded["trace_v2"]["steps"][0]["observed_duration_millis"], 125);
+        assert_eq!(decoded["step_outcomes"][0]["state"], "completed_owner_unverified");
+        assert_eq!(decoded["step_outcomes"][0]["receipt_blake3"], "c".repeat(64));
+        assert!(decoded["step_outcomes"][0].get("failure_kind").is_none());
+        assert!(decoded["step_outcomes"][0].get("instance").is_none());
         assert_eq!(decoded["owner_receipt_attestation"], "not_independently_verified");
         assert_eq!(decoded["source_authentication"], "not_independently_attested");
         assert_eq!(decoded["execution_control"], "read_only_no_start_or_retry");
@@ -1851,6 +1875,10 @@ mod site_architect_mcp_tests {
         let (value, error) = read(&report).unwrap();
         assert!(!error);
         assert_eq!(value["progress"], report["progress"]);
+        assert_eq!(value["step_outcomes"][0]["state"], "validation_failed");
+        assert_eq!(value["step_outcomes"][0]["failure_kind"], "failed");
+        assert_eq!(value["step_outcomes"][0]["observed_event_id"], 12);
+        assert!(value["step_outcomes"][0].get("receipt_blake3").is_none());
         assert!(value["next_action"]
             .as_str()
             .unwrap()
@@ -1863,6 +1891,8 @@ mod site_architect_mcp_tests {
         );
         report["progress"]["steps"][0]["validation"] = json!({"state":"completed","event_id":12});
         let (value, _) = read(&report).unwrap();
+        assert_eq!(value["step_outcomes"][0]["state"], "execution_failed");
+        assert_eq!(value["step_outcomes"][0]["observed_event_id"], 20);
         assert!(value["next_action"]
             .as_str()
             .unwrap()
@@ -1907,6 +1937,9 @@ mod site_architect_mcp_tests {
         let (decoded, is_error) = read(&report).unwrap();
         assert!(!is_error);
         assert_eq!(decoded["trace"], report["trace"]);
+        assert_eq!(decoded["step_outcomes"].as_array().unwrap().len(), 2);
+        assert_eq!(decoded["step_outcomes"][1]["state"], "completed_owner_unverified");
+        assert_eq!(decoded["step_outcomes"][1]["receipt_blake3"], "d".repeat(64));
 
         let mut v2_steps = report["trace"]["steps"].as_array().unwrap().clone();
         for step in &mut v2_steps {

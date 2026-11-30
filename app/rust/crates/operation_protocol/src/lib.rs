@@ -27,6 +27,7 @@ pub mod owner_validation;
 pub mod signed_mcp_admission_v1;
 pub use dag_machine::{GenericDagError, OperationDagMachine, OperationDagReceiptV1};
 pub use dag_read_trace::{
+    ObservedFailureKind, ObservedStepOutcome, ObservedStepState,
     OperationDagReadChildPhaseV2, OperationDagReadChildProgressV1,
     OperationDagReadEffectAttestationV2, OperationDagReadProgressStepV1,
     OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
