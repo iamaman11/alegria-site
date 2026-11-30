@@ -39,6 +39,53 @@ fn registry() -> SiteArchitectCatalog {
     .expect("trusted semantic parameters")
 }
 
+#[test]
+fn all_uninstalled_matrix_actions_are_explicitly_not_ready_and_cannot_accept_parameters() {
+    let catalog = registry();
+    let actions =
+        crate::site_architect::matrix::operation_matrix(&describe_tools(&catalog).unwrap())
+            .unwrap()
+            .actions;
+    assert_eq!(actions.len(), 55);
+    let mut planned = 0;
+    let mut source_declared = 0;
+    let mut installed = 0;
+    for action in actions {
+        let is_installed = action.status == ContractStatus::InstalledContract;
+        let inspection = inspect_uninstalled_matrix_action(action);
+        if is_installed {
+            installed += 1;
+            assert!(
+                inspection.is_none(),
+                "installed action keeps its existing inspection DTO"
+            );
+            continue;
+        }
+        let inspection = inspection.expect("uninstalled action must remain inspectable");
+        assert_eq!(inspection.status, "not_ready");
+        assert_eq!(inspection.parameter_schema, "not_installed");
+        assert_eq!(inspection.parameter_validation, "not_performed");
+        assert_eq!(inspection.owner_validate_only, "not_available");
+        assert!(!inspection.user_start_verified);
+        assert!(!inspection.group_execution_verified);
+        assert_eq!(inspection.execution, "not_started");
+        match inspection.contract_status {
+            ContractStatus::Planned => {
+                planned += 1;
+                assert!(inspection.declaration.is_none());
+                assert!(inspection.proposed_ports.is_some());
+            }
+            ContractStatus::SourceDeclared => {
+                source_declared += 1;
+                assert!(inspection.declaration.is_some());
+                assert!(inspection.proposed_ports.is_none());
+            }
+            ContractStatus::InstalledContract => panic!("installed action leaked to fallback"),
+        }
+    }
+    assert_eq!((planned, source_declared, installed), (38, 12, 5));
+}
+
 fn remote_operation() -> OperationRef {
     OperationRef {
         id: OperationId::from("future.search_demand"),

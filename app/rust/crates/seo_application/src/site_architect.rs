@@ -33,7 +33,8 @@ pub use evidence::{
     NeedEvidenceRepresentationV1, NeedEvidenceSourceV1, NEED_EVIDENCE_SCHEMA_REVISION_V1,
 };
 pub use operation_inspection::{
-    inspect_operation, CheckedOperationParameters, OperationInspection,
+    inspect_operation, inspect_uninstalled_matrix_action, CheckedOperationParameters,
+    OperationInspection, UninstalledMatrixActionInspectionV1,
 };
 pub use parameters_json::{
     installed_semantic_operation_catalog, NoParameters, OwnerDtoDescriptionV1,

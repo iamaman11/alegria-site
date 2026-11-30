@@ -5,8 +5,9 @@ use seo_application::operation_adapter::{
 };
 use seo_application::site_architect::{
     compare_executions, describe_tools, diff_recipes, inspect_execution, inspect_operation,
-    installed_semantic_operation_catalog, preview_recipe, ExecutionPlan, OperationDagReceiptV1,
-    OperationRef, RecipeParameters, SiteArchitectCatalog, SiteRecipe,
+    inspect_uninstalled_matrix_action, installed_semantic_operation_catalog, preview_recipe,
+    ExecutionPlan, OperationDagReceiptV1, OperationRef, RecipeParameters, SiteArchitectCatalog,
+    SiteArchitectError, SiteRecipe,
 };
 
 const SITE_ARCHITECT_SAVED_MAX_BYTES: u64 = 512 * 1024;
@@ -182,9 +183,50 @@ fn site_architect_operation_inspection(
     operation: &OperationRef,
     parameters: Option<&RecipeParameters>,
 ) -> std::result::Result<Value, Value> {
-    inspect_operation(catalog, operation, parameters)
-        .map(|inspection| json!(inspection))
-        .map_err(|error| site_architect_safe_operation_problem(&error))
+    match inspect_operation(catalog, operation, parameters) {
+        Ok(inspection) => Ok(json!(inspection)),
+        Err(SiteArchitectError::UnavailableOperation(_)) => {
+            // The exact accepted matrix is discoverable even when its owner
+            // has not supplied a trusted executable contract. Inspect its
+            // planning evidence, but never deserialize caller parameters or
+            // silently register it in the runnable owner catalog.
+            let installed = describe_tools(catalog)
+                .map_err(|error| site_architect_safe_operation_problem(&error))?;
+            let matrix = seo_application::site_architect::matrix::operation_matrix(&installed)
+                .map_err(|_| {
+                    site_architect_problem(
+                        "operation_matrix_unavailable",
+                        "The accepted operation matrix could not be verified.",
+                        "Repair the trusted product matrix before inspecting operations.",
+                    )
+                })?;
+            let action = matrix
+                .actions
+                .into_iter()
+                .find(|action| &action.operation == operation);
+            let Some(action) = action else {
+                return Err(site_architect_safe_operation_problem(
+                    &SiteArchitectError::UnavailableOperation(operation.clone()),
+                ));
+            };
+            if parameters.is_some() {
+                return Err(site_architect_problem(
+                    "operation_parameters_unavailable",
+                    "This known action has no installed typed parameter schema.",
+                    "Install the trusted owner parameter schema before supplying settings.",
+                ));
+            }
+            let inspection = inspect_uninstalled_matrix_action(action).ok_or_else(|| {
+                site_architect_problem(
+                    "operation_contract_unavailable",
+                    "The operation contract cannot be inspected safely.",
+                    "Repair the installed trusted owner catalog before continuing.",
+                )
+            })?;
+            Ok(json!(inspection))
+        }
+        Err(error) => Err(site_architect_safe_operation_problem(&error)),
+    }
 }
 
 /// A deliberately *local* readiness accounting. The installed owner catalog
@@ -939,6 +981,40 @@ mod site_architect_cli_tests {
         );
         assert_eq!(profile["checked_parameters"]["verification"], "typed_local");
         assert_eq!(profile["operator_admission"], "not_issued_by_inspection");
+    }
+
+    #[test]
+    fn planned_and_source_declared_actions_can_be_inspected_without_becoming_runnable() {
+        let catalog = site_architect_installed_catalog().unwrap();
+        for (id, expected_status) in [
+            ("web.public_page.fetch", "source_declared"),
+            ("acquisition.pdf.parse", "planned"),
+        ] {
+            let operation: OperationRef = serde_json::from_value(json!({
+                "id": id, "revision": 1
+            })).unwrap();
+            let report = site_architect_operation_inspection(&catalog, &operation, None).unwrap();
+            assert_eq!(report["status"], "not_ready");
+            assert_eq!(report["contract_status"], expected_status);
+            assert_eq!(report["operation"]["id"], id);
+            assert_eq!(report["parameter_validation"], "not_performed");
+            assert_eq!(report["owner_validate_only"], "not_available");
+            assert_eq!(report["user_start_verified"], false);
+            assert_eq!(report["execution"], "not_started");
+            let forged = site_architect_operation_inspection(
+                &catalog,
+                &operation,
+                Some(&RecipeParameters::from(json!({"secret":"PRIVATE-SENTINEL"}))),
+            )
+            .unwrap_err();
+            assert_eq!(forged["code"], "operation_parameters_unavailable");
+            assert!(!forged.to_string().contains("PRIVATE-SENTINEL"));
+        }
+        let unknown: OperationRef = serde_json::from_value(json!({
+            "id":"web.public_page.fetch", "revision":2
+        })).unwrap();
+        let refused = site_architect_operation_inspection(&catalog, &unknown, None).unwrap_err();
+        assert_eq!(refused["code"], "operation_unavailable");
     }
 
     #[test]

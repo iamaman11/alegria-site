@@ -10,10 +10,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import audit_operation_inventory as ledger
 from check_site_architect_action_matrix import (
-    MATRIX, audit_operations, coverage, declared_catalog_routes, validate,
+    MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, validate,
 )
 
 
@@ -28,6 +29,24 @@ class ActionMatrixTests(unittest.TestCase):
 
     def check(self, manifest: dict) -> list[str]:
         return validate(manifest, self.source_rows, self.phases)
+
+    def check_mutated_rust_declaration(
+        self, operation: str, old: str, new: str,
+    ) -> list[str]:
+        """Source-only mutation, without changing even a temporary repository file."""
+        source = ROOT / self.original["declared_rust_contracts"][operation]
+        actual_read_text = Path.read_text
+        original = actual_read_text(source, encoding="utf-8")
+        self.assertIn(old, original)
+
+        def read_text(path: Path, *args: object, **kwargs: object) -> str:
+            result = actual_read_text(path, *args, **kwargs)
+            if path == source:
+                return original.replace(old, new, 1)
+            return result
+
+        with patch.object(Path, "read_text", read_text):
+            return self.check(self.original)
 
     def test_canonical_52_by_source_and_22_legacy_phases(self) -> None:
         self.assertEqual([], self.check(self.original))
@@ -259,6 +278,45 @@ class ActionMatrixTests(unittest.TestCase):
             "app/rust/crates/acquisition/src/operations.rs"
         )
         self.assertIn("no literal v1 contract ID", " ".join(self.check(manifest)))
+
+    def test_declared_operation_requires_all_three_concrete_rust_dtos(self) -> None:
+        operation = "acquisition.classify_source_page@1"
+        cases = (
+            ("type Input = ClassifySourcePageInput;", ""),
+            ("type Output = PageUtilityClassifierOutput;", "type Output = serde_json::Value;"),
+            ("type Failure = Infallible;", ""),
+        )
+        for old, new in cases:
+            with self.subTest(changed=old):
+                errors = self.check_mutated_rust_declaration(operation, old, new)
+                self.assertIn("concrete Operation<Input, Output, Failure>", " ".join(errors))
+
+    def test_declared_id_must_belong_to_same_operation_implementation(self) -> None:
+        operation = "acquisition.classify_source_page@1"
+        errors = self.check_mutated_rust_declaration(
+            operation,
+            '"acquisition.classify_source_page",',
+            '"acquisition.some_other_action",',
+        )
+        self.assertIn("no literal v1 contract ID", " ".join(errors))
+
+    def test_provider_constant_must_be_used_by_its_operation_implementation(self) -> None:
+        operation = "dataforseo.google_organic.search@1"
+        errors = self.check_mutated_rust_declaration(
+            operation,
+            "id: OperationId(OPERATION_ID.to_owned()),",
+            'id: OperationId("unrelated.provider.action".to_owned()),',
+        )
+        self.assertIn("concrete Operation<Input, Output, Failure>", " ".join(errors))
+
+    def test_comment_only_id_or_impl_cannot_make_source_typed(self) -> None:
+        operation = "web.public_page.fetch@1"
+        errors = self.check_mutated_rust_declaration(
+            operation,
+            "type Input = WebFetchRequestV1;",
+            "// type Input = WebFetchRequestV1;",
+        )
+        self.assertIn("concrete Operation<Input, Output, Failure>", " ".join(errors))
 
     def test_legacy_phase_disappearance_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)
