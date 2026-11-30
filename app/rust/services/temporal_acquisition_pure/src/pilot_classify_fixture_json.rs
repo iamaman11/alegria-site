@@ -508,7 +508,10 @@ mod tests {
             }
         });
         for (field, value) in [
-            ("raw_html_bytes", serde_json::json!(PILOT_RAW_HTML.len() + 1)),
+            (
+                "raw_html_bytes",
+                serde_json::json!(PILOT_RAW_HTML.len() + 1),
+            ),
             ("content_type", serde_json::json!("application/json")),
             ("status_code", serde_json::json!(404)),
             ("final_url", serde_json::json!("file:///local-page")),
@@ -536,8 +539,14 @@ mod tests {
     #[test]
     fn captured_source_rejects_raw_and_typed_payload_over_budget() {
         for html in [
-            format!("<html><body><main>{}</main></body></html>", "x".repeat(2 * 1024 * 1024)),
-            format!("<html><body><main>{}</main></body></html>", "word ".repeat(15_000)),
+            format!(
+                "<html><body><main>{}</main></body></html>",
+                "x".repeat(2 * 1024 * 1024)
+            ),
+            format!(
+                "<html><body><main>{}</main></body></html>",
+                "word ".repeat(15_000)
+            ),
         ] {
             let input = serde_json::json!({
                 "parameters": params(),
@@ -552,7 +561,9 @@ mod tests {
                 }
             });
             let bytes = serde_json::to_vec(&input).unwrap();
-            assert!(prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err());
+            assert!(
+                prepare_captured_source_from_reader(bytes.as_slice(), &"a".repeat(40)).is_err()
+            );
         }
     }
 
