@@ -10,7 +10,7 @@ try {
     [IO.File]::WriteAllBytes($archive, [byte[]](1, 2, 3, 4, 5))
     $checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $root 'site-architect-images.tar.gz.sha256'), "$checksum  site-architect-images.tar.gz`n")
-    $owners = @('pg', 'orchestrator', 'acquisition', 'request-issuer', 'source-issuer')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')
     $images = @(for ($i = 0; $i -lt $owners.Count; $i++) {
         $owner = $owners[$i]
         [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + ([string]([char](98 + $i)) * 64))}
@@ -25,7 +25,7 @@ try {
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
 
     $ok = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
-    if ($ok.Images.Count -ne 5) { throw 'Positive fixture did not pass' }
+    if ($ok.Images.Count -ne 6) { throw 'Positive fixture did not pass' }
 
     $manifest.schema_revision = 1
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))

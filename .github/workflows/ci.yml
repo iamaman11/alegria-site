@@ -3265,7 +3265,7 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-  # Explicit, accepted-main-only release for the five independent native
+  # Explicit, accepted-main-only release for the six independent native
   # siteArchitect owners. PRs validate sources but never publish installable
   # Docker images; Windows only verifies and loads this attested archive.
   # Outbox has its own native release owner. A manual worker-image dispatch
@@ -3387,11 +3387,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          owners=(pg orchestrator acquisition request-issuer source-issuer)
+          owners=(pg orchestrator acquisition semantic request-issuer source-issuer)
           for owner in "${owners[@]}"; do
             tag="alegria-site-architect-${owner}:${SOURCE_SHA}"
             # All targets share one Rust builder in this runner. Export its
-            # cache only once, after the final target, not five times.
+            # cache only once, after the final target, not six times.
             export_cache=()
             if [[ "$owner" == source-issuer ]]; then
               export_cache=(--cache-to 'type=gha,scope=site-architect-native,mode=max,compression=zstd,compression-level=1')
@@ -3406,7 +3406,7 @@ jobs:
             test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' "$tag")" = "$SOURCE_SHA"
           done
 
-      - name: Smoke-test all five immutable runtime entrypoints without network access
+      - name: Smoke-test all six immutable runtime entrypoints without network access
         shell: bash
         run: |
           set -euo pipefail
@@ -3414,6 +3414,7 @@ jobs:
             pg:temporal_pg_effects \
             orchestrator:temporal_orchestrator \
             acquisition:temporal_acquisition_pure \
+            semantic:temporal_semantic_pure \
             request-issuer:one_step_request_issuer \
             source-issuer:acquisition_source_issuer; do
             owner="${pair%%:*}"
@@ -3440,7 +3441,7 @@ jobs:
 
           source = os.environ['SOURCE_SHA']
           root = Path(os.environ['ARTIFACT_DIR'])
-          owners = ('pg', 'orchestrator', 'acquisition', 'request-issuer', 'source-issuer')
+          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')
           images = []
           for owner in owners:
               tag = f'alegria-site-architect-{owner}:{source}'
@@ -3455,12 +3456,12 @@ jobs:
           }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
           PY
           tags=()
-          for owner in pg orchestrator acquisition request-issuer source-issuer; do
+          for owner in pg orchestrator acquisition semantic request-issuer source-issuer; do
             tags+=("alegria-site-architect-${owner}:${SOURCE_SHA}")
           done
           docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"
           (cd "$ARTIFACT_DIR" && sha256sum site-architect-images.tar.gz > site-architect-images.tar.gz.sha256)
-          # Bind the signed manifest's five exact image IDs to the exact
+          # Bind the signed manifest's six exact image IDs to the exact
           # signed tar.gz bytes, not just their common source commit.
           ARCHIVE_SHA="$(cut -d ' ' -f1 "$ARTIFACT_DIR/site-architect-images.tar.gz.sha256")" python3 - <<'PY'
           import json
@@ -3479,7 +3480,7 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/site-architect-image-artifact/site-architect-images.tar.gz
 
-      # The sidecar maps the five owner names/tags to image IDs. Its bytes
+      # The sidecar maps the six owner names/tags to image IDs. Its bytes
       # must be independently signed before Windows may trust an already
       # installed tag and skip docker load (strict no-op).
       - name: Attest exact siteArchitect image identity manifest

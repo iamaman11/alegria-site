@@ -1,6 +1,6 @@
 # Independent, provider-free siteArchitect V2 owners for an isolated Temporal
 # namespace. This stack NEVER provisions SQL grants or initiates a Workflow.
-# Both immutable native images must first be attested by GitHub and imported.
+# All three immutable native images must first be attested by GitHub and imported.
 services:
   acquisition:
     image: alegria-site-architect-acquisition:${SITE_ARCHITECT_OWNER_IMAGE_SHA:?Attested GitHub SHA required}
@@ -47,6 +47,34 @@ services:
       TEMPORAL_URL: http://temporal-server:7233
       TEMPORAL_NAMESPACE: site-architect-pilot
       TEMPORAL_WORKER_VERSIONING: "false"
+      TEMPORAL_OPERATION_DAG_CATALOG_PATH: /etc/alegria/acquisition-catalog.json
+    volumes:
+      - type: volume
+        source: trusted-catalog
+        target: /etc/alegria
+        read_only: true
+    networks: [isolated-temporal]
+
+  semantic:
+    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA:?Attested GitHub SHA required}
+    container_name: alegria_site_architect_semantic_pilot_v1
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/temporal_semantic_pure", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    environment:
+      ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1: "true"
+      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: semantic
+      WORKER_BUILD_ID: ${SITE_ARCHITECT_OWNER_IMAGE_SHA:?Attested GitHub SHA required}
+      TEMPORAL_URL: http://temporal-server:7233
+      TEMPORAL_NAMESPACE: site-architect-pilot
       TEMPORAL_OPERATION_DAG_CATALOG_PATH: /etc/alegria/acquisition-catalog.json
     volumes:
       - type: volume

@@ -35,6 +35,7 @@ use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
+use tokio::{net::TcpStream, time::timeout};
 
 mod produced_history;
 
@@ -528,6 +529,30 @@ async fn run_worker() -> Result<()> {
     Ok(())
 }
 
+/// Docker readiness is only a local configuration and Temporal dependency
+/// probe. It does not start a Workflow, issue a grant or assert Access admission.
+async fn check_owner_dependency_health(kind: WorkerKind) -> Result<()> {
+    ensure!(
+        std::env::var(kind.opt_in()).as_deref() == Ok("true"),
+        "{} health requires explicit opt-in",
+        kind.owner()
+    );
+    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
+    ensure!(
+        !namespace.is_empty() && namespace.trim() == namespace,
+        "invalid Temporal namespace"
+    );
+    let endpoint = url::Url::parse(&std::env::var("TEMPORAL_URL")?)?;
+    let host = endpoint.host_str().context("Temporal URL host missing")?;
+    let port = endpoint
+        .port_or_known_default()
+        .context("Temporal URL port missing")?;
+    timeout(Duration::from_millis(1500), TcpStream::connect((host, port)))
+        .await
+        .context("Temporal TCP probe timed out")??;
+    Ok(())
+}
+
 fn runtime_catalog(
     kind: WorkerKind,
     compiled: TrustedRouteCatalog,
@@ -606,6 +631,10 @@ async fn main() -> Result<()> {
     OWNER_CATALOG
         .set(runtime_catalog(kind, catalog, &document)?)
         .map_err(|_| anyhow::anyhow!("semantic catalog already initialized"))?;
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--healthcheck")) {
+        ensure!(args.next().is_none(), "unexpected healthcheck argument");
+        return check_owner_dependency_health(kind).await;
+    }
     if let Some(flag) = flag {
         ensure!(flag == "--replay-history", "unknown semantic owner command");
         let path = args.next().context("missing History path")?;
