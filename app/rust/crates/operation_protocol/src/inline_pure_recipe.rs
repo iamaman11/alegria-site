@@ -15,8 +15,8 @@ use crate::{
     ArtifactBinding, ArtifactId, ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
     OperationContract, OperationDagRunV6, OperationInstanceId, OperationNode, OperationRef,
     OwnerCommandWireV1, PlanHash, PortId, RunScope, SiteArchitectExpectedStartV1,
-    TrustedRouteCatalog, DAG_MAX_NODES, OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
-    PLAN_SCHEMA_REVISION, SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+    TrustedRouteCatalog, DAG_MAX_NODES, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
+    SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
 
 const MAX_LITERAL_BYTES: usize = 8 * 1024;
@@ -159,9 +159,7 @@ pub fn compile_inline_pure_recipe(
                     let payload = serde_json::to_vec(value)
                         .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
                     total_bytes = total_bytes.saturating_add(payload.len());
-                    if payload.len() > MAX_LITERAL_BYTES
-                        || total_bytes > MAX_TOTAL_LITERAL_BYTES
-                    {
+                    if payload.len() > MAX_LITERAL_BYTES || total_bytes > MAX_TOTAL_LITERAL_BYTES {
                         return Err(InlinePureRecipeError::InvalidLiteral);
                     }
                     let id = source_artifact(&step.id, port);
@@ -283,9 +281,20 @@ mod tests {
     fn installed() -> TrustedRouteCatalog {
         let mut routes = TrustedRouteCatalog::default();
         for (index, (id, input, output)) in [
-            ("semantic.entity_spans", "semantic.text", "semantic.mentions"),
-            ("semantic.canonicalize_mentions", "semantic.mentions", "semantic.canonical"),
-        ].into_iter().enumerate() {
+            (
+                "semantic.entity_spans",
+                "semantic.text",
+                "semantic.mentions",
+            ),
+            (
+                "semantic.canonicalize_mentions",
+                "semantic.mentions",
+                "semantic.canonical",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let reference = OperationRef {
                 id: OperationId(id.into()),
                 revision: 1,
@@ -295,24 +304,35 @@ mod tests {
                 owner: OperationOwnerId(format!("pure_owner_{index}")),
                 inputs: BTreeMap::from([(
                     PortId("input".into()),
-                    ArtifactSchema { id: input.into(), revision: 1 },
+                    ArtifactSchema {
+                        id: input.into(),
+                        revision: 1,
+                    },
                 )]),
                 outputs: BTreeMap::from([(
                     PortId("output".into()),
-                    ArtifactSchema { id: output.into(), revision: 1 },
+                    ArtifactSchema {
+                        id: output.into(),
+                        revision: 1,
+                    },
                 )]),
                 invalidates: BTreeSet::new(),
                 effects: BTreeSet::new(),
                 idempotency: IdempotencyPolicy::Pure,
             };
-            routes.register(contract.clone(), PinnedOwnerRouteV1 {
-                operation: reference,
-                owner: contract.owner.clone(),
-                contract_hash: contract.fingerprint().unwrap(),
-                workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-                task_queue: format!("alegria-pure-owner-{index}-v1"),
-                build_id: "a".repeat(40),
-            }).unwrap();
+            routes
+                .register(
+                    contract.clone(),
+                    PinnedOwnerRouteV1 {
+                        operation: reference,
+                        owner: contract.owner.clone(),
+                        contract_hash: contract.fingerprint().unwrap(),
+                        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                        task_queue: format!("alegria-pure-owner-{index}-v1"),
+                        build_id: "a".repeat(40),
+                    },
+                )
+                .unwrap();
         }
         routes
     }
@@ -323,7 +343,8 @@ mod tests {
              "inputs":{"input":{"kind":"literal","value":{"raw_text":"one EUR"}}}},
             {"id":"normalize","operation":{"id":"semantic.canonicalize_mentions","revision":1},
              "inputs":{"input":{"kind":"produced","step":"extract","port":"output"}}}
-        ]})).unwrap()
+        ]}))
+        .unwrap()
     }
 
     #[test]
@@ -331,8 +352,12 @@ mod tests {
         let installed = installed();
         let recipe = recipe();
         let (run, expected) = compile_inline_pure_recipe(
-            &installed, "tenant", "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a", &recipe,
-        ).unwrap();
+            &installed,
+            "tenant",
+            "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a",
+            &recipe,
+        )
+        .unwrap();
         assert_eq!(run.plan.nodes.len(), 2);
         assert_eq!(run.admitted.len(), 1);
         assert_eq!(run.pinned_routes.len(), 2);
@@ -352,14 +377,24 @@ mod tests {
         let run_id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
         let mut recipe = recipe();
         recipe.steps[1].inputs.clear();
-        assert_eq!(compile_inline_pure_recipe(&installed,"tenant",run_id,&recipe).unwrap_err(), InlinePureRecipeError::InvalidBinding);
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidBinding
+        );
         let mut recipe = recipe();
         recipe.steps[1].operation.id = "provider.unknown".into();
-        assert_eq!(compile_inline_pure_recipe(&installed,"tenant",run_id,&recipe).unwrap_err(), InlinePureRecipeError::OperationNotEligible);
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::OperationNotEligible
+        );
         let mut recipe = recipe();
         recipe.steps[0].after.insert("normalize".into());
-        assert_eq!(compile_inline_pure_recipe(&installed,"tenant",run_id,&recipe).unwrap_err(), InlinePureRecipeError::ContractMismatch);
-        let bad: Result<InlinePureRecipe, _> = serde_json::from_value(serde_json::json!({"steps":[{"id":"a","route":"attacker"}]}));
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::ContractMismatch
+        );
+        let bad: Result<InlinePureRecipe, _> =
+            serde_json::from_value(serde_json::json!({"steps":[{"id":"a","route":"attacker"}]}));
         assert!(bad.is_err());
     }
 }

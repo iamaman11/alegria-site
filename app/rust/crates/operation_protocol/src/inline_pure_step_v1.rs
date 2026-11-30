@@ -334,7 +334,11 @@ mod tests {
             br#"{"html":"<h1>Hi</h1>","url":"https://example.test/"}"#,
         )
         .unwrap();
-        assert!(run.plan.nodes[0].inputs.contains_key(&PortId("source".into())));
-        assert!(run.plan.nodes[0].outputs.contains_key(&PortId("sections".into())));
+        assert!(run.plan.nodes[0]
+            .inputs
+            .contains_key(&PortId("source".into())));
+        assert!(run.plan.nodes[0]
+            .outputs
+            .contains_key(&PortId("sections".into())));
     }
 }

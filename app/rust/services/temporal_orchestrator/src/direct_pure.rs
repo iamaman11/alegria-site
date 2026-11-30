@@ -10,9 +10,9 @@ use std::{collections::BTreeMap, env, io::Read, path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    compile_inline_pure_recipe, compile_inline_pure_step_v1,
-    operation_dag_parent_workflow_id_v2, InlinePureRecipe, OperationDagReceiptV1, OperationRef,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
+    InlinePureRecipe, OperationDagReceiptV1, OperationRef, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
@@ -224,24 +224,23 @@ pub(super) async fn read_run_from_env() -> Result<()> {
             _ => {}
         }
     }
-    let receipt: Option<OperationDagReceiptV1> = if state
-        == "completed_history_observed_owner_unverified"
-    {
-        let completed = timeout(
-            Duration::from_secs(10),
-            handle.get_result(WorkflowGetResultOptions::default()),
-        )
-        .await
-        .context("History completed but result read is unavailable")??;
-        let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
-        ensure!(
-            !result.order.is_empty() && result.order.len() == result.owner_results.len(),
-            "completed History has an invalid native owner result count"
-        );
-        Some(result)
-    } else {
-        None
-    };
+    let receipt: Option<OperationDagReceiptV1> =
+        if state == "completed_history_observed_owner_unverified" {
+            let completed = timeout(
+                Duration::from_secs(10),
+                handle.get_result(WorkflowGetResultOptions::default()),
+            )
+            .await
+            .context("History completed but result read is unavailable")??;
+            let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+            ensure!(
+                !result.order.is_empty() && result.order.len() == result.owner_results.len(),
+                "completed History has an invalid native owner result count"
+            );
+            Some(result)
+        } else {
+            None
+        };
     println!(
         "{}",
         serde_json::to_string(&PureRunObservation {
@@ -293,10 +292,9 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
     } else {
         let command = decode_command(&bytes)?;
         let input = serde_json::to_vec(&command.input)?;
-        let (run, _expected) = compile_inline_pure_step_v1(
-            &catalog, &tenant, &request_id, &command.operation, &input,
-        )
-        .context("operation is not an installed zero-effect pure step")?;
+        let (run, _expected) =
+            compile_inline_pure_step_v1(&catalog, &tenant, &request_id, &command.operation, &input)
+                .context("operation is not an installed zero-effect pure step")?;
         (run, Some(command.operation))
     };
     let client = installed_temporal_client().await?;

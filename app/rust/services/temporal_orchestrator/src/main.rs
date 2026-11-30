@@ -324,7 +324,10 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--read-pure-run") {
-            anyhow::ensure!(args.next().is_none(), "unexpected pure run reader arguments");
+            anyhow::ensure!(
+                args.next().is_none(),
+                "unexpected pure run reader arguments"
+            );
             direct_pure::read_run_from_env().await?;
             return Ok(());
         }
