@@ -45,6 +45,24 @@ function Assert-PureCommand([string]$Json) {
     return $command
 }
 
+function Get-ExpectedPureOwnerEnvironment([string]$Role, [string]$BuildId) {
+    # Each entry must be an independent string. In PowerShell, an ungrouped
+    # string + variable inside @(..., ...) can absorb the following entries.
+    $expected = @(
+        "WORKER_BUILD_ID=$BuildId"
+        'TEMPORAL_URL=http://temporal-server:7233'
+        'TEMPORAL_NAMESPACE=site-architect-pilot'
+    )
+    if ($Role -ne 'acquisition') {
+        $expected += 'TEMPORAL_OPERATION_DAG_CATALOG_PATH=/etc/alegria/acquisition-catalog.json'
+    }
+    if ($Role -eq 'orchestrator') {
+        $expected += 'ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION=true'
+        $expected += 'TEMPORAL_ORCHESTRATOR_TASK_QUEUE=alegria-operation-dag-v2'
+    }
+    return $expected
+}
+
 if ($Action -ne 'Status') { $pureCommand = Assert-PureCommand $CommandJson }
 if ($Action -eq 'Validate') {
     Write-Output 'PURE_COMMAND=STRUCTURALLY_VALID_NOT_STARTED OWNER_DTO=NOT_VALIDATED'
@@ -126,20 +144,11 @@ foreach ($owner in $owners) {
         $image.Config.Labels.'by.alegria.site-architect-direct-pure-v1' -cne 'true') {
         throw 'NATIVE_TRANSPORT_NO_GO: orchestrator image predates direct pure runner'
     }
-    $expectedEnvironment = @(
-        'WORKER_BUILD_ID=' + $sourceSha,
-        'TEMPORAL_URL=http://temporal-server:7233',
-        'TEMPORAL_NAMESPACE=site-architect-pilot'
-    )
+    $expectedEnvironment = @(Get-ExpectedPureOwnerEnvironment $owner.Role $sourceSha)
     if ($owner.Role -ne 'acquisition') {
-        $expectedEnvironment += 'TEMPORAL_OPERATION_DAG_CATALOG_PATH=/etc/alegria/acquisition-catalog.json'
         if (@($container.Mounts | Where-Object { $_.Destination -ceq '/etc/alegria' -and $_.RW -eq $false }).Count -ne 1) {
             throw "NATIVE_TRANSPORT_NO_GO: $($owner.Role) trusted catalog not read-only"
         }
-    }
-    if ($owner.Role -eq 'orchestrator') {
-        $expectedEnvironment += 'ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION=true'
-        $expectedEnvironment += 'TEMPORAL_ORCHESTRATOR_TASK_QUEUE=alegria-operation-dag-v2'
     }
     foreach ($pair in $expectedEnvironment) {
         if (@($container.Config.Env) -cnotcontains $pair) {
