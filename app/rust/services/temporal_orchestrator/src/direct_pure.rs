@@ -190,11 +190,11 @@ mod tests {
 
     #[test]
     fn direct_pure_rejects_non_operation_envelopes_and_oversized_input() {
-        let valid = br#"{"operation":{"id":"semantic.entity_spans","revision":1},"input":{"section_id":"s1","raw_text":"без поставщика"}}"#;
+        let valid = r#"{"operation":{"id":"semantic.entity_spans","revision":1},"input":{"section_id":"s1","raw_text":"без поставщика"}}"#.as_bytes();
         let parsed = decode_command(valid).unwrap();
         assert_eq!(parsed.operation.id.as_str(), "semantic.entity_spans");
         assert_eq!(parsed.operation.revision, 1);
-        let reordered = br#"{"input":{"raw_text":"без поставщика","section_id":"s1"},"operation":{"revision":1,"id":"semantic.entity_spans"}}"#;
+        let reordered = r#"{"input":{"raw_text":"без поставщика","section_id":"s1"},"operation":{"revision":1,"id":"semantic.entity_spans"}}"#.as_bytes();
         assert_eq!(
             serde_json::to_vec(&parsed.input).unwrap(),
             serde_json::to_vec(&decode_command(reordered).unwrap().input).unwrap(),
