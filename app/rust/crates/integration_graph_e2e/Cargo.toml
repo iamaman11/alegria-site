@@ -1,6 +1,6 @@
 [package]
 name = "integration_graph_e2e"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Independent, opt-in real Neo4j owner tests. No runtime_composition,

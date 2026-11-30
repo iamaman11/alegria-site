@@ -1,6 +1,6 @@
 [package]
 name = "projection_delivery"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Effectful Neo4j/Qdrant/CMS materialization owns provider RPCs, but never

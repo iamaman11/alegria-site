@@ -1,6 +1,6 @@
 [package]
 name = "voyage_api"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Narrow HTTP provider; independent of infrastructure/acquisition/Playwright.

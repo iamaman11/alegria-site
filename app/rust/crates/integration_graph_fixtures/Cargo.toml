@@ -1,6 +1,6 @@
 [package]
 name = "integration_graph_fixtures"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Shared real Neo4j container, independently of PG/Qdrant/Temporal fixtures.

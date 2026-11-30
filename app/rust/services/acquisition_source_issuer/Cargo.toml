@@ -1,6 +1,6 @@
 [package]
 name = "acquisition_source_issuer"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Deliberately independent of the SQL/Temporal effect owner and of the pure

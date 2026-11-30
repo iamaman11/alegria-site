@@ -1,6 +1,6 @@
 [package]
 name = "dataforseo_contracts"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # Pure provider-owned contract only. The paid HTTP adapter, SQL claim,

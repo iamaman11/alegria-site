@@ -1,6 +1,6 @@
 [package]
 name = "temporal_semantic_pure"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # The only runtime I/O is a read of exact Temporal parent and Child History.
