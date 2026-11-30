@@ -1,6 +1,6 @@
 use super::*;
 use crate::operations::{
-    ClassifySourcePage, EvaluateDomBlocks, HtmlSnapshotV1, PureAcquisitionOperation, SectionHtml,
+    ClassifySourcePage, EvaluateDomBlocks, PureAcquisitionOperation, SectionHtml,
 };
 use crate::source_relevance::{BlockRole, PageMode};
 
@@ -245,9 +245,8 @@ fn trusted_html_snapshot_for_sectioning_preserves_exact_pinned_bytes_and_schema(
     assert_eq!(derived.input.html.as_bytes(), html.as_bytes());
     assert_eq!(derived.raw_content_hash, content_hash_v1(html));
     assert_eq!(derived.payload_hash, blake3_hex(&derived.payload));
-    let typed: HtmlSnapshotV1 = serde_json::from_slice(&derived.payload).unwrap();
-    assert_eq!(typed.html, html);
-    let output = SectionHtml::evaluate(&typed);
+    assert_eq!(derived.payload, serde_json::to_vec(&derived.input).unwrap());
+    let output = SectionHtml::evaluate(&derived.input);
     assert_eq!(output.sections.len(), 1);
     assert!(output.sections[0].content_md.contains("EUR 25"));
     assert_eq!(

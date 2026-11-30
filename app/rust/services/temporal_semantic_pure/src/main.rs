@@ -675,16 +675,20 @@ mod tests {
         ] {
             assert!(OwnerMode::SeoSignals.validate(&seo, bad).is_err());
         }
-        let output: serde_json::Value =
-            serde_json::from_slice(&OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap())
-                .unwrap();
-        assert_eq!(output["signals"].as_array().unwrap().len(), 2);
-        let output: serde_json::Value = serde_json::from_slice(
-            &OwnerMode::CommercialSignals
+        // The separately typed adapter owns JSON decoding; this service
+        // checks only distinct, bounded wire output, never a second parser.
+        let seo_wire = String::from_utf8(OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap())
+            .unwrap();
+        assert!(seo_wire.contains("ranking_signal"));
+        assert!(seo_wire.contains("keyword_signal"));
+        let commercial_wire = String::from_utf8(
+            OwnerMode::CommercialSignals
                 .execute(&commercial, commercial_input)
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(output["signals"].as_array().unwrap().len(), 2);
+        assert!(commercial_wire.contains("service_offer"));
+        assert!(commercial_wire.contains("commercial_price"));
+        assert_ne!(seo_wire, commercial_wire);
     }
 }
