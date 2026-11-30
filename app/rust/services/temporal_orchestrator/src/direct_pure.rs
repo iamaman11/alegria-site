@@ -6,19 +6,12 @@
 //! The caller already has local process execution rights; this is deliberately
 //! not a public HTTP endpoint or a replacement for remote MCP authentication.
 
-use std::{
-    collections::BTreeMap,
-    env,
-    io::Read,
-    path::Path,
-    time::Duration,
-};
+use std::{collections::BTreeMap, env, io::Read, path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
-    OperationDagReceiptV1, OperationRef, OPERATION_DAG_PARENT_TYPE_V2,
-    OPERATION_DAG_PARENT_QUEUE_V2,
+    compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2, OperationDagReceiptV1,
+    OperationRef, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
@@ -112,26 +105,35 @@ pub(super) async fn run_from_stdin() -> Result<()> {
     let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
     let request_id = Uuid::new_v4().to_string();
     let input = serde_json::to_vec(&command.input)?;
-    let (run, _expected) = compile_inline_pure_step_v1(
-        &catalog, &tenant, &request_id, &command.operation, &input,
-    )
-    .context("operation is not an installed zero-effect pure step")?;
+    let (run, _expected) =
+        compile_inline_pure_step_v1(&catalog, &tenant, &request_id, &command.operation, &input)
+            .context("operation is not an installed zero-effect pure step")?;
     let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
-    let namespace = env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;
+    let namespace =
+        env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;
     ensure!(
         !namespace.is_empty() && namespace.len() <= 128 && namespace.trim() == namespace,
         "invalid configured Temporal namespace"
     );
     let url = Url::parse(&temporal_url).context("invalid configured Temporal URL")?;
-    ensure!(url.scheme() == "http" && url.host_str().is_some() && url.port().is_some()
-        && url.username().is_empty() && url.password().is_none()
-        && url.path() == "/" && url.query().is_none() && url.fragment().is_none(),
-        "pure operation requires an installed HTTP Temporal server endpoint");
+    ensure!(
+        url.scheme() == "http"
+            && url.host_str().is_some()
+            && url.port().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "pure operation requires an installed HTTP Temporal server endpoint"
+    );
     let connection = timeout(
         Duration::from_secs(15),
-        Connection::connect(ConnectionOptions::new(url)
-            .identity(format!("alegria-direct-pure-{}", std::process::id()))
-            .build()),
+        Connection::connect(
+            ConnectionOptions::new(url)
+                .identity(format!("alegria-direct-pure-{}", std::process::id()))
+                .build(),
+        ),
     )
     .await
     .context("Temporal connection timed out")??;
@@ -139,11 +141,14 @@ pub(super) async fn run_from_stdin() -> Result<()> {
     let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
     // Print the exact immutable lookup ID before any uncertain network Start.
     // This is stderr diagnostics, not a second result or an authorization.
-    eprintln!("{}", serde_json::to_string(&PureOperationStartAttempt {
-        status: "start_outcome_not_yet_verified",
-        request_id: &request_id,
-        parent_workflow_id: &workflow_id,
-    })?);
+    eprintln!(
+        "{}",
+        serde_json::to_string(&PureOperationStartAttempt {
+            status: "start_outcome_not_yet_verified",
+            request_id: &request_id,
+            parent_workflow_id: &workflow_id,
+        })?
+    );
     // The operator does not retry an uncertain Start. An exact parent
     // Workflow ID identifies the attempt for independent History lookup.
     let handle = timeout(
@@ -159,7 +164,11 @@ pub(super) async fn run_from_stdin() -> Result<()> {
     )
     .await
     .context("Temporal Start outcome unknown; inspect the server before retrying")??;
-    let server_run_id = handle.info().run_id.clone().context("missing server-issued Run ID")?;
+    let server_run_id = handle
+        .info()
+        .run_id
+        .clone()
+        .context("missing server-issued Run ID")?;
     let completed = timeout(
         Duration::from_secs(90),
         handle.get_result(WorkflowGetResultOptions::default()),
@@ -173,14 +182,17 @@ pub(super) async fn run_from_stdin() -> Result<()> {
             && receipt.owner_results.len() == 1,
         "Temporal result does not match the pure one-step plan"
     );
-    println!("{}", serde_json::to_string(&PureOperationResult {
-        status: "completed_temporal_result_owner_receipt_unverified",
-        request_id: &request_id,
-        operation: &command.operation,
-        parent_workflow_id: &workflow_id,
-        parent_workflow_run_id: &server_run_id,
-        receipt: &receipt,
-    })?);
+    println!(
+        "{}",
+        serde_json::to_string(&PureOperationResult {
+            status: "completed_temporal_result_owner_receipt_unverified",
+            request_id: &request_id,
+            operation: &command.operation,
+            parent_workflow_id: &workflow_id,
+            parent_workflow_run_id: &server_run_id,
+            receipt: &receipt,
+        })?
+    );
     Ok(())
 }
 

@@ -26,10 +26,10 @@ use futures_util as _;
 use temporalio_common as _;
 
 use trusted_owner_catalog as owner_catalog;
+mod direct_pure;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
 mod replay;
-mod direct_pure;
 mod workflow;
 
 // Frozen historical queue names. Keep them unchanged for live Histories and
