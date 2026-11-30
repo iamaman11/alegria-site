@@ -14,7 +14,7 @@ use crate::operation_adapter::semantic_extraction_registry;
 use crate::site_architect::{
     installed_semantic_operation_catalog, summarize_local_execution_readiness,
     OperationAuthoringStageV1, OperationExecutionReadinessStatusV1, OperationGateV1,
-    OperationNextActionV1, OperationReadinessSummaryStatusV1,
+    OperationNextActionV1, OperationReadinessSummaryStatusV1, ParameterError,
 };
 
 #[test]
