@@ -171,8 +171,12 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/dev_rust_feedback.py",
     "automation/cargo_feedback.py",
     "automation/run_scoped_cargo_feedback.py",
+    "automation/scoped_ci_artifacts.py",
+    "automation/check_scoped_ci_artifacts.py",
     "automation/rust_ci_artifacts.py",
     "automation/check_rust_ci_artifacts.py",
+    "automation/report_ci_critical_path.py",
+    "automation/test_report_ci_critical_path.py",
     "automation/run_main_cache_prime.py",
     "automation/report_sccache_failures.py",
     "automation/report_ci_cargo_cache.py",
@@ -1359,6 +1363,8 @@ def main_cache_prime_required(changed: list[str]) -> bool:
 CI_PR_OWNERS = (
     "architecture-and-rust",
     "rust-scoped-cargo-tests",
+    "rust-scoped-runtime-compiler",
+    "rust-scoped-harness-compiler",
     "rust-scoped-native-e2e",
     "rust-e2e-graph-harness",
     "rust-e2e-qdrant-harness",
@@ -1395,9 +1401,10 @@ CI_PR_OWNERS = (
 # would duplicate effectful tests and incorrectly lengthen the mandatory gate.
 SCOPED_CARGO_TESTS_JOB = "rust-scoped-cargo-tests"
 SCOPED_NATIVE_E2E_JOB = "rust-scoped-native-e2e"
+SCOPED_COMPILER_JOBS = ("rust-scoped-runtime-compiler", "rust-scoped-harness-compiler")
 FULL_CI_PR_OWNERS = tuple(
     name for name in CI_PR_OWNERS
-    if name not in {SCOPED_CARGO_TESTS_JOB, SCOPED_NATIVE_E2E_JOB}
+    if name not in {SCOPED_CARGO_TESTS_JOB, SCOPED_NATIVE_E2E_JOB, *SCOPED_COMPILER_JOBS}
 )
 
 
@@ -1436,6 +1443,11 @@ def ci_jobs_for_change(
         # A fixture-only change may select real physical suites while Cargo
         # impact is `none`. It still needs a runner and exact History proof.
         require(SCOPED_NATIVE_E2E_JOB, "selected native suite must run in parallel scoped matrix")
+        # These two independently compiled artifact owners are mandatory for
+        # every selected scoped suite. The physical E2E matrix must consume
+        # both SHA-verified bundles and may never rebuild on its own runner.
+        for name in SCOPED_COMPILER_JOBS:
+            require(name, "selected native suite requires verified precompiled binaries")
 
     if changed & SOURCE_POLICY_DOCUMENTS:
         require("product-truth", "Markdown is a source-policy input, not just explanatory documentation")

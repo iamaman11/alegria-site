@@ -247,3 +247,37 @@ of 174→≤76 seconds for the legacy binary job if the other legs remain near
 19+79+6 seconds. The independent source-proven physical Worker split study
 must then measure whether a Rust owner-dependency cut reduces that compiler
 job. A successful isolated warm build is not yet a green event→gate result.
+
+## 2026-11-30: measured scoped CI after parallel physical E2E split
+
+[PR #134](https://github.com/iamaman11/alegria-site/pull/134) merged the
+source-selected parallel scoped Cargo and native E2E runners, with
+[full CI #878](https://github.com/iamaman11/alegria-site/actions/runs/46378313814)
+green. Its temporary draft
+[canary PR #135](https://github.com/iamaman11/alegria-site/pull/135)
+exercised six source-selected native Temporal suites on independent
+physical runners: [scoped CI #879](https://github.com/iamaman11/alegria-site/actions/runs/46379315462)
+was green, including dependent Cargo checks, direct unit tests, Windows,
+security and the mandatory aggregate gate. The canary was closed unmerged.
+
+On these different source revisions, the former serial scoped Cargo/E2E
+step took **12m44s** in [#875](https://github.com/iamaman11/alegria-site/actions/runs/46373593416),
+while parallel scoped CI #879 reached its green gate in approximately
+**5m56s**, an approximately **53% improvement**. These are individual
+observations, not a statistically validated ≤180-second result. The strict
+≤300-second end-to-end threshold was still missed.
+
+The longest #879 scoped semantic runner took about 327 seconds: roughly
+145.7 seconds of owner compilation, 124 seconds of test-harness compilation,
+and 31.4 seconds of physical test execution. Six physical runners duplicated
+the same harness compiler and overlapping owner dependency graphs. The next
+CI revision therefore moves runtime and E2E harness compilation into **two
+independently scheduled, SHA/content-verified producer jobs**. Physical scoped
+runners consume both immutable bundles, then execute the centrally selected
+tests. Provider-free V3 and legacy feature-enabled Qdrant parents remain
+distinct binary artifacts and build modes; no required tests or gate may be
+skipped for speed.
+
+The two-producer variant must be validated by a real scoped CI canary and at
+least three independent immutable green heads before claiming sustained
+≤180-second acceptance. No improvement is assumed from code shape alone.

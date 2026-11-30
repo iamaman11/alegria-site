@@ -111,7 +111,11 @@ class ImpactFixtures(unittest.TestCase):
         )
 
     def test_ci_only_main_merge_is_full_pr_but_not_a_new_worker_image(self) -> None:
-        paths = [".github/workflows/ci.yml", "automation/ci_impact.py", "automation/check_ci_impact.py"]
+        paths = [
+            ".github/workflows/ci.yml", "automation/ci_impact.py", "automation/check_ci_impact.py",
+            "automation/scoped_ci_artifacts.py", "automation/check_scoped_ci_artifacts.py",
+            "automation/report_ci_critical_path.py", "automation/test_report_ci_critical_path.py",
+        ]
         report = self.impact(*paths)
         self.assertEqual(report["scope"], "full")
         self.assertEqual(set(report["selected_ci_jobs"]), set(FULL_CI_PR_OWNERS) - {
@@ -232,6 +236,7 @@ class ImpactFixtures(unittest.TestCase):
         })
         self.assertEqual(set(report["selected_ci_jobs"]), {
             "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e",
+            "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
             "rust-security", "verify",
         })
         self.assertEqual(
@@ -249,17 +254,24 @@ class ImpactFixtures(unittest.TestCase):
         )
         self.assertIn("rust-scoped-native-e2e", report["selected_ci_jobs"])
         self.assertEqual(report["ci_job_status"]["rust-scoped-native-e2e"], "required")
+        for name in ("rust-scoped-runtime-compiler", "rust-scoped-harness-compiler"):
+            self.assertIn(name, report["selected_ci_jobs"])
+            self.assertEqual(report["ci_job_status"][name], "required")
 
         empty_scoped = self.impact("app/rust/services/gsc_sync/src/main.rs")
         self.assertEqual(empty_scoped["scope"], "scoped")
         self.assertFalse(empty_scoped["selected_suites"])
         self.assertNotIn("rust-scoped-native-e2e", empty_scoped["selected_ci_jobs"])
+        self.assertNotIn("rust-scoped-runtime-compiler", empty_scoped["selected_ci_jobs"])
+        self.assertNotIn("rust-scoped-harness-compiler", empty_scoped["selected_ci_jobs"])
         self.assertIn("rust-scoped-cargo-tests", empty_scoped["selected_ci_jobs"])
         self.assertEqual(scoped_native_e2e_suites_for_report(empty_scoped), ["not_applicable"])
         for source in ("docs/ARCHITECTURE_BOUNDARIES.md", "automation/ci_impact.py"):
             with self.subTest(source=source):
                 other = self.impact(source)
                 self.assertNotIn("rust-scoped-native-e2e", other["selected_ci_jobs"])
+                self.assertNotIn("rust-scoped-runtime-compiler", other["selected_ci_jobs"])
+                self.assertNotIn("rust-scoped-harness-compiler", other["selected_ci_jobs"])
                 self.assertNotIn("rust-scoped-cargo-tests", other["selected_ci_jobs"])
                 self.assertEqual(scoped_native_e2e_suites_for_report(other), ["not_applicable"])
 
@@ -274,6 +286,10 @@ class ImpactFixtures(unittest.TestCase):
             {**report, "source_sha": "stale-source"},
             {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
                                             if job != "rust-scoped-native-e2e"]},
+            {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
+                                            if job != "rust-scoped-runtime-compiler"]},
+            {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
+                                            if job != "rust-scoped-harness-compiler"]},
             {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
                                             if job != "rust-scoped-cargo-tests"]},
             {**report, "ci_job_status": {**report["ci_job_status"],
@@ -1925,6 +1941,8 @@ class ImpactFixtures(unittest.TestCase):
         # No Cargo crate changed, but both real native E2E suites must still
         # run in the gated matrix. `scope=none` is not permission to skip.
         self.assertIn("rust-scoped-native-e2e", outcome["selected_ci_jobs"])
+        self.assertIn("rust-scoped-runtime-compiler", outcome["selected_ci_jobs"])
+        self.assertIn("rust-scoped-harness-compiler", outcome["selected_ci_jobs"])
         self.assertNotIn("rust-scoped-cargo-tests", outcome["selected_ci_jobs"])
         self.assertEqual(scoped_native_e2e_suites_for_report(outcome),
                          ["temporal_restart", "truth_certification"])
@@ -1959,6 +1977,8 @@ class ImpactFixtures(unittest.TestCase):
         outcome = self.impact(TRUTH_FIXTURE_PREFIX + "agency_override_denied.html")
         self.assertEqual(outcome["selected_suites"], ["truth_certification"])
         self.assertIn("rust-scoped-native-e2e", outcome["selected_ci_jobs"])
+        self.assertIn("rust-scoped-runtime-compiler", outcome["selected_ci_jobs"])
+        self.assertIn("rust-scoped-harness-compiler", outcome["selected_ci_jobs"])
         self.assertEqual(scoped_native_e2e_suites_for_report(outcome), ["truth_certification"])
         self.assertEqual(outcome["suite_fixture_ids"], {"truth_certification": ["agency_override_denied"]})
         self.assertEqual(commands_for_report(outcome, check_only=False), [])

@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Offline fail-closed fixtures for scoped SHA-verified compiler producers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ci_impact import CI_PR_OWNERS, SCHEMA_VERSION, SUITE_OWNERS
+from rust_ci_artifacts import KINDS
+from scoped_ci_artifacts import (
+    HARNESS_KIND_BY_PACKAGE, RUNTIME_KIND_BY_BINARY,
+    RUNTIME_KIND_ORDER, main, planned_artifacts_for_report, produce,
+    pure_packages_for_kinds, role_manifest, scoped_harness_compile_command,
+    install_selected, verify_role_bundle, assert_safe_combined_features,
+    provider_free_combined_command, RUNTIME_COMMANDS,
+)
+
+
+SOURCE_SHA = "a" * 40
+
+
+def report_for(*suites: str, scope: str = "scoped") -> dict:
+    selected = sorted(suites)
+    jobs = [
+        "architecture-and-rust", "rust-scoped-native-e2e",
+        "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
+        "rust-security", "verify",
+    ]
+    if scope == "scoped":
+        jobs.append("rust-scoped-cargo-tests")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "source_sha": SOURCE_SHA,
+        "head_sha": SOURCE_SHA,
+        "scope": scope,
+        "analysis": scope,
+        "selected_suites": selected,
+        "selected_ci_jobs": jobs,
+        "ci_job_status": {
+            owner: "required" if owner in jobs else "not_applicable"
+            for owner in CI_PR_OWNERS
+        },
+        "mandatory_full_ci_gate": True,
+        "suite_reasons": {name: ["synthetic-change"] for name in selected},
+        "suite_fixture_ids": {},
+    }
+
+
+class ScopedArtifactPlanTests(unittest.TestCase):
+    def test_every_immutable_suite_has_real_harness_and_all_runtime_binaries(self) -> None:
+        self.assertEqual(len(HARNESS_KIND_BY_PACKAGE), 8)
+        self.assertEqual(set(RUNTIME_KIND_BY_BINARY), {
+            name for kind in RUNTIME_KIND_ORDER for name in KINDS[kind]
+        })
+        for suite in SUITE_OWNERS:
+            with self.subTest(suite=suite):
+                plan = planned_artifacts_for_report(report_for(suite))
+                self.assertEqual(plan["suites"], [suite])
+                self.assertEqual(len(plan["harness"]), 1)
+                binaries = SUITE_OWNERS[suite].get("runtime_binaries", {}).values()
+                for binary in binaries:
+                    self.assertIn(RUNTIME_KIND_BY_BINARY[binary], plan["runtime"])
+
+    def test_six_owner_canary_builds_one_harness_and_dedupes_pure_owners(self) -> None:
+        plan = planned_artifacts_for_report(report_for(
+            "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",
+            "seo_steps_native_v2", "truth_native_v2", "mixed_pure_composition_native_v1",
+        ))
+        self.assertEqual(plan["harness"], ["qdrant_temporal_harness"])
+        self.assertEqual(plan["runtime"], [
+            "v3", "acquisition_pure", "seo_steps_pure", "truth_pure",
+            "semantic_pure", "one_step_request_issuer",
+        ])
+        self.assertEqual(pure_packages_for_kinds(plan["runtime"]), [
+            "temporal_acquisition_pure", "acquisition_source_issuer",
+            "temporal_seo_steps_pure", "temporal_truth_pure",
+            "temporal_semantic_pure", "one_step_request_issuer",
+        ])
+
+    def test_historical_temporal_alias_stays_distinct_from_generic_parent(self) -> None:
+        plan = planned_artifacts_for_report(report_for(
+            "temporal_qdrant_v8", "temporal_mixed_v6_contract",
+        ))
+        self.assertEqual(plan["runtime"], [
+            "v3", "qdrant_effects", "legacy_qdrant_parent",
+        ])
+        self.assertIn("temporal_orchestrator", KINDS["v3"])
+        self.assertIn("temporal_orchestrator_legacy_qdrant_v1", KINDS["legacy_qdrant_parent"])
+
+    def test_fixture_only_none_scope_preserves_truth_native_e2e(self) -> None:
+        plan = planned_artifacts_for_report(report_for("truth_certification", scope="none"))
+        self.assertEqual(plan["runtime"], ["legacy"])
+        self.assertEqual(plan["harness"], ["harness"])
+
+    def test_database_only_scoped_suite_has_real_harness_and_no_runtime(self) -> None:
+        plan = planned_artifacts_for_report(report_for("cms_review_revision"))
+        self.assertEqual(plan["runtime"], [])
+        self.assertEqual(plan["harness"], ["pg_app_harness"])
+
+    def test_harness_command_matches_locked_real_lib_compilation(self) -> None:
+        self.assertEqual(
+            scoped_harness_compile_command("integration_qdrant_temporal_e2e"),
+            ["cargo", "test", "-p", "integration_qdrant_temporal_e2e", "--features", "e2e",
+             "--lib", "--locked", "--no-run"],
+        )
+        with self.assertRaises(ValueError):
+            scoped_harness_compile_command("untrusted_harness")
+
+    def test_missing_suite_or_stale_plan_fails_before_compiling(self) -> None:
+        report = report_for("acquisition_native_v2")
+        cases = [
+            {**report, "selected_suites": []},
+            {**report, "selected_suites": ["acquisition_native_v2", "missing_owner"]},
+            {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
+                                               if job != "rust-scoped-native-e2e"]},
+            {**report, "head_sha": "b" * 40},
+            {**report, "scope": "full", "analysis": "full"},
+        ]
+        for invalid in cases:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                planned_artifacts_for_report(invalid)
+
+    def test_new_unmapped_runtime_or_test_package_fails_closed(self) -> None:
+        with patch.dict(SUITE_OWNERS["cms_review_revision"], {
+            "runtime_binaries": {"RUNTIME_BIN": "future_binary"},
+        }):
+            with self.assertRaisesRegex(ValueError, "no exact-source Rust runtime"):
+                planned_artifacts_for_report(report_for("cms_review_revision"))
+        original = SUITE_OWNERS["cms_review_revision"]["command"]
+        with patch.dict(SUITE_OWNERS["cms_review_revision"], {
+            "command": (*original[:3], "unknown_e2e_package", *original[4:]),
+        }):
+            with self.assertRaisesRegex(ValueError, "no verified E2E harness"):
+                planned_artifacts_for_report(report_for("cms_review_revision"))
+
+    def test_feature_alias_cannot_be_turned_into_default_temporal_binary(self) -> None:
+        with patch.dict(SUITE_OWNERS["temporal_qdrant_v8"], {
+            "stage_binaries": {"temporal_orchestrator": "temporal_orchestrator"},
+        }):
+            with self.assertRaisesRegex(ValueError, "feature-distinct"):
+                planned_artifacts_for_report(report_for("temporal_qdrant_v8"))
+
+    def test_source_owned_manifest_rejects_wrong_role(self) -> None:
+        with self.assertRaises(ValueError):
+            role_manifest("arbitrary", report_for("cms_review_revision"))
+
+    def test_combined_command_is_provider_free_and_includes_each_selected_pure_binary(self) -> None:
+        packages = [
+            "temporal_acquisition_pure", "acquisition_source_issuer",
+            "temporal_seo_steps_pure", "temporal_truth_pure",
+            "temporal_semantic_pure", "one_step_request_issuer",
+        ]
+        command = provider_free_combined_command(packages)
+        self.assertEqual(command[:4], ["cargo", "build", "--locked", "--no-default-features"])
+        self.assertEqual(command[-1], "--bins")
+        self.assertNotIn("--features", command)
+        self.assertEqual([command[i + 1] for i, token in enumerate(command) if token == "-p"], [
+            "temporal_orchestrator", "temporal_pg_effects", *packages,
+        ])
+
+    def test_featureful_package_or_default_temporal_cannot_enter_combined_graph(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unreviewed package"):
+            provider_free_combined_command(["temporal_dataforseo"])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            provider_free_combined_command(["temporal_truth_pure", "temporal_truth_pure"])
+        generic = {
+            "package": {"name": "temporal_orchestrator"},
+            "features": {"default": [], "legacy-qdrant-v1": [], "legacy-workflows": []},
+        }
+        with patch("scoped_ci_artifacts.tomllib.loads", side_effect=[
+            {**generic, "features": {**generic["features"], "default": ["legacy-workflows"]}},
+        ]):
+            with self.assertRaisesRegex(ValueError, "generic Temporal"):
+                assert_safe_combined_features(["temporal_truth_pure"])
+        with patch("scoped_ci_artifacts.tomllib.loads", side_effect=[
+            generic,
+            {"package": {"name": "temporal_pg_effects"}},
+            {"package": {"name": "temporal_truth_pure"}, "features": {"default": ["legacy-workflows"]}},
+        ]):
+            with self.assertRaisesRegex(ValueError, "unreviewed Cargo features"):
+                assert_safe_combined_features(["temporal_truth_pure"])
+
+
+class ScopedArtifactProducerTests(unittest.TestCase):
+    def test_pure_owners_are_compiled_together_and_v3_before_all_legacy(self) -> None:
+        source = report_for("acquisition_native_v2", "semantic_pure_native_v2",
+                            "temporal_qdrant_v8")
+        command_log = []
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "scoped-runtime"
+            with (patch("scoped_ci_artifacts.assert_source_sha"),
+                  patch("scoped_ci_artifacts.run_cargo",
+                        side_effect=lambda command, **_: command_log.append(command)),
+                  patch("scoped_ci_artifacts.package_ci_artifact") as pack):
+                manifest = produce("runtime", source, output)
+            self.assertEqual(json.loads((output / "plan.json").read_text()), manifest)
+            self.assertEqual([call.args[0] for call in pack.call_args_list], [
+                "v3", "acquisition_pure", "semantic_pure", "qdrant_effects",
+                "legacy_qdrant_parent",
+            ])
+            self.assertEqual(len(command_log), 3)
+            self.assertIn("--no-default-features", command_log[0])
+            self.assertEqual(command_log[0][-1], "--bins")
+            self.assertNotIn("--features", command_log[0])
+            self.assertIn("--features", command_log[-1])
+
+    def test_single_mode_remains_canonical_when_only_v3_or_pure_selected(self) -> None:
+        scenarios = [
+            ({"INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator"}, "v3"),
+            ({"INTEGRATION_SEO_STEPS_PURE_OWNER_BIN": "temporal_seo_steps_pure"}, "pure"),
+        ]
+        for binaries, mode in scenarios:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                commands = []
+                with (patch.dict(SUITE_OWNERS["seo_steps_native_v2"], {
+                          "runtime_binaries": binaries,
+                      }),
+                      patch("scoped_ci_artifacts.assert_source_sha"),
+                      patch("scoped_ci_artifacts.run_cargo",
+                            side_effect=lambda command, **_: commands.append(command)),
+                      patch("scoped_ci_artifacts.package_ci_artifact")):
+                    produce("runtime", report_for("seo_steps_native_v2"), Path(directory) / "output")
+                self.assertEqual(len(commands), 1)
+                if mode == "v3":
+                    self.assertEqual(commands[0], list(RUNTIME_COMMANDS["v3"]))
+                else:
+                    self.assertNotIn("--no-default-features", commands[0])
+                    self.assertEqual(commands[0][-1], "--bins")
+
+    def test_no_runtime_kind_still_publishes_nonempty_verified_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "scoped-runtime"
+            with (patch("scoped_ci_artifacts.assert_source_sha"),
+                  patch("scoped_ci_artifacts.run_cargo") as cargo,
+                  patch("scoped_ci_artifacts.package_ci_artifact") as pack):
+                manifest = produce("runtime", report_for("cms_review_revision"), output)
+            self.assertEqual(manifest["kinds"], [])
+            self.assertEqual([p.name for p in output.iterdir()], ["plan.json"])
+            cargo.assert_not_called()
+            pack.assert_not_called()
+
+    def test_one_shared_harness_for_selected_temporal_owner_suites(self) -> None:
+        source = report_for("acquisition_native_v2", "semantic_pure_native_v2")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "scoped-harness"
+            with (patch("scoped_ci_artifacts.assert_source_sha"),
+                  patch("scoped_ci_artifacts.run_cargo", return_value={}) as cargo,
+                  patch("run_scoped_cargo_feedback.precompiled_verify_executable",
+                        return_value=Path("/fake/compiled-harness")),
+                  patch("scoped_ci_artifacts.package_ci_artifact") as pack):
+                produce("harness", source, output)
+            cargo.assert_called_once()
+            self.assertIn("--no-run", cargo.call_args.args[0])
+            self.assertEqual(pack.call_args.args[0], "qdrant_temporal_harness")
+            self.assertEqual(pack.call_args.kwargs["harness"], Path("/fake/compiled-harness"))
+
+    def test_unselected_kinds_and_plan_tampering_fail_before_install(self) -> None:
+        source = report_for("cms_review_revision")
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            runtime = parent / "runtime"
+            harness = parent / "harness"
+            runtime.mkdir()
+            harness.mkdir()
+            (runtime / "plan.json").write_text(json.dumps(role_manifest("runtime", source)))
+            (harness / "plan.json").write_text(json.dumps(role_manifest("harness", source)))
+            (harness / "pg_app_harness").mkdir()
+            self.assertEqual(verify_role_bundle("runtime", source, runtime)["kinds"], [])
+            with (patch("scoped_ci_artifacts.assert_source_sha"),
+                  patch("scoped_ci_artifacts.install_ci_artifact") as install):
+                install_selected(source, runtime, harness)
+            install.assert_called_once()
+            self.assertEqual(install.call_args.args[0], "pg_app_harness")
+            (runtime / "unselected").mkdir()
+            with self.assertRaisesRegex(ValueError, "unselected kinds"):
+                verify_role_bundle("runtime", source, runtime)
+            (runtime / "unselected").rmdir()
+            (runtime / "plan.json").write_text(json.dumps({
+                **role_manifest("runtime", source), "source_sha": "b" * 40,
+            }))
+            with self.assertRaisesRegex(ValueError, "differs"):
+                verify_role_bundle("runtime", source, runtime)
+
+    def test_refuse_existing_output_directory_or_invalid_cli_mode(self) -> None:
+        source = report_for("cms_review_revision")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "existing"
+            output.mkdir()
+            with patch("scoped_ci_artifacts.assert_source_sha"):
+                with self.assertRaisesRegex(ValueError, "pre-existing"):
+                    produce("runtime", source, output)
+            report_path = root / "report.json"
+            report_path.write_text(json.dumps(source))
+            with self.assertRaises(ValueError):
+                main(["--report", str(report_path), "--install", "--role", "runtime"])
+            with self.assertRaises(ValueError):
+                main(["--report", str(report_path), "--role", "runtime"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

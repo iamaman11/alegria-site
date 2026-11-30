@@ -25,6 +25,7 @@ SOURCE = "s" * 40
 BASE = "b" * 40
 JOBS = (
     "impact",
+    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
     "architecture-and-rust", "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness", "rust-e2e-qdrant-effects-binaries",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness",
@@ -104,7 +105,12 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
                  wrong_pr_head: bool = False,
                  no_parents: bool = False) -> tuple[bool, str, set[str]]:
     calls: set[str] = set()
-    jobs = [{"name": name, "conclusion": "skipped" if name == skipped_job else "success"}
+    # Full CI has its scoped compiler owners explicitly skipped. A scoped
+    # accepted PR has them successful; both outcomes are individually gated
+    # by the PR's exact source-owned CI impact report before main promotion.
+    scoped_compilers = {"rust-scoped-runtime-compiler", "rust-scoped-harness-compiler"}
+    jobs = [{"name": name, "conclusion": "skipped" if name == skipped_job or name in scoped_compilers
+             else "success"}
             for name in JOBS if name != omit_job
             and not (omit_matrix_owner and name.startswith(omit_matrix_owner + " ("))
             and not (scoped_matrix and any(name.startswith(owner + " (")
@@ -224,6 +230,7 @@ class MainMergeProvenanceTests(unittest.TestCase):
 
     def test_missing_precompiled_e2e_or_verified_binary_owner_blocks_merge(self) -> None:
         for omitted in (
+            "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
             "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
             "rust-e2e-qdrant-temporal-harness", "rust-e2e-qdrant-effects-binaries",
             "rust-e2e-pg-app-harness",
