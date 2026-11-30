@@ -17,7 +17,7 @@ import report_sccache_failures as sccache_reporter
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "a" * 40
 OWNERS = (
-    "architecture-and-rust", "verify",
+    "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e", "verify",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",
     "rust-e2e-pg-harness", "rust-e2e-outbox-harness",
@@ -34,6 +34,7 @@ SOURCE_BOUND_COMPILERS = frozenset({
     "rust-e2e-pg-harness", "rust-e2e-outbox-harness",
     "rust-e2e-truth-harness",
 })
+SCOPED_OWNERS = ("rust-scoped-cargo-tests", "rust-scoped-native-e2e")
 
 
 def validate_cache_policy(workflow: str) -> None:
@@ -98,6 +99,29 @@ def validate_cache_policy(workflow: str) -> None:
             or f"contains(fromJSON(needs.impact.outputs.selected_ci_jobs), '{owner}')" not in block
         ):
             raise ValueError(f"{owner} must compile and publish only exact-source evidence")
+        if owner in SCOPED_OWNERS:
+            scope_condition = (
+                "needs.impact.outputs.cargo_scope == 'scoped'"
+                if owner == "rust-scoped-cargo-tests"
+                else "needs.impact.outputs.cargo_scope != 'full'"
+            )
+            expected = (
+                "needs: impact",
+                scope_condition,
+                f"contains(fromJSON(needs.impact.outputs.selected_ci_jobs), '{owner}')",
+                "CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}",
+                'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"',
+                "name: ci-owner-impact",
+                "--report automation/reports/ci_impact.json",
+            )
+            if (any(value not in block for value in expected)
+                    or "continue-on-error: true" in block
+                    or (owner == "rust-scoped-cargo-tests" and
+                        ("ref: ${{ github.sha }}" not in block or "--scoped-test-only" not in block))
+                    or (owner == "rust-scoped-native-e2e" and
+                        ("git fetch --depth=1 origin \"${GITHUB_SHA}\"" not in block
+                         or "--scoped-suite" not in block))):
+                raise ValueError(f"{owner} must use the exact selected scoped source and fail closed")
     if ("--compile-harness-only" not in blocks["rust-e2e-truth-harness"]
             or any("--compile-harness-only" in block for name, block in blocks.items()
                    if name != "rust-e2e-truth-harness")
@@ -246,6 +270,25 @@ class CargoCachePolicy(unittest.TestCase):
                     "ref: ${{ github.sha }}", "ref: main", 1,
                 )
                 with self.assertRaisesRegex(ValueError, "exact-source evidence"):
+                    validate_cache_policy(changed)
+
+    def test_scoped_parallel_owners_reject_unverified_source_or_missing_selected_suite(self) -> None:
+        original = (ROOT / ".github/workflows/ci.yml").read_text()
+        for owner, marker in (
+            ("rust-scoped-cargo-tests", "--scoped-test-only"),
+            ("rust-scoped-native-e2e", "--scoped-suite"),
+        ):
+            with self.subTest(owner=owner):
+                start = original.index(f"  {owner}:\n")
+                prefix, rest = original[:start], original[start:]
+                changed = prefix + rest.replace(marker, "--skip-tests", 1)
+                with self.assertRaisesRegex(ValueError, "exact selected scoped source"):
+                    validate_cache_policy(changed)
+                changed = prefix + rest.replace(
+                    'test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"',
+                    'echo unchecked-CI-plan-SHA', 1,
+                )
+                with self.assertRaisesRegex(ValueError, "exact selected scoped source"):
                     validate_cache_policy(changed)
 
     def test_metrics_distinguish_uncached_target_and_missing_registry(self) -> None:

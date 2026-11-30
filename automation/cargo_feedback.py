@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Mapping, TextIO
+
+
+TEST_RESULT_COUNT = re.compile(r"^test result: ok\. (\d+) passed;")
+ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def workspace_artifact(record: dict, workspace: Path) -> str | None:
@@ -44,6 +49,7 @@ def run_cargo(
     rebuilt: set[str] = set()
     fresh: set[str] = set()
     test_executables: list[dict[str, str]] = []
+    test_passed_counts: list[int] = []
     compiler_seconds: float | None = None
     process = subprocess.Popen(
         traced, cwd=cwd, stdout=subprocess.PIPE, stderr=None,
@@ -55,6 +61,10 @@ def run_cargo(
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
+            if command[1] == "test":
+                match = TEST_RESULT_COUNT.match(ANSI_COLOR.sub("", line))
+                if match:
+                    test_passed_counts.append(int(match.group(1)))
             output.write(line)
             continue
         if not isinstance(record, dict) or not isinstance(record.get("reason"), str):
@@ -93,6 +103,7 @@ def run_cargo(
         "rebuilt_workspace_targets": sorted(rebuilt),
         "fresh_workspace_targets": sorted(fresh - rebuilt),
         "test_executables": test_executables,
+        "test_passed_counts": test_passed_counts,
         "artifact_evidence": "observed" if seen else "unavailable",
     }
     output.write("CARGO_FEEDBACK_JSON=" + json.dumps(result, sort_keys=True) + "\n")

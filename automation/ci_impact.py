@@ -1358,6 +1358,8 @@ def main_cache_prime_required(changed: list[str]) -> bool:
 # only this planner can mark an owner not applicable to an exact source diff.
 CI_PR_OWNERS = (
     "architecture-and-rust",
+    "rust-scoped-cargo-tests",
+    "rust-scoped-native-e2e",
     "rust-e2e-graph-harness",
     "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness",
@@ -1388,18 +1390,29 @@ CI_PR_OWNERS = (
     "windows-operator-smoke",
 )
 
+# Scoped native E2E has its own parallel matrix. Full impact already runs the
+# same source suites on the existing physical E2E shard matrix; selecting both
+# would duplicate effectful tests and incorrectly lengthen the mandatory gate.
+SCOPED_CARGO_TESTS_JOB = "rust-scoped-cargo-tests"
+SCOPED_NATIVE_E2E_JOB = "rust-scoped-native-e2e"
+FULL_CI_PR_OWNERS = tuple(
+    name for name in CI_PR_OWNERS
+    if name not in {SCOPED_CARGO_TESTS_JOB, SCOPED_NATIVE_E2E_JOB}
+)
+
 
 def ci_jobs_for_change(
     paths: list[str], scope: str, suites: set[str], images: set[str],
 ) -> dict[str, list[str]]:
     """One fail-closed reasoned selection for the existing PR job owners.
 
-    Integration suites already run in the Rust owner. The two independent
-    Compose boot checks are for *deployment configuration*, not a substitute
-    for the disposable PostgreSQL/Qdrant/Neo4j adapters exercised by suites.
+    Scoped suites run in a separate gated E2E matrix; full suites retain the
+    physical shard matrix. The independent Compose boot checks are for
+    *deployment configuration*, not a substitute for the disposable
+    PostgreSQL/Qdrant/Neo4j adapters exercised by source-selected suites.
     """
     if scope == "full":
-        required = {name: ["fail-closed: global or unknown impact"] for name in CI_PR_OWNERS}
+        required = {name: ["fail-closed: global or unknown impact"] for name in FULL_CI_PR_OWNERS}
         # Optional Truth certification still has one real broad-harness test;
         # build/execute that physical compiler only when a live fixture
         # selects this suite. No omitted test is silently reported as green.
@@ -1417,6 +1430,12 @@ def ci_jobs_for_change(
     if scope == "scoped" or suites:
         for name in ("architecture-and-rust", "rust-security", "verify"):
             require(name, "affected Rust workspace or integration suite")
+    if scope == "scoped":
+        require(SCOPED_CARGO_TESTS_JOB, "independent scoped Cargo test job must be gated")
+    if scope != "full" and suites:
+        # A fixture-only change may select real physical suites while Cargo
+        # impact is `none`. It still needs a runner and exact History proof.
+        require(SCOPED_NATIVE_E2E_JOB, "selected native suite must run in parallel scoped matrix")
 
     if changed & SOURCE_POLICY_DOCUMENTS:
         require("product-truth", "Markdown is a source-policy input, not just explanatory documentation")
@@ -1477,7 +1496,7 @@ def ci_jobs_for_change(
     # builds these images, so do not label it equivalent to Markdown or infer
     # release acceptance from the image impact report.
     if any(path.endswith("/Dockerfile") for path in changed):
-        return {name: ["fail-closed: Dockerfile delivery owner not isolated"] for name in CI_PR_OWNERS}
+        return {name: ["fail-closed: Dockerfile delivery owner not isolated"] for name in FULL_CI_PR_OWNERS}
 
     # New narrow allowlists must name the executable owner explicitly. This
     # catches future additions to the non-Rust `scope=none` classification.
@@ -1491,7 +1510,7 @@ def ci_jobs_for_change(
                  and not path.startswith(TRUTH_FIXTURE_PREFIX)
                  and path not in WORKER_PACKAGING_FILES}
     if scope == "none" and uncovered:
-        return {name: ["fail-closed: unowned non-Rust input"] for name in CI_PR_OWNERS}
+        return {name: ["fail-closed: unowned non-Rust input"] for name in FULL_CI_PR_OWNERS}
 
     return {name: selected[name] for name in CI_PR_OWNERS if name in selected}
 
@@ -1584,7 +1603,7 @@ def suite_commands_for_report(report: dict[str, Any]) -> list[tuple[str, list[st
 # The full CI already runs independent workspace units in verify. Running
 # these real, Worker-independent E2E suites there uses the idle second runner
 # while architecture retains the Worker binaries and Temporal regressions.
-# Scoped changes keep their existing single-owner architecture fast path.
+# Scoped changes use independently gated matrix runners for native suites.
 FULL_VERIFY_E2E_SUITES = frozenset({
     "dataforseo_owner_pg_v1", "dataforseo_paid_owner_pg_v2",
     "external_source_attestation_pg_v1", "one_step_grant_pg_v1",
@@ -1781,7 +1800,8 @@ def suite_commands_by_ci_job(report: dict[str, Any]) -> dict[str, list[tuple[str
     """Partition the *same selected suites* between existing PR owners exactly once.
 
     Impact still owns every suite's executable command and selection. This
-    function only chooses where the already-mandatory command is executed.
+    function retains their canonical source-level owners; separate physical
+    scoped E2E runners execute the exact same commands in parallel.
     """
     commands = suite_commands_for_report(report)
     scope = report.get("analysis")
@@ -1807,6 +1827,47 @@ def suite_commands_by_ci_job(report: dict[str, Any]) -> dict[str, list[tuple[str
         job = "verify" if scope == "full" and name in FULL_VERIFY_E2E_SUITES else "architecture-and-rust"
         assignments[job].append((name, command))
     return assignments
+
+
+def scoped_native_e2e_suites_for_report(report: dict[str, Any]) -> list[str]:
+    """An exact-SHA, fail-closed GitHub matrix of independently runnable suites.
+
+    The matrix contains only source-selected suite names, never caller-supplied
+    commands or arbitrary test filters. A fixture-only `scope=none` plan may
+    still require physical suites. Plans with no applicable matrix have one
+    unrunnable sentinel so GitHub can parse the skipped job.
+    """
+    scope = report.get("scope")
+    if scope not in {"none", "scoped", "full"} or report.get("analysis") != scope:
+        raise ValueError("scoped native E2E matrix has invalid Cargo scope")
+    if (not isinstance(report.get("source_sha"), str)
+            or not report["source_sha"]
+            or report.get("head_sha") != report["source_sha"]):
+        raise ValueError("scoped native E2E matrix source SHA differs from report head")
+    selected = report.get("selected_ci_jobs")
+    if (not isinstance(selected, list)
+            or len(selected) != len(set(selected))
+            or any(not isinstance(name, str) or name not in CI_PR_OWNERS for name in selected)):
+        raise ValueError("scoped native E2E matrix has invalid selected CI owners")
+    statuses = report.get("ci_job_status")
+    if (report.get("mandatory_full_ci_gate") is not True
+            or not isinstance(statuses, dict)
+            or set(statuses) != set(CI_PR_OWNERS)
+            or any(statuses[name] != ("required" if name in selected else "not_applicable")
+                   for name in CI_PR_OWNERS)):
+        raise ValueError("scoped native E2E matrix has inconsistent gate evidence")
+    commands = suite_commands_for_report(report)
+    if (not isinstance(report.get("suite_reasons"), dict)
+            or set(report["suite_reasons"]) != {name for name, _ in commands}):
+        raise ValueError("scoped native E2E matrix omits suites selected by source reasons")
+    needed = scope != "full" and bool(commands)
+    if (SCOPED_CARGO_TESTS_JOB in selected) != (scope == "scoped"):
+        raise ValueError("scoped Cargo test job selection does not match Cargo scope")
+    if (SCOPED_NATIVE_E2E_JOB in selected) != needed:
+        raise ValueError("scoped native E2E job selection does not match mandatory suites")
+    if not needed:
+        return ["not_applicable"]
+    return sorted(name for name, _ in commands)
 
 
 def parse_name_status(raw: bytes) -> list[str]:

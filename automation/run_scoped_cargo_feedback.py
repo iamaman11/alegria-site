@@ -21,7 +21,7 @@ from typing import Mapping
 
 from cargo_feedback import run_cargo
 from ci_impact import (
-    ROOT, SUITE_OWNERS, WORKSPACE, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS,
+    ROOT, SUITE_OWNERS, WORKSPACE, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_SHARD_RUNS,
     e2e_shard_commands_for_report,
     suite_commands_by_ci_job, suite_environment_for_report,
 )
@@ -111,6 +111,40 @@ def cargo_commands_for_ci(
     ):
         raise ValueError("full workspace unit test delegation requires both selected CI owners")
     return [], True
+
+
+def scoped_suite_for_ci(report: dict, name: str) -> tuple[str, list[str]]:
+    """Resolve one selected suite from a non-full exact-source impact plan.
+
+    The matrix variable is only a selector into the immutable suite registry.
+    It cannot supply test filters, preparation commands or runtime parameters.
+    """
+    scope = report.get("analysis")
+    if scope not in ("none", "scoped") or report.get("scope", scope) != scope:
+        raise ValueError("individual native suite requires exact-source non-full impact")
+    if not isinstance(name, str) or name not in SUITE_OWNERS:
+        raise ValueError("unknown scoped native E2E suite")
+    assignments = suite_commands_by_ci_job(report)["architecture-and-rust"]
+    matches = [(suite, command) for suite, command in assignments if suite == name]
+    if len(matches) != 1:
+        raise ValueError(f"scoped native suite was not selected by source impact: {name}")
+    return matches[0]
+
+
+def scoped_suite_expected_test_count(name: str, command: list[str]) -> int:
+    """Keep scoped runs on the same immutable test coverage as full CI shards."""
+    selected_filter = exact_verify_e2e_filter(command)
+    filters = [
+        (filter_, count)
+        for specs in E2E_SHARD_RUNS.values()
+        for suite, filter_, count in specs
+        if suite == name
+    ]
+    if (not filters or len(filters) != len({filter_ for filter_, _ in filters})
+            or any(not filter_.startswith(selected_filter)
+                   or type(count) is not int or count <= 0 for filter_, count in filters)):
+        raise ValueError(f"scoped native suite lacks exact full-E2E test coverage: {name}")
+    return sum(count for _, count in filters)
 
 
 def require_clean_truth_filter_environment(
@@ -485,6 +519,14 @@ def main() -> int:
                         help="For full impact, run exact owner suites from previously verified binary artifacts")
     parser.add_argument("--e2e-shard",
                         help="Exact nonempty shard name selected by CI impact; full precompiled E2E only")
+    parser.add_argument("--scoped-cargo-only", action="store_true",
+                        help="For scoped impact, execute required Rust Cargo checks/tests without delegating native E2E")
+    parser.add_argument("--scoped-check-only", action="store_true",
+                        help="For scoped impact, execute only exact selected Cargo check commands")
+    parser.add_argument("--scoped-test-only", action="store_true",
+                        help="For scoped impact, execute only exact selected Cargo unit test commands")
+    parser.add_argument("--scoped-suite", choices=tuple(SUITE_OWNERS),
+                        help="Run one source-selected non-full native E2E and its trusted preparation")
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8"))
     if args.suite_job == "auto":
@@ -503,6 +545,88 @@ def main() -> int:
         raise ValueError("Rust impact report does not match the checked-out source SHA")
     compiling = (args.compile_harness_only or args.compile_pg_harness_only
                  or args.compile_outbox_harness_only or bool(args.compile_owner_harness))
+    scoped_modes = (
+        args.scoped_cargo_only, args.scoped_check_only, args.scoped_test_only,
+        args.scoped_suite is not None,
+    )
+    if any(scoped_modes):
+        if (sum(scoped_modes) != 1
+                or report.get("analysis") not in ("none", "scoped")
+                or report.get("scope") != report.get("analysis")
+                or (args.scoped_suite is None and report.get("analysis") != "scoped")
+                or args.suite_job != "architecture-and-rust"
+                or args.parallel_verify_e2e or args.delegate_workspace_unit_tests_to_verify
+                or compiling or args.execute_precompiled_e2e or args.e2e_shard is not None
+                or any((args.harness_bundle_dir, args.pg_harness_bundle_dir,
+                        args.outbox_harness_bundle_dir, args.owner_harness_bundle_dir))):
+            raise ValueError("scoped Cargo/E2E modes must be exclusive and exact-source scoped")
+        selected = suite_commands_by_ci_job(report)["architecture-and-rust"]
+        if args.scoped_suite is None:
+            all_commands, delegated = cargo_commands_for_ci(
+                report, delegate_workspace_unit_tests_to_verify=False,
+            )
+            if delegated:
+                raise ValueError("scoped Cargo tests cannot be delegated")
+            if any(len(command) < 2 or command[:1] != ["cargo"]
+                   or command[1] not in ("check", "test") for command in all_commands):
+                raise ValueError("scoped Cargo split has an unknown planner command")
+            commands = [
+                command for command in all_commands
+                if args.scoped_cargo_only
+                or (args.scoped_check_only and command[1] == "check")
+                or (args.scoped_test_only and command[1] == "test")
+            ]
+            measurements = []
+            for command in commands:
+                print("CI_RUST_COMMAND=" + " ".join(command), flush=True)
+                measurements.append(run_cargo(command, cwd=WORKSPACE))
+            execution = (
+                "scoped_cargo_only" if args.scoped_cargo_only else
+                "scoped_check_only" if args.scoped_check_only else "scoped_test_only"
+            )
+            selected_execution = []
+            output_name = (
+                "scoped_cargo_feedback_tests.json" if args.scoped_test_only
+                else "scoped_cargo_feedback.json"
+            )
+            actual_job = "rust-scoped-cargo-tests" if args.scoped_test_only else "architecture-and-rust"
+        else:
+            name, command = scoped_suite_for_ci(report, args.scoped_suite)
+            expected_tests = scoped_suite_expected_test_count(name, command)
+            measurements = []
+            for _, preparation, reused in selected_preparations([(name, command)]):
+                if reused:
+                    raise ValueError("one native suite cannot reuse an unbuilt preparation")
+                print(f"CI_SUITE_PREPARE={name} COMMAND=" + " ".join(preparation), flush=True)
+                measurements.append(run_cargo(list(preparation), cwd=WORKSPACE))
+                stage_selected_runtime_binaries(name)
+            runtime_env = suite_runtime_environment(report, name)
+            print(f"CI_SUITE={name} COMMAND=" + " ".join(command), flush=True)
+            result = run_cargo(command, cwd=WORKSPACE, env=runtime_env or None)
+            observed_counts = result.get("test_passed_counts")
+            if (not isinstance(observed_counts, list)
+                    or observed_counts != [expected_tests]):
+                raise RuntimeError(
+                    f"scoped E2E {name} test count differs from full CI: "
+                    f"observed={observed_counts} required={[expected_tests]}"
+                )
+            measurements.append(result)
+            execution = "scoped_one_native_suite"
+            selected_execution = [name]
+            output_name = f"scoped_cargo_feedback_suite_{name}.json"
+            actual_job = "rust-scoped-native-e2e"
+        output = ROOT / "automation/reports" / output_name
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps({
+            "source_sha": actual_sha, "impact": report["analysis"], "suite_job": actual_job,
+            "execution_mode": execution,
+            "selected_suites": [name for name, _ in selected],
+            "executed_suites": selected_execution,
+            "measurements": measurements,
+        }, indent=2) + "\n", encoding="utf-8")
+        print(f"CI_SCOPED_STAGE=PASS mode={execution} suites={len(selected_execution)} "
+              f"commands={len(measurements)}", flush=True)
+        return 0
     if compiling or args.execute_precompiled_e2e:
         if (report.get("analysis") != "full"
                 or compiling == args.execute_precompiled_e2e

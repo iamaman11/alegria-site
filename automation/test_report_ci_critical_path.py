@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 import unittest
 
 from report_ci_critical_path import (
-    COMPILER_STEPS, LIVE_E2E_STEPS, analyze, timestamp, to_summary,
+    COMPILER_STEPS, LIVE_E2E_STEPS, SCOPED_E2E_LIVE_STEP,
+    SCOPED_E2E_PREPARE_STEP, analyze, timestamp, to_summary,
 )
 
 
@@ -41,7 +42,109 @@ JOBS = [
 ]
 
 
+def scoped_job(suite: str, job_start: str, setup_start: str, setup_end: str,
+               live_start: str, live_end: str, job_end: str) -> dict:
+    value = job(f"rust-scoped-native-e2e ({suite})", job_start, job_end)
+    value["steps"] = [
+        {"name": SCOPED_E2E_PREPARE_STEP, "started_at": setup_start,
+         "completed_at": setup_end, "conclusion": "success"},
+        {"name": SCOPED_E2E_LIVE_STEP, "started_at": live_start,
+         "completed_at": live_end, "conclusion": "success"},
+    ]
+    return value
+
+
+SCOPED_JOBS = [
+    JOBS[0],
+    scoped_job("acquisition_native_v2", "2026-11-25T14:00:22Z",
+               "2026-11-25T14:00:24Z", "2026-11-25T14:00:32Z",
+               "2026-11-25T14:00:35Z", "2026-11-25T14:02:10Z",
+               "2026-11-25T14:02:12Z"),
+    scoped_job("semantic_pure_native_v2", "2026-11-25T14:00:25Z",
+               "2026-11-25T14:00:27Z", "2026-11-25T14:00:37Z",
+               "2026-11-25T14:00:38Z", "2026-11-25T14:03:04Z",
+               "2026-11-25T14:03:08Z"),
+    JOBS[-1],
+]
+
+
 class CriticalPathEvidence(unittest.TestCase):
+    def test_scoped_native_matrix_shards_are_independently_measured(self) -> None:
+        report = analyze(
+            RUN, SCOPED_JOBS, NOW,
+            expected_scoped_suites=["acquisition_native_v2", "semantic_pure_native_v2"],
+        )
+        self.assertTrue(report["scoped_native_selection_verified"])
+        self.assertEqual(len(report["scoped_native_paths"]), 2)
+        acquired, semantic = report["scoped_native_paths"]
+        self.assertEqual(acquired["runner_prepare_step_seconds"], 8.0)
+        self.assertEqual(acquired["prepare_and_live_e2e_step_seconds"], 95.0)
+        self.assertEqual(acquired["event_to_e2e_finish_seconds"], 123.0)
+        self.assertEqual(semantic["event_to_e2e_finish_seconds"], 179.0)
+        self.assertTrue(report["observed_over_180_seconds"])
+        self.assertFalse(report["observed_over_300_seconds"])
+        self.assertIn("independent matrix runners", to_summary(report))
+        self.assertIn("owner preparation and physical E2E", to_summary(report))
+        self.assertFalse(report["event_to_green_180_confirmed"])
+
+    def test_scoped_native_selection_cannot_be_partially_observed(self) -> None:
+        with self.assertRaisesRegex(ValueError, "differ from exact-SHA selection"):
+            analyze(RUN, SCOPED_JOBS[:-2] + SCOPED_JOBS[-1:], NOW,
+                    expected_scoped_suites=["acquisition_native_v2", "semantic_pure_native_v2"])
+        with self.assertRaisesRegex(ValueError, "differ from exact-SHA selection"):
+            analyze(RUN, SCOPED_JOBS, NOW, expected_scoped_suites=["acquisition_native_v2"])
+        with self.assertRaisesRegex(ValueError, "invalid exact-SHA scoped"):
+            analyze(RUN, SCOPED_JOBS, NOW,
+                    expected_scoped_suites=["acquisition_native_v2", "acquisition_native_v2"])
+
+    def test_scoped_native_failed_or_inverted_steps_never_measure_success(self) -> None:
+        failed = [dict(row, conclusion="failure") if row["name"].endswith("(acquisition_native_v2)")
+                  else row for row in SCOPED_JOBS]
+        with self.assertRaisesRegex(ValueError, "did not succeed"):
+            analyze(RUN, failed, NOW,
+                    expected_scoped_suites=["acquisition_native_v2", "semantic_pure_native_v2"])
+        invalid = [
+            dict(row, steps=[dict(step, started_at="2026-11-25T14:00:31Z")
+                             if step["name"] == SCOPED_E2E_LIVE_STEP else step
+                             for step in row["steps"]])
+            if row["name"].endswith("(acquisition_native_v2)") else row
+            for row in SCOPED_JOBS
+        ]
+        with self.assertRaisesRegex(ValueError, "before runner setup finished"):
+            analyze(RUN, invalid, NOW,
+                    expected_scoped_suites=["acquisition_native_v2", "semantic_pure_native_v2"])
+
+    def test_unselected_scoped_matrix_sentinel_never_claims_a_suite(self) -> None:
+        for display in (
+            "rust-scoped-native-e2e (not_applicable)",
+            "rust-scoped-native-e2e ()",
+            "rust-scoped-native-e2e ($" + "{{ matrix.suite }})",
+        ):
+            with self.subTest(display=display):
+                skipped = job(display, "2026-11-25T14:00:22Z",
+                              "2026-11-25T14:00:22Z", "skipped")
+                report = analyze(RUN, [JOBS[0], skipped, JOBS[-1]], NOW,
+                                 expected_scoped_suites=["not_applicable"])
+                self.assertTrue(report["scoped_native_selection_verified"])
+                self.assertTrue(report["scoped_native_skipped_not_applicable"])
+                self.assertFalse(report["scoped_native_paths"])
+                self.assertIn("did not execute a physical suite", to_summary(report))
+                with self.assertRaisesRegex(ValueError, "unexpectedly executed"):
+                    analyze(RUN, [JOBS[0], dict(skipped, conclusion="success"), JOBS[-1]], NOW,
+                            expected_scoped_suites=["not_applicable"])
+        for display in (
+            "rust-scoped-native-e2e (not_applicable)",
+            "rust-scoped-native-e2e ()",
+        ):
+            with self.subTest(unexpected=display):
+                with self.assertRaisesRegex(ValueError, "differ from exact-SHA selection"):
+                    analyze(RUN, [JOBS[0], job(display, "2026-11-25T14:00:22Z",
+                                              "2026-11-25T14:00:22Z", "skipped"), JOBS[-1]], NOW,
+                            expected_scoped_suites=[])
+        with self.assertRaisesRegex(ValueError, "cannot accompany"):
+            analyze(RUN, SCOPED_JOBS, NOW,
+                    expected_scoped_suites=["not_applicable", "acquisition_native_v2"])
+
     def test_real_after_compiler_chain_and_no_false_sla(self) -> None:
         result = analyze(RUN, JOBS, NOW)
         self.assertEqual(result["observed_event_to_current_step_seconds"], 271.0)
