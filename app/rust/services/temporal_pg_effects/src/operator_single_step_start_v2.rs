@@ -19,11 +19,11 @@ use operation_protocol::{
     preflight_issued_one_step_request_for_reservation_v1,
     preflight_unadmitted_single_operation_v2_start, verify_external_source_record_v1,
     verify_signed_one_step_admission_v1, verify_signed_one_step_status_v1, ArtifactId,
-    IndependentlyAuthenticatedOneStepPolicyV1,
-    OneStepRequestIssuanceStateV1, OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1,
-    OperationDagRunV6, OperationId, OperationRef, PlanHash, SignedOneStepAdmissionV1,
-    SiteArchitectExpectedStartV1, TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1,
-    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
+    IndependentlyAuthenticatedOneStepPolicyV1, OneStepRequestIssuanceStateV1,
+    OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId,
+    OperationRef, PlanHash, SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1,
+    TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
@@ -1709,7 +1709,10 @@ pub(super) async fn read_signed_granted_single_status_bytes(
     let request_id = verify_signed_request_id(signed_bytes, true)?;
     let status = try_read_granted_single_status(uuid::Uuid::parse_str(&request_id)?).await?;
     let response = serde_json::to_vec(&status)?;
-    ensure!(response.len() <= 4096, "signed one-shot status exceeds reply budget");
+    ensure!(
+        response.len() <= 4096,
+        "signed one-shot status exceeds reply budget"
+    );
     Ok(response)
 }
 
@@ -1744,11 +1747,23 @@ fn verify_signed_request_id(signed_bytes: &[u8], read_only: bool) -> Result<Stri
         .as_secs() as i64;
     let verified = if read_only {
         verify_signed_one_step_status_v1(
-            signed_bytes, &key, &issuer, &audience, &subject, &signed.request_id, now,
+            signed_bytes,
+            &key,
+            &issuer,
+            &audience,
+            &subject,
+            &signed.request_id,
+            now,
         )
     } else {
         verify_signed_one_step_admission_v1(
-            signed_bytes, &key, &issuer, &audience, &subject, &signed.request_id, now,
+            signed_bytes,
+            &key,
+            &issuer,
+            &audience,
+            &subject,
+            &signed.request_id,
+            now,
         )
     };
     verified.context("remote MCP ingress signature, scope or identity invalid")?;
