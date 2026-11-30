@@ -20,7 +20,7 @@ export default {
     const aud = request.headers.get("X-Fixture-Audience");
     if (!aud) return worker.fetch(request, env, ctx);
     const admissionMode = request.headers.get("X-Fixture-Admission");
-    const fixtureEnv = admissionMode === "reserved" || admissionMode === "status" ? {
+    const fixtureEnv = ["reserved", "status", "catalog"].includes(admissionMode) ? {
       ...env,
       ADMISSION_SIGNING_KEY_HEX: "ab".repeat(32),
       ONE_STEP_ADMISSION: {
@@ -28,6 +28,19 @@ export default {
           const proof = await admission.json();
           const { request_id } = proof;
           const path = new URL(admission.url).pathname;
+          if (admissionMode === "catalog") {
+            if (path !== "/v1/one-step/catalog" || proof.scope !== "site_architect.catalog") {
+              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
+            }
+            return Response.json({
+              schema_revision: 1, status: "available", operations: [{
+                operation: { id: "semantic.entity_spans", revision: 1 },
+                input_schema: { id: "semantic.entity_span_input", revision: 1 },
+                output_schema: { id: "semantic.entity_span_output", revision: 1 },
+                owner: "semantic_extraction", effect_policy: "zero_effect",
+              }],
+            });
+          }
           if (admissionMode === "status") {
             if (path !== "/v1/one-step/status" || proof.scope !== "site_architect.status_one") {
               return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
@@ -141,11 +154,22 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal((await send("/mcp", undefined, protocol, "tools/list")).status, 403);
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
       const listed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/list"));
-      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_request_status", "site_architect_run_one"]);
+      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_list_operations", "site_architect_request_status", "site_architect_run_one"]);
       for (const tool of listed.tools) {
         assert.equal(tool.outputSchema.type, "object");
         assert.deepEqual(tool.outputSchema.required, ["schema_revision", "result"]);
       }
+      const missingCatalog = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_list_operations", arguments: {},
+      }));
+      assert.equal(missingCatalog.isError, true);
+      assert.equal(missingCatalog.structuredContent.result.code, "private_admission_not_configured");
+      const installed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_list_operations", arguments: {},
+      }, "catalog"));
+      assert.notEqual(installed.isError, true);
+      assert.equal(installed.structuredContent.result.status, "available");
+      assert.equal(installed.structuredContent.result.operations[0].operation.id, "semantic.entity_spans");
       const called = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
         name: "site_architect_run_one",
         arguments: { request_id: "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca" },

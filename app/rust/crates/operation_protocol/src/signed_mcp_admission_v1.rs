@@ -19,6 +19,7 @@ pub const SIGNED_MCP_ADMISSION_CLOCK_SKEW_SECONDS_V1: i64 = 5;
 const SIGNED_MCP_ADMISSION_MAX_BYTES_V1: usize = 2048;
 const START_SCOPE: &str = "site_architect.run_one";
 const STATUS_SCOPE: &str = "site_architect.status_one";
+const CATALOG_SCOPE: &str = "site_architect.catalog";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +223,29 @@ pub fn seal_one_step_status_for_private_fixture_v1(
     )
 }
 
+/// Read-only catalog discovery has a third, non-Start HMAC scope. The UUID
+/// is a correlation nonce only, never a run/grant locator.
+pub fn seal_one_step_catalog_for_private_fixture_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    key: &[u8; 32],
+) -> SignedOneStepAdmissionV1 {
+    seal_for_private_fixture_with_scope_v1(
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        key,
+        CATALOG_SCOPE,
+    )
+}
+
 fn seal_for_private_fixture_with_scope_v1(
     request_id: &str,
     issuer: &str,
@@ -292,6 +316,27 @@ pub fn verify_signed_one_step_status_v1(
         expected_request_id,
         now_unix_seconds,
         STATUS_SCOPE,
+    )
+}
+
+pub fn verify_signed_one_step_catalog_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    expected_request_id: &str,
+    now_unix_seconds: i64,
+) -> Result<VerifiedSignedOneStepAdmissionV1, SignedMcpAdmissionErrorV1> {
+    verify_signed_scope_v1(
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        expected_request_id,
+        now_unix_seconds,
+        CATALOG_SCOPE,
     )
 }
 
@@ -510,5 +555,54 @@ mod tests {
         let mut forged = status.clone();
         forged.scope = START_SCOPE.into();
         assert!(verify(&forged, &key, 1_900_000_015).is_err());
+    }
+
+    #[test]
+    fn catalog_proof_cannot_be_replayed_as_start_or_status() {
+        let (start, key) = sample();
+        let catalog = seal_one_step_catalog_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            &key,
+        );
+        assert_eq!(
+            catalog.signature_hex,
+            "f3a6f36be9a917f5c656df916084b69e65cac3c457448bdeede79c7375f15275"
+        );
+        let bytes = serde_json::to_vec(&catalog).unwrap();
+        assert!(verify_signed_one_step_catalog_v1(
+            &bytes,
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_ok());
+        assert!(verify_signed_one_step_admission_v1(
+            &bytes,
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_err());
+        assert!(verify_signed_one_step_status_v1(
+            &bytes,
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_err());
     }
 }

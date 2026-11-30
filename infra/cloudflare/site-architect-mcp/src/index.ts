@@ -4,15 +4,34 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import packageInfo from "../package.json" with { type: "json" };
-import { admitOneStep, readOneStepStatus, type VerifiedSubject } from "./admission.js";
+import { admitOneStep, readInstalledPureCatalog, readOneStepStatus, type VerifiedSubject } from "./admission.js";
 import { verifiedAccessSubject } from "./access.js";
-import { startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
+import { pureCatalogToolOutputV1Schema, startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
 
 // These opt-in bindings are intentionally omitted from the default (offline,
 // non-public) config. The release gate must provision them before deployment;
 // generated Env is inferred from cloudflare.config.ts by `cf workers types`.
 function createServer(subject: VerifiedSubject, releaseEnv: Env) {
   const server = new McpServer({ name: "siteArchitect", version: packageInfo.version });
+
+  server.registerTool(
+    "site_architect_list_operations",
+    {
+      description: "Discover installed, pure, zero-effect Rust operations and their versioned input/output artifact schemas, from the native trusted owner catalog. Discovery is read-only, not Start authority.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: pureCatalogToolOutputV1Schema,
+    },
+    async () => {
+      const result = await readInstalledPureCatalog(
+        releaseEnv.ONE_STEP_ADMISSION, subject, releaseEnv.ADMISSION_SIGNING_KEY_HEX,
+      );
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        structuredContent: { schema_revision: 1, result },
+        isError: result.status !== "available",
+      };
+    },
+  );
 
   server.registerTool(
     "site_architect_run_one",

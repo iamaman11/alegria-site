@@ -1,6 +1,7 @@
 # siteArchitect Access Managed OAuth MCP Worker — code-only release gate
 
-This isolated Cloudflare Worker is **not deployed or user Start-ready**. The
+This isolated Cloudflare Worker has an Access-protected pilot deployment, but
+**self-service user Start is not yet accepted**. The
 canonical source of truth is `iamaman11/alegria-site`, with the current
 single-operation acceptance plan in issue #94. A successful source build does
 not authorize a deployment or establish a working user Start route.
@@ -9,7 +10,8 @@ The only target account is **`site-alegria`**
 (`78e5fcb3762c1473113d51838556da74`). The MCP resource URL is fixed to
 the technical hostname
 `https://alegria-site-architect-mcp.alegria-site.workers.dev/mcp`.
-This expected URL is not yet deployed or physically accepted. No DNS zone,
+The resource endpoint exists behind Access; the complete end-to-end user
+execution path is not yet physically accepted. No DNS zone,
 custom domain, `alegria.by` route or other account is part of this pilot.
 The account ID and resource URL are pinned in `cloudflare.config.ts`, not
 chosen by ambient CLI credentials or a release-time environment variable.
@@ -17,6 +19,13 @@ chosen by ambient CLI credentials or a release-time environment variable.
 ## Boundary
 
 - Native `createMcpHandler` supplies the stateless `/mcp` transport.
+- `site_architect_list_operations({})` is a read-only catalog, derived from
+  the private native operator's installed trusted contracts and routes. It
+  lists only installed pure single-input/single-output operations and their
+  versioned input/output artifact types. It cannot select a queue or grant
+  execution. Its own HMAC scope `site_architect.catalog` cannot be replayed
+  against Start or status. The native listener additionally requires
+  `ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1=true` for discovery.
 - A **dedicated Cloudflare Access application with Managed OAuth** authenticates
   the MCP client using the configured human IdP and an email-specific Allow
   policy. No second OAuth Authorization Server Worker exists. The directly
@@ -24,8 +33,9 @@ chosen by ambient CLI credentials or a release-time environment variable.
   application audience, the independently configured allowed email and the
   Access-verified opaque `user_uuid`. Headers and MCP JSON never establish
   identity. The allowed email is a provisioned Worker **secret**, not source.
-- This pilot has one mutating capability, `site_architect.run_one`, and one
-  **read-only request-status** capability, `site_architect.status_one`. Their
+- This pilot has one mutating capability, `site_architect.run_one`, and two
+  read-only capabilities, `site_architect.status_one` and
+  `site_architect.catalog`. Their
   fixed and mutually exclusive HMAC `scope` values identify the native
   operation; they are **not OAuth access-token scopes granted per tool**.
   Access policy + the native single-subject/tenant/SQL grant must enforce it
@@ -69,6 +79,13 @@ chosen by ambient CLI credentials or a release-time environment variable.
   ambiguous-outcome state; and then hand off to the **existing native Temporal
   operator**. Binding alone is not authorization. Never expose the backend as
   a publicly callable proxy or trust unsigned identity headers.
+- Native `compile_inline_pure_step_v1` now builds a sealed V2 one-step plan
+  from a selected installed `operation@revision` and bounded JSON input.
+  This common authoring function is independent of a concrete step, and
+  rejects effectful operations and caller-supplied routes. It does **not**
+  issue SQL grants, authenticate an external source or execute a Workflow.
+  Public self-service execute/auto-grant and typed result are not yet enabled;
+  the current Start tool still needs an independently approved `request_id`.
 - `request_reserved` means only that a bounded request was reserved, **not**
   that Temporal Start was accepted or work completed. Any transport error or
   malformed admission reply is `start_outcome_unknown`; **never auto-retry**.

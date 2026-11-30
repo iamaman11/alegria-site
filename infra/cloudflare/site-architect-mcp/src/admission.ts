@@ -1,6 +1,7 @@
 import {
   admissionReplyV1Schema, nativeRequestStatusV1Schema, startReplyV1Schema, statusReplyV1Schema,
-  type SignedOneStepAdmissionV1, type SignedOneStepStatusV1,
+  installedPureCatalogV1Schema, pureCatalogReplyV1Schema,
+  type SignedOneStepAdmissionV1, type SignedOneStepStatusV1, type SignedPureCatalogV1,
 } from "./wire.ts";
 import type { z } from "zod";
 export type { SignedOneStepAdmissionV1 } from "./wire.ts";
@@ -15,17 +16,21 @@ const SAFE_ID = /^[\w.:-]{1,256}$/;
 const SIGNING_KEY_HEX = /^[0-9a-f]{64}$/;
 const EXACT_SCOPE = "site_architect.run_one";
 const STATUS_SCOPE = "site_architect.status_one";
+const CATALOG_SCOPE = "site_architect.catalog";
 const PRIVATE_ADMISSION_URL = "http://admission.internal/v1/one-step";
 const PRIVATE_STATUS_URL = "http://admission.internal/v1/one-step/status";
+const PRIVATE_CATALOG_URL = "http://admission.internal/v1/one-step/catalog";
 const ATTESTATION_TTL_SECONDS = 30;
 const MAX_ADMISSION_REPLY_BYTES = 2048;
 const MAX_STATUS_REPLY_BYTES = 4096;
+const MAX_CATALOG_REPLY_BYTES = 16_384;
 // Native status may take 15s to establish the SQL pool, 15s for the scoped
 // snapshot and 30s to independently attest exact Temporal server History.
 // An authorized read must not be truncated by the 10s *Start* transport limit.
 const STATUS_READ_TIMEOUT_MS = 75_000;
 export type StartReply = z.infer<typeof startReplyV1Schema>;
 export type StatusReply = z.infer<typeof statusReplyV1Schema>;
+export type CatalogReply = z.infer<typeof pureCatalogReplyV1Schema>;
 
 export interface AdmissionService {
   fetch(request: Request): Promise<Response>;
@@ -38,7 +43,7 @@ export interface VerifiedSubject {
 }
 
 export function signedAdmissionMessage(
-  input: Omit<SignedOneStepAdmissionV1 | SignedOneStepStatusV1, "signature_hex">,
+  input: Omit<SignedOneStepAdmissionV1 | SignedOneStepStatusV1 | SignedPureCatalogV1, "signature_hex">,
 ): string {
   return [
     "site-architect-admission-v1", input.request_id, input.issuer,
@@ -65,13 +70,20 @@ export async function sealOneStepStatus(
   return sealSignedProof(subject, requestId, signingKeyHex, issuedAtUnixSeconds, STATUS_SCOPE) as Promise<SignedOneStepStatusV1>;
 }
 
+export async function sealPureCatalog(
+  subject: VerifiedSubject, requestId: string,
+  signingKeyHex: string, issuedAtUnixSeconds: number,
+): Promise<SignedPureCatalogV1> {
+  return sealSignedProof(subject, requestId, signingKeyHex, issuedAtUnixSeconds, CATALOG_SCOPE) as Promise<SignedPureCatalogV1>;
+}
+
 async function sealSignedProof(
   subject: VerifiedSubject,
   requestId: string,
   signingKeyHex: string,
   issuedAtUnixSeconds: number,
-  scope: typeof EXACT_SCOPE | typeof STATUS_SCOPE,
-): Promise<SignedOneStepAdmissionV1 | SignedOneStepStatusV1> {
+  scope: typeof EXACT_SCOPE | typeof STATUS_SCOPE | typeof CATALOG_SCOPE,
+): Promise<SignedOneStepAdmissionV1 | SignedOneStepStatusV1 | SignedPureCatalogV1> {
   if (!validRequestId(requestId) || !validVerifiedSubject(subject)
     || !SIGNING_KEY_HEX.test(signingKeyHex)
     || !Number.isSafeInteger(issuedAtUnixSeconds) || issuedAtUnixSeconds <= 0) {
@@ -95,7 +107,7 @@ async function sealSignedProof(
   const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signedAdmissionMessage(unsigned))));
   const signature_hex = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return { ...unsigned, signature_hex };
+  return { ...unsigned, signature_hex } as SignedOneStepAdmissionV1 | SignedOneStepStatusV1 | SignedPureCatalogV1;
 }
 
 function reply(requestId: string, status: StartReply["status"], code: StartReply["code"]): StartReply {
@@ -260,5 +272,45 @@ export async function readOneStepStatus(
     });
   } catch {
     return statusUnavailable(requestId, "status_outcome_unconfirmed");
+  }
+}
+
+/** Side-effect-free installed pure owner discovery. Invalid, oversized and
+ * unverifiable responses are unavailable; a caller never selects routes. */
+export async function readInstalledPureCatalog(
+  service: AdmissionService | undefined,
+  subject: VerifiedSubject | undefined,
+  signingKeyHex: string | undefined,
+): Promise<CatalogReply> {
+  const unavailable = (code: Extract<CatalogReply, {status: "catalog_unavailable"}>["code"]): CatalogReply =>
+    ({ schema_revision: 1, status: "catalog_unavailable", code });
+  if (!subject || !validVerifiedSubject(subject)) return unavailable("verified_identity_unavailable");
+  if (!service) return unavailable("private_admission_not_configured");
+  if (!signingKeyHex || !SIGNING_KEY_HEX.test(signingKeyHex)) {
+    return unavailable("private_admission_signing_key_not_configured");
+  }
+  let signed: string;
+  try {
+    signed = JSON.stringify(await sealPureCatalog(
+      subject, crypto.randomUUID(), signingKeyHex, Math.floor(Date.now() / 1000),
+    ));
+  } catch {
+    return unavailable("catalog_signature_unavailable");
+  }
+  try {
+    const response = await service.fetch(new Request(PRIVATE_CATALOG_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: signed, redirect: "manual", signal: AbortSignal.timeout(10_000),
+    }));
+    if (!response.ok || response.redirected
+      || Number(response.headers.get("content-length") ?? "0") > MAX_CATALOG_REPLY_BYTES) {
+      return unavailable("catalog_outcome_unconfirmed");
+    }
+    const body = await readBoundedAdmissionReply(response, MAX_CATALOG_REPLY_BYTES);
+    if (body === undefined) return unavailable("unattested_catalog_reply");
+    const parsed = installedPureCatalogV1Schema.safeParse(JSON.parse(body) as unknown);
+    return parsed.success ? parsed.data : unavailable("unattested_catalog_reply");
+  } catch {
+    return unavailable("catalog_outcome_unconfirmed");
   }
 }

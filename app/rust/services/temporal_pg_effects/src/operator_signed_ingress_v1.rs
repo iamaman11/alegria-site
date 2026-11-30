@@ -226,6 +226,40 @@ async fn post_status(State(state): State<IngressState>, request: Request) -> Res
     }
 }
 
+/// Signed, independently scoped and side-effect-free discovery. No SQL
+/// connection, grant, private intent or Temporal RPC occurs on this route.
+async fn post_catalog(State(state): State<IngressState>, request: Request) -> Response {
+    if request.uri().query().is_some()
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+    {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_PROOF_BYTES).await else {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    };
+    if request_id_from_proof(&bytes).is_none() {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    }
+    let Ok(_permit) = state.status_permit.clone().try_acquire_owned() else {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::SERVICE_UNAVAILABLE);
+    };
+    match operator_single_step_start_v2::read_signed_installed_pure_catalog_bytes(&bytes) {
+        Ok(body) => {
+            let mut response = Response::new(Body::from(body));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            secure_json_response(response)
+        }
+        Err(_) => status_refusal(NIL_REQUEST_ID, StatusCode::FORBIDDEN),
+    }
+}
+
 /// Never creates a public listener. A local cloudflared/approved private
 /// connector must share the loopback network namespace with this ingress.
 pub(super) async fn serve_private_ingress() -> Result<()> {
@@ -253,6 +287,7 @@ pub(super) async fn serve_private_ingress() -> Result<()> {
         Router::new()
             .route("/v1/one-step", post(post_admission))
             .route("/v1/one-step/status", post(post_status))
+            .route("/v1/one-step/catalog", post(post_catalog))
             .with_state(state),
     )
     .await?;

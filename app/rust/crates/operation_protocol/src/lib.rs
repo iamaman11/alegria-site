@@ -17,6 +17,7 @@ mod dag_read_trace;
 pub mod effect_child_v4;
 pub mod external_source_attestation_v1;
 pub mod independent_user_identity_v1;
+pub mod inline_pure_step_v1;
 pub mod json_budget;
 mod one_step_request_grant_json;
 pub mod one_step_request_grant_v1;
@@ -50,6 +51,7 @@ pub use independent_user_identity_v1::{
     OAuthOneStepIdentityErrorV1, OAuthOneStepIdentityPreflightV1, OAuthVerifierClaimsV1,
     MAX_OAUTH_ACCESS_TOKEN_LIFETIME_SECONDS_V1, SITE_ARCHITECT_ONE_STEP_OAUTH_SCOPE_V1,
 };
+pub use inline_pure_step_v1::{compile_inline_pure_step_v1, InlinePureStepV1Error};
 pub use json_budget::{
     enforce_json_budget, JsonBudgetError, DAG_MAX_INPUT_BYTES, DAG_MAX_NODES, DAG_MAX_RESULT_BYTES,
 };
@@ -84,7 +86,8 @@ pub use owner_validation::{
 };
 pub use signed_mcp_admission_v1::{
     decode_admission_signing_key_v1, seal_one_step_admission_for_private_fixture_v1,
-    seal_one_step_status_for_private_fixture_v1, verify_signed_one_step_admission_v1,
+    seal_one_step_catalog_for_private_fixture_v1, seal_one_step_status_for_private_fixture_v1,
+    verify_signed_one_step_admission_v1, verify_signed_one_step_catalog_v1,
     verify_signed_one_step_status_v1, SignedOneStepAdmissionV1, VerifiedSignedOneStepAdmissionV1,
 };
 
