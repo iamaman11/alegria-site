@@ -33,6 +33,7 @@ ENTRYPOINT ["/usr/local/bin/temporal_pg_effects"]
 FROM runtime AS orchestrator
 COPY --from=builder /app/app/rust/target/release/temporal_orchestrator /usr/local/bin/temporal_orchestrator
 LABEL by.alegria.site-architect-healthcheck-v1="true"
+LABEL by.alegria.site-architect-direct-pure-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_orchestrator"]
 
 FROM runtime AS acquisition

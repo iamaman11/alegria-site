@@ -104,6 +104,13 @@ printf '%s\n' '{"operation":{"id":"semantic.entity_spans","revision":1},"input":
   | temporal_orchestrator --run-pure-one
 ```
 
+A closed native transport may set the optional
+`SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID=<canonical UUIDv4>` before launch.
+This changes **only** the stable Temporal correlation/lookup ID, never the
+tenant, authorization, route or resource budget. It lets an external process
+print the ID before Docker exec, which otherwise loses stderr on timeout.
+The command still rejects duplicate Workflow IDs and never retries a Start.
+
 The command returns a canonical request UUID, actual Temporal parent Workflow
 and server Run IDs, and a typed `OperationDagReceiptV1` once the Workflow
 completes. This is a Temporal result, not an independently attested History or

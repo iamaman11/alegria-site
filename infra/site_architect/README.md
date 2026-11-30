@@ -110,6 +110,43 @@ native images are not started by this transport installer.
 
 ## Windows B: independent native pure-owner pilot lifecycle
 
+### Direct pure step from the closed native operator channel
+
+After installing a GitHub-attested owner image that contains the direct
+`--run-pure-one` command (PR #147 and newer), use one already-authorized
+Windows B operator call for an arbitrary installed **pure** step:
+
+```powershell
+$step = @{
+  operation = @{ id = 'semantic.entity_spans'; revision = 1 }
+  input = @{ section_id = 's1'; raw_text = 'one EUR and Warsaw' }
+} | ConvertTo-Json -Depth 10 -Compress
+
+pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action Status
+pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action Run -CommandJson $step
+```
+
+The script sends JSON through bounded Docker **stdin**, not through the
+container command line; the installed native catalog/owner rejects unknown,
+effectful or non-pure routes. A new task/input uses the same binary and needs
+no SQL approval, grant, Cloudflare Access login or rebuild. `-Action Validate`
+only checks the outer envelope offline and **does not** prove the route/DTO is
+valid or start a Workflow. `-Action Status` is read-only.
+
+Before a Run the script verifies the Docker Desktop engine, internal Temporal
+network, three running healthy same-SHA GitHub images, matching immutable
+entrypoints, read-only trusted catalog and installed namespace/queue. It
+prints a fresh canonical UUIDv4 and expected Temporal Workflow ID **before**
+invoking Docker. A timeout or failed Start is an unknown effect: inspect that
+exact History rather than blindly repeating the request. The JSON result is
+the native Temporal receipt, not yet independent History attestation.
+
+This is a **closed local process transport**, invoked with the established
+WindowsAdmin channel. It does not expose a public endpoint or change the
+legacy Access-protected MCP Worker. Only operator-authorized local callers
+can execute the Docker command. The semantic owner must already be healthy;
+the existing non-pure/effectful commands remain outside this path.
+
 The *other* long-lived part of the isolated pilot has three native containers:
 Acquisition, Semantic extraction and the typed V2 DAG Orchestrator. The separate, GitHub-built
 request/source issuers are deliberately **one-shot authorization commands**,

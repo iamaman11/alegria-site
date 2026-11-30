@@ -2581,7 +2581,8 @@ jobs:
         run: |
           foreach ($relativePath in @(
             'infra/local/windows_site_architect_control.ps1',
-            'infra/local/windows_site_architect_pilot_acceptance.ps1'
+            'infra/local/windows_site_architect_pilot_acceptance.ps1',
+            'infra/local/windows_site_architect_direct_pure.ps1'
           )) {
             $scriptPath = (Resolve-Path -LiteralPath $relativePath).Path
             $tokens = $null
@@ -2602,6 +2603,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_image_artifact.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_pilot_acceptance.ps1
+          pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_direct_pure.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1
 
   gate:
