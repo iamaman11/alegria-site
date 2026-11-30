@@ -4,6 +4,8 @@ import {
   admitOneStep,
   parseAdmissionReply,
   readOneStepStatus,
+  readInstalledPureCatalog,
+  sealPureCatalog,
   sealOneStepAdmission,
   sealOneStepStatus,
   signedAdmissionMessage,
@@ -102,6 +104,60 @@ test("status and Start proofs are cryptographically separated; neither scope can
   assert.equal(await crypto.subtle.verify("HMAC", key, decode(status.signature_hex), new TextEncoder().encode(signedAdmissionMessage({ ...unsigned(status), scope: "site_architect.run_one" }))), false);
   assert.equal(await crypto.subtle.verify("HMAC", key, decode(start.signature_hex), new TextEncoder().encode(signedAdmissionMessage({ ...unsigned(start), scope: "site_architect.status_one" }))), false);
   await assert.rejects(sealOneStepStatus(subject, requestId, "bad-secret", 1_900_000_000));
+});
+
+test("catalog has a third HMAC scope and cannot invoke Start or status", async () => {
+  const catalog = await sealPureCatalog(subject, requestId, signingKeyHex, 1_900_000_000);
+  const fixedCatalogMessage = signedAdmissionMessage({
+    schema_revision: 1, request_id: requestId, issuer: subject.issuer,
+    audience: subject.resource, subject: subject.subject, scope: "site_architect.catalog",
+    issued_at_unix_seconds: 1_900_000_000,
+    expires_at_unix_seconds: 1_900_000_030,
+    nonce: "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d",
+  });
+  const staticKey = await crypto.subtle.importKey("raw", Uint8Array.from(signingKeyHex.match(/../g)!, (part) => Number.parseInt(part, 16)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", staticKey, new TextEncoder().encode(fixedCatalogMessage)));
+  assert.equal(Array.from(signature, (value) => value.toString(16).padStart(2, "0")).join(""), "f3a6f36be9a917f5c656df916084b69e65cac3c457448bdeede79c7375f15275");
+  const start = await sealOneStepAdmission(subject, requestId, signingKeyHex, 1_900_000_000);
+  assert.equal(catalog.scope, "site_architect.catalog");
+  assert.notEqual(catalog.signature_hex, start.signature_hex);
+  const keyBytes = Uint8Array.from(signingKeyHex.match(/../g)!, (part) => Number.parseInt(part, 16));
+  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const unsigned = (({ signature_hex: _removed, ...body }) => body)(catalog);
+  const bytes = Uint8Array.from(catalog.signature_hex.match(/../g)!, (part) => Number.parseInt(part, 16));
+  assert.equal(await crypto.subtle.verify("HMAC", key, bytes, new TextEncoder().encode(signedAdmissionMessage(unsigned))), true);
+  assert.equal(await crypto.subtle.verify("HMAC", key, bytes, new TextEncoder().encode(signedAdmissionMessage({ ...unsigned, scope: "site_architect.run_one" }))), false);
+});
+
+test("signed installed catalog is read-only, bounded and strict; failures remain unavailable", async () => {
+  const installed = {
+    schema_revision: 1, status: "available" as const, operations: [{
+      operation: { id: "semantic.entity_spans", revision: 1 },
+      input_schema: { id: "semantic.entity_span_input", revision: 1 },
+      output_schema: { id: "semantic.entity_span_output", revision: 1 },
+      owner: "semantic_extraction", effect_policy: "zero_effect",
+    }],
+  };
+  const service: AdmissionService = { fetch: async (request) => {
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "http://admission.internal/v1/one-step/catalog");
+    assert.equal(request.redirect, "manual");
+    const proof = await request.json() as { scope: string; subject: string; nonce: string };
+    assert.equal(proof.scope, "site_architect.catalog");
+    assert.equal(proof.subject, subject.subject);
+    assert.match(proof.nonce, /^[0-9a-f-]{36}$/);
+    return Response.json(installed);
+  }};
+  assert.deepEqual(await readInstalledPureCatalog(service, subject, signingKeyHex), installed);
+  assert.equal((await readInstalledPureCatalog(undefined, subject, signingKeyHex)).status, "catalog_unavailable");
+  const forged: AdmissionService = { fetch: async () => Response.json({
+    ...installed, operations: [{ ...installed.operations[0], effect_policy: "provider" }],
+  }) };
+  assert.deepEqual(await readInstalledPureCatalog(forged, subject, signingKeyHex), {
+    schema_revision: 1, status: "catalog_unavailable", code: "unattested_catalog_reply",
+  });
+  const oversized: AdmissionService = { fetch: async () => new Response("x".repeat(16_385)) };
+  assert.equal((await readInstalledPureCatalog(oversized, subject, signingKeyHex)).status, "catalog_unavailable");
 });
 
 test("status read uses its own private endpoint, exact verified identity, and returns only native observations", async () => {

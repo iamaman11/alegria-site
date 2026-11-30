@@ -17,6 +17,10 @@ export const signedOneStepStatusV1Schema = signedOneStepAdmissionV1Schema.extend
   scope: z.literal("site_architect.status_one"),
 });
 export type SignedOneStepStatusV1 = z.infer<typeof signedOneStepStatusV1Schema>;
+export const signedPureCatalogV1Schema = signedOneStepAdmissionV1Schema.extend({
+  scope: z.literal("site_architect.catalog"),
+});
+export type SignedPureCatalogV1 = z.infer<typeof signedPureCatalogV1Schema>;
 
 export const admissionReplyV1Schema = z.discriminatedUnion("status", [
   z.strictObject({ schema_revision: z.literal(1), request_id: z.string(), status: z.literal("launch_blocked"), code: z.literal("signed_remote_admission_not_verified") }),
@@ -150,4 +154,36 @@ export const statusReplyV1Schema = z.discriminatedUnion("status", [
 
 export const statusToolOutputV1Schema = z.strictObject({
   schema_revision: z.literal(1), result: statusReplyV1Schema,
+});
+
+// Inventory comes from the operator-installed, fingerprinted Rust catalog.
+// A Worker never hardcodes a second list of supposedly executable owners.
+const artifactRefSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9._-]{1,256}$/),
+  revision: z.number().int().min(1).max(4_294_967_295),
+});
+export const installedPureCatalogV1Schema = z.strictObject({
+  schema_revision: z.literal(1),
+  status: z.literal("available"),
+  operations: z.array(z.strictObject({
+    operation: artifactRefSchema,
+    input_schema: artifactRefSchema,
+    output_schema: artifactRefSchema,
+    owner: z.string().regex(/^[A-Za-z0-9._-]{1,256}$/),
+    effect_policy: z.literal("zero_effect"),
+  })).max(64),
+});
+export const pureCatalogReplyV1Schema = z.discriminatedUnion("status", [
+  installedPureCatalogV1Schema,
+  z.strictObject({
+    schema_revision: z.literal(1), status: z.literal("catalog_unavailable"),
+    code: z.enum([
+      "private_admission_not_configured", "verified_identity_unavailable",
+      "private_admission_signing_key_not_configured", "catalog_signature_unavailable",
+      "catalog_outcome_unconfirmed", "unattested_catalog_reply",
+    ]),
+  }),
+]);
+export const pureCatalogToolOutputV1Schema = z.strictObject({
+  schema_revision: z.literal(1), result: pureCatalogReplyV1Schema,
 });

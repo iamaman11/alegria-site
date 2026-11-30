@@ -1727,7 +1727,7 @@ fn authorize_signed_one_step_request_bytes(
     signed_bytes: &[u8],
     private_intent_path: &Path,
 ) -> Result<AuthorizedSignedIntent> {
-    let verified_request_id = verify_signed_request_id(signed_bytes, false)?;
+    let verified_request_id = verify_signed_request_id(signed_bytes, SignedScope::Start)?;
     let intent_bytes = operator_dag_governance::read_private_operator_file(
         private_intent_path,
         "separately stored one-use granted private intent",
@@ -1751,7 +1751,7 @@ fn authorize_signed_one_step_request_bytes(
 pub(super) async fn read_signed_granted_single_status_bytes(
     signed_bytes: &[u8],
 ) -> Result<Vec<u8>> {
-    let request_id = verify_signed_request_id(signed_bytes, true)?;
+    let request_id = verify_signed_request_id(signed_bytes, SignedScope::Status)?;
     let status = try_read_granted_single_status(uuid::Uuid::parse_str(&request_id)?).await?;
     let response = serde_json::to_vec(&status)?;
     ensure!(
@@ -1761,7 +1761,41 @@ pub(super) async fn read_signed_granted_single_status_bytes(
     Ok(response)
 }
 
-fn verify_signed_request_id(signed_bytes: &[u8], read_only: bool) -> Result<String> {
+#[derive(Clone, Copy)]
+enum SignedScope { Start, Status, Catalog }
+
+/// Catalog disclosure is read-only and comes strictly from the operator's
+/// installed trusted registry; a caller cannot substitute a contract or task
+/// queue. This is an inventory, never an authorization to Start a step.
+pub(super) fn read_signed_installed_pure_catalog_bytes(signed_bytes: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1").ok().as_deref() == Some("true"),
+        "self-service operation discovery not explicitly enabled"
+    );
+    verify_signed_request_id(signed_bytes, SignedScope::Catalog)?;
+    let config = checked_operator_config(|key| env::var(key).ok())?;
+    let installed = operator_dag_governance::read_operator_owned_catalog(Path::new(&config.catalog))?;
+    let available = installed.catalog().contracts().filter(|contract| {
+        contract.idempotency == operation_protocol::IdempotencyPolicy::Pure
+            && contract.effects.is_empty()
+            && contract.inputs.len() == 1 && contract.inputs.contains_key(&"input".into())
+            && contract.outputs.len() == 1 && contract.outputs.contains_key(&"output".into())
+    }).map(|contract| serde_json::json!({
+        "operation": contract.reference,
+        "input_schema": contract.inputs[&"input".into()],
+        "output_schema": contract.outputs[&"output".into()],
+        "owner": contract.owner,
+        "effect_policy": "zero_effect",
+    })).collect::<Vec<_>>();
+    ensure!(available.len() <= 64, "installed pure catalog exceeds discovery bound");
+    let result = serde_json::to_vec(&serde_json::json!({
+        "schema_revision": 1, "status": "available", "operations": available,
+    }))?;
+    ensure!(result.len() <= 16_384, "installed pure catalog exceeds response bound");
+    Ok(result)
+}
+
+fn verify_signed_request_id(signed_bytes: &[u8], scope: SignedScope) -> Result<String> {
     ensure!(
         !signed_bytes.is_empty() && signed_bytes.len() <= 2048,
         "signed ingress proof exceeds the fixed wire bound"
@@ -1790,8 +1824,8 @@ fn verify_signed_request_id(signed_bytes: &[u8], read_only: bool) -> Result<Stri
         .duration_since(UNIX_EPOCH)
         .context("operator clock invalid")?
         .as_secs() as i64;
-    let verified = if read_only {
-        verify_signed_one_step_status_v1(
+    let verified = match scope {
+        SignedScope::Status => verify_signed_one_step_status_v1(
             signed_bytes,
             &key,
             &issuer,
@@ -1799,9 +1833,8 @@ fn verify_signed_request_id(signed_bytes: &[u8], read_only: bool) -> Result<Stri
             &subject,
             &signed.request_id,
             now,
-        )
-    } else {
-        verify_signed_one_step_admission_v1(
+        ),
+        SignedScope::Start => verify_signed_one_step_admission_v1(
             signed_bytes,
             &key,
             &issuer,
@@ -1809,7 +1842,11 @@ fn verify_signed_request_id(signed_bytes: &[u8], read_only: bool) -> Result<Stri
             &subject,
             &signed.request_id,
             now,
-        )
+        ),
+        SignedScope::Catalog => operation_protocol::verify_signed_one_step_catalog_v1(
+            signed_bytes, &key, &issuer, &audience, &subject,
+            &signed.request_id, now,
+        ),
     };
     verified.context("remote MCP ingress signature, scope or identity invalid")?;
     Ok(signed.request_id)
