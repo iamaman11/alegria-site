@@ -192,6 +192,17 @@ DIRECT_PURE_OPERATION_JSON_BOUNDARIES = frozenset({
     "app/rust/services/temporal_orchestrator/src/direct_pure.rs",
 })
 
+# The full Cloudflare MCP transport adds only two explicitly audited wire
+# adapters. The protocol verifier parses a bounded signed JSON command with a
+# fixed HMAC domain, not an owner DTO or generic workflow payload. The opt-in
+# native HTTP adapter accepts only that verified command and dispatches to the
+# already reviewed direct_pure compiler/Temporal runner. No other module in
+# either crate inherits general-purpose JSON ingress privileges.
+SITE_ARCHITECT_NATIVE_MCP_JSON_BOUNDARIES = frozenset({
+    "app/rust/crates/operation_protocol/src/signed_native_mcp_v1.rs",
+    "app/rust/services/temporal_orchestrator/src/native_mcp.rs",
+})
+
 # Exact Serde wire normalizer shared by siteArchitect parameter authoring and the
 # pure DAG executor. It only rejects ambiguous or silently changed fields;
 # domain Operation DTOs, the provider-neutral protocol, and future sibling
@@ -324,7 +335,7 @@ def is_allowed_json_boundary(path: Path) -> bool:
                | V3_TYPED_EFFECT_JSON_BOUNDARIES | EXTRACTED_OWNER_JSON_BOUNDARIES
                | NATIVE_OWNER_V6_JSON_BOUNDARIES | NATIVE_OWNER_V7_JSON_BOUNDARIES
                | NATIVE_OWNER_V2_JSON_BOUNDARIES | SITE_ARCHITECT_AUTHORING_JSON_BOUNDARIES
-               | DIRECT_PURE_OPERATION_JSON_BOUNDARIES
+               | DIRECT_PURE_OPERATION_JSON_BOUNDARIES | SITE_ARCHITECT_NATIVE_MCP_JSON_BOUNDARIES
                | TYPED_OPERATION_JSON_BOUNDARIES
                | ONE_STEP_REQUEST_GRANT_JSON_BOUNDARIES
                | ACQUISITION_OWNER_JSON_TEST_BOUNDARIES
