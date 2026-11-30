@@ -204,6 +204,7 @@ struct McpSafeProblem {
 #[serde(untagged)]
 enum McpOperationOutput {
     Inspection(seo_application::site_architect::OperationInspection),
+    Uninstalled(seo_application::site_architect::UninstalledMatrixActionInspectionV1),
     Problem(McpSafeProblem),
 }
 
@@ -426,8 +427,8 @@ fn mcp_site_architect_tools() -> Value {
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_operation", "title":"Inspect one installed operation",
-            "description":"Inspect typed ports, settings and readiness gates. No authorization or secret echo.",
+            "name":"site_architect_operation", "title":"Inspect one siteArchitect operation",
+            "description":"Inspect any exact action in the accepted matrix. Uninstalled actions report NOT_READY without parameters, owner validation or Start; installed actions retain their trusted typed contract.",
             "inputSchema":mcp_input_dto_schema::<McpOneOperation>(),
             "outputSchema":mcp_output_dto_schema::<McpOperationOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
@@ -1395,14 +1396,23 @@ mod site_architect_mcp_tests {
             let schema = &tool["outputSchema"];
             assert_eq!(schema["type"], "object");
             let variants = schema["anyOf"].as_array().expect("success/error variants");
-            assert_eq!(variants.len(), 2, "{name}");
+            assert_eq!(
+                variants.len(),
+                if name == "site_architect_operation" { 3 } else { 2 },
+                "{name}"
+            );
             assert!(schema.get("$defs").is_none(), "{name} must have no dangling $refs");
             assert_eq!(variants[0]["type"], "object");
             assert_eq!(variants[0]["additionalProperties"], false);
-            assert_eq!(variants[1]["type"], "object");
-            assert_eq!(variants[1]["additionalProperties"], false);
-            assert_eq!(variants[1]["properties"]["code"]["type"], "string");
-            assert_eq!(variants[1]["properties"]["next_action"]["type"], "string");
+            if name == "site_architect_operation" {
+                assert_eq!(variants[1]["properties"]["status"]["type"], "string");
+                assert!(variants[1]["properties"]["proposed_ports"].is_object());
+            }
+            let error_variant = variants.last().unwrap();
+            assert_eq!(error_variant["type"], "object");
+            assert_eq!(error_variant["additionalProperties"], false);
+            assert_eq!(error_variant["properties"]["code"]["type"], "string");
+            assert_eq!(error_variant["properties"]["next_action"]["type"], "string");
         }
         let one_step = tools.iter().find(|tool| tool["name"] == "site_architect_one_step").unwrap();
         let schema = &one_step["outputSchema"];
@@ -1413,7 +1423,7 @@ mod site_architect_mcp_tests {
         assert_eq!(unknown["result"]["isError"], true);
         let error_fields = &tools.iter()
             .find(|tool| tool["name"] == "site_architect_operation")
-            .unwrap()["outputSchema"]["anyOf"][1]["properties"];
+            .unwrap()["outputSchema"]["anyOf"][2]["properties"];
         assert!(unknown["result"]["structuredContent"]
             .as_object()
             .unwrap()
@@ -1659,6 +1669,75 @@ mod site_architect_mcp_tests {
         );
         assert_eq!(unknown["result"]["isError"], true);
         assert!(!unknown.to_string().contains("unregistered_secret-SENTINEL"));
+    }
+
+    #[test]
+    fn mcp_inspects_all_55_known_actions_without_promoting_uninstalled_contracts() {
+        let tools = tool_call("site_architect_tools", json!({}));
+        let actions = tools["result"]["structuredContent"]["matrix"]["actions"]
+            .as_array().unwrap();
+        assert_eq!(actions.len(), 55);
+        let mut counts = [0_usize; 3];
+        for action in actions {
+            let selected = tool_call("site_architect_operation", json!({
+                "operation": action["operation"]
+            }));
+            assert_eq!(selected["result"]["isError"], false, "{action}");
+            let result = &selected["result"]["structuredContent"];
+            match action["status"].as_str().unwrap() {
+                "planned" => {
+                    counts[0] += 1;
+                    assert_eq!(result["status"], "not_ready");
+                    assert_eq!(result["contract_status"], "planned");
+                    assert!(result["proposed_ports"].is_object());
+                    assert!(result.get("declaration").is_none());
+                }
+                "source_declared" => {
+                    counts[1] += 1;
+                    assert_eq!(result["status"], "not_ready");
+                    assert_eq!(result["contract_status"], "source_declared");
+                    assert!(result["declaration"].is_string());
+                    assert!(result.get("proposed_ports").is_none());
+                }
+                "installed_contract" => {
+                    counts[2] += 1;
+                    assert_eq!(result["status"], "registered_operation_inspection_only");
+                    assert_eq!(result["execution_readiness"]["user_start_verified"], false);
+                    continue;
+                }
+                other => panic!("unexpected trusted matrix status: {other}"),
+            }
+            assert_eq!(result["operation"], action["operation"]);
+            assert_eq!(result["parameter_validation"], "not_performed");
+            assert_eq!(result["owner_validate_only"], "not_available");
+            assert_eq!(result["installed_runtime_owner_route"], "not_verified");
+            assert_eq!(result["user_start_verified"], false);
+            assert_eq!(result["group_execution_verified"], false);
+            assert_eq!(result["execution"], "not_started");
+        }
+        assert_eq!(counts, [38, 12, 5]);
+
+        for id in ["web.public_page.fetch", "acquisition.pdf.parse"] {
+            let invalid = tool_call("site_architect_operation", json!({
+                "operation":{"id":id,"revision":1},
+                "parameters":{"secret":"PRIVATE-SENTINEL"}
+            }));
+            assert_eq!(invalid["result"]["isError"], true);
+            assert_eq!(
+                invalid["result"]["structuredContent"]["code"],
+                "operation_parameters_unavailable"
+            );
+            assert!(!invalid.to_string().contains("PRIVATE-SENTINEL"));
+        }
+
+        let wrong_revision = tool_call("site_architect_operation", json!({
+            "operation":{"id":"web.public_page.fetch","revision":99}
+        }));
+        assert_eq!(wrong_revision["result"]["isError"], true);
+        assert_eq!(
+            wrong_revision["result"]["structuredContent"]["code"],
+            "operation_unavailable"
+        );
     }
 
     #[test]

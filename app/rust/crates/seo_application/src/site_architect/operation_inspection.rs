@@ -6,10 +6,63 @@ use operation_protocol::OperationRef;
 use serde::Serialize;
 
 use super::{
+    matrix::{ContractStatus, MatrixNextActionV1, MatrixOperation, ProposedPorts},
     describe_tools, OperationAuthoringStageV1, OperationExecutionReadinessV1,
     OwnerSchemaDescriptionV1, RecipeParameters, SiteArchitectCatalog, SiteArchitectError,
     ToolDescription,
 };
+
+/// A known product action without an installed typed owner. This is derived
+/// exclusively from the accepted, read-only action matrix and cannot validate
+/// author parameters or elevate the action to a runnable catalog entry.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UninstalledMatrixActionInspectionV1 {
+    pub status: &'static str,
+    pub operation: OperationRef,
+    pub contract_status: ContractStatus,
+    pub next_action_code: MatrixNextActionV1,
+    pub next_action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declaration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_ports: Option<ProposedPorts>,
+    pub parameter_schema: &'static str,
+    pub parameter_validation: &'static str,
+    pub owner_validate_only: &'static str,
+    pub installed_runtime_owner_route: &'static str,
+    pub user_start_verified: bool,
+    pub group_execution_verified: bool,
+    pub execution: &'static str,
+}
+
+/// Preserve the installed-operation inspection wire unchanged. A planned or
+/// source-declared action remains inspectable, but no user-authored JSON can
+/// be mistaken for a checked owner DTO, route, permission or executable.
+pub fn inspect_uninstalled_matrix_action(
+    action: MatrixOperation,
+) -> Option<UninstalledMatrixActionInspectionV1> {
+    if action.status == ContractStatus::InstalledContract {
+        return None;
+    }
+    Some(UninstalledMatrixActionInspectionV1 {
+        status: "not_ready",
+        operation: action.operation,
+        contract_status: action.status,
+        next_action_code: action.next_action_code,
+        next_action: action.next_action,
+        declaration: action.declaration,
+        proposed_ports: action.proposed_ports,
+        parameter_schema: "not_installed",
+        parameter_validation: "not_performed",
+        owner_validate_only: "not_available",
+        installed_runtime_owner_route: "not_verified",
+        user_start_verified: false,
+        group_execution_verified: false,
+        execution: "not_started",
+    })
+}
 
 /// A digest of the installed owner's typed parameter check, never a copy of
 /// the author's provider settings or a claim that ValidateOnly has run.

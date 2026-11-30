@@ -35,6 +35,46 @@ PENDING_INVENTORY_GAPS = (
     "public PDF download and file import",
     "Expand provider inventory",
 )
+OPERATION_IMPL = re.compile(
+    r"(?ms)^impl[ \t]+Operation[ \t]+for[ \t]+[A-Za-z_][A-Za-z_0-9]*[ \t]*\{"
+    r"(?P<body>.*?)^\}[ \t]*$"
+)
+OPERATION_ID_CONST = re.compile(
+    r'\bconst\s+(?P<name>[A-Z][A-Z_0-9]*)\s*:\s*&str\s*=\s*"(?P<value>[a-z][a-z_0-9.]*)"'
+)
+UNBOUND_DTO = re.compile(r"\b(?:serde_json\s*::\s*)?Value\b|\bdyn\b")
+
+
+def verify_typed_rust_operation(source: str, operation_id: str) -> bool:
+    """Conservatively prove an existing source declaration has its *own* DTOs.
+
+    This is an early, limited source check, not a Rust parser or evidence of
+    owner installation. The mandatory Rust compiler remains authoritative.
+    Direct literal contract IDs and dedicated string constants are supported;
+    arbitrary macros/indirection must be reviewed before being declared here.
+    """
+    source = re.sub(r"(?s)/\*.*?\*/", "", source)
+    source = re.sub(r"(?m)^\s*//.*$", "", source)
+    constants = {
+        match["name"]: match["value"]
+        for match in OPERATION_ID_CONST.finditer(source)
+    }
+    matching: list[str] = []
+    for match in OPERATION_IMPL.finditer(source):
+        body = match["body"]
+        direct_id = f'"{operation_id}"' in body
+        linked_constants = re.findall(r"\bOperationId\s*\(\s*([A-Z][A-Z_0-9]*)\b", body)
+        constant_id = any(constants.get(name) == operation_id for name in linked_constants)
+        if direct_id or constant_id:
+            matching.append(body)
+    if len(matching) != 1:
+        return False
+    body = matching[0]
+    for association in ("Input", "Output", "Failure"):
+        found = re.findall(rf"(?m)^\s*type\s+{association}\s*=\s*([^;]+);", body)
+        if len(found) != 1 or not found[0].strip() or UNBOUND_DTO.search(found[0]):
+            return False
+    return bool(re.search(r"\bfn\s+contract\s*\(\s*\)\s*->\s*OperationContract\b", body))
 
 
 def validate(
@@ -132,8 +172,13 @@ def validate(
             errors.append(f"{operation_id}: Rust declaration source does not exist: {source}")
             continue
         name, revision = operation_id.rsplit("@", 1)
-        if revision != "1" or f'"{name}"' not in full.read_text(encoding="utf-8"):
-            errors.append(f"{operation_id}: no literal v1 contract ID at {source}")
+        if revision != "1" or not verify_typed_rust_operation(
+            full.read_text(encoding="utf-8"), name
+        ):
+            errors.append(
+                f"{operation_id}: no literal v1 contract ID with concrete "
+                f"Operation<Input, Output, Failure> at {source}"
+            )
 
     mappings = manifest.get("legacy_phase_mapping")
     if not isinstance(mappings, dict):
