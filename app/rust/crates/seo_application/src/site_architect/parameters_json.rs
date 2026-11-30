@@ -8,7 +8,9 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    owner_content_hash, ContractCatalog, ContractHash, Operation, OperationRef, PlanError,
+    owner_content_hash, ArtifactTypeId, ContractCatalog, ContractHash, Operation, OperationRef,
+    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerSchemaErrorV3,
+    PinnedOwnerOperationSchemaV3, PlanError, PortId,
 };
 use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
@@ -26,6 +28,52 @@ struct ParameterDescriptor {
     schema: Value,
     schema_hash: String,
     local_decoder: Option<DecodeParameters>,
+}
+
+/// A V3 owner schema is installed by a trusted owner catalog, independently
+/// from provider parameters and all runtime Start/receipt authorities.
+struct OwnerSchemaDescriptor {
+    pinned: PinnedOwnerOperationSchemaV3,
+    build_id: Option<String>,
+    route_declared: bool,
+}
+
+/// Small enough for the complete MCP tool list. Raw DTO descriptor bytes and
+/// JSON Schema trees belong only to an individually requested inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+pub struct OwnerSchemaSummaryV1 {
+    pub schema_revision: u16,
+    pub schema_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+    pub route_declared: bool,
+    pub input_ports: usize,
+    pub output_ports: usize,
+    pub verification: &'static str,
+}
+
+/// Safe DTO discovery: JSON Schema is its complete validated JSON value,
+/// including the valid `false` root. Protobuf FileDescriptorSet bytes are
+/// never serialized to MCP/CLI: only their identity and digest are shown.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+pub struct OwnerDtoDescriptionV1 {
+    pub schema_id: ArtifactTypeId,
+    pub revision: u32,
+    pub format: &'static str,
+    pub descriptor_blake3: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_schema: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+pub struct OwnerSchemaDescriptionV1 {
+    pub summary: OwnerSchemaSummaryV1,
+    pub inputs: BTreeMap<PortId, OwnerDtoDescriptionV1>,
+    pub outputs: BTreeMap<PortId, OwnerDtoDescriptionV1>,
+    pub failure: OwnerDtoDescriptionV1,
 }
 
 /// Authoring-only JSON envelope. The graph planner never decodes provider
@@ -70,6 +118,7 @@ impl From<Value> for RecipeParameters {
 pub struct SiteArchitectCatalog {
     contracts: ContractCatalog,
     parameters: BTreeMap<OperationRef, ParameterDescriptor>,
+    owner_schemas: BTreeMap<OperationRef, OwnerSchemaDescriptor>,
 }
 
 #[derive(Debug, Error)]
@@ -88,6 +137,12 @@ pub enum ParameterError {
     InvalidParameters,
     #[error("parameter JSON cannot be encoded")]
     Encoding,
+    #[error("owner structural schema is already installed for this operation")]
+    DuplicateOwnerSchema,
+    #[error("owner schema build identity is not an immutable source SHA")]
+    InvalidOwnerBuildId,
+    #[error("owner structural schema is invalid or differs from the installed operation")]
+    InvalidOwnerSchema(#[from] OwnerSchemaErrorV3),
     #[error("registered operation contract is invalid")]
     InvalidContract(#[from] PlanError),
 }
@@ -116,6 +171,7 @@ impl SiteArchitectCatalog {
         Self {
             contracts,
             parameters: BTreeMap::new(),
+            owner_schemas: BTreeMap::new(),
         }
     }
 
@@ -176,6 +232,106 @@ impl SiteArchitectCatalog {
         let descriptor = self.descriptor(operation, contract_hash, schema)?;
         self.parameters.insert(operation.clone(), descriptor);
         Ok(())
+    }
+
+    /// Only a separately installed, owner-issued V3 pin may call this
+    /// registration path. A locally parsed or model-authored pin is not an
+    /// attestation, and even a valid pin never enables Start or provider use.
+    pub fn register_owner_schema(
+        &mut self,
+        operation: &OperationRef,
+        schema: &PinnedOwnerOperationSchemaV3,
+        build_id: Option<&str>,
+        route_declared: bool,
+    ) -> Result<(), ParameterError> {
+        let contract = self
+            .contracts
+            .contract(operation)
+            .ok_or(ParameterError::UnknownOperation)?;
+        if self.owner_schemas.contains_key(operation) {
+            return Err(ParameterError::DuplicateOwnerSchema);
+        }
+        schema.validate(contract)?;
+        if let Some(build) = build_id {
+            if build.len() != 40
+                || !build.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !build.bytes().any(|byte| byte != b'0')
+            {
+                return Err(ParameterError::InvalidOwnerBuildId);
+            }
+        }
+        self.owner_schemas.insert(
+            operation.clone(),
+            OwnerSchemaDescriptor {
+                pinned: schema.clone(),
+                build_id: build_id.map(str::to_owned),
+                route_declared,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn owner_schema_summary(&self, operation: &OperationRef) -> Option<OwnerSchemaSummaryV1> {
+        let descriptor = self.owner_schemas.get(operation)?;
+        Some(OwnerSchemaSummaryV1 {
+            schema_revision: descriptor.pinned.schema.schema_revision,
+            schema_hash: descriptor.pinned.fingerprint.as_str().to_owned(),
+            build_id: descriptor.build_id.clone(),
+            route_declared: descriptor.route_declared,
+            input_ports: descriptor.pinned.schema.inputs.len(),
+            output_ports: descriptor.pinned.schema.outputs.len(),
+            verification: "structurally_valid_only",
+        })
+    }
+
+    pub fn owner_schema_detail(
+        &self,
+        operation: &OperationRef,
+    ) -> Result<Option<OwnerSchemaDescriptionV1>, ParameterError> {
+        let Some(descriptor) = self.owner_schemas.get(operation) else {
+            return Ok(None);
+        };
+        let describe =
+            |dto: &OwnerDtoDescriptorV3| -> Result<OwnerDtoDescriptionV1, ParameterError> {
+                let (format, json_schema) = match dto.format {
+                    OwnerDtoDescriptorFormatV3::JsonSchema2020_12 => (
+                        "json_schema_2020_12",
+                        Some(
+                            serde_json::from_slice(&dto.descriptor_bytes)
+                                .map_err(|_| ParameterError::Encoding)?,
+                        ),
+                    ),
+                    OwnerDtoDescriptorFormatV3::ProtobufFileDescriptorSet => {
+                        ("protobuf_file_descriptor_set", None)
+                    }
+                };
+                Ok(OwnerDtoDescriptionV1 {
+                    schema_id: dto.schema_id.clone(),
+                    revision: dto.revision,
+                    format,
+                    descriptor_blake3: owner_content_hash(&dto.descriptor_bytes),
+                    json_schema,
+                })
+            };
+        let schema = &descriptor.pinned.schema;
+        let inputs = schema
+            .inputs
+            .iter()
+            .map(|(port, dto)| Ok((port.clone(), describe(dto)?)))
+            .collect::<Result<_, ParameterError>>()?;
+        let outputs = schema
+            .outputs
+            .iter()
+            .map(|(port, dto)| Ok((port.clone(), describe(dto)?)))
+            .collect::<Result<_, ParameterError>>()?;
+        Ok(Some(OwnerSchemaDescriptionV1 {
+            summary: self
+                .owner_schema_summary(operation)
+                .ok_or(ParameterError::UnknownOperation)?,
+            inputs,
+            outputs,
+            failure: describe(&schema.failure)?,
+        }))
     }
 
     fn descriptor(

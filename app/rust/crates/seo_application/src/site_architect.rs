@@ -36,7 +36,8 @@ pub use operation_inspection::{
     inspect_operation, CheckedOperationParameters, OperationInspection,
 };
 pub use parameters_json::{
-    installed_semantic_operation_catalog, NoParameters, ParameterDescription, ParameterError,
+    installed_semantic_operation_catalog, NoParameters, OwnerDtoDescriptionV1,
+    OwnerSchemaDescriptionV1, OwnerSchemaSummaryV1, ParameterDescription, ParameterError,
     RecipeParameters, SiteArchitectCatalog,
 };
 pub use readiness::{
@@ -244,6 +245,10 @@ pub struct ToolDescription {
     pub idempotency: IdempotencyPolicy,
     pub contract_hash: String,
     pub parameters: Option<ParameterDescription>,
+    /// Compact installed-owner V3 structural evidence only. Full DTO JSON
+    /// schemas are returned solely by inspection of one selected operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_schema: Option<OwnerSchemaSummaryV1>,
     /// An operation's contract being registered does not grant operator
     /// admission or mean a provider is online.
     pub readiness: &'static str,
@@ -273,6 +278,7 @@ pub fn describe_tools(
                 effects: contract.effects.clone(),
                 idempotency: contract.idempotency,
                 contract_hash: contract.fingerprint()?.as_str().to_owned(),
+                owner_schema: catalog.owner_schema_summary(&contract.reference),
                 execution_readiness: readiness::local_catalog_execution_readiness(
                     contract,
                     parameters.as_ref(),

@@ -6,8 +6,9 @@ use operation_protocol::OperationRef;
 use serde::Serialize;
 
 use super::{
-    describe_tools, OperationAuthoringStageV1, OperationExecutionReadinessV1, RecipeParameters,
-    SiteArchitectCatalog, SiteArchitectError, ToolDescription,
+    describe_tools, OperationAuthoringStageV1, OperationExecutionReadinessV1,
+    OwnerSchemaDescriptionV1, RecipeParameters, SiteArchitectCatalog, SiteArchitectError,
+    ToolDescription,
 };
 
 /// A digest of the installed owner's typed parameter check, never a copy of
@@ -28,6 +29,10 @@ pub struct CheckedOperationParameters {
 pub struct OperationInspection {
     pub status: &'static str,
     pub tool: ToolDescription,
+    /// Full validated JSON owner DTO schemas are deliberately available
+    /// only for an explicitly selected operation, never the entire catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_schema_detail: Option<OwnerSchemaDescriptionV1>,
     pub authoring_stage: OperationAuthoringStageV1,
     /// Matches the catalog's trusted local launch gates exactly; supplying
     /// parameters can never elevate this to execution readiness.
@@ -73,6 +78,7 @@ pub fn inspect_operation(
         .transpose()?;
 
     let execution_readiness = tool.execution_readiness.clone();
+    let owner_schema_detail = catalog.owner_schema_detail(operation)?;
     let authoring_stage = match checked_parameters.as_ref() {
         None => OperationAuthoringStageV1::DefinitionInstalled,
         Some(parameters) if parameters.verification == "typed_local" => {
@@ -84,6 +90,7 @@ pub fn inspect_operation(
     Ok(OperationInspection {
         status: "registered_operation_inspection_only",
         tool,
+        owner_schema_detail,
         authoring_stage,
         execution_readiness,
         checked_parameters,

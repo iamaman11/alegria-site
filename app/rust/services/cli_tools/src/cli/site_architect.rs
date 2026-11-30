@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::{collections::BTreeSet, io::Read};
 
 use seo_application::operation_adapter::{
     semantic_extraction_owner_schemas, semantic_extraction_registry,
@@ -401,40 +401,91 @@ fn site_architect_read_execution(
 /// Match the native Temporal worker's operator-owned trust root, never a
 /// path/manifest supplied by MCP tool arguments or a recipe. An installed
 /// remote owner remains subject to independent ValidateOnly and admission.
+fn site_architect_install_trusted_bundle(
+    installed: &mut SiteArchitectCatalog,
+    bundle: Option<&trusted_owner_catalog::TrustedOwnerCatalog>,
+) -> Result<()> {
+    let compiled_schemas = semantic_extraction_owner_schemas()?;
+    let mut independently_pinned = BTreeSet::new();
+    if let Some(bundle) = bundle {
+        // Route declarations and structurally installed V3 contracts are two
+        // different capabilities. Schema-only operations can be inspected and
+        // authored, but MUST NOT acquire a fabricated Temporal Child route.
+        for contract in bundle
+            .routes
+            .catalog()
+            .contracts()
+            .chain(bundle.schema_only_contracts())
+        {
+            if let Some(local) = installed.catalog().contract(&contract.reference) {
+                anyhow::ensure!(
+                    local == contract,
+                    "trusted owner contract conflicts with a built-in siteArchitect operation"
+                );
+                let schema = compiled_schemas
+                    .get(&contract.reference)
+                    .context("compiled semantic owner DTO schema missing")?;
+                bundle.verify_caller_schema(&contract.reference, schema)?;
+                if let Some(parameters) = bundle.parameter_schemas.get(&contract.reference) {
+                    anyhow::ensure!(
+                        parameters == &json!({"type": "object", "additionalProperties": false}),
+                        "installed semantic settings differ from the compiled empty DTO contract"
+                    );
+                }
+                // The same operation retains its stricter compiled authoring
+                // validator. The operator catalog cannot replace that DTO.
+            } else {
+                installed.register_contract(contract.clone())?;
+                if let Some(schema) = bundle.parameter_schemas.get(&contract.reference) {
+                    installed.register_remote(
+                        &contract.reference,
+                        &contract.fingerprint()?,
+                        schema.clone(),
+                    )?;
+                }
+            }
+            if let Some(pinned_schema) = bundle.owner_schema(&contract.reference) {
+                let build_id = bundle
+                    .owner_schema_build_id(&contract.reference)
+                    .context("trusted owner V3 schema is missing its immutable build identity")?;
+                let route_declared = bundle
+                    .routes
+                    .catalog()
+                    .contract(&contract.reference)
+                    .is_some();
+                installed.register_owner_schema(
+                    &contract.reference,
+                    pinned_schema,
+                    Some(build_id),
+                    route_declared,
+                )?;
+                independently_pinned.insert(contract.reference.clone());
+            }
+        }
+    }
+    for (operation, schema) in &compiled_schemas {
+        if !independently_pinned.contains(operation) {
+            // Compiled DTO identity is useful for editor discovery but has no
+            // separately attested runtime build or Temporal route by itself.
+            installed.register_owner_schema(operation, schema, None, false)?;
+        }
+    }
+    Ok(())
+}
+
 fn site_architect_installed_catalog() -> Result<SiteArchitectCatalog> {
     // The registry is compiled from actual, trusted owner operations. User
     // recipes cannot inject contracts, owner routes, credentials or task queues.
     let registry = semantic_extraction_registry().context("register siteArchitect operations")?;
     let mut installed = installed_semantic_operation_catalog(registry.catalog().clone())
         .context("register trusted siteArchitect parameter contracts")?;
-    if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
-        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(std::path::Path::new(&path))
-            .context("read operator-owned Temporal owner routes for siteArchitect")?;
-        let compiled_schemas = semantic_extraction_owner_schemas()?;
-        for contract in bundle.routes.catalog().contracts() {
-            if let Some(local) = installed.catalog().contract(&contract.reference) {
-                anyhow::ensure!(
-                    local == contract,
-                    "trusted owner route conflicts with a built-in siteArchitect operation"
-                );
-                let schema = compiled_schemas.get(&contract.reference)
-                    .context("compiled semantic owner DTO schema missing")?;
-                bundle.verify_caller_schema(&contract.reference, schema)?;
-                anyhow::ensure!(
-                    bundle.parameter_schemas.get(&contract.reference)
-                        == Some(&json!({"type": "object", "additionalProperties": false})),
-                    "installed semantic settings differ from the compiled empty DTO contract"
-                );
-                // The same operation retains its stricter compiled authoring
-                // validator. The operator catalog supplies the native route.
-                continue;
-            }
-            installed.register_contract(contract.clone())?;
-            if let Some(schema) = bundle.parameter_schemas.get(&contract.reference) {
-                installed.register_remote(&contract.reference, &contract.fingerprint()?, schema.clone())?;
-            }
-        }
-    }
+    let bundle = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
+        .map(|path| {
+            trusted_owner_catalog::load_trusted_owner_bundle(std::path::Path::new(&path))
+                .context("read operator-owned Temporal owner contracts for siteArchitect")
+        })
+        .transpose()?;
+    site_architect_install_trusted_bundle(&mut installed, bundle.as_ref())?;
     Ok(installed)
 }
 
@@ -745,6 +796,74 @@ mod site_architect_cli_tests {
         let version = Cli::try_parse_from(["cli_tools", "--version"]).unwrap_err();
         assert_eq!(version.kind(), clap::error::ErrorKind::DisplayVersion);
         assert!(version.to_string().contains(SITE_ARCHITECT_PRODUCT_VERSION));
+    }
+
+    #[test]
+    fn compiled_owner_schemas_are_discoverable_without_runtime_admission() {
+        let registry = semantic_extraction_registry().unwrap();
+        let mut catalog = installed_semantic_operation_catalog(registry.catalog().clone()).unwrap();
+        // No global environment mutation or synthetic operator catalog: the
+        // same pure registration path is used when no V3 file is installed.
+        site_architect_install_trusted_bundle(&mut catalog, None).unwrap();
+        let contracts = catalog.catalog().contracts().collect::<Vec<_>>();
+        assert_eq!(contracts.len(), 5);
+        for contract in contracts {
+            let structural = catalog.owner_schema_summary(&contract.reference).unwrap();
+            assert_eq!(structural.verification, "structurally_valid_only");
+            assert_eq!(structural.build_id, None);
+            assert!(!structural.route_declared);
+            assert_eq!(structural.input_ports, 1);
+            assert_eq!(structural.output_ports, 1);
+        }
+        let operations = describe_tools(&catalog).unwrap();
+        assert_eq!(
+            site_architect_launch_readiness(&operations)
+                .counts
+                .user_start_verified_by_this_adapter,
+            0
+        );
+    }
+
+    #[test]
+    fn pure_v3_schema_only_contract_is_discoverable_without_a_route_or_parameter_schema() {
+        let registry = semantic_extraction_registry().unwrap();
+        let (reference, pinned) = semantic_extraction_owner_schemas()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let contract = registry.catalog().contract(&reference).unwrap();
+        assert!(contract.effects.is_empty());
+        let mut installed = SiteArchitectCatalog::new(Default::default());
+        installed.register_contract(contract.clone()).unwrap();
+        // Equivalent to an installed V3 pure schema_entries record: the
+        // contract and authentic DTO pin exist, but no Child route or provider
+        // parameter schema has been installed. No operator file or env access.
+        let build = "0123456789abcdef0123456789abcdef01234567";
+        installed
+            .register_owner_schema(&reference, &pinned, Some(build), false)
+            .unwrap();
+
+        let report = site_architect_tools_report(&installed).unwrap();
+        assert_eq!(report["operations"].as_array().unwrap().len(), 1);
+        assert_eq!(report["operations"][0]["owner_schema"]["build_id"], build);
+        assert_eq!(
+            report["operations"][0]["owner_schema"]["route_declared"],
+            false
+        );
+        assert_eq!(
+            report["operations"][0]["owner_schema"]["verification"],
+            "structurally_valid_only"
+        );
+        assert_eq!(report["operations"][0]["readiness"], "missing_parameter_schema");
+        assert_eq!(
+            report["launch_readiness"]["counts"]["user_start_verified_by_this_adapter"],
+            0
+        );
+        let inspection = inspect_operation(&installed, &reference, None).unwrap();
+        assert_eq!(inspection.owner_validate_only, "required_not_run");
+        assert_eq!(inspection.execution, "not_started");
+        assert!(inspection.owner_schema_detail.is_some());
     }
 
     #[test]
