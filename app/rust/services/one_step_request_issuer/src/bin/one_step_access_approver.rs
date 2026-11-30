@@ -11,7 +11,11 @@ mod catalog;
 #[path = "../private_file.rs"]
 mod private_file;
 
-use std::{env, path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    env,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
@@ -37,30 +41,33 @@ const PRINCIPAL: &str = "ONE_STEP_ACCESS_APPROVER_PRINCIPAL_ID";
 fn pinned(name: &str, max_len: usize) -> Result<String> {
     let value = env::var(name).context("missing independent approver configuration")?;
     ensure!(
-        !value.is_empty() && value.len() <= max_len && value.trim() == value
+        !value.is_empty()
+            && value.len() <= max_len
+            && value.trim() == value
             && !value.chars().any(char::is_control),
         "invalid independently installed approver configuration"
     );
     Ok(value)
 }
 
-fn verified_access_proof(bytes: &[u8], key: &[u8; 32], now: i64)
-    -> Result<SignedInlinePurePreviewV1>
-{
+fn verified_access_proof(
+    bytes: &[u8],
+    key: &[u8; 32],
+    now: i64,
+) -> Result<SignedInlinePurePreviewV1> {
     let issuer = pinned(ISSUER, 512)?;
     let audience = pinned(AUDIENCE, 512)?;
     let subject = pinned(SUBJECT, 256)?;
     // The Access identity is not read from the request as an SQL principal.
-    verify_signed_inline_pure_approval_v1(
-        bytes, key, &issuer, &audience, &subject, now,
-    )
-    .context("Access-bound independent approval HMAC or scope invalid")
+    verify_signed_inline_pure_approval_v1(bytes, key, &issuer, &audience, &subject, now)
+        .context("Access-bound independent approval HMAC or scope invalid")
 }
 
-fn limits_for_pure_input(input_bytes: usize, currency: &str)
-    -> Result<OneStepResourceLimitsV1>
-{
-    ensure!((1..=8192).contains(&input_bytes), "bounded pure input required");
+fn limits_for_pure_input(input_bytes: usize, currency: &str) -> Result<OneStepResourceLimitsV1> {
+    ensure!(
+        (1..=8192).contains(&input_bytes),
+        "bounded pure input required"
+    );
     ensure!(
         currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()),
         "DBA policy has invalid charge currency"
@@ -78,8 +85,13 @@ async fn restricted_approver_pool() -> Result<PgPool> {
     let bytes = private_file::read_private_file(Path::new(&pinned(DSN, 4096)?))?;
     let raw = String::from_utf8(bytes).context("approver DSN must be UTF-8")?;
     let dsn = raw.trim_end_matches(['\r', '\n']);
-    ensure!(!dsn.is_empty() && dsn.trim() == dsn, "invalid independent approver DSN");
-    let pool = PgPool::connect(dsn).await.context("approver SQL login unavailable")?;
+    ensure!(
+        !dsn.is_empty() && dsn.trim() == dsn,
+        "invalid independent approver DSN"
+    );
+    let pool = PgPool::connect(dsn)
+        .await
+        .context("approver SQL login unavailable")?;
     let row = sqlx::query(
         "SELECT current_user::text effective,session_user::text login,
                 r.rolcanlogin enabled,r.rolinherit inherits,
@@ -100,14 +112,16 @@ async fn restricted_approver_pool() -> Result<PgPool> {
          FROM pg_catalog.pg_roles r WHERE r.rolname=current_user"
     ).fetch_one(&pool).await?;
     ensure!(
-        row.get::<String,_>("effective") == row.get::<String,_>("login")
-            && row.get::<bool,_>("enabled") && !row.get::<bool,_>("inherits")
-            && !row.get::<bool,_>("elevated") && !row.get::<bool,_>("memberships")
-            && row.get::<bool,_>("approval_insert")
-            && !row.get::<bool,_>("grant_insert")
-            && !row.get::<bool,_>("root_insert")
-            && !row.get::<bool,_>("policy_insert")
-            && !row.get::<bool,_>("start_policy_insert"),
+        row.get::<String, _>("effective") == row.get::<String, _>("login")
+            && row.get::<bool, _>("enabled")
+            && !row.get::<bool, _>("inherits")
+            && !row.get::<bool, _>("elevated")
+            && !row.get::<bool, _>("memberships")
+            && row.get::<bool, _>("approval_insert")
+            && !row.get::<bool, _>("grant_insert")
+            && !row.get::<bool, _>("root_insert")
+            && !row.get::<bool, _>("policy_insert")
+            && !row.get::<bool, _>("start_policy_insert"),
         "approver SQL role is not a standalone approval-only LOGIN"
     );
     // A column-only grant can bypass table-level privilege checks. A
@@ -123,14 +137,22 @@ async fn restricted_approver_pool() -> Result<PgPool> {
                 OR has_any_column_privilege(current_user,c.oid,'UPDATE')
                 OR has_table_privilege(current_user,c.oid,'DELETE')
                 OR has_table_privilege(current_user,c.oid,'TRUNCATE'))
-         LIMIT 1"
-    ).fetch_optional(&pool).await?;
-    ensure!(forbidden.is_none(), "approver has unrelated SQL mutation authority");
+         LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await?;
+    ensure!(
+        forbidden.is_none(),
+        "approver has unrelated SQL mutation authority"
+    );
     Ok(pool)
 }
 
 async fn approve_from_private_proof(path: &Path) -> Result<()> {
-    ensure!(env::var(ENABLE).as_deref() == Ok("true"), "Access SQL approver disabled");
+    ensure!(
+        env::var(ENABLE).as_deref() == Ok("true"),
+        "Access SQL approver disabled"
+    );
     let proof_bytes = private_file::read_private_file(path)?;
     let key_bytes = private_file::read_private_file(Path::new(&pinned(SIGNING_KEY, 4096)?))?;
     let key = decode_admission_signing_key_v1(&key_bytes)?;
@@ -140,27 +162,42 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
     let context = pinned(CONTEXT, 512)?;
     let principal = pinned(PRINCIPAL, 128)?;
     let policy = pinned(POLICY, 128)?;
-    ensure!(principal == proof.subject, "Access subject differs from DBA policy principal");
+    ensure!(
+        principal == proof.subject,
+        "Access subject differs from DBA policy principal"
+    );
     let run_id = Uuid::parse_str(&proof.request_id)?;
     let installed = catalog::read_installed_catalog(Path::new(&pinned(CATALOG, 4096)?))?;
     let (run, expected) = compile_inline_pure_step_v1(
-        &installed, &tenant, &proof.request_id, &proof.operation,
+        &installed,
+        &tenant,
+        &proof.request_id,
+        &proof.operation,
         proof.input_json.as_bytes(),
     )?;
     let parent = operation_dag_parent_workflow_id_v2(&proof.request_id);
     let pool = restricted_approver_pool().await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL lock_timeout='5s'").execute(&mut *tx).await?;
-    sqlx::query("SET LOCAL statement_timeout='15s'").execute(&mut *tx).await?;
+    sqlx::query("SET LOCAL lock_timeout='5s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout='15s'")
+        .execute(&mut *tx)
+        .await?;
     let tenant_login: Option<String> =
         sqlx::query_scalar("SELECT pipeline.current_session_tenant_v1()")
-            .fetch_one(&mut *tx).await?;
-    ensure!(tenant_login.as_deref() == Some(tenant.as_str()), "approver SQL tenant mismatch");
+            .fetch_one(&mut *tx)
+            .await?;
+    ensure!(
+        tenant_login.as_deref() == Some(tenant.as_str()),
+        "approver SQL tenant mismatch"
+    );
     // The SQL approver intentionally has NO SELECT on the DBA policy or
     // business root. Their sealed identities and budgets are checked by the
     // SECURITY DEFINER INSERT guard. A caller cannot query or spoof them.
     let limits = limits_for_pure_input(
-        proof.input_json.len(), &pinned("ONE_STEP_ACCESS_APPROVER_CURRENCY_CODE", 3)?,
+        proof.input_json.len(),
+        &pinned("ONE_STEP_ACCESS_APPROVER_CURRENCY_CODE", 3)?,
     )?;
     let event_id = Uuid::new_v4();
     let changed = sqlx::query(
@@ -169,21 +206,37 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
             policy_id,context_key,operation_id,operation_revision,
             parent_workflow_id,plan_hash,expected_start,limits,expires_at)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-                clock_timestamp()+interval '3 minutes')"
-    ).bind(event_id).bind(run_id).bind(run_id).bind(&tenant).bind(&principal)
-        .bind(&policy).bind(&context).bind(proof.operation.id.as_str())
-        .bind(i32::try_from(proof.operation.revision)?)
-        .bind(&parent).bind(run.plan.hash.as_str())
-        .bind(Json(&expected)).bind(Json(&limits))
-        .execute(&mut *tx).await?.rows_affected();
+                clock_timestamp()+interval '3 minutes')",
+    )
+    .bind(event_id)
+    .bind(run_id)
+    .bind(run_id)
+    .bind(&tenant)
+    .bind(&principal)
+    .bind(&policy)
+    .bind(&context)
+    .bind(proof.operation.id.as_str())
+    .bind(i32::try_from(proof.operation.revision)?)
+    .bind(&parent)
+    .bind(run.plan.hash.as_str())
+    .bind(Json(&expected))
+    .bind(Json(&limits))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     ensure!(changed == 1, "approval event was not uniquely inserted");
-    tx.commit().await.context("approval SQL commit outcome unknown; do not retry")?;
-    println!("{}", serde_json::json!({
-        "schema_revision":1,"operation":"approve_inline_pure_one_step_v1",
-        "status":"approved_not_granted","request_id":run_id,
-        "authorization_event_id":event_id,"plan_hash":expected.plan_hash,
-        "execution":"not_started"
-    }));
+    tx.commit()
+        .await
+        .context("approval SQL commit outcome unknown; do not retry")?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "schema_revision":1,"operation":"approve_inline_pure_one_step_v1",
+            "status":"approved_not_granted","request_id":run_id,
+            "authorization_event_id":event_id,"plan_hash":expected.plan_hash,
+            "execution":"not_started"
+        })
+    );
     Ok(())
 }
 
@@ -191,15 +244,23 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
     if args.len() != 3 || args[1] != "--approve-access-proof-v1" {
-        anyhow::bail!("usage: one_step_access_approver --approve-access-proof-v1 ABSOLUTE_PRIVATE_PROOF");
+        anyhow::bail!(
+            "usage: one_step_access_approver --approve-access-proof-v1 ABSOLUTE_PRIVATE_PROOF"
+        );
     }
-    if approve_from_private_proof(Path::new(&args[2])).await.is_err() {
+    if approve_from_private_proof(Path::new(&args[2]))
+        .await
+        .is_err()
+    {
         // SQL errors, private paths, Access identities and credentials must
         // never be echoed by a user-triggered approval path.
-        println!("{}", serde_json::json!({
-            "schema_revision":1,"operation":"approve_inline_pure_one_step_v1",
-            "status":"approval_refused","execution":"not_started"
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema_revision":1,"operation":"approve_inline_pure_one_step_v1",
+                "status":"approval_refused","execution":"not_started"
+            })
+        );
         anyhow::bail!("Access approval failed (redacted)");
     }
     Ok(())

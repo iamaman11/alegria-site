@@ -84,8 +84,17 @@ pub fn seal_inline_pure_preview_for_private_fixture_v1(
     key: &[u8; 32],
 ) -> SignedInlinePurePreviewV1 {
     seal_inline_pure_for_private_fixture_v1(
-        request_id, issuer, audience, subject, issued_at_unix_seconds, nonce,
-        operation, input_json, key, PREVIEW_SCOPE, "site-architect-inline-preview-v1",
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        operation,
+        input_json,
+        key,
+        PREVIEW_SCOPE,
+        "site-architect-inline-preview-v1",
     )
 }
 
@@ -101,8 +110,17 @@ pub fn seal_inline_pure_approval_for_private_fixture_v1(
     key: &[u8; 32],
 ) -> SignedInlinePurePreviewV1 {
     seal_inline_pure_for_private_fixture_v1(
-        request_id, issuer, audience, subject, issued_at_unix_seconds, nonce,
-        operation, input_json, key, APPROVAL_SCOPE, "site-architect-inline-approval-v1",
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        operation,
+        input_json,
+        key,
+        APPROVAL_SCOPE,
+        "site-architect-inline-approval-v1",
     )
 }
 
@@ -155,8 +173,14 @@ pub fn verify_signed_inline_pure_preview_v1(
     now_unix_seconds: i64,
 ) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
     verify_signed_inline_pure_v1(
-        bytes, key, expected_issuer, expected_audience, installed_subject,
-        now_unix_seconds, PREVIEW_SCOPE, "site-architect-inline-preview-v1",
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        now_unix_seconds,
+        PREVIEW_SCOPE,
+        "site-architect-inline-preview-v1",
     )
 }
 
@@ -172,8 +196,14 @@ pub fn verify_signed_inline_pure_approval_v1(
     now_unix_seconds: i64,
 ) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
     verify_signed_inline_pure_v1(
-        bytes, key, expected_issuer, expected_audience, installed_subject,
-        now_unix_seconds, APPROVAL_SCOPE, "site-architect-inline-approval-v1",
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        now_unix_seconds,
+        APPROVAL_SCOPE,
+        "site-architect-inline-approval-v1",
     )
 }
 
@@ -930,15 +960,24 @@ mod tests {
         );
         let verify_approval = |value: &SignedInlinePurePreviewV1| {
             verify_signed_inline_pure_approval_v1(
-                &serde_json::to_vec(value).unwrap(), &key,
-                &start.issuer, &start.audience, &start.subject, 1_900_000_015,
+                &serde_json::to_vec(value).unwrap(),
+                &key,
+                &start.issuer,
+                &start.audience,
+                &start.subject,
+                1_900_000_015,
             )
         };
         assert!(verify_approval(&approval).is_ok());
         assert!(verify_signed_inline_pure_preview_v1(
-            &serde_json::to_vec(&approval).unwrap(), &key,
-            &start.issuer, &start.audience, &start.subject, 1_900_000_015,
-        ).is_err());
+            &serde_json::to_vec(&approval).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_015,
+        )
+        .is_err());
         let mut tampered = approval.clone();
         tampered.scope = PREVIEW_SCOPE.into();
         assert!(verify_approval(&tampered).is_err());
@@ -952,15 +991,26 @@ mod tests {
         tampered.subject = "forged-user".into();
         assert!(verify_approval(&tampered).is_err());
         let preview = seal_inline_pure_preview_for_private_fixture_v1(
-            &start.request_id, &start.issuer, &start.audience, &start.subject,
-            1_900_000_000, &start.nonce, operation,
-            r#"{"section_id":"s1","raw_text":"one EUR"}"#, &key,
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation,
+            r#"{"section_id":"s1","raw_text":"one EUR"}"#,
+            &key,
         );
         assert!(verify_approval(&preview).is_err());
         assert!(verify_signed_one_step_admission_v1(
-            &serde_json::to_vec(&approval).unwrap(), &key,
-            &start.issuer, &start.audience, &start.subject,
-            &start.request_id, 1_900_000_015,
-        ).is_err());
+            &serde_json::to_vec(&approval).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_err());
     }
 }
