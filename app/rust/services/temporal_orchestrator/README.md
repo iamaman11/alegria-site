@@ -80,6 +80,43 @@ Routes pin the operation, owner, shared Workflow Type, owner-specific Task
 Queue and asserted owner build ID. The run's `pinned_routes` must exactly
 equal the trusted catalog's sorted snapshot for its operations.
 
+## Direct pure step: operation + input, without Access, approval or grant
+
+The generic Temporal orchestrator also has a **local-only**, opt-in command
+`--run-pure-one`. It accepts a bounded JSON object on stdin, selects the exact
+installed zero-effect operation and starts the existing V2 parent plus native
+owner ValidateOnly/Child Workflows. Concrete owner DTO decoding stays with the
+owner. There is no SQL connection, Cloudflare Access authentication, approval,
+one-use grant, business-root issuer, policy selection or per-input Rust build.
+The caller cannot provide a tenant, route, command, provider, budget or effect.
+
+With a trusted catalog already installed and the pure orchestrator and chosen
+owner workers already running, a local operator can issue different inputs to
+the **same compiled binary**:
+
+```sh
+export ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE=true
+export SITE_ARCHITECT_DIRECT_PURE_TENANT_ID=sitearch-pilot
+export TEMPORAL_OPERATION_DAG_CATALOG_PATH=/etc/alegria/owner-routes-v1.json
+export TEMPORAL_URL=http://temporal:7233
+export TEMPORAL_NAMESPACE=default
+printf '%s\n' '{"operation":{"id":"semantic.entity_spans","revision":1},"input":{"section_id":"s1","raw_text":"one EUR"}}' \
+  | temporal_orchestrator --run-pure-one
+```
+
+The command returns a canonical request UUID, actual Temporal parent Workflow
+and server Run IDs, and a typed `OperationDagReceiptV1` once the Workflow
+completes. This is a Temporal result, not an independently attested History or
+an automatically trusted external source. A connection error or lost Start
+acknowledgement never causes an automatic retry.
+
+**Transport boundary:** only an already-authorized local process can invoke
+this CLI. No HTTP listener or public MCP tool is enabled by it. The existing
+Cloudflare Access-protected pilot Worker remains unchanged until there is an
+equivalently closed, scoped private transport and physical Windows acceptance.
+External-effect owners continue their own admission rules; direct pure Start
+rejects those contracts instead of silently turning off their protections.
+
 This is a nonproduction pilot. Even a valid DAG has **no** independent
 permission to execute external effects: each owner operator must attest
 the actual parent/child Temporal Histories, dispatch, scopes and durable

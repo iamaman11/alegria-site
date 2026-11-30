@@ -183,6 +183,15 @@ SITE_ARCHITECT_AUTHORING_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/seo_application/src/site_architect/operation_inspection/tests.rs",
 })
 
+# The generic Temporal orchestrator's one exact local CLI boundary decodes a
+# bounded {operation,input} JSON envelope, then delegates the concrete input
+# DTO to the installed zero-effect owner. It has no SQL, Access, approval,
+# grant, provider client or network listener. The DAG runner and owners remain
+# denied arbitrary JSON interpretation outside their reviewed adapters.
+DIRECT_PURE_OPERATION_JSON_BOUNDARIES = frozenset({
+    "app/rust/services/temporal_orchestrator/src/direct_pure.rs",
+})
+
 # Exact Serde wire normalizer shared by siteArchitect parameter authoring and the
 # pure DAG executor. It only rejects ambiguous or silently changed fields;
 # domain Operation DTOs, the provider-neutral protocol, and future sibling
@@ -315,6 +324,7 @@ def is_allowed_json_boundary(path: Path) -> bool:
                | V3_TYPED_EFFECT_JSON_BOUNDARIES | EXTRACTED_OWNER_JSON_BOUNDARIES
                | NATIVE_OWNER_V6_JSON_BOUNDARIES | NATIVE_OWNER_V7_JSON_BOUNDARIES
                | NATIVE_OWNER_V2_JSON_BOUNDARIES | SITE_ARCHITECT_AUTHORING_JSON_BOUNDARIES
+               | DIRECT_PURE_OPERATION_JSON_BOUNDARIES
                | TYPED_OPERATION_JSON_BOUNDARIES
                | ONE_STEP_REQUEST_GRANT_JSON_BOUNDARIES
                | ACQUISITION_OWNER_JSON_TEST_BOUNDARIES
