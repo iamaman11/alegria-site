@@ -1,5 +1,7 @@
 use super::*;
-use crate::operations::{ClassifySourcePage, EvaluateDomBlocks, PureAcquisitionOperation};
+use crate::operations::{
+    ClassifySourcePage, EvaluateDomBlocks, PureAcquisitionOperation, SectionHtml,
+};
 use crate::source_relevance::{BlockRole, PageMode};
 
 const SOURCE_HTML: &str = "<html><head><title>Captured page</title></head><body>\
@@ -232,4 +234,51 @@ fn dom_block_score_does_not_override_page_level_extraction_denial() {
     assert!(!ClassifySourcePage::evaluate(&page.input).allow_structural_extraction);
     assert!(EvaluateDomBlocks::evaluate(&blocks.input).blocks[0].allow_extraction);
     // A future DAG consumer must compose both decisions and refuse extraction.
+}
+
+#[test]
+fn trusted_html_snapshot_for_sectioning_preserves_exact_pinned_bytes_and_schema() {
+    let html = "<html><body><h1>Fees</h1><p>EUR 25</p><script>source notes</script></body></html>";
+    let captured = snapshot(html);
+    let derived = html_section_payload_from_pinned_html_v1(&captured).unwrap();
+    assert_eq!(derived.input.url, "https://example.org/final-url");
+    assert_eq!(derived.input.html.as_bytes(), html.as_bytes());
+    assert_eq!(derived.raw_content_hash, content_hash_v1(html));
+    assert_eq!(derived.payload_hash, blake3_hex(&derived.payload));
+    assert_eq!(derived.payload, serde_json::to_vec(&derived.input).unwrap());
+    let output = SectionHtml::evaluate(&derived.input);
+    assert_eq!(output.sections.len(), 1);
+    assert!(output.sections[0].content_md.contains("EUR 25"));
+    assert_eq!(
+        derived.payload,
+        html_section_payload_from_pinned_html_v1(&captured)
+            .unwrap()
+            .payload
+    );
+}
+
+#[test]
+fn section_source_refuses_unattested_html_and_json_budget_overflow() {
+    let mut forged = snapshot(SOURCE_HTML);
+    forged.content_hash = Some("0".repeat(64));
+    assert_eq!(
+        html_section_payload_from_pinned_html_v1(&forged).unwrap_err(),
+        TrustedSourceTransformErrorV1::RawContentHashMismatch
+    );
+    forged = snapshot(SOURCE_HTML);
+    forged.final_url = Some("file:///etc/passwd".to_owned());
+    assert_eq!(
+        html_section_payload_from_pinned_html_v1(&forged).unwrap_err(),
+        TrustedSourceTransformErrorV1::InvalidSourceUrl
+    );
+    // Stored HTML may fit the raw capture limit, but expanding it to JSON
+    // must still obey the owner input limit without truncation.
+    let html = format!(
+        "<html><body><main>{}</main></body></html>",
+        "x".repeat(DAG_MAX_INPUT_BYTES)
+    );
+    assert_eq!(
+        html_section_payload_from_pinned_html_v1(&snapshot(&html)).unwrap_err(),
+        TrustedSourceTransformErrorV1::WirePayloadTooLarge
+    );
 }

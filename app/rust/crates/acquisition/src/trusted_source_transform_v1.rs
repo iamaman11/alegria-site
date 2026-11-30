@@ -6,14 +6,17 @@
 //! persist the exact returned payload digest alongside the captured raw hash;
 //! Temporal orchestration never links this HTML parser or interprets its JSON.
 //!
-//! Revision V1 supports a single pinned HTML page for ACQ-01 and ACQ-02.
+//! Revision V1 supports a single pinned HTML page for ACQ-01, ACQ-02 and
+//! ACQ-04b (sectioning the *same captured bytes*, not a caller-supplied page).
 //! Unknown source formats fail closed instead of silently producing evidence.
 
 use ego_tree::NodeRef;
 use scraper::{node::Node, Html, Selector};
 use url::Url;
 
-use crate::operations::{ClassifySourcePageInput, DomBlockRelevanceInput, StrictDomBlockInput};
+use crate::operations::{
+    ClassifySourcePageInput, DomBlockRelevanceInput, HtmlSnapshotV1, StrictDomBlockInput,
+};
 use crate::source_relevance::BlockRole;
 use operation_protocol::DAG_MAX_INPUT_BYTES;
 use primitives::hash::{blake3_hex, content_hash_v1};
@@ -80,6 +83,14 @@ pub struct DerivedClassifySourcePageV1 {
 #[derive(Debug, Clone)]
 pub struct DerivedDomBlockRelevanceV1 {
     pub input: DomBlockRelevanceInput,
+    pub payload: Vec<u8>,
+    pub payload_hash: String,
+    pub raw_content_hash: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DerivedHtmlSectionInputV1 {
+    pub input: HtmlSnapshotV1,
     pub payload: Vec<u8>,
     pub payload_hash: String,
     pub raw_content_hash: String,
@@ -400,6 +411,34 @@ pub fn classify_source_page_payload_from_pinned_html_v1(
         input,
         payload,
         payload_hash,
+        raw_content_hash,
+    })
+}
+
+/// ACQ-04b owns its parser, but only the independently credentialed issuer may
+/// bind the *exact* immutable captured HTML to the `source` input port. The
+/// digest deliberately covers JSON-encoded bytes as well as the raw HTML hash.
+pub fn html_section_payload_from_pinned_html_v1(
+    source: &CapturedHtmlPageV1,
+) -> Result<DerivedHtmlSectionInputV1, TrustedSourceTransformErrorV1> {
+    let (raw_html, raw_content_hash) = verified_raw_html_v1(source)?;
+    let input = HtmlSnapshotV1 {
+        url: source
+            .final_url
+            .as_deref()
+            .unwrap_or(&source.url)
+            .to_owned(),
+        html: raw_html.to_owned(),
+    };
+    let payload = serde_json::to_vec(&input)
+        .map_err(|_| TrustedSourceTransformErrorV1::WireSerializationFailed)?;
+    if payload.len() > DAG_MAX_INPUT_BYTES {
+        return Err(TrustedSourceTransformErrorV1::WirePayloadTooLarge);
+    }
+    Ok(DerivedHtmlSectionInputV1 {
+        input,
+        payload_hash: blake3_hex(&payload),
+        payload,
         raw_content_hash,
     })
 }

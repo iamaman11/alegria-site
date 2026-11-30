@@ -101,7 +101,8 @@ fn seo_steps_native_v2_case(
 #[serial]
 async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() {
     use operation_protocol::{
-        operation_dag_parent_workflow_id_v2, Operation, OperationDagReceiptV1,
+        canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
+        owner_content_hash, Operation, OperationDagReceiptV1,
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     };
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
@@ -193,9 +194,34 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ).await.expect("SEO owner Child timeout").expect("SEO owner Child failed");
         let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
         assert_eq!(result.order, vec!["one_step".into()]);
+        assert_eq!(result.plan_hash, run.plan.hash);
         assert_eq!(result.owner_results.len(), 1);
         assert_eq!(result.produced_evidence.len(), 1);
         assert_eq!(result.artifacts[&"result".into()].scope, run.plan.scope);
+        let owner_result = &result.owner_results[&"one_step".into()];
+        assert_eq!(
+            owner_result.outputs[&"output".into()],
+            result.artifacts[&"result".into()]
+        );
+        let proof = &result.produced_evidence[&"result".into()];
+        assert_eq!(proof.producer, "one_step".into());
+        assert_eq!(proof.port, "output".into());
+        assert_eq!(
+            proof.dispatch_execution_key,
+            owner_result.dispatch_execution_key
+        );
+        assert_eq!(
+            proof.result_hash,
+            canonical_owner_result_hash(owner_result).unwrap()
+        );
+        assert_eq!(
+            proof.receipt_hash,
+            owner_content_hash(&owner_result.receipt_bytes)
+        );
+        assert_eq!(
+            proof.payload_hash,
+            owner_content_hash(&result.artifacts[&"result".into()].payload)
+        );
         let payload = &result.artifacts[&"result".into()].payload;
         match index {
             0 => assert_eq!(
@@ -217,68 +243,95 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         let history = parent.fetch_history(
             WorkflowFetchHistoryOptions::builder().build()
         ).into_events().await.expect("actual parent History");
-        let validations = history.iter().filter(|event| matches!(
-            &event.attributes,
+        let validations = history.iter().filter_map(|event| match &event.attributes {
             Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-                if a.workflow_id.starts_with("alegria-owner-validate-v1-")
-        )).count();
+                if a.workflow_id.starts_with("alegria-owner-validate-v1-") =>
+                    Some((event.event_id, a.workflow_id.as_str())),
+            _ => None,
+        }).collect::<Vec<_>>();
         let operations = history.iter().filter_map(|event| match &event.attributes {
             Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
                 if a.workflow_id.starts_with("alegria-owner-operation-v2-") =>
-                    Some(a.workflow_id.as_str()),
+                    Some((event.event_id, a.workflow_id.as_str())),
             _ => None,
         }).collect::<Vec<_>>();
-        assert_eq!(validations, 1);
+        assert_eq!(validations.len(), 1);
         assert_eq!(operations.len(), 1);
-        let child = client.get_workflow_handle::<UntypedWorkflow>(operations[0].to_owned());
-        let server_history = child.fetch_history(
-            WorkflowFetchHistoryOptions::builder().build()
-        ).to_json().await.expect("server-issued SEO Child History");
-        assert!(server_history.len() > 100);
-        let replay_file = secret("seo-steps-pure-owner-server-history", "{}");
-        fs::write(&replay_file, server_history).unwrap();
-        let replay = Command::new(&seo_bin)
-            .arg("--replay-history")
-            .arg(&replay_file)
-            .env("WORKER_BUILD_ID", &build_id)
-            .env_remove("DATABASE_URL")
-            .output()
-            .expect("run exact SEO worker replay");
-        fs::remove_file(&replay_file).unwrap();
-        assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
-        assert!(String::from_utf8_lossy(&replay.stdout)
-            .contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+        assert!(validations[0].0 < operations[0].0);
+        // Both the independently executed ValidateOnly and the operation
+        // must replay against their actual server-issued Child histories.
+        // Replaying only the happy-path executable Child leaves the preflight
+        // decision unverified after changes to its owner DTO or policy.
+        for (kind, workflow_id) in [
+            ("validate", validations[0].1),
+            ("execute", operations[0].1),
+        ] {
+            let child = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.to_owned());
+            let server_history = child.fetch_history(
+                WorkflowFetchHistoryOptions::builder().build()
+            ).to_json().await.expect("server-issued SEO Child History");
+            assert!(server_history.len() > 100);
+            let replay_file = secret(&format!("seo-steps-{kind}-server-history"), "{}");
+            fs::write(&replay_file, server_history).unwrap();
+            let replay = Command::new(&seo_bin)
+                .arg("--replay-history")
+                .arg(&replay_file)
+                .env("WORKER_BUILD_ID", &build_id)
+                .env_remove("DATABASE_URL")
+                .output()
+                .expect("run exact SEO worker replay");
+            fs::remove_file(&replay_file).unwrap();
+            assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout)
+                .contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+        }
     }
 
-    // The owner rejects a semantic (not merely structural) invalid run ID
-    // while only the validation child has been started.
-    let (invalid, _) = seo_steps_native_v2_case(
-        NormalizeSerpQueries::contract(),
-        br#"{"run_id":"   ","queries":[]}"#.to_vec(),
-        &build_id,
-    );
-    let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
-    let denied = client.start_workflow(
-        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
-        RawValue::from_value(&invalid, &PayloadConverter::serde_json()),
-        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, invalid_id).build(),
-    ).await.expect("start invalid native SEO operation");
-    let rejected = timeout(
-        Duration::from_secs(90),
-        denied.get_result(WorkflowGetResultOptions::default()),
-    ).await.expect("invalid DTO must complete with refusal");
-    assert!(rejected.is_err(), "domain failure must be denied in owner ValidateOnly");
-    let denied_history = denied.fetch_history(
-        WorkflowFetchHistoryOptions::builder().build()
-    ).into_events().await.unwrap();
-    assert_eq!(denied_history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-validate-v1-")
-    )).count(), 1);
-    assert_eq!(denied_history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-operation-v2-")
-    )).count(), 0, "invalid domain input must never reach executable owner Child");
+    // Every independently selectable SEO operation must be denied by its
+    // *own* ValidateOnly Child on malformed nested DTO or semantic failure.
+    // None may launch an executable Child after preflight refusal.
+    for (contract, invalid_payload) in [
+        (
+            ExtractProceduralRules::contract(),
+            br#"{"section_id":"s","raw_text":"fee","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9,"injected":true}]}"#.as_slice(),
+        ),
+        (
+            NormalizeSerpQueries::contract(),
+            br#"{"run_id":"   ","queries":[]}"#.as_slice(),
+        ),
+        (
+            BuildSeoOpportunities::contract(),
+            br#"{"serp_patterns":[],"untrusted_provider_command":true}"#.as_slice(),
+        ),
+    ] {
+        let (invalid, _) = seo_steps_native_v2_case(
+            contract,
+            invalid_payload.to_vec(),
+            &build_id,
+        );
+        let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
+        let denied = client.start_workflow(
+            UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&invalid, &PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, invalid_id).build(),
+        ).await.expect("start invalid native SEO operation");
+        let rejected = timeout(
+            Duration::from_secs(90),
+            denied.get_result(WorkflowGetResultOptions::default()),
+        ).await.expect("invalid DTO must complete with refusal");
+        assert!(rejected.is_err(), "invalid DTO must fail in owner ValidateOnly");
+        let denied_history = denied.fetch_history(
+            WorkflowFetchHistoryOptions::builder().build()
+        ).into_events().await.unwrap();
+        assert_eq!(denied_history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-validate-v1-")
+        )).count(), 1);
+        assert_eq!(denied_history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-operation-v2-")
+        )).count(), 0, "invalid DTO must never reach executable owner Child");
+    }
 }

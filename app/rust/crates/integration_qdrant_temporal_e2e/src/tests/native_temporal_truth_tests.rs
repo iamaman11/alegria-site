@@ -109,7 +109,8 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         DetectContradictionsV1, FactAssertionV1, JudgeCompletenessV1,
     };
     use operation_protocol::{
-        operation_dag_parent_workflow_id_v2, Operation, OperationDagReceiptV1,
+        canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
+        owner_content_hash, Operation, OperationDagReceiptV1,
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     };
 
@@ -242,9 +243,34 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         .expect("Truth owner Child failed");
         let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
         assert_eq!(result.order, vec!["one_step".into()]);
+        assert_eq!(result.plan_hash, run.plan.hash);
         assert_eq!(result.owner_results.len(), 1);
         assert_eq!(result.artifacts[&"result".into()].scope, run.plan.scope);
         assert_eq!(result.produced_evidence.len(), 1);
+        let owner_result = &result.owner_results[&"one_step".into()];
+        assert_eq!(
+            owner_result.outputs[&"output".into()],
+            result.artifacts[&"result".into()]
+        );
+        let proof = &result.produced_evidence[&"result".into()];
+        assert_eq!(proof.producer, "one_step".into());
+        assert_eq!(proof.port, "output".into());
+        assert_eq!(
+            proof.dispatch_execution_key,
+            owner_result.dispatch_execution_key
+        );
+        assert_eq!(
+            proof.result_hash,
+            canonical_owner_result_hash(owner_result).unwrap()
+        );
+        assert_eq!(
+            proof.receipt_hash,
+            owner_content_hash(&owner_result.receipt_bytes)
+        );
+        assert_eq!(
+            proof.payload_hash,
+            owner_content_hash(&result.artifacts[&"result".into()].payload)
+        );
         let payload = &result.artifacts[&"result".into()].payload;
         if index == 0 {
             let assessment: CompletenessOutputV1 =
@@ -317,35 +343,47 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         }
     }
 
-    // Negative owner proof: an unknown top-level DTO field is rejected by
-    // the real ValidateOnly Child before the first executable owner Child.
-    let (invalid, _) = truth_native_v2_case(
-        JudgeCompletenessV1::contract(),
-        br#"{"section_id":"s","raw_text":"fee","source_numeric_tokens":[],"extracted_numeric_tokens":[],"extracted_rule_keys":[],"owner_override":true}"#.to_vec(),
-        &build_id,
-    );
-    let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
-    let denied = client.start_workflow(
-        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
-        RawValue::from_value(&invalid, &PayloadConverter::serde_json()),
-        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, invalid_id).build(),
-    ).await.expect("start invalid native Truth DTO on disposable Temporal");
-    let rejected = timeout(
-        Duration::from_secs(90),
-        denied.get_result(WorkflowGetResultOptions::default()),
-    ).await.expect("invalid DTO must be denied, not remain running");
-    assert!(rejected.is_err(), "unknown field must fail in owner ValidateOnly");
-    let denied_history = denied.fetch_history(
-        WorkflowFetchHistoryOptions::builder().build()
-    ).into_events().await.unwrap();
-    assert_eq!(denied_history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-validate-v1-")
-    )).count(), 1);
-    assert_eq!(denied_history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-operation-v2-")
-    )).count(), 0, "invalid DTO must never reach executable owner Child");
+    // Both Truth operations must reject unknown fields at their *own*
+    // independently executed ValidateOnly boundary. In particular, a nested
+    // forged source field cannot reach contradiction classification.
+    for (contract, invalid_payload) in [
+        (
+            JudgeCompletenessV1::contract(),
+            br#"{"section_id":"s","raw_text":"fee","source_numeric_tokens":[],"extracted_numeric_tokens":[],"extracted_rule_keys":[],"owner_override":true}"#.as_slice(),
+        ),
+        (
+            DetectContradictionsV1::contract(),
+            br#"{"run_id":"r","facts":[{"subject_key":"fee","predicate_key":"amount","value_normalized":"80 EUR","source_key":"official","confidence":0.9,"owner_override":true}]}"#.as_slice(),
+        ),
+    ] {
+        let (invalid, _) = truth_native_v2_case(
+            contract,
+            invalid_payload.to_vec(),
+            &build_id,
+        );
+        let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
+        let denied = client.start_workflow(
+            UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&invalid, &PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, invalid_id).build(),
+        ).await.expect("start invalid native Truth DTO on disposable Temporal");
+        let rejected = timeout(
+            Duration::from_secs(90),
+            denied.get_result(WorkflowGetResultOptions::default()),
+        ).await.expect("invalid DTO must be denied, not remain running");
+        assert!(rejected.is_err(), "unknown field must fail in owner ValidateOnly");
+        let denied_history = denied.fetch_history(
+            WorkflowFetchHistoryOptions::builder().build()
+        ).into_events().await.unwrap();
+        assert_eq!(denied_history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-validate-v1-")
+        )).count(), 1);
+        assert_eq!(denied_history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-operation-v2-")
+        )).count(), 0, "invalid DTO must never reach executable owner Child");
+    }
 }

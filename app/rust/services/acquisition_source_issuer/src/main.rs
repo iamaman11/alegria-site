@@ -17,10 +17,11 @@ use std::{
 };
 
 use acquisition::{
-    operations::{acquisition_pure_contracts, ClassifySourcePage, EvaluateDomBlocks},
+    operations::{acquisition_pure_contracts, ClassifySourcePage, EvaluateDomBlocks, SectionHtml},
     trusted_source_transform_v1::{
         classify_source_page_payload_from_pinned_html_v1,
-        dom_block_relevance_payload_from_pinned_html_v1, CapturedHtmlPageV1,
+        dom_block_relevance_payload_from_pinned_html_v1, html_section_payload_from_pinned_html_v1,
+        CapturedHtmlPageV1,
     },
 };
 use anyhow::{ensure, Context, Result};
@@ -105,7 +106,8 @@ fn validate_source_intent(intent: &SourceIssuanceIntentV1, now: i64) -> Result<C
         .context("source issuer only supports compiled Acquisition pure operations")?;
     ensure!(
         node.operation == ClassifySourcePage::contract().reference
-            || node.operation == EvaluateDomBlocks::contract().reference,
+            || node.operation == EvaluateDomBlocks::contract().reference
+            || node.operation == SectionHtml::contract().reference,
         "source issuer cannot attest an unknown Acquisition operation"
     );
     // The caller cannot silently replace pinned contracts or present a
@@ -122,7 +124,12 @@ fn validate_source_intent(intent: &SourceIssuanceIntentV1, now: i64) -> Result<C
             && intent.run.pinned_routes[0].contract_hash == installed.fingerprint()?,
         "source issuer cannot attest any foreign operation or effect"
     );
-    let artifact_id = match node.inputs.get(&PortId::from("input")) {
+    let input_port = if node.operation == SectionHtml::contract().reference {
+        PortId::from("source")
+    } else {
+        PortId::from("input")
+    };
+    let artifact_id = match node.inputs.get(&input_port) {
         Some(ArtifactBinding::External { artifact }) => artifact,
         _ => anyhow::bail!("Acquisition input must be an external pinned artifact"),
     };
@@ -138,7 +145,7 @@ fn validate_source_intent(intent: &SourceIssuanceIntentV1, now: i64) -> Result<C
         .get(artifact_id)
         .context("source artifact missing from immutable admission")?;
     ensure!(
-        installed.inputs.get(&PortId::from("input")) == Some(&planned.schema)
+        installed.inputs.get(&input_port) == Some(&planned.schema)
             && planned.schema == admitted.schema
             && planned.scope == intent.run.plan.scope
             && admitted.scope == intent.run.plan.scope
@@ -280,6 +287,14 @@ async fn issue_source(
         } else if checked.operation == &EvaluateDomBlocks::contract().reference {
             let derived = dom_block_relevance_payload_from_pinned_html_v1(&captured)
                 .context("pinned raw HTML failed ACQ-02 typed derivation")?;
+            (
+                derived.payload,
+                derived.payload_hash,
+                derived.raw_content_hash,
+            )
+        } else if checked.operation == &SectionHtml::contract().reference {
+            let derived = html_section_payload_from_pinned_html_v1(&captured)
+                .context("pinned raw HTML failed ACQ-04b typed derivation")?;
             (
                 derived.payload,
                 derived.payload_hash,

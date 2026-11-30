@@ -1,4 +1,4 @@
-//! Native V2 owner for the existing pure semantic extraction operations.
+//! Native V2 owner for pure semantic and independent EX-07 signal extraction.
 //! Every execution uses a read-only History Activity before running its DTO
 //! codec. Its receipt covers the transformation and preserves unverified
 //! external provenance.
@@ -184,6 +184,11 @@ fn verify_validation(
             && (request.produced_input_ports.is_empty()
                 || supports_produced(&request.operation, spans_produced_enabled)),
         "semantic ValidateOnly rejected its pinned contract, settings or input binding"
+    );
+    let pinned = catalog.trusted_snapshot_for([&request.operation])?;
+    ensure!(
+        pinned.len() == 1 && pinned[0].task_queue == kind.queue(),
+        "ValidateOnly cannot execute on another owner's queue"
     );
     for artifact in request.external_inputs.values() {
         kind.validate(&request.operation, &artifact.payload)?;
@@ -465,8 +470,8 @@ fn build_catalog(
         });
     }
     ensure!(
-        schemas.is_empty(),
-        "semantic owner schema is not in the compiled catalog"
+        schemas.is_empty() && !entries.is_empty(),
+        "selected semantic owner has no complete compiled catalog"
     );
     Ok((
         catalog,

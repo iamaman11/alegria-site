@@ -229,6 +229,9 @@ def audit_operations(report: dict) -> set[str]:
             raise ValueError(f"{operation}: route_declared must be boolean")
         for direction in ("inputs", "outputs"):
             ports = row[direction]
+            # A valid owner operation can have zero input or output ports.
+            # Exact port cardinality belongs to the trusted V2/V3 contract
+            # verifier, not this source-agnostic structural report checker.
             if not isinstance(ports, dict):
                 raise ValueError(f"{operation}: {direction} must be a port map")
             for port, descriptor in ports.items():
@@ -240,6 +243,18 @@ def audit_operations(report: dict) -> set[str]:
     return audited
 
 
+def declared_catalog_routes(report: dict) -> set[str]:
+    """Return only source-reported routes, never execution/readiness evidence.
+
+    Call after ``audit_operations`` validates the complete report. A route
+    declaration does not prove installation, authorization or a live Child.
+    """
+    return {
+        f'{row["operation"]["id"]}@{row["operation"]["revision"]}'
+        for row in report["operations"] if row["route_declared"]
+    }
+
+
 def _check_descriptor(operation: str, label: str, descriptor: object) -> None:
     if not isinstance(descriptor, dict) or set(descriptor) != {"schema_id", "revision", "format"} \
             or not isinstance(descriptor["schema_id"], str) or not descriptor["schema_id"] \
@@ -248,8 +263,12 @@ def _check_descriptor(operation: str, label: str, descriptor: object) -> None:
         raise ValueError(f"{operation}: missing or malformed {label} DTO descriptor")
 
 
-def coverage(manifest: dict, audited: set[str]) -> dict:
+def coverage(manifest: dict, audited: set[str], catalog_routes: set[str] | None = None) -> dict:
     declared = set(manifest["declared_rust_contracts"])
+    # Keep the source boundary explicit: an unimplemented planning port cannot
+    # become a real Rust contract just by appearing in a caller-supplied audit.
+    audited = audited & declared
+    route_declarations = (catalog_routes or set()) & audited
     candidates: dict[str, list[str]] = defaultdict(list)
     for row in manifest["candidates"]:
         for operation in row["operations"]:
@@ -261,6 +280,7 @@ def coverage(manifest: dict, audited: set[str]) -> dict:
             "proposed_actions": len(candidates),
             "rust_source_declared": len(declared),
             "v3_reported_for_source_declared": len(declared & audited),
+            "owner_route_declared_in_structural_audit": len(route_declarations),
             "runtime_ready": 0,
         },
         "operations": [
@@ -269,6 +289,7 @@ def coverage(manifest: dict, audited: set[str]) -> dict:
                 "candidates": sorted(candidates[operation]),
                 "rust_declaration": operation in declared,
                 "v3_catalog_evidence": operation in audited,
+                "owner_route_declared": operation in route_declarations,
                 "evidence_stage": (
                     "v3_structural_report_only" if operation in declared and operation in audited
                     else "rust_source_declaration_only" if operation in declared
@@ -278,7 +299,10 @@ def coverage(manifest: dict, audited: set[str]) -> dict:
                 "missing_evidence": (
                     ([] if operation in declared else ["rust_contract_declaration"])
                     + ([] if operation in audited else ["v3_structural_catalog_audit"])
+                    + ([] if operation in route_declarations else ["owner_route_declaration"])
+                    + ["installed_owner_route_and_build_attestation"]
                     + ["independent_runtime_admission_and_execution_receipt"]
+                    + ["authenticated_user_start_and_readback"]
                 ),
             }
             for operation in sorted(candidates)
@@ -293,9 +317,11 @@ def main() -> int:
     parser.add_argument("--require-complete-v3", action="store_true", help="fail if any selected action lacks V3 evidence")
     parser.add_argument("--require-v3-for", action="append", default=[], metavar="OPERATION@REVISION",
                         help="require source declaration and V3 structural audit for this specific operation; repeatable")
+    parser.add_argument("--require-route-for", action="append", default=[], metavar="OPERATION@REVISION",
+                        help="require source declaration, V3, and a reported owner route; structural evidence only")
     args = parser.parse_args()
-    if (args.require_complete_v3 or args.require_v3_for) and not args.catalog_audit:
-        parser.error("--require-complete-v3 and --require-v3-for require --catalog-audit")
+    if (args.require_complete_v3 or args.require_v3_for or args.require_route_for) and not args.catalog_audit:
+        parser.error("--require-complete-v3, --require-v3-for and --require-route-for require --catalog-audit")
     source_rows, source_errors = ledger.candidates()
     phases, phase_errors = ledger.legacy_phases()
     manifest = json.loads(MATRIX.read_text(encoding="utf-8"))
@@ -307,20 +333,22 @@ def main() -> int:
     declared = set(manifest["declared_rust_contracts"])
     selected = {action for row in manifest["candidates"] for action in row["operations"]}
     audited: set[str] = set()
+    catalog_routes: set[str] = set()
     if args.catalog_audit:
         try:
             report = json.loads(args.catalog_audit.read_text(encoding="utf-8"))
             audited = audit_operations(report)
+            catalog_routes = declared_catalog_routes(report)
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"FAIL catalog audit: {error}", file=sys.stderr)
             return 1
     if args.coverage_json:
-        print(json.dumps(coverage(manifest, audited), indent=2))
+        print(json.dumps(coverage(manifest, audited, catalog_routes), indent=2))
     incomplete = selected - (declared & audited)
     if args.require_complete_v3 and incomplete:
         print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(incomplete))}", file=sys.stderr)
         return 1
-    required = set(args.require_v3_for)
+    required = set(args.require_v3_for) | set(args.require_route_for)
     unknown = required - selected
     if unknown:
         print(f"FAIL not a selected action: {', '.join(sorted(unknown))}", file=sys.stderr)
@@ -328,6 +356,10 @@ def main() -> int:
     missing_required = required - (declared & audited)
     if missing_required:
         print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(missing_required))}", file=sys.stderr)
+        return 1
+    missing_routes = set(args.require_route_for) - (declared & audited & catalog_routes)
+    if missing_routes:
+        print(f"FAIL missing source-declared structural V3 owner route: {', '.join(sorted(missing_routes))}", file=sys.stderr)
         return 1
     if args.coverage_json:
         return 0
