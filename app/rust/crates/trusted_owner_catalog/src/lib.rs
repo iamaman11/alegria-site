@@ -885,3 +885,4 @@ mod tests {
 }
 
 // CI canary only: verify trusted-catalog dependent native Temporal E2E suites.
+// Retest after fixing the scoped artifact helper's Python import audit.
