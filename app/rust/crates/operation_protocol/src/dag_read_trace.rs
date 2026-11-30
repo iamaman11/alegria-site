@@ -496,28 +496,25 @@ mod tests {
             validation: OperationDagReadChildProgressV1::NotObserved,
             execution: OperationDagReadChildProgressV1::NotObserved,
         };
-        let waiting = serde_json::to_value(step.observed_outcome()).unwrap();
-        assert_eq!(waiting["state"], "waiting_for_validation");
-        assert!(waiting.get("failure_kind").is_none());
-        assert!(waiting.get("receipt_blake3").is_none());
+        let waiting = step.observed_outcome();
+        assert_eq!(waiting.state, ObservedStepState::WaitingForValidation);
+        assert_eq!(waiting.failure_kind, None);
+        assert!(waiting.receipt_blake3.is_none());
 
         step.validation = OperationDagReadChildProgressV1::TimedOut { event_id: 12 };
-        let failed = serde_json::to_value(step.observed_outcome()).unwrap();
-        assert_eq!(failed["state"], "validation_failed");
-        assert_eq!(failed["failure_kind"], "timed_out");
-        assert_eq!(failed["observed_event_id"], 12);
-        assert!(failed.get("receipt_blake3").is_none());
+        let failed = step.observed_outcome();
+        assert_eq!(failed.state, ObservedStepState::ValidationFailed);
+        assert_eq!(failed.failure_kind, Some(ObservedFailureKind::TimedOut));
+        assert_eq!(failed.observed_event_id, Some(12));
+        assert!(failed.receipt_blake3.is_none());
 
         step.validation = OperationDagReadChildProgressV1::Completed { event_id: 12 };
         step.execution = OperationDagReadChildProgressV1::Canceled { event_id: 20 };
-        let failed = serde_json::to_value(step.observed_outcome()).unwrap();
-        assert_eq!(failed["state"], "execution_failed");
-        assert_eq!(failed["failure_kind"], "canceled");
-        assert_eq!(failed["observed_event_id"], 20);
-        assert!(failed["next_action"]
-            .as_str()
-            .unwrap()
-            .contains("reconcile"));
+        let failed = step.observed_outcome();
+        assert_eq!(failed.state, ObservedStepState::ExecutionFailed);
+        assert_eq!(failed.failure_kind, Some(ObservedFailureKind::Canceled));
+        assert_eq!(failed.observed_event_id, Some(20));
+        assert!(failed.next_action.contains("reconcile"));
     }
 
     #[test]
@@ -528,18 +525,15 @@ mod tests {
             validation: OperationDagReadChildProgressV1::Completed { event_id: 4 },
             execution: OperationDagReadChildProgressV1::Completed { event_id: 9 },
         };
-        let incomplete = serde_json::to_value(step.observed_outcome()).unwrap();
-        assert_eq!(
-            incomplete["state"],
-            "execution_completed_receipt_not_observed"
-        );
-        assert!(incomplete.get("receipt_blake3").is_none());
+        let incomplete = step.observed_outcome();
+        assert_eq!(incomplete.state, ObservedStepState::ExecutionCompletedReceiptNotObserved);
+        assert!(incomplete.receipt_blake3.is_none());
 
-        let completed = serde_json::to_value(valid_trace().steps[0].observed_outcome()).unwrap();
-        assert_eq!(completed["state"], "completed_owner_unverified");
-        assert_eq!(completed["receipt_blake3"], "b".repeat(64));
-        assert!(completed.get("failure_kind").is_none());
-        assert!(completed.get("instance").is_none());
-        assert!(!completed.to_string().contains("provider_verified"));
+        let completed = valid_trace().steps[0].observed_outcome();
+        assert_eq!(completed.state, ObservedStepState::CompletedOwnerUnverified);
+        assert_eq!(completed.receipt_blake3, Some("b".repeat(64)));
+        assert_eq!(completed.failure_kind, None);
+        assert!(completed.instance.is_none());
+        assert!(!completed.next_action.contains("provider_verified"));
     }
 }
