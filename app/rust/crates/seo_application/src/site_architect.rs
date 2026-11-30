@@ -857,3 +857,4 @@ pub use receipts::{
 
 #[cfg(test)]
 mod receipts_tests;
+// CI scoped performance canary; no application behavior changes.

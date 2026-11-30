@@ -883,3 +883,4 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 }
+// CI scoped performance canary; no application behavior changes.
