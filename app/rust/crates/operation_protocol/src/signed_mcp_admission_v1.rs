@@ -22,6 +22,7 @@ const STATUS_SCOPE: &str = "site_architect.status_one";
 const CATALOG_SCOPE: &str = "site_architect.catalog";
 const PREVIEW_SCOPE: &str = "site_architect.preview_pure";
 const APPROVAL_SCOPE: &str = "site_architect.approve_pure";
+const EXECUTE_PURE_SCOPE: &str = "site_architect.execute_pure";
 const MAX_INLINE_PREVIEW_BYTES: usize = 16_384;
 const MAX_INLINE_INPUT_JSON_BYTES: usize = 8_192;
 
@@ -124,6 +125,34 @@ pub fn seal_inline_pure_approval_for_private_fixture_v1(
     )
 }
 
+/// A separate executable proof; approving a SQL request and running an
+/// operation are different authorities, even with identical user input.
+pub fn seal_inline_pure_execution_for_private_fixture_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    operation: crate::OperationRef,
+    input_json: &str,
+    key: &[u8; 32],
+) -> SignedInlinePurePreviewV1 {
+    seal_inline_pure_for_private_fixture_v1(
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        operation,
+        input_json,
+        key,
+        EXECUTE_PURE_SCOPE,
+        "site-architect-inline-execution-v1",
+    )
+}
+
 fn seal_inline_pure_for_private_fixture_v1(
     request_id: &str,
     issuer: &str,
@@ -204,6 +233,28 @@ pub fn verify_signed_inline_pure_approval_v1(
         now_unix_seconds,
         APPROVAL_SCOPE,
         "site-architect-inline-approval-v1",
+    )
+}
+
+/// Validates the exact Access identity, installed operation and supplied bytes
+/// before a separately configured one-use SQL grant may reach Temporal Start.
+pub fn verify_signed_inline_pure_execution_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    now_unix_seconds: i64,
+) -> Result<SignedInlinePurePreviewV1, SignedMcpAdmissionErrorV1> {
+    verify_signed_inline_pure_v1(
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        now_unix_seconds,
+        EXECUTE_PURE_SCOPE,
+        "site-architect-inline-execution-v1",
     )
 }
 
@@ -1010,6 +1061,99 @@ mod tests {
             &start.subject,
             &start.request_id,
             1_900_000_015,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn executable_pure_proof_is_bound_to_exact_input_and_never_approves_itself() {
+        let (start, key) = sample();
+        let operation = crate::OperationRef {
+            id: crate::OperationId("semantic.entity_spans".into()),
+            revision: 1,
+        };
+        let input = r#"{"section_id":"s1","raw_text":"one EUR"}"#;
+        let execution = seal_inline_pure_execution_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation.clone(),
+            input,
+            &key,
+        );
+        let verify = |proof: &SignedInlinePurePreviewV1| {
+            verify_signed_inline_pure_execution_v1(
+                &serde_json::to_vec(proof).unwrap(),
+                &key,
+                &start.issuer,
+                &start.audience,
+                &start.subject,
+                1_900_000_015,
+            )
+        };
+        assert!(verify(&execution).is_ok());
+        let approval = seal_inline_pure_approval_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation.clone(),
+            input,
+            &key,
+        );
+        let preview = seal_inline_pure_preview_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            operation,
+            input,
+            &key,
+        );
+        assert!(verify(&approval).is_err());
+        assert!(verify(&preview).is_err());
+        assert!(verify_signed_inline_pure_approval_v1(
+            &serde_json::to_vec(&execution).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_015,
+        )
+        .is_err());
+        assert!(verify_signed_one_step_admission_v1(
+            &serde_json::to_vec(&execution).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            &start.request_id,
+            1_900_000_015,
+        )
+        .is_err());
+        let mut tampered = execution.clone();
+        tampered.input_json.push(' ');
+        assert!(verify(&tampered).is_err());
+        let mut tampered = execution.clone();
+        tampered.operation.revision = 2;
+        assert!(verify(&tampered).is_err());
+        let mut tampered = execution.clone();
+        tampered.subject = "forged-user".into();
+        assert!(verify(&tampered).is_err());
+        assert!(verify_signed_inline_pure_execution_v1(
+            &serde_json::to_vec(&execution).unwrap(),
+            &key,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_030,
         )
         .is_err());
     }

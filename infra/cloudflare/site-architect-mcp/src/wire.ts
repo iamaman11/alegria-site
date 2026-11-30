@@ -31,7 +31,7 @@ export const admissionReplyV1Schema = z.discriminatedUnion("status", [
 const launchBlockedCodeSchema = z.enum([
   "invalid_request_id", "verified_identity_unavailable", "private_admission_not_configured",
   "private_admission_signing_key_not_configured", "admission_signature_unavailable",
-  "signed_remote_admission_not_verified",
+  "signed_remote_admission_not_verified", "invalid_operation_input",
 ]);
 
 export const startReplyV1Schema = z.discriminatedUnion("status", [
@@ -208,6 +208,13 @@ export const signedInlinePureApprovalV1Schema = signedInlinePurePreviewV1Schema.
   scope: z.literal("site_architect.approve_pure"),
 });
 export type SignedInlinePureApprovalV1 = z.infer<typeof signedInlinePureApprovalV1Schema>;
+
+// Execution is a third, domain-separated HMAC. The exact bytes can only be
+// consumed against an independently issued one-use SQL grant.
+export const signedInlinePureExecutionV1Schema = signedInlinePurePreviewV1Schema.extend({
+  scope: z.literal("site_architect.execute_pure"),
+});
+export type SignedInlinePureExecutionV1 = z.infer<typeof signedInlinePureExecutionV1Schema>;
 
 export const nativeInlinePurePreviewV1Schema = z.strictObject({
   schema_revision: z.literal(1), status: z.literal("candidate_only"),

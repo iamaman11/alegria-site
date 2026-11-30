@@ -20,7 +20,7 @@ export default {
     const aud = request.headers.get("X-Fixture-Audience");
     if (!aud) return worker.fetch(request, env, ctx);
     const admissionMode = request.headers.get("X-Fixture-Admission");
-    const fixtureEnv = ["reserved", "status", "catalog", "preview"].includes(admissionMode) ? {
+    const fixtureEnv = ["reserved", "execute", "status", "catalog", "preview"].includes(admissionMode) ? {
       ...env,
       ADMISSION_SIGNING_KEY_HEX: "ab".repeat(32),
       ONE_STEP_ADMISSION: {
@@ -56,6 +56,19 @@ export default {
               input_sha256_hex: proof.input_sha256_hex,
               plan_hash: "f".repeat(64), owner_validation: "not_performed",
               sql_grant: "not_issued", execution: "not_started",
+            });
+          }
+          if (admissionMode === "execute") {
+            if (path !== "/v1/one-step/execute" || proof.scope !== "site_architect.execute_pure") {
+              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
+            }
+            if (proof.operation.id !== "semantic.entity_spans" || proof.operation.revision !== 1
+              || JSON.parse(proof.input_json).section_id !== "s1") {
+              return Response.json({ code: "invalid_execution_input" }, { status: 403 });
+            }
+            return Response.json({
+              schema_revision: 1, request_id, status: "request_reserved",
+              code: "one_use_reserved_execution_unverified",
             });
           }
           if (admissionMode === "status") {
@@ -171,7 +184,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal((await send("/mcp", undefined, protocol, "tools/list")).status, 403);
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
       const listed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/list"));
-      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_list_operations", "site_architect_prepare_one", "site_architect_request_status", "site_architect_run_one"]);
+      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_execute_one", "site_architect_list_operations", "site_architect_prepare_one", "site_architect_request_status", "site_architect_run_one"]);
       for (const tool of listed.tools) {
         assert.equal(tool.outputSchema.type, "object");
         assert.deepEqual(tool.outputSchema.required, ["schema_revision", "result"]);
@@ -215,6 +228,26 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         result: JSON.parse(called.content[0].text),
       });
       const requestId = "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca";
+      const executeArgs = { request_id: requestId, ...prepareArgs };
+      const unconfiguredExecute = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_execute_one", arguments: executeArgs,
+      }));
+      assert.equal(unconfiguredExecute.isError, true);
+      assert.equal(unconfiguredExecute.structuredContent.result.code, "private_admission_not_configured");
+      const executed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_execute_one", arguments: executeArgs,
+      }, "execute"));
+      assert.notEqual(executed.isError, true, JSON.stringify(executed));
+      assert.deepEqual(executed.structuredContent, {
+        schema_revision: 1, result: {
+          request_id: requestId, status: "request_reserved", code: "one_use_reserved_execution_unverified",
+        },
+      });
+      const crossScopeExecute = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_execute_one", arguments: executeArgs,
+      }, "reserved"));
+      assert.equal(crossScopeExecute.isError, true);
+      assert.equal(crossScopeExecute.structuredContent.result.status, "start_outcome_unknown");
       const reserved = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
         name: "site_architect_run_one",
         arguments: { request_id: requestId },

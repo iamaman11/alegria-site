@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   admitOneStep,
+  canonicalInlineInputJson,
+  executeInlinePureStep,
   parseAdmissionReply,
   readOneStepStatus,
   readInstalledPureCatalog,
@@ -10,6 +12,8 @@ import {
   signedInlinePurePreviewMessage,
   sealInlinePureApproval,
   signedInlinePureApprovalMessage,
+  sealInlinePureExecution,
+  signedInlinePureExecutionMessage,
   sealPureCatalog,
   sealOneStepAdmission,
   sealOneStepStatus,
@@ -175,6 +179,110 @@ test("SQL-approval proof has a separate HMAC domain and cannot replay a preview"
   assert.equal(await verify(signedInlinePurePreviewMessage({ ...unsigned, scope: "site_architect.preview_pure" })), false);
   assert.equal(await verify(signedInlinePureApprovalMessage({ ...unsigned, subject: "forged-user" })), false);
   assert.equal(await verify(signedInlinePureApprovalMessage({ ...unsigned, input_sha256_hex: "0".repeat(64) })), false);
+});
+
+test("inline pure execution proof cannot substitute for either preview, approval or legacy Start", async () => {
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const input = '{"raw_text":"one EUR","section_id":"s1"}';
+  const nonce = "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d";
+  const executed = await sealInlinePureExecution(subject, requestId, operation,
+    input, signingKeyHex, 1_900_000_000, nonce);
+  const approved = await sealInlinePureApproval(subject, requestId, operation,
+    input, signingKeyHex, 1_900_000_000, nonce);
+  const previewed = await sealInlinePurePreview(subject, requestId, operation,
+    input, signingKeyHex, 1_900_000_000, nonce);
+  assert.equal(executed.scope, "site_architect.execute_pure");
+  assert.equal(executed.expires_at_unix_seconds - executed.issued_at_unix_seconds, 30);
+  assert.notEqual(executed.signature_hex, approved.signature_hex);
+  assert.notEqual(executed.signature_hex, previewed.signature_hex);
+  const key = await crypto.subtle.importKey("raw", Uint8Array.from(signingKeyHex.match(/../g)!,
+    (part) => parseInt(part, 16)), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const decode = (hex: string) => Uint8Array.from(hex.match(/../g)!, (part) => parseInt(part, 16));
+  const unsigned = (({ signature_hex: _removed, ...fields }) => fields)(executed);
+  const verify = (message: string) => crypto.subtle.verify("HMAC", key,
+    decode(executed.signature_hex), new TextEncoder().encode(message));
+  assert.equal(await verify(signedInlinePureExecutionMessage(unsigned)), true);
+  assert.equal(await verify(signedInlinePureExecutionMessage({ ...unsigned, subject: "forged" })), false);
+  assert.equal(await verify(signedInlinePureExecutionMessage({ ...unsigned, operation: { ...operation, revision: 2 } })), false);
+  assert.equal(await verify(signedInlinePureExecutionMessage({ ...unsigned, input_sha256_hex: "f".repeat(64) })), false);
+  assert.equal(await verify(signedInlinePureApprovalMessage({ ...unsigned, scope: "site_architect.approve_pure" })), false);
+  assert.equal(await verify(signedInlinePurePreviewMessage({ ...unsigned, scope: "site_architect.preview_pure" })), false);
+  assert.notEqual(executed.signature_hex, (await sealOneStepAdmission(subject, requestId, signingKeyHex, 1_900_000_000)).signature_hex);
+});
+
+test("inline JSON is stable across key ordering and rejects oversized or non-JSON inputs", () => {
+  const one = { section_id: "s1", raw_text: "текст", metadata: { z: 2, a: [true, { y: null, x: "v" }] } };
+  const two = { metadata: { a: [true, { x: "v", y: null }], z: 2 }, raw_text: "текст", section_id: "s1" };
+  assert.equal(canonicalInlineInputJson(one), canonicalInlineInputJson(two));
+  assert.equal(canonicalInlineInputJson({ b: 2, a: 1 }), '{"a":1,"b":2}');
+  for (const bad of [null, [], { text: undefined }, { text: Number.NaN }, { text: "x".repeat(9000) },
+    { nested: Array.from({ length: 4097 }, () => null) }, Object.assign(Object.create({ forged: true }), { okay: true })]) {
+    assert.throws(() => canonicalInlineInputJson(bad as Record<string, unknown>));
+  }
+});
+
+test("Access-bound pure execute passes exact selected bytes once to the private ingress", async () => {
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const input = { section_id: "s1", raw_text: "без поставщика" };
+  let calls = 0;
+  const service: AdmissionService = { fetch: async (request) => {
+    calls++;
+    assert.equal(request.url, "http://admission.internal/v1/one-step/execute");
+    assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "manual");
+    assert.equal(request.headers.get("authorization"), null);
+    const body = await request.json() as Awaited<ReturnType<typeof sealInlinePureExecution>>;
+    assert.equal(body.scope, "site_architect.execute_pure");
+    assert.equal(body.request_id, requestId);
+    assert.deepEqual(body.operation, operation);
+    assert.equal(body.input_json, canonicalInlineInputJson(input));
+    assert.equal(body.subject, subject.subject);
+    assert.match(body.signature_hex, /^[0-9a-f]{64}$/);
+    return Response.json({ schema_revision: 1, request_id: requestId,
+      status: "request_reserved", code: "one_use_reserved_execution_unverified" });
+  } };
+  assert.deepEqual(await executeInlinePureStep(service, subject, requestId, operation, input, signingKeyHex), {
+    request_id: requestId, status: "request_reserved", code: "one_use_reserved_execution_unverified",
+  });
+  assert.equal(calls, 1);
+});
+
+test("pure execution cannot dispatch without independent identity, service, signer or bounded operation", async () => {
+  let calls = 0;
+  const service: AdmissionService = { fetch: async () => { calls++; throw Error("must not dispatch"); } };
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const input = { section_id: "s1", raw_text: "good" };
+  const cases = [
+    [service, subject, "../../private", operation, input, signingKeyHex, "invalid_request_id"],
+    [service, undefined, requestId, operation, input, signingKeyHex, "verified_identity_unavailable"],
+    [undefined, subject, requestId, operation, input, signingKeyHex, "private_admission_not_configured"],
+    [service, subject, requestId, operation, input, undefined, "private_admission_signing_key_not_configured"],
+    [service, subject, requestId, { id: "provider.bad", revision: 0 }, input, signingKeyHex, "invalid_operation_input"],
+    [service, subject, requestId, operation, { text: "x".repeat(9000) }, signingKeyHex, "invalid_operation_input"],
+  ] as const;
+  for (const [binding, identity, id, operationRef, payload, signer, code] of cases) {
+    assert.equal((await executeInlinePureStep(binding, identity, id, operationRef, payload, signer)).code, code);
+  }
+  assert.equal(calls, 0);
+});
+
+test("pure execution transport ambiguity is never a successful Start or an automatic replay", async () => {
+  const operation = { id: "semantic.entity_spans", revision: 1 };
+  const input = { raw_text: "one EUR", section_id: "s1" };
+  const services: AdmissionService[] = [
+    { fetch: async () => { throw Error("request may have consumed the one-use SQL grant"); } },
+    { fetch: async () => Response.json({ error: "admission denied" }, { status: 403 }) },
+    { fetch: async () => Response.redirect("https://untrusted.example.invalid/") },
+    { fetch: async () => Response.json({ schema_revision: 1, request_id: "different", status: "request_reserved", code: "one_use_reserved_execution_unverified" }) },
+    { fetch: async () => new Response("x".repeat(4096)) },
+  ];
+  for (const item of services) {
+    let calls = 0;
+    const guarded: AdmissionService = { fetch: async (request) => { calls++; return item.fetch(request); } };
+    const result = await executeInlinePureStep(guarded, subject, requestId, operation, input, signingKeyHex);
+    assert.equal(result.status, "start_outcome_unknown");
+    assert.equal(calls, 1);
+  }
 });
 
 test("preview transport returns a candidate only after strict identity, operation and hash matching", async () => {
