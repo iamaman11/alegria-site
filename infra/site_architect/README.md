@@ -110,7 +110,7 @@ native images are not started by this transport installer.
 
 ## Windows B: independent native pure-owner pilot lifecycle
 
-### Direct pure step from the closed native operator channel
+### Direct pure steps, recipes and History readback on the closed native channel
 
 After installing a GitHub-attested owner image that contains the direct
 `--run-pure-one` command (PR #147 and newer), use one already-authorized
@@ -126,7 +126,37 @@ pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action
 pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action Run -CommandJson $step
 ```
 
-The script sends JSON through bounded Docker **stdin**, not through the
+The same installed orchestrator also accepts a bounded, typed DAG recipe:
+
+```powershell
+$recipe = @{
+  steps = @(
+    @{ id = 'extract'; operation = @{ id = 'semantic.entity_spans'; revision = 1 }
+       inputs = @{ input = @{ kind = 'literal'; value = @{
+         section_id = 's1'; raw_text = 'one EUR'
+       } } } },
+    @{ id = 'canonical'; operation = @{ id = 'semantic.canonicalize_mentions'; revision = 1 }
+       inputs = @{ input = @{ kind = 'produced'; step = 'extract'; port = 'output' } } }
+  )
+} | ConvertTo-Json -Depth 20 -Compress
+
+pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 `
+  -Action ValidateRecipe -CommandJson $recipe
+pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 `
+  -Action RunRecipe -CommandJson $recipe
+
+# After an unknown Start, use ONLY the original request_id printed before Start:
+pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 `
+  -Action GetRun -RequestId '<canonical-v4-request-id-from-start>'
+```
+
+The compiler uses trusted installed port schemas (including `source`/`sections`),
+checks produced links and cycles, limits each literal DTO to 8 KiB and the
+whole command to 64 KiB, and forbids effectful operations. `GetRun` reads the
+parent Temporal History: it cannot grant, retry or start any operation. The
+receipt remains owner-unverified until independent child-History corroboration.
+
+The script sends execution JSON through bounded Docker **stdin**, not through the
 container command line; the installed native catalog/owner rejects unknown,
 effectful or non-pure routes. A new task/input uses the same binary and needs
 no SQL approval, grant, Cloudflare Access login or rebuild. `-Action Validate`
@@ -140,6 +170,11 @@ prints a fresh canonical UUIDv4 and expected Temporal Workflow ID **before**
 invoking Docker. A timeout or failed Start is an unknown effect: inspect that
 exact History rather than blindly repeating the request. The JSON result is
 the native Temporal receipt, not yet independent History attestation.
+
+These commands are a **native Windows operator interface**, not an already
+registered ChatGPT MCP `execute`/`get_run` pair. An authenticated integration
+through the existing WindowsAdmin channel and physical Windows B acceptance
+remain outstanding; the public Cloudflare/SQL ingress is unchanged.
 
 This is a **closed local process transport**, invoked with the established
 WindowsAdmin channel. It does not expose a public endpoint or change the

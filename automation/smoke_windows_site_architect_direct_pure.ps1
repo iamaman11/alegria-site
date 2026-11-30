@@ -7,6 +7,11 @@ $result = & $script -Action Validate -CommandJson $valid
 if ($result -cne 'PURE_COMMAND=STRUCTURALLY_VALID_NOT_STARTED OWNER_DTO=NOT_VALIDATED') {
     throw "offline pure command did not validate: $result"
 }
+$recipe = '{"steps":[{"id":"extract","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{"input":{"kind":"literal","value":{"section_id":"s1","raw_text":"one EUR"}}}},{"id":"canonical","operation":{"id":"semantic.canonicalize_mentions","revision":1},"inputs":{"input":{"kind":"produced","step":"extract","port":"output"}}}]}'
+$recipeStatus = & $script -Action ValidateRecipe -CommandJson $recipe
+if ($recipeStatus -cne 'PURE_RECIPE=STRUCTURALLY_VALID_NOT_STARTED OWNER_DTO=NOT_VALIDATED') {
+    throw "offline pure recipe did not validate: $recipeStatus"
+}
 # Dot-source the offline validation path to expose the pure environment
 # constructor without loading Docker or starting any Workflow.
 . $script -Action Validate -CommandJson $valid | Out-Null
@@ -38,4 +43,21 @@ foreach ($invalid in @(
     catch { $rejected = $true }
     if (-not $rejected) { throw 'invalid pure operation command was accepted' }
 }
-Write-Output 'WINDOWS_DIRECT_PURE_OFFLINE: OK (no Docker/SQL/Temporal Start)'
+foreach ($invalid in @(
+    '{}',
+    '{"steps":[]}',
+    '{"steps":[{"id":"x","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{},"tenant":"attacker"}]}',
+    '{"steps":[{"id":"x","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{"input":{"kind":"produced","step":true,"port":"output"}}}]}',
+    '{"steps":[{"id":"x","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{"input":{"kind":"literal","value":[]}}}]}',
+    '{"steps":[{"id":"x","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{}}]} trailing'
+)) {
+    $rejected = $false
+    try { & $script -Action ValidateRecipe -CommandJson $invalid | Out-Null }
+    catch { $rejected = $true }
+    if (-not $rejected) { throw 'invalid pure recipe command was accepted' }
+}
+$rejected = $false
+try { & $script -Action GetRun -RequestId '00000000-0000-0000-0000-000000000000' | Out-Null }
+catch { $rejected = $true }
+if (-not $rejected) { throw 'invalid Temporal correlation ID was accepted' }
+Write-Output 'WINDOWS_DIRECT_PURE_OFFLINE: OK (one/recipe/readback, no Docker/SQL/Temporal Start)'

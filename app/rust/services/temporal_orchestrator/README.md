@@ -80,7 +80,7 @@ Routes pin the operation, owner, shared Workflow Type, owner-specific Task
 Queue and asserted owner build ID. The run's `pinned_routes` must exactly
 equal the trusted catalog's sorted snapshot for its operations.
 
-## Direct pure step: operation + input, without Access, approval or grant
+## Direct native pure operations and typed recipes, without per-step grants
 
 The generic Temporal orchestrator also has a **local-only**, opt-in command
 `--run-pure-one`. It accepts a bounded JSON object on stdin, selects the exact
@@ -116,6 +116,35 @@ and server Run IDs, and a typed `OperationDagReceiptV1` once the Workflow
 completes. This is a Temporal result, not an independently attested History or
 an automatically trusted external source. A connection error or lost Start
 acknowledgement never causes an automatic retry.
+
+For a typed chain, use the same installed binary with `--run-pure-recipe`.
+Every step references an installed operation; each input port binds to either
+one inline JSON-object DTO or an exact upstream step/output port. The compiler
+pins contracts and routes, checks the types of producer links and DAG order,
+and rejects cycles, unknown operations, effects and caller-supplied policies.
+There is no code generation or owner rebuild per recipe:
+
+```sh
+printf '%s\n' '{"steps":[
+  {"id":"extract","operation":{"id":"semantic.entity_spans","revision":1},
+   "inputs":{"input":{"kind":"literal","value":{"section_id":"s1","raw_text":"one EUR"}}}},
+  {"id":"canonical","operation":{"id":"semantic.canonicalize_mentions","revision":1},
+   "inputs":{"input":{"kind":"produced","step":"extract","port":"output"}}}
+]}' | temporal_orchestrator --run-pure-recipe
+```
+
+The recipe has 1–64 nodes, a 64 KiB overall command cap and an 8 KiB canonical
+JSON cap for each inline input. Only installed zero-effect `pure` contracts
+qualify. Owner ValidateOnly checks the concrete DTO before running any child.
+For an unknown Start or a still-running recipe, set the exact request UUID in
+`SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID` and run
+`temporal_orchestrator --read-pure-run` to observe the parent Temporal History.
+The readback does **not** retry Start and deliberately labels the returned
+owner receipt **unverified**, pending independent child History/owner proof.
+
+This CLI is a local native capability, not a registered ChatGPT MCP `execute`
+tool. Publishing a closed, authenticated ChatGPT transport and proving Windows B
+acceptance are separate integrations; this path does not widen public access.
 
 **Transport boundary:** only an already-authorized local process can invoke
 this CLI. No HTTP listener or public MCP tool is enabled by it. The existing
