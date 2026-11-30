@@ -24,9 +24,10 @@ chosen by ambient CLI credentials or a release-time environment variable.
   application audience, the independently configured allowed email and the
   Access-verified opaque `user_uuid`. Headers and MCP JSON never establish
   identity. The allowed email is a provisioned Worker **secret**, not source.
-- This one-tool pilot has one Access application-level capability:
-  `site_architect.run_one`. The fixed `scope` value in the HMAC proof identifies
-  that capability; it is **not an OAuth access-token scope granted per tool**.
+- This pilot has one mutating capability, `site_architect.run_one`, and one
+  **read-only request-status** capability, `site_architect.status_one`. Their
+  fixed and mutually exclusive HMAC `scope` values identify the native
+  operation; they are **not OAuth access-token scopes granted per tool**.
   Access policy + the native single-subject/tenant/SQL grant must enforce it
   before any Temporal Start. Never attach further mutating tools to this
   Access app without revisiting granular authorization. A model-provided
@@ -39,6 +40,16 @@ chosen by ambient CLI credentials or a release-time environment variable.
   issuer, resource, verified subject, exact capability, request UUID and nonce.
   The signing key is a Cloudflare **secret**, never JSON arguments, a model
   response, config text or source control. Missing key blocks the handoff.
+- `site_architect_request_status` accepts only the same canonical request UUID
+  and sends a separately signed `site_architect.status_one` proof through the
+  **same** `ONE_STEP_ADMISSION` binding to fixed private
+  `POST /v1/one-step/status`. The native reader enforces the separately enabled
+  SELECT-only SQL grant-status role and the operator's independently pinned
+  tenant, principal and identity. It never loads the private Start intent,
+  reserves a grant, confirms an unknown Start or invokes Temporal Start.
+  A Start proof cannot authorize status and a status proof cannot authorize
+  Start. Missing status configuration, refusal and ambiguous transport yield
+  `status_unavailable`, **not** an assumed `pending`, `started` or `finished`.
 - Native `--operator-start-signed-granted-single-v1` independently checks the
   signature, expiry, one configured subject and exact private intent, then
   reuses the existing one-use SQL grant and Temporal operator. The native
@@ -64,7 +75,11 @@ chosen by ambient CLI credentials or a release-time environment variable.
   Only independent SQL and Temporal server History inspection can reconcile.
 - The existing Start tool advertises an output schema and returns
   `structuredContent` with `schema_revision: 1` and a typed `result`.
-  The text representation remains available to older clients.
+  The read-only status tool uses the same structured response convention.
+  Its observation distinguishes SQL grant state from independently attested
+  Temporal **Start History**, when available; it is **not** a typed owner
+  result, execution-completion signal or provider receipt. Text representations
+  remain available to older clients.
 
 Docker startup diagnostics for the Windows host are available through the
 same repository's local Rust stdio MCP. The Worker uses its private binding
@@ -134,8 +149,9 @@ need release verification. Workers VPC is currently in beta.
 
 1. Provision a separate Access app with Managed OAuth, exactly one approved
    email and operator-pinned AUD, verify real sign-in, revocation, expiry,
-   resource and denied-user behavior. Confirm the app exposes only one MCP
-   mutating tool and never interpret the fixed HMAC scope as a token grant.
+   resource and denied-user behavior. Confirm the app exposes exactly one MCP
+   mutating Start tool and one read-only request-status tool, and never
+   interpret either fixed HMAC scope as a token grant.
 2. Verify the implemented private-only native HTTP ingress and independently test a stolen,
    forged, cross-tenant, revoked, repeated and expired subject/grant.
    The CI fixture signer for the private native operator is *not* a real

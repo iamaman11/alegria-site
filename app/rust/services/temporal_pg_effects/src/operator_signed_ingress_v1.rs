@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use axum::{
-    body::to_bytes,
+    body::{to_bytes, Body},
     extract::{Request, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -31,9 +31,6 @@ use uuid::Uuid;
 
 use super::{operator_dag_governance, operator_single_step_start_v2};
 
-#[cfg(test)]
-use axum::body::Body;
-
 const ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_SIGNED_INGRESS_V1";
 const PORT_ENV: &str = "SITE_ARCHITECT_SIGNED_INGRESS_V1_PORT";
 const INTENT_DIR_ENV: &str = "SITE_ARCHITECT_SIGNED_INGRESS_V1_INTENT_DIR";
@@ -44,12 +41,19 @@ const NIL_REQUEST_ID: &str = "00000000-0000-0000-0000-000000000000";
 #[derive(Clone)]
 struct IngressState {
     intent_dir: PathBuf,
+    // Start may reserve SQL and dispatch Temporal, so it is serialized.
     start_permit: Arc<Semaphore>,
+    // Read-only SQL/History inspection may take 60s; bound it separately so
+    // it cannot starve an authorized one-use Start admission.
+    status_permit: Arc<Semaphore>,
 }
 
 fn reply(request_id: &str, disposition: IngressDispositionV1, http: StatusCode) -> Response {
     let payload = IngressReplyV1::new(request_id, disposition);
-    let mut response = (http, Json(payload)).into_response();
+    secure_json_response((http, Json(payload)).into_response())
+}
+
+fn secure_json_response(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -58,6 +62,17 @@ fn reply(request_id: &str, disposition: IngressDispositionV1, http: StatusCode) 
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+fn status_refusal(request_id: &str, http: StatusCode) -> Response {
+    let payload = serde_json::json!({
+        "schema_revision": 1,
+        "request_id": request_id,
+        "status": "refused",
+        "code": "status_unavailable_or_untrusted",
+        "execution": "not_confirmed",
+    });
+    secure_json_response((http, Json(payload)).into_response())
 }
 
 fn checked_port(value: &str) -> Result<u16> {
@@ -175,6 +190,42 @@ async fn post_admission(State(state): State<IngressState>, request: Request) -> 
     }
 }
 
+/// The same private listener, but a separately signed READ scope. It cannot
+/// issue/confirm a grant, call Temporal Start or load the private Start intent.
+/// The native status reader independently binds tenant, principal, SQL login
+/// and exact server History; all failures are indistinguishable to the caller.
+async fn post_status(State(state): State<IngressState>, request: Request) -> Response {
+    if request.uri().query().is_some()
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+    {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_PROOF_BYTES).await else {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    };
+    let Some(request_id) = request_id_from_proof(&bytes) else {
+        return status_refusal(NIL_REQUEST_ID, StatusCode::BAD_REQUEST);
+    };
+    let Ok(_permit) = state.status_permit.clone().try_acquire_owned() else {
+        return status_refusal(&request_id, StatusCode::SERVICE_UNAVAILABLE);
+    };
+    match operator_single_step_start_v2::read_signed_granted_single_status_bytes(&bytes).await {
+        Ok(body) => {
+            let mut response = Response::new(Body::from(body));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            secure_json_response(response)
+        }
+        Err(_) => status_refusal(&request_id, StatusCode::FORBIDDEN),
+    }
+}
+
 /// Never creates a public listener. A local cloudflared/approved private
 /// connector must share the loopback network namespace with this ingress.
 pub(super) async fn serve_private_ingress() -> Result<()> {
@@ -195,11 +246,13 @@ pub(super) async fn serve_private_ingress() -> Result<()> {
     let state = IngressState {
         intent_dir,
         start_permit: Arc::new(Semaphore::new(1)),
+        status_permit: Arc::new(Semaphore::new(1)),
     };
     axum::serve(
         listener,
         Router::new()
             .route("/v1/one-step", post(post_admission))
+            .route("/v1/one-step/status", post(post_status))
             .with_state(state),
     )
     .await?;
@@ -291,6 +344,7 @@ mod tests {
         let state = IngressState {
             intent_dir: PathBuf::from("/nonexistent"),
             start_permit: Arc::new(Semaphore::new(1)),
+            status_permit: Arc::new(Semaphore::new(1)),
         };
         for (header_value, body) in [
             ("text/plain", Body::from("hello")),
@@ -310,5 +364,52 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         }
+        for bad_body in ["{}", "not-json"] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/one-step/status")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(bad_body))
+                .unwrap();
+            let response = post_status(State(state.clone()), request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        let busy_state = IngressState {
+            intent_dir: PathBuf::from("/nonexistent"),
+            start_permit: Arc::new(Semaphore::new(1)),
+            status_permit: Arc::new(Semaphore::new(0)),
+        };
+        // A long SQL/Temporal status inspection cannot hold the only Start
+        // admission permit. Both routes retain fail-closed per-route bounds.
+        let start_guard = busy_state.start_permit.clone().try_acquire_owned().unwrap();
+        assert!(busy_state.start_permit.try_acquire().is_err());
+        drop(start_guard);
+        let request_id = Uuid::new_v4();
+        let proof = serde_json::json!({
+            "schema_revision": 1,
+            "request_id": request_id,
+            "issuer": "https://issuer.example.org",
+            "audience": "https://mcp.example.org/mcp",
+            "subject": "a-user",
+            "scope": "site_architect.status_one",
+            "issued_at_unix_seconds": 1900000000,
+            "expires_at_unix_seconds": 1900000030,
+            "nonce": Uuid::new_v4(),
+            "signature_hex": "11".repeat(32),
+        });
+        let response = post_status(
+            State(busy_state),
+            Request::builder()
+                .method("POST")
+                .uri("/v1/one-step/status")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&proof).unwrap()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     }
 }

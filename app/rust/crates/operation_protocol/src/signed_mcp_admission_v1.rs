@@ -17,7 +17,8 @@ pub const SIGNED_MCP_ADMISSION_REVISION_V1: u16 = 1;
 pub const SIGNED_MCP_ADMISSION_TTL_SECONDS_V1: i64 = 30;
 pub const SIGNED_MCP_ADMISSION_CLOCK_SKEW_SECONDS_V1: i64 = 5;
 const SIGNED_MCP_ADMISSION_MAX_BYTES_V1: usize = 2048;
-const SCOPE: &str = "site_architect.run_one";
+const START_SCOPE: &str = "site_architect.run_one";
+const STATUS_SCOPE: &str = "site_architect.status_one";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -186,13 +187,58 @@ pub fn seal_one_step_admission_for_private_fixture_v1(
     nonce: &str,
     key: &[u8; 32],
 ) -> SignedOneStepAdmissionV1 {
+    seal_for_private_fixture_with_scope_v1(
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        key,
+        START_SCOPE,
+    )
+}
+
+/// Fixture for the separately scoped read-only request status. An intercepted
+/// status proof can never authorize a Temporal Start (or vice versa).
+pub fn seal_one_step_status_for_private_fixture_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    key: &[u8; 32],
+) -> SignedOneStepAdmissionV1 {
+    seal_for_private_fixture_with_scope_v1(
+        request_id,
+        issuer,
+        audience,
+        subject,
+        issued_at_unix_seconds,
+        nonce,
+        key,
+        STATUS_SCOPE,
+    )
+}
+
+fn seal_for_private_fixture_with_scope_v1(
+    request_id: &str,
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+    issued_at_unix_seconds: i64,
+    nonce: &str,
+    key: &[u8; 32],
+    scope: &str,
+) -> SignedOneStepAdmissionV1 {
     let mut record = SignedOneStepAdmissionV1 {
         schema_revision: SIGNED_MCP_ADMISSION_REVISION_V1,
         request_id: request_id.into(),
         issuer: issuer.into(),
         audience: audience.into(),
         subject: subject.into(),
-        scope: SCOPE.into(),
+        scope: scope.into(),
         issued_at_unix_seconds,
         expires_at_unix_seconds: issued_at_unix_seconds + SIGNED_MCP_ADMISSION_TTL_SECONDS_V1,
         nonce: nonce.into(),
@@ -214,6 +260,51 @@ pub fn verify_signed_one_step_admission_v1(
     expected_request_id: &str,
     now_unix_seconds: i64,
 ) -> Result<VerifiedSignedOneStepAdmissionV1, SignedMcpAdmissionErrorV1> {
+    verify_signed_scope_v1(
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        expected_request_id,
+        now_unix_seconds,
+        START_SCOPE,
+    )
+}
+
+/// Read-only authorization bound to the very same configured OAuth principal,
+/// but deliberately domain-separated from the one-use Start permission.
+pub fn verify_signed_one_step_status_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    expected_request_id: &str,
+    now_unix_seconds: i64,
+) -> Result<VerifiedSignedOneStepAdmissionV1, SignedMcpAdmissionErrorV1> {
+    verify_signed_scope_v1(
+        bytes,
+        key,
+        expected_issuer,
+        expected_audience,
+        installed_subject,
+        expected_request_id,
+        now_unix_seconds,
+        STATUS_SCOPE,
+    )
+}
+
+fn verify_signed_scope_v1(
+    bytes: &[u8],
+    key: &[u8; 32],
+    expected_issuer: &str,
+    expected_audience: &str,
+    installed_subject: &str,
+    expected_request_id: &str,
+    now_unix_seconds: i64,
+    expected_scope: &str,
+) -> Result<VerifiedSignedOneStepAdmissionV1, SignedMcpAdmissionErrorV1> {
     if bytes.is_empty() || bytes.len() > SIGNED_MCP_ADMISSION_MAX_BYTES_V1 {
         return Err(SignedMcpAdmissionErrorV1::InvalidWire);
     }
@@ -228,7 +319,7 @@ pub fn verify_signed_one_step_admission_v1(
         || !bounded_https(&record.issuer, false)
         || !bounded_https(&record.audience, true)
         || !bounded_subject(&record.subject)
-        || record.scope != SCOPE
+        || record.scope != expected_scope
     {
         return Err(SignedMcpAdmissionErrorV1::InvalidWire);
     }
@@ -378,5 +469,46 @@ mod tests {
             1_900_000_015
         )
         .is_err());
+    }
+
+    #[test]
+    fn status_proof_cannot_start_and_start_proof_cannot_read_status() {
+        let (start, key) = sample();
+        let status = seal_one_step_status_for_private_fixture_v1(
+            &start.request_id,
+            &start.issuer,
+            &start.audience,
+            &start.subject,
+            1_900_000_000,
+            &start.nonce,
+            &key,
+        );
+        let verify_status = |record: &SignedOneStepAdmissionV1| {
+            verify_signed_one_step_status_v1(
+                &serde_json::to_vec(record).unwrap(),
+                &key,
+                &start.issuer,
+                &start.audience,
+                &start.subject,
+                &start.request_id,
+                1_900_000_015,
+            )
+        };
+        // An independent Node Web Crypto fixture keeps the read-only scope
+        // interoperable without accepting Start's already-pinned digest.
+        assert_eq!(
+            status.signature_hex,
+            "0a7dd2247a12dca0e691e9c1588cc4643e55fb4e91a121b0b8947d84543c6efc"
+        );
+        assert_eq!(verify_status(&status).unwrap().request_id, start.request_id);
+        assert!(verify_status(&start).is_err());
+        assert!(verify(&status, &key, 1_900_000_015).is_err());
+        assert_ne!(start.signature_hex, status.signature_hex);
+        let mut forged = start.clone();
+        forged.scope = STATUS_SCOPE.into();
+        assert!(verify_status(&forged).is_err());
+        let mut forged = status.clone();
+        forged.scope = START_SCOPE.into();
+        assert!(verify(&forged, &key, 1_900_000_015).is_err());
     }
 }

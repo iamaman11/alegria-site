@@ -686,6 +686,11 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let ingress_child = configure_start("ci-authenticated-user", "ci-oauth-subject")
         .arg("--operator-serve-signed-granted-single-v1")
         .env("ALEGRIA_ENABLE_SITE_ARCHITECT_SIGNED_INGRESS_V1", "true")
+        // The Status route reuses this listener but needs a separate, SELECT-only
+        // SQL credential. It cannot use the Start reserver's SQL LOGIN.
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_GRANTED_V1_STATUS", "true")
+        .env("SITE_ARCHITECT_GRANTED_V1_STATUS_DATABASE_URL_FILE", &status_dsn)
+        .env("SITE_ARCHITECT_GRANTED_V1_RESERVER_LOGIN", &operator_role)
         .env("SITE_ARCHITECT_SIGNED_INGRESS_V1_PORT", ingress_port.to_string())
         .env("SITE_ARCHITECT_SIGNED_INGRESS_V1_INTENT_DIR", &ingress_dir)
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
@@ -728,6 +733,33 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         ).bind(request_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(state, "unclaimed", "{scenario} must not reserve the grant");
     }
+    // Exercise the actual Worker HMAC status scope through the same private
+    // loopback HTTP listener and independently scoped native SQL reader. A
+    // valid status proof is read-only, including before a grant is consumed.
+    let remote_before = post("status");
+    assert_eq!(remote_before["status"], "observed", "native status route must be reachable");
+    assert_eq!(remote_before["request_id"], request_id.to_string());
+    assert_eq!(remote_before["observation"]["status"], "grant_unclaimed");
+    assert_eq!(remote_before["observation"]["grant_state"], "unclaimed");
+    assert_eq!(remote_before["observation"]["execution"], "not_confirmed");
+    assert_eq!(remote_before["observation"]["owner_admission"], "not_issued_by_status");
+    assert_eq!(remote_before["observation"]["canonical_run_id"], run.plan.scope.run_id);
+    assert_eq!(remote_before["observation"]["parent_workflow_id"], parent_id);
+
+    // Proofs share the HMAC key and exact issuer/subject, yet their signed
+    // scopes are mutually exclusive. Neither an intercepted Start signature
+    // nor a status signature can cross this native HTTP boundary.
+    let status_with_start_scope = post("status-start-scope");
+    assert_eq!(status_with_start_scope["status"], "status_unavailable");
+    assert_eq!(status_with_start_scope["code"], "status_outcome_unconfirmed");
+    let start_with_status_scope = post("start-status-scope");
+    assert_eq!(start_with_status_scope["status"], "launch_blocked");
+    assert_eq!(start_with_status_scope["code"], "signed_remote_admission_not_verified");
+    let state_after_status: String = sqlx::query_scalar(
+        "SELECT state FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1",
+    ).bind(request_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(state_after_status, "unclaimed",
+        "status reads and cross-scope proofs cannot reserve or consume the grant");
     let denied_principal = configure_start("forged-user", "ci-oauth-subject")
         .arg("--operator-start-signed-granted-single-v1")
         .arg(&signed_proof)
@@ -795,6 +827,15 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     assert_eq!(after_status["execution"], "not_confirmed",
         "status without independent governance may never promote RPC ACK to execution proof");
     assert_eq!(after_status["owner_admission"], "not_issued_by_status");
+    let remote_after = post("status");
+    assert_eq!(remote_after["status"], "observed",
+        "consumed grant remains readable through the signed status route");
+    assert_eq!(remote_after["observation"]["status"], "start_outcome_unknown");
+    assert_eq!(remote_after["observation"]["grant_state"], final_state);
+    assert_eq!(remote_after["observation"]["temporal_start_history_attestation"],
+        "unavailable_or_unverified");
+    assert_eq!(remote_after["observation"]["execution"], "not_confirmed");
+    assert_eq!(remote_after["observation"]["owner_admission"], "not_issued_by_status");
     let after_status_state: String = sqlx::query_scalar(
         "SELECT state FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1",
     ).bind(request_id).fetch_one(&pg.pool).await.unwrap();

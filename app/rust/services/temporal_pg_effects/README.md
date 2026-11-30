@@ -71,11 +71,12 @@ The native operator also requires these separately installed variables:
   provisioned authenticated user subject for this particular operator
   principal; multi-user selection is not implemented
 
-This is a private CLI and physical **fixture-signed** Temporal/SQL pilot, not
-a deployed ChatGPT auth-server or a reachable Cloudflare Service Binding. A
-secured ingress must deliver the signed file and select the operator-owned
-intent; the Worker cannot supply the private full plan. No public listener,
-second scheduler or automatic replay was introduced.
+This remains a private CLI and physical **fixture-signed** Temporal/SQL pilot,
+not a deployed ChatGPT auth-server or an accepted live Cloudflare Service
+Binding. The opt-in private HTTP ingress below can now deliver the signed
+proof to the same operator, which selects the independently approved intent;
+the Worker cannot supply a private full plan. No public listener, second
+scheduler or automatic replay was introduced.
 
 Migration `20261127_0003_operation_dag_one_step_request_grants_v1.sql`
 defines the atomic one-use SQL state machine, DBA-authorized principal policy,
@@ -107,7 +108,10 @@ the caller. This command never reserves, confirms, retries or starts anything.
 It reports the canonical SQL state separately from exact Temporal History
 evidence: `start_outcome_unknown` stays uncertain if the latter is unavailable,
 and even verified Start History is not proof of completed owner effects or
-provider receipts. This CLI is a private local operator reader, not a remote
+provider receipts. The same read-only implementation is also callable by the
+signed private HTTP ingress below, with its **own** `site_architect.status_one`
+HMAC scope; the SQL reader is still disabled until independently provisioned.
+Neither the CLI nor the private HTTP mode constitutes an accepted remote
 ChatGPT user authorization bridge. Full remote launch gates are documented in
 `docs/site_architect_authenticated_launch_acceptance_v1.md`.
 
@@ -496,9 +500,22 @@ sharing that Task Queue with any worker lacking the exact registered Type.
 
 ## Private signed siteArchitect ingress (opt-in, not deployed)
 
-The same `temporal_pg_effects` binary can serve **one** private HTTP endpoint,
-`POST /v1/one-step`, without starting another scheduler or sharing the MCP
-Worker's privileges. It is disabled unless explicitly enabled:
+The same `temporal_pg_effects` binary can serve two strictly scoped routes on
+**one** private loopback HTTP listener, without starting another scheduler or
+sharing the MCP Worker's privileges:
+
+- `POST /v1/one-step`: the existing one-use Start proof; separately approved
+  private intent, grant reservation and native Temporal Start.
+- `POST /v1/one-step/status`: a **read-only** proof under the different
+  `site_architect.status_one` HMAC scope, with the exact `request_id` only.
+  The native reader independently requires
+  `ALEGRIA_ENABLE_SITE_ARCHITECT_GRANTED_V1_STATUS=true`, the separately
+  credentialed SELECT-only SQL status login and the installed operator identity
+  and policy. It never reads the private Start intent, reserves, confirms or
+  replays Start. Cross-scope proofs fail closed. A refused/unavailable status
+  cannot be interpreted as a completed or failed owner effect.
+
+Both routes are disabled unless the private listener is explicitly enabled:
 
 ```sh
 ALEGRIA_ENABLE_SITE_ARCHITECT_SIGNED_INGRESS_V1=true \
@@ -516,14 +533,17 @@ smaller** HMAC proof. The operator verifies the signature and installed
 subject before opening the intent, then uses the existing SQL reservation and
 Temporal Start path. A failed/ambiguous Start is never automatically replayed.
 
-The listener binds **only `127.0.0.1` inside its own Linux network namespace**.
-No Docker host port is published. A later Cloudflare Tunnel connector must
-share that namespace to reach this loopback listener. The current native
-Start guard separately requires `http://127.0.0.1:<port>/` for Temporal; a
-Docker service hostname does not satisfy it. Resolve and physically verify
-both local paths before connecting a live Cloudflare VPC Service. No Tunnel,
-VPC Service, private intent volume or real signed-in user is provisioned by
-this code-only mode.
+The listener binds **only `127.0.0.1`** on its native host, whether that is a
+Unix network namespace or a native Windows process. A private connector must
+reach that *same* loopback context; no Docker host port is published by this
+mode. The current native Start guard separately requires
+`http://127.0.0.1:<port>/` for Temporal; a Docker service hostname does not
+satisfy it. Private intent directories and key files are checked using native
+Unix owner/mode/no-follow rules or Windows handle-based NTFS owner/DACL and
+reparse-point guards. The independent Windows compile/ACL negative tests,
+operator host connectivity and actual authenticated Tunnel/VPC Service
+connection still require physical acceptance; the code-only route alone
+does not authenticate a real ChatGPT user.
 
 ## Acceptance gaps
 
