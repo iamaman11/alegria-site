@@ -330,7 +330,10 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--start-pure-recipe") {
-            anyhow::ensure!(args.next().is_none(), "unexpected pure recipe Start arguments");
+            anyhow::ensure!(
+                args.next().is_none(),
+                "unexpected pure recipe Start arguments"
+            );
             direct_pure::run_from_stdin(true, false).await?;
             return Ok(());
         }

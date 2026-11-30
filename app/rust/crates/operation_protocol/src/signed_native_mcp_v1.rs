@@ -93,20 +93,26 @@ pub fn verify_signed_native_mcp_command_v1(
         || expected_resource.len() > 512
         || expected_subject.len() > 256
         || command.subject.is_empty()
-        || !command.subject.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+        || !command
+            .subject
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
         || !command.issuer.starts_with("https://")
         || !command.resource.starts_with("https://")
         || !command.resource.ends_with("/mcp")
         || command.payload_json.len() > NATIVE_MCP_MAX_PAYLOAD_BYTES
-        || Uuid::parse_str(&command.request_id).ok().is_none_or(|id| {
-            id.get_version_num() != 4 || id.to_string() != command.request_id
-        })
-        || Uuid::parse_str(&command.nonce).ok().is_none_or(|id| {
-            id.get_version_num() != 4 || id.to_string() != command.nonce
-        })
+        || Uuid::parse_str(&command.request_id)
+            .ok()
+            .is_none_or(|id| id.get_version_num() != 4 || id.to_string() != command.request_id)
+        || Uuid::parse_str(&command.nonce)
+            .ok()
+            .is_none_or(|id| id.get_version_num() != 4 || id.to_string() != command.nonce)
         || command.issued_at_unix_seconds > now.saturating_add(5)
         || command.expires_at_unix_seconds < now.saturating_sub(5)
-        || command.expires_at_unix_seconds.checked_sub(command.issued_at_unix_seconds) != Some(30)
+        || command
+            .expires_at_unix_seconds
+            .checked_sub(command.issued_at_unix_seconds)
+            != Some(30)
     {
         return Err("untrusted_command");
     }
@@ -119,10 +125,11 @@ pub fn verify_signed_native_mcp_command_v1(
     if command.signature_hex.len() != 64 {
         return Err("invalid_signature");
     }
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
-        .map_err(|_| "invalid_key")?;
+    let mut mac =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).map_err(|_| "invalid_key")?;
     mac.update(canonical_message(&command).as_bytes());
-    mac.verify_slice(&signature).map_err(|_| "signature_mismatch")?;
+    mac.verify_slice(&signature)
+        .map_err(|_| "signature_mismatch")?;
     Ok(command)
 }
 
@@ -152,8 +159,12 @@ mod tests {
         command.signature_hex = hex::encode(mac.finalize().into_bytes());
         let verify = |value: &SignedNativeMcpCommandV1, now| {
             verify_signed_native_mcp_command_v1(
-                &serde_json::to_vec(value).unwrap(), &key,
-                "https://auth.example.test", "https://mcp.example.test/mcp", "signed_subject", now,
+                &serde_json::to_vec(value).unwrap(),
+                &key,
+                "https://auth.example.test",
+                "https://mcp.example.test/mcp",
+                "signed_subject",
+                now,
             )
         };
         assert!(verify(&command, 1002).is_ok());

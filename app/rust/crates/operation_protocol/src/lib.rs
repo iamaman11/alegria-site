@@ -101,8 +101,8 @@ pub use signed_mcp_admission_v1::{
     VerifiedSignedOneStepAdmissionV1,
 };
 
-mod site_architect_preflight;
 mod signed_native_mcp_v1;
+mod site_architect_preflight;
 pub use signed_native_mcp_v1::{
     verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
     NATIVE_MCP_MAX_PAYLOAD_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
