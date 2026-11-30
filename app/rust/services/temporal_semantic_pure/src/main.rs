@@ -547,9 +547,12 @@ async fn check_owner_dependency_health(kind: WorkerKind) -> Result<()> {
     let port = endpoint
         .port_or_known_default()
         .context("Temporal URL port missing")?;
-    timeout(Duration::from_millis(1500), TcpStream::connect((host, port)))
-        .await
-        .context("Temporal TCP probe timed out")??;
+    timeout(
+        Duration::from_millis(1500),
+        TcpStream::connect((host, port)),
+    )
+    .await
+    .context("Temporal TCP probe timed out")??;
     Ok(())
 }
 
