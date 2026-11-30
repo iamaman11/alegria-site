@@ -1818,6 +1818,73 @@ pub(super) fn read_signed_installed_pure_catalog_bytes(signed_bytes: &[u8]) -> R
     Ok(result)
 }
 
+/// Authenticated preview of a user-selected installed pure operation. No
+/// owner validation, SQL transaction, grant issuance, private intent write or
+/// Temporal RPC occurs here. The exact payload digest is protected by the
+/// separate preview HMAC; it cannot be replayed as a Start or status proof.
+pub(super) fn preview_signed_installed_pure_operation_bytes(
+    signed_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    ensure!(
+        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_SELF_SERVICE_V1")
+            .ok()
+            .as_deref()
+            == Some("true"),
+        "self-service operation preview not explicitly enabled"
+    );
+    let issuer = env::var(SIGNED_ADMISSION_ISSUER_ENV).context("missing installed OAuth issuer")?;
+    let audience =
+        env::var(SIGNED_ADMISSION_RESOURCE_ENV).context("missing installed MCP resource")?;
+    let subject =
+        env::var(SIGNED_ADMISSION_SUBJECT_ENV).context("missing installed OAuth subject")?;
+    let key_file =
+        env::var(SIGNED_ADMISSION_KEY_FILE_ENV).context("missing installed admission key")?;
+    let key_bytes = operator_dag_governance::read_private_operator_file(
+        Path::new(&key_file),
+        "short-lived remote preview HMAC verification key",
+    )?;
+    let key = decode_admission_signing_key_v1(&key_bytes)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("operator clock invalid")?
+        .as_secs() as i64;
+    let verified = operation_protocol::verify_signed_inline_pure_preview_v1(
+        signed_bytes,
+        &key,
+        &issuer,
+        &audience,
+        &subject,
+        now,
+    )
+    .context("signed operation and input digest not verified")?;
+    let config = checked_operator_config(|key| env::var(key).ok())?;
+    let installed =
+        operator_dag_governance::read_operator_owned_catalog(Path::new(&config.catalog))?;
+    let (candidate, expected) = operation_protocol::compile_inline_pure_step_v1(
+        &installed,
+        &config.tenant,
+        &verified.request_id,
+        &verified.operation,
+        verified.input_json.as_bytes(),
+    )
+    .context("selected operation cannot compile from installed pure catalog")?;
+    let schema = &candidate.plan.external_artifacts[&"source".into()].schema;
+    let result = serde_json::to_vec(&serde_json::json!({
+        "schema_revision": 1,
+        "status": "candidate_only",
+        "request_id": verified.request_id,
+        "operation": verified.operation,
+        "input_schema": schema,
+        "input_sha256_hex": verified.input_sha256_hex,
+        "plan_hash": expected.plan_hash,
+        "owner_validation": "not_performed",
+        "sql_grant": "not_issued",
+        "execution": "not_started",
+    }))?;
+    ensure!(result.len() <= 2_048, "operation preview reply exceeds bound");
+    Ok(result)
+}
+
 fn verify_signed_request_id(signed_bytes: &[u8], scope: SignedScope) -> Result<String> {
     ensure!(
         !signed_bytes.is_empty() && signed_bytes.len() <= 2048,

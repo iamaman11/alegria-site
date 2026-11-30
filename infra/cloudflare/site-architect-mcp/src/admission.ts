@@ -1,7 +1,9 @@
 import {
   admissionReplyV1Schema, nativeRequestStatusV1Schema, startReplyV1Schema, statusReplyV1Schema,
   installedPureCatalogV1Schema, pureCatalogReplyV1Schema,
+  inlinePurePreviewReplyV1Schema, nativeInlinePurePreviewV1Schema,
   type SignedOneStepAdmissionV1, type SignedOneStepStatusV1, type SignedPureCatalogV1,
+  type SignedInlinePurePreviewV1,
 } from "./wire.ts";
 import type { z } from "zod";
 export type { SignedOneStepAdmissionV1 } from "./wire.ts";
@@ -20,10 +22,14 @@ const CATALOG_SCOPE = "site_architect.catalog";
 const PRIVATE_ADMISSION_URL = "http://admission.internal/v1/one-step";
 const PRIVATE_STATUS_URL = "http://admission.internal/v1/one-step/status";
 const PRIVATE_CATALOG_URL = "http://admission.internal/v1/one-step/catalog";
+const PRIVATE_PREVIEW_URL = "http://admission.internal/v1/one-step/preview";
 const ATTESTATION_TTL_SECONDS = 30;
 const MAX_ADMISSION_REPLY_BYTES = 2048;
 const MAX_STATUS_REPLY_BYTES = 4096;
 const MAX_CATALOG_REPLY_BYTES = 16_384;
+const MAX_INLINE_PREVIEW_BYTES = 16_384;
+const MAX_INLINE_INPUT_JSON_BYTES = 8_192;
+const MAX_PREVIEW_REPLY_BYTES = 2_048;
 // Native status may take 15s to establish the SQL pool, 15s for the scoped
 // snapshot and 30s to independently attest exact Temporal server History.
 // An authorized read must not be truncated by the 10s *Start* transport limit.
@@ -31,6 +37,7 @@ const STATUS_READ_TIMEOUT_MS = 75_000;
 export type StartReply = z.infer<typeof startReplyV1Schema>;
 export type StatusReply = z.infer<typeof statusReplyV1Schema>;
 export type CatalogReply = z.infer<typeof pureCatalogReplyV1Schema>;
+export type PreviewReply = z.infer<typeof inlinePurePreviewReplyV1Schema>;
 
 export interface AdmissionService {
   fetch(request: Request): Promise<Response>;
@@ -40,6 +47,62 @@ export interface VerifiedSubject {
   issuer: string;
   subject: string;
   resource: string;
+}
+
+type PureOperationRef = { id: string; revision: number };
+
+export function signedInlinePurePreviewMessage(
+  proof: Omit<SignedInlinePurePreviewV1, "signature_hex">,
+): string {
+  return [
+    "site-architect-inline-preview-v1", proof.request_id, proof.issuer,
+    proof.audience, proof.subject, proof.scope, proof.issued_at_unix_seconds,
+    proof.expires_at_unix_seconds, proof.nonce, proof.operation.id,
+    proof.operation.revision, proof.input_sha256_hex, "",
+  ].join("\n");
+}
+
+async function hmacHex(keyHex: string, message: string): Promise<string> {
+  if (!SIGNING_KEY_HEX.test(keyHex)) throw new Error("invalid installed HMAC key");
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = Number.parseInt(keyHex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function sealInlinePurePreview(
+  subject: VerifiedSubject, requestId: string, operation: PureOperationRef,
+  inputJson: string, signingKeyHex: string, issuedAtUnixSeconds: number,
+  nonce = crypto.randomUUID(),
+): Promise<SignedInlinePurePreviewV1> {
+  if (!validRequestId(requestId) || !validVerifiedSubject(subject)
+    || !UUID.test(nonce) || nonce === "00000000-0000-0000-0000-000000000000"
+    || !Number.isSafeInteger(issuedAtUnixSeconds) || issuedAtUnixSeconds <= 0
+    || !/^[A-Za-z0-9._-]{1,128}$/.test(operation.id)
+    || !Number.isSafeInteger(operation.revision) || operation.revision < 1
+    || operation.revision > 4_294_967_295) {
+    throw new Error("untrusted pure operation preview identity");
+  }
+  const inputBytes = new TextEncoder().encode(inputJson);
+  if (inputBytes.length === 0 || inputBytes.length > MAX_INLINE_INPUT_JSON_BYTES
+    || !inputJson.startsWith("{") || !inputJson.endsWith("}")) {
+    throw new Error("untrusted pure operation preview input");
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", inputBytes));
+  const input_sha256_hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const unsigned = {
+    schema_revision: 1 as const, request_id: requestId,
+    issuer: subject.issuer, audience: subject.resource, subject: subject.subject,
+    scope: "site_architect.preview_pure" as const,
+    issued_at_unix_seconds: issuedAtUnixSeconds,
+    expires_at_unix_seconds: issuedAtUnixSeconds + ATTESTATION_TTL_SECONDS,
+    nonce, operation, input_json: inputJson, input_sha256_hex,
+  };
+  const signature_hex = await hmacHex(signingKeyHex, signedInlinePurePreviewMessage(unsigned));
+  return { ...unsigned, signature_hex };
 }
 
 export function signedAdmissionMessage(
@@ -89,10 +152,6 @@ async function sealSignedProof(
     || !Number.isSafeInteger(issuedAtUnixSeconds) || issuedAtUnixSeconds <= 0) {
     throw new Error("untrusted admission signing inputs");
   }
-  const bytes = new Uint8Array(32);
-  for (let i = 0; i < bytes.length; i++) {
-    bytes[i] = Number.parseInt(signingKeyHex.slice(i * 2, i * 2 + 2), 16);
-  }
   const unsigned = {
     schema_revision: 1 as const,
     request_id: requestId,
@@ -104,9 +163,7 @@ async function sealSignedProof(
     expires_at_unix_seconds: issuedAtUnixSeconds + ATTESTATION_TTL_SECONDS,
     nonce: crypto.randomUUID(),
   };
-  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signedAdmissionMessage(unsigned))));
-  const signature_hex = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const signature_hex = await hmacHex(signingKeyHex, signedAdmissionMessage(unsigned));
   return { ...unsigned, signature_hex } as SignedOneStepAdmissionV1 | SignedOneStepStatusV1 | SignedPureCatalogV1;
 }
 
@@ -312,5 +369,63 @@ export async function readInstalledPureCatalog(
     return parsed.success ? parsed.data : unavailable("unattested_catalog_reply");
   } catch {
     return unavailable("catalog_outcome_unconfirmed");
+  }
+}
+
+/** Prepare a single pure candidate from a selected installed native contract.
+ * This only verifies a signed request and produces a pinned plan: it neither
+ * calls owner ValidateOnly nor issues SQL approval/grant or starts Temporal. */
+export async function previewInlinePureStep(
+  service: AdmissionService | undefined,
+  subject: VerifiedSubject | undefined,
+  operation: PureOperationRef,
+  input: Record<string, unknown>,
+  signingKeyHex: string | undefined,
+): Promise<PreviewReply> {
+  const unavailable = (code: Extract<PreviewReply, { status: "preview_unavailable" }>["code"]): PreviewReply =>
+    ({ schema_revision: 1, status: "preview_unavailable", code });
+  if (!subject || !validVerifiedSubject(subject)) return unavailable("verified_identity_unavailable");
+  if (!service) return unavailable("private_admission_not_configured");
+  if (!signingKeyHex || !SIGNING_KEY_HEX.test(signingKeyHex)) {
+    return unavailable("private_admission_signing_key_not_configured");
+  }
+  if (typeof input !== "object" || !input || Array.isArray(input)) {
+    return unavailable("invalid_operation_or_input");
+  }
+  let proof: SignedInlinePurePreviewV1;
+  try {
+    const inputJson = JSON.stringify(input);
+    proof = await sealInlinePurePreview(
+      subject, crypto.randomUUID(), operation, inputJson,
+      signingKeyHex, Math.floor(Date.now() / 1000),
+    );
+  } catch {
+    return unavailable("invalid_operation_or_input");
+  }
+  const body = JSON.stringify(proof);
+  if (new TextEncoder().encode(body).byteLength > MAX_INLINE_PREVIEW_BYTES) {
+    return unavailable("invalid_operation_or_input");
+  }
+  try {
+    const response = await service.fetch(new Request(PRIVATE_PREVIEW_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body, redirect: "manual", signal: AbortSignal.timeout(10_000),
+    }));
+    if (!response.ok || response.redirected
+      || Number(response.headers.get("content-length") ?? "0") > MAX_PREVIEW_REPLY_BYTES) {
+      return unavailable("preview_outcome_unconfirmed");
+    }
+    const raw = await readBoundedAdmissionReply(response, MAX_PREVIEW_REPLY_BYTES);
+    if (raw === undefined) return unavailable("unattested_preview_reply");
+    const decoded = nativeInlinePurePreviewV1Schema.safeParse(JSON.parse(raw) as unknown);
+    if (!decoded.success || decoded.data.request_id !== proof.request_id
+      || decoded.data.operation.id !== operation.id
+      || decoded.data.operation.revision !== operation.revision
+      || decoded.data.input_sha256_hex !== proof.input_sha256_hex) {
+      return unavailable("unattested_preview_reply");
+    }
+    return decoded.data;
+  } catch {
+    return unavailable("preview_outcome_unconfirmed");
   }
 }

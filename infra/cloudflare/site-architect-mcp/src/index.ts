@@ -4,9 +4,9 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import packageInfo from "../package.json" with { type: "json" };
-import { admitOneStep, readInstalledPureCatalog, readOneStepStatus, type VerifiedSubject } from "./admission.js";
+import { admitOneStep, previewInlinePureStep, readInstalledPureCatalog, readOneStepStatus, type VerifiedSubject } from "./admission.js";
 import { verifiedAccessSubject } from "./access.js";
-import { pureCatalogToolOutputV1Schema, startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
+import { inlinePurePreviewToolOutputV1Schema, pureCatalogToolOutputV1Schema, startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
 
 // These opt-in bindings are intentionally omitted from the default (offline,
 // non-public) config. The release gate must provision them before deployment;
@@ -29,6 +29,32 @@ function createServer(subject: VerifiedSubject, releaseEnv: Env) {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],
         structuredContent: { schema_revision: 1, result },
         isError: result.status !== "available",
+      };
+    },
+  );
+
+  server.registerTool(
+    "site_architect_prepare_one",
+    {
+      description: "Prepare an installed pure operation from a user-supplied JSON object. Binds exact operation and input bytes to the authenticated Access identity, and returns a candidate plan fingerprint. This is read-only authoring: owner ValidateOnly, SQL grant, Temporal Start and typed result are NOT performed.",
+      inputSchema: z.strictObject({
+        operation: z.strictObject({
+          id: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
+          revision: z.number().int().min(1).max(4_294_967_295),
+        }),
+        input: z.record(z.string(), z.json()),
+      }),
+      outputSchema: inlinePurePreviewToolOutputV1Schema,
+    },
+    async ({ operation, input }) => {
+      const result = await previewInlinePureStep(
+        releaseEnv.ONE_STEP_ADMISSION, subject, operation, input,
+        releaseEnv.ADMISSION_SIGNING_KEY_HEX,
+      );
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        structuredContent: { schema_revision: 1, result },
+        isError: result.status !== "candidate_only",
       };
     },
   );
