@@ -2,9 +2,10 @@
 
 This is an acceptance contract for issue #94, not an assertion of production
 readiness. The only canonical project source is
-`https://github.com/iamaman11/alegria-site`. Keep PR #95 in Draft; do not merge
-to `main` or enable production Start until independently witnessed end-to-end
-evidence exists.
+`https://github.com/iamaman11/alegria-site`. As of 30 November 2026, PR #95
+and PR #140 are **merged** into `main` (`387840884700a42ff1e6b97fed1709a441a87e81`).
+Their merge does **not** authorize production Start: independently witnessed,
+authenticated end-to-end acceptance remains mandatory under issue #94.
 
 ## Two different trust boundaries
 
@@ -94,11 +95,11 @@ and a real ChatGPT login still require the isolated release trial.
 | SQL grant `reserved` | One-use right was claimed | Temporal accepted it |
 | SQL grant `start_outcome_unknown` | At most one uncertain Start attempt; reconcile exact History | Safe to retry or automatically mark success |
 | Attested matching server History | Exact execution facts visible in History | Provider spend/source integrity/whole workflow accepted without receipts |
-| Owner result and independent receipts | Specific effect can be assessed | All 52 operations are user-ready |
+| Owner result and independent receipts | Specific effect can be assessed | All 52 source candidates are user-ready |
 
 ## Acceptance evidence for each operation
 
-The typed catalog and an optional 52-row planning matrix are inventories,
+The typed catalog and the accepted 52-source-candidate / 55-action matrix are inventories,
 **not** a runtime acceptance count. Promote an individual operation to
 `user_start_verified` only with evidence for all of:
 

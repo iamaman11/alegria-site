@@ -1,0 +1,139 @@
+-- Forward-only extension of the existing independently granted one-use Start.
+-- EX-02 is an installed pure, effect-free semantic owner. Its exact-hash
+-- user-supplied typed input may pass the existing narrowly bounded pure-DTO
+-- exception; this does NOT authenticate any external source or grant Start.
+-- No roles, grants, schemas, SQL issuer authority or RPC behavior change.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
+    p_request_id UUID,p_run_id UUID,p_tenant_id TEXT,p_principal_id TEXT,
+    p_policy_id TEXT,p_context_key TEXT,p_plan_hash TEXT,p_reservation_nonce UUID
+) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE g RECORD; a RECORD; b RECORD; v_now TIMESTAMPTZ;
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed'
+     OR NOT pipeline.one_step_is_separate_login_v1()
+     OR pipeline.current_session_tenant_v1() IS DISTINCT FROM p_tenant_id
+     OR p_request_id IS NULL OR p_run_id IS NULL
+     OR p_reservation_nonce IS NULL
+     OR p_reservation_nonce='00000000-0000-0000-0000-000000000000'::uuid
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_request_grants_v1','INSERT')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_request_grants_v1','UPDATE')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_request_approvals_v1','INSERT')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_principal_policies_v1','INSERT')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_principal_policies_v1','UPDATE')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_principal_policies_v1','DELETE')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_start_principals_v1','INSERT')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_start_principals_v1','UPDATE')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_one_step_start_principals_v1','DELETE')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_run_governance_v2','INSERT')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_external_source_attestations_v1','INSERT')
+     OR has_table_privilege(session_user,
+          'pipeline.operation_dag_business_runs_v1','INSERT') THEN
+     RETURN FALSE;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+      'operation-dag-business|' || p_run_id::text,0));
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+      'one-step-request|' || p_request_id::text,0));
+  v_now := clock_timestamp();
+  SELECT * INTO g FROM pipeline.operation_dag_one_step_request_grants_v1
+   WHERE request_id=p_request_id FOR UPDATE;
+  IF NOT FOUND OR g.run_id IS DISTINCT FROM p_run_id
+     OR g.tenant_id IS DISTINCT FROM p_tenant_id
+     OR g.principal_id IS DISTINCT FROM p_principal_id
+     OR g.policy_id IS DISTINCT FROM p_policy_id
+     OR g.context_key IS DISTINCT FROM p_context_key
+     OR g.plan_hash IS DISTINCT FROM p_plan_hash
+     OR g.parent_workflow_id IS DISTINCT FROM
+          'alegria-operation-dag-v2-' || p_run_id::text
+     OR g.state<>'unclaimed' OR g.revoked_at IS NOT NULL
+     OR g.issued_at>v_now OR g.expires_at<=v_now + interval '90 seconds'
+     OR g.issued_by=session_user THEN RETURN FALSE; END IF;
+  SELECT * INTO a FROM pipeline.operation_dag_one_step_request_approvals_v1
+   WHERE authorization_event_id=g.authorization_event_id;
+  IF NOT FOUND OR a.request_id IS DISTINCT FROM p_request_id
+     OR a.run_id IS DISTINCT FROM p_run_id OR a.tenant_id IS DISTINCT FROM p_tenant_id
+     OR a.principal_id IS DISTINCT FROM p_principal_id
+     OR a.policy_id IS DISTINCT FROM p_policy_id
+     OR a.context_key IS DISTINCT FROM p_context_key
+     OR a.plan_hash IS DISTINCT FROM p_plan_hash
+     OR a.expected_start IS DISTINCT FROM g.expected_start
+     OR a.limits IS DISTINCT FROM g.limits
+     OR a.revoked_at IS NOT NULL OR a.expires_at<=v_now + interval '90 seconds'
+     OR a.approved_by=session_user THEN RETURN FALSE; END IF;
+  SELECT * INTO b FROM pipeline.operation_dag_business_runs_v1
+   WHERE run_id=p_run_id;
+  IF NOT FOUND OR b.tenant_id IS DISTINCT FROM p_tenant_id
+     OR b.context_key IS DISTINCT FROM p_context_key
+     OR b.plan_hash IS DISTINCT FROM p_plan_hash
+     OR b.parent_workflow_id IS DISTINCT FROM g.parent_workflow_id
+     OR b.revoked_at IS NOT NULL OR b.expires_at<=v_now + interval '90 seconds'
+     OR b.issued_by=session_user
+     OR NOT EXISTS (SELECT 1 FROM pipeline.tenant_context_ownership o
+              WHERE o.tenant_id=p_tenant_id AND o.context_key=p_context_key) THEN
+     RETURN FALSE;
+  END IF;
+  -- The Start LOGIN's own independently provisioned identity + ceiling,
+  -- not a principal copied from the client's locator or the grant itself.
+  IF NOT EXISTS (
+      SELECT 1 FROM pipeline.operation_dag_one_step_start_principals_v1 sp
+       WHERE sp.role_name=session_user AND sp.context_key=p_context_key
+         AND sp.tenant_id=p_tenant_id AND sp.principal_id=p_principal_id
+         AND sp.policy_id=p_policy_id
+         AND pipeline.one_step_limits_within_v1(g.limits,sp.max_limits)
+  ) THEN RETURN FALSE; END IF;
+  -- An approved zero-effect *pure calculation* may consume one exact-hash
+  -- user-supplied DTO without claiming authenticated source provenance. Both
+  -- independent SQL roles already bound the exact command, payload hash,
+  -- operation, tenant, user and one-use budget. This exception is strictly
+  -- enumerated: never admit a provider/effect, a future revision, a multi-
+  -- source request or a nonzero budget through the pure-input path.
+  -- All other externally supplied inputs still REQUIRE a separately issued,
+  -- immutable raw-snapshot attestation (a URL or provenance label is not one).
+  IF NOT (
+      g.operation_revision=1
+      AND g.operation_id IN (
+          'seo_steps.extract_procedural_rules',
+          'seo_steps.normalize_serp_queries',
+          'seo_steps.build_seo_opportunities',
+          'truth.judge_completeness',
+          'truth.detect_contradictions',
+          'semantic.entity_spans'
+      )
+      AND (g.limits->>'max_effect_dispatches')::numeric=0
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=1
+  ) AND EXISTS (SELECT 1 FROM jsonb_each_text(g.expected_start->'source_payload_hashes') src
+       WHERE NOT EXISTS (
+         SELECT 1 FROM pipeline.operation_dag_external_source_attestations_v1 att
+          WHERE att.run_id=p_run_id AND att.tenant_id=p_tenant_id
+            AND att.context_key=p_context_key AND att.plan_hash=p_plan_hash
+            AND att.artifact_id=src.key AND att.payload_hash=src.value
+            AND att.revoked_at IS NULL AND att.expires_at>v_now + interval '90 seconds'
+       )) THEN RETURN FALSE; END IF;
+  UPDATE pipeline.operation_dag_one_step_request_grants_v1
+    SET state='reserved', reservation_nonce=p_reservation_nonce,
+        reserved_by=session_user,reserved_at=v_now
+    WHERE request_id=p_request_id AND state='unclaimed';
+  RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
+    UUID,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,UUID) FROM PUBLIC;
+
+COMMIT;

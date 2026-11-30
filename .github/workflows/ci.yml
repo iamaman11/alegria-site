@@ -1829,7 +1829,7 @@ jobs:
           name: rust-e2e-truth-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/truth_pure
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'temporal_semantic'
+        if: contains(fromJSON('["temporal_semantic","temporal_acquisition"]'), matrix.shard)
         with:
           name: rust-e2e-semantic-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/semantic_pure
@@ -1845,7 +1845,7 @@ jobs:
           case '${{ matrix.shard }}' in
             temporal_mixed_v6|temporal_mixed_v7|temporal_mixed_v2) kinds=(qdrant_effects v3) ;;
             temporal_dataforseo) kinds=(v3 dataforseo_effects) ;;
-            temporal_acquisition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure) ;;
+            temporal_acquisition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure) ;;
             temporal_seo_steps) kinds=(v3 seo_steps_pure) ;;
             temporal_truth) kinds=(v3 truth_pure) ;;
             temporal_semantic) kinds=(v3 acquisition_pure semantic_pure) ;;
