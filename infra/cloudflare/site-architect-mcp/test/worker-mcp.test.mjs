@@ -18,12 +18,37 @@ export default {
   fetch(request, env, ctx) {
     const aud = request.headers.get("X-Fixture-Audience");
     if (!aud) return worker.fetch(request, env, ctx);
-    const fixtureEnv = request.headers.get("X-Fixture-Admission") === "reserved" ? {
+    const admissionMode = request.headers.get("X-Fixture-Admission");
+    const fixtureEnv = admissionMode === "reserved" || admissionMode === "status" ? {
       ...env,
       ADMISSION_SIGNING_KEY_HEX: "ab".repeat(32),
       ONE_STEP_ADMISSION: {
         async fetch(admission) {
-          const { request_id } = await admission.json();
+          const proof = await admission.json();
+          const { request_id } = proof;
+          const path = new URL(admission.url).pathname;
+          if (admissionMode === "status") {
+            if (path !== "/v1/one-step/status" || proof.scope !== "site_architect.status_one") {
+              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
+            }
+            return Response.json({
+              schema_revision: 1,
+              operation: "site_architect_read_granted_single_v1",
+              status: "grant_reserved_outcome_unverified",
+              request_id,
+              canonical_run_id: "d1d8d3cf-1473-42be-9c8d-d065425e97b3",
+              parent_workflow_id: "alegria-operation-dag-v2-d1d8d3cf-1473-42be-9c8d-d065425e97b3",
+              grant_state: "reserved",
+              authorization_currently_active: false,
+              temporal_start_history_attestation: "unavailable_or_unverified",
+              execution: "not_confirmed",
+              owner_admission: "not_issued_by_status",
+              next_action: "Inspect native Temporal history independently",
+            });
+          }
+          if (path !== "/v1/one-step" || proof.scope !== "site_architect.run_one") {
+            return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
+          }
           return Response.json({
             schema_revision: 1, request_id, status: "request_reserved",
             code: "one_use_reserved_execution_unverified",
@@ -77,7 +102,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
     },
   }] }));
   try {
-    function send(path, audience, protocol, method, params = {}, reserve = false) {
+    function send(path, audience, protocol, method, params = {}, admissionMode = undefined) {
       const headers = {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
@@ -86,7 +111,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         "cf-access-authenticated-user-email": allowedEmail,
       };
       if (audience) headers["x-fixture-audience"] = audience;
-      if (reserve) headers["x-fixture-admission"] = "reserved";
+      if (admissionMode) headers["x-fixture-admission"] = admissionMode === true ? "reserved" : admissionMode;
       if (protocol === modern) {
         if (method === "tools/call") headers["mcp-name"] = params.name;
         params = {
@@ -113,9 +138,11 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal((await send("/mcp", undefined, protocol, "tools/list")).status, 403);
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
       const listed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/list"));
-      assert.deepEqual(listed.tools.map((tool) => tool.name), ["site_architect_run_one"]);
-      assert.equal(listed.tools[0].outputSchema.type, "object");
-      assert.deepEqual(listed.tools[0].outputSchema.required, ["schema_revision", "result"]);
+      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_request_status", "site_architect_run_one"]);
+      for (const tool of listed.tools) {
+        assert.equal(tool.outputSchema.type, "object");
+        assert.deepEqual(tool.outputSchema.required, ["schema_revision", "result"]);
+      }
       const called = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
         name: "site_architect_run_one",
         arguments: { request_id: "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca" },
@@ -139,6 +166,36 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
           code: "one_use_reserved_execution_unverified",
         },
       });
+      const unavailable = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_request_status",
+        arguments: { request_id: requestId },
+      }));
+      assert.equal(unavailable.isError, true);
+      assert.deepEqual(unavailable.structuredContent, {
+        schema_revision: 1,
+        result: {
+          request_id: requestId,
+          status: "status_unavailable",
+          code: "private_admission_not_configured",
+        },
+      });
+      const observed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_request_status",
+        arguments: { request_id: requestId },
+      }, "status"));
+      assert.notEqual(observed.isError, true, JSON.stringify(observed));
+      assert.equal(observed.structuredContent.schema_revision, 1);
+      assert.equal(observed.structuredContent.result.status, "observed");
+      assert.equal(observed.structuredContent.result.request_id, requestId);
+      assert.equal(observed.structuredContent.result.observation.status, "grant_reserved_outcome_unverified");
+      assert.equal(observed.structuredContent.result.observation.execution, "not_confirmed");
+      assert.equal(observed.structuredContent.result.observation.owner_admission, "not_issued_by_status");
+      const crossScopeRefused = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
+        name: "site_architect_request_status",
+        arguments: { request_id: requestId },
+      }, "reserved"));
+      assert.equal(crossScopeRefused.isError, true);
+      assert.equal(crossScopeRefused.structuredContent.result.status, "status_unavailable");
     }
   } finally {
     await runtime.dispose();

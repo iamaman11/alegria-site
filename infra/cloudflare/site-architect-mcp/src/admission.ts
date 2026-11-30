@@ -1,4 +1,7 @@
-import { admissionReplyV1Schema, startReplyV1Schema, type SignedOneStepAdmissionV1 } from "./wire.ts";
+import {
+  admissionReplyV1Schema, nativeRequestStatusV1Schema, startReplyV1Schema, statusReplyV1Schema,
+  type SignedOneStepAdmissionV1, type SignedOneStepStatusV1,
+} from "./wire.ts";
 import type { z } from "zod";
 export type { SignedOneStepAdmissionV1 } from "./wire.ts";
 
@@ -11,10 +14,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SAFE_ID = /^[\w.:-]{1,256}$/;
 const SIGNING_KEY_HEX = /^[0-9a-f]{64}$/;
 const EXACT_SCOPE = "site_architect.run_one";
+const STATUS_SCOPE = "site_architect.status_one";
 const PRIVATE_ADMISSION_URL = "http://admission.internal/v1/one-step";
+const PRIVATE_STATUS_URL = "http://admission.internal/v1/one-step/status";
 const ATTESTATION_TTL_SECONDS = 30;
 const MAX_ADMISSION_REPLY_BYTES = 2048;
+const MAX_STATUS_REPLY_BYTES = 4096;
+// Native status may take 15s to establish the SQL pool, 15s for the scoped
+// snapshot and 30s to independently attest exact Temporal server History.
+// An authorized read must not be truncated by the 10s *Start* transport limit.
+const STATUS_READ_TIMEOUT_MS = 75_000;
 export type StartReply = z.infer<typeof startReplyV1Schema>;
+export type StatusReply = z.infer<typeof statusReplyV1Schema>;
 
 export interface AdmissionService {
   fetch(request: Request): Promise<Response>;
@@ -26,7 +37,9 @@ export interface VerifiedSubject {
   resource: string;
 }
 
-export function signedAdmissionMessage(input: Omit<SignedOneStepAdmissionV1, "signature_hex">): string {
+export function signedAdmissionMessage(
+  input: Omit<SignedOneStepAdmissionV1 | SignedOneStepStatusV1, "signature_hex">,
+): string {
   return [
     "site-architect-admission-v1", input.request_id, input.issuer,
     input.audience, input.subject, input.scope,
@@ -40,6 +53,25 @@ export async function sealOneStepAdmission(
   signingKeyHex: string,
   issuedAtUnixSeconds: number,
 ): Promise<SignedOneStepAdmissionV1> {
+  return sealSignedProof(subject, requestId, signingKeyHex, issuedAtUnixSeconds, EXACT_SCOPE) as Promise<SignedOneStepAdmissionV1>;
+}
+
+export async function sealOneStepStatus(
+  subject: VerifiedSubject,
+  requestId: string,
+  signingKeyHex: string,
+  issuedAtUnixSeconds: number,
+): Promise<SignedOneStepStatusV1> {
+  return sealSignedProof(subject, requestId, signingKeyHex, issuedAtUnixSeconds, STATUS_SCOPE) as Promise<SignedOneStepStatusV1>;
+}
+
+async function sealSignedProof(
+  subject: VerifiedSubject,
+  requestId: string,
+  signingKeyHex: string,
+  issuedAtUnixSeconds: number,
+  scope: typeof EXACT_SCOPE | typeof STATUS_SCOPE,
+): Promise<SignedOneStepAdmissionV1 | SignedOneStepStatusV1> {
   if (!validRequestId(requestId) || !validVerifiedSubject(subject)
     || !SIGNING_KEY_HEX.test(signingKeyHex)
     || !Number.isSafeInteger(issuedAtUnixSeconds) || issuedAtUnixSeconds <= 0) {
@@ -49,13 +81,13 @@ export async function sealOneStepAdmission(
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = Number.parseInt(signingKeyHex.slice(i * 2, i * 2 + 2), 16);
   }
-  const unsigned: Omit<SignedOneStepAdmissionV1, "signature_hex"> = {
+  const unsigned = {
     schema_revision: 1 as const,
     request_id: requestId,
     issuer: subject.issuer,
     audience: subject.resource,
     subject: subject.subject,
-    scope: EXACT_SCOPE,
+    scope,
     issued_at_unix_seconds: issuedAtUnixSeconds,
     expires_at_unix_seconds: issuedAtUnixSeconds + ATTESTATION_TTL_SECONDS,
     nonce: crypto.randomUUID(),
@@ -103,7 +135,9 @@ export function parseAdmissionReply(raw: unknown, requestId: string): StartReply
 
 // A private service can fail or be misconfigured. Never buffer an unbounded
 // response in a public-facing Worker, even when Content-Length is missing.
-async function readBoundedAdmissionReply(response: Response): Promise<string | undefined> {
+async function readBoundedAdmissionReply(
+  response: Response, maxBytes = MAX_ADMISSION_REPLY_BYTES,
+): Promise<string | undefined> {
   const reader = response.body?.getReader();
   if (!reader) return undefined;
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -113,7 +147,7 @@ async function readBoundedAdmissionReply(response: Response): Promise<string | u
     const { done, value } = await reader.read();
     if (done) return body + decoder.decode();
     total += value.byteLength;
-    if (total > MAX_ADMISSION_REPLY_BYTES) {
+    if (total > maxBytes) {
       await reader.cancel();
       return undefined;
     }
@@ -173,5 +207,58 @@ export async function admitOneStep(
     return parseAdmissionReply(JSON.parse(text) as unknown, requestId);
   } catch {
     return reply(requestId, "start_outcome_unknown", "admission_outcome_unconfirmed");
+  }
+}
+
+function statusUnavailable(
+  requestId: string, code: Extract<StatusReply, { status: "status_unavailable" }>["code"],
+): StatusReply {
+  return statusReplyV1Schema.parse({ request_id: requestId, status: "status_unavailable", code });
+}
+
+/** Strictly read-only. A status proof has a distinct HMAC scope and never
+ * invokes the one-use Start, grant issuer or operator reconciliation. */
+export async function readOneStepStatus(
+  service: AdmissionService | undefined,
+  subject: VerifiedSubject | undefined,
+  requestId: string,
+  signingKeyHex: string | undefined,
+): Promise<StatusReply> {
+  if (!validRequestId(requestId)) return statusUnavailable(requestId, "invalid_request_id");
+  if (!subject || !validVerifiedSubject(subject)) {
+    return statusUnavailable(requestId, "verified_identity_unavailable");
+  }
+  if (!service) return statusUnavailable(requestId, "private_admission_not_configured");
+  if (!signingKeyHex || !SIGNING_KEY_HEX.test(signingKeyHex)) {
+    return statusUnavailable(requestId, "private_admission_signing_key_not_configured");
+  }
+  let body: string;
+  try {
+    body = JSON.stringify(await sealOneStepStatus(
+      subject, requestId, signingKeyHex, Math.floor(Date.now() / 1000),
+    ));
+  } catch {
+    return statusUnavailable(requestId, "status_signature_unavailable");
+  }
+  try {
+    const response = await service.fetch(new Request(PRIVATE_STATUS_URL, {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+      redirect: "manual", signal: AbortSignal.timeout(STATUS_READ_TIMEOUT_MS),
+    }));
+    if (!response.ok || response.redirected
+      || Number(response.headers.get("content-length") ?? "0") > MAX_STATUS_REPLY_BYTES) {
+      return statusUnavailable(requestId, "status_outcome_unconfirmed");
+    }
+    const wire = await readBoundedAdmissionReply(response, MAX_STATUS_REPLY_BYTES);
+    if (wire === undefined) return statusUnavailable(requestId, "unattested_status_reply");
+    const decoded = nativeRequestStatusV1Schema.safeParse(JSON.parse(wire) as unknown);
+    if (!decoded.success || decoded.data.request_id !== requestId) {
+      return statusUnavailable(requestId, "unattested_status_reply");
+    }
+    return statusReplyV1Schema.parse({
+      request_id: requestId, status: "observed", observation: decoded.data,
+    });
+  } catch {
+    return statusUnavailable(requestId, "status_outcome_unconfirmed");
   }
 }

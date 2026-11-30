@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   admitOneStep,
   parseAdmissionReply,
+  readOneStepStatus,
   sealOneStepAdmission,
+  sealOneStepStatus,
   signedAdmissionMessage,
   validRequestId,
   validVerifiedSubject,
@@ -19,6 +21,21 @@ const subject: VerifiedSubject = {
   subject: "verified-human-123",
   resource: "https://mcp.example.org/mcp",
 };
+
+const safeNativeStatus = {
+  schema_revision: 1,
+  operation: "site_architect_read_granted_single_v1",
+  status: "grant_reserved_outcome_unverified",
+  request_id: requestId,
+  canonical_run_id: "d1d8d3cf-1473-42be-9c8d-d065425e97b3",
+  parent_workflow_id: "alegria-operation-dag-v2-d1d8d3cf-1473-42be-9c8d-d065425e97b3",
+  grant_state: "reserved",
+  authorization_currently_active: false,
+  temporal_start_history_attestation: "unavailable_or_unverified",
+  execution: "not_confirmed",
+  owner_admission: "not_issued_by_status",
+  next_action: "Check native Temporal history independently before relying on an execution result.",
+} as const;
 
 test("reject malformed, nil or caller-shaped request IDs", () => {
   assert.equal(validRequestId(requestId), true);
@@ -69,6 +86,128 @@ test("one-step attestation is scoped, 30-second HMAC-bound and cannot be modifie
   const staticMac = new Uint8Array(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(staticMessage)));
   assert.equal(Array.from(staticMac, (value) => value.toString(16).padStart(2, "0")).join(""), "c02cd955c775580df128b99f73873c1443b19575b8f4e552f5b53e4d1d70eaea");
   await assert.rejects(sealOneStepAdmission(subject, requestId, "bad-secret", 1_900_000_000));
+});
+
+test("status and Start proofs are cryptographically separated; neither scope can be relabeled", async () => {
+  const start = await sealOneStepAdmission(subject, requestId, signingKeyHex, 1_900_000_000);
+  const status = await sealOneStepStatus(subject, requestId, signingKeyHex, 1_900_000_000);
+  const bytes = Uint8Array.from(signingKeyHex.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const decode = (hex: string) => Uint8Array.from(hex.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+  const unsigned = ({ signature_hex: _discard, ...fields }: typeof start | typeof status) => fields;
+  assert.equal(start.scope, "site_architect.run_one");
+  assert.equal(status.scope, "site_architect.status_one");
+  assert.equal(status.expires_at_unix_seconds - status.issued_at_unix_seconds, 30);
+  assert.equal(await crypto.subtle.verify("HMAC", key, decode(status.signature_hex), new TextEncoder().encode(signedAdmissionMessage(unsigned(status)))), true);
+  assert.equal(await crypto.subtle.verify("HMAC", key, decode(status.signature_hex), new TextEncoder().encode(signedAdmissionMessage({ ...unsigned(status), scope: "site_architect.run_one" }))), false);
+  assert.equal(await crypto.subtle.verify("HMAC", key, decode(start.signature_hex), new TextEncoder().encode(signedAdmissionMessage({ ...unsigned(start), scope: "site_architect.status_one" }))), false);
+  await assert.rejects(sealOneStepStatus(subject, requestId, "bad-secret", 1_900_000_000));
+});
+
+test("status read uses its own private endpoint, exact verified identity, and returns only native observations", async () => {
+  let calls = 0;
+  const service: AdmissionService = { fetch: async (request) => {
+    calls++;
+    assert.equal(request.url, "http://admission.internal/v1/one-step/status");
+    assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "manual");
+    assert.equal(request.headers.get("authorization"), null);
+    assert.equal(request.headers.get("content-type"), "application/json");
+    const body = await request.json() as Awaited<ReturnType<typeof sealOneStepStatus>>;
+    assert.equal(body.scope, "site_architect.status_one");
+    assert.equal(body.request_id, requestId);
+    assert.equal(body.issuer, subject.issuer);
+    assert.equal(body.audience, subject.resource);
+    assert.equal(body.subject, subject.subject);
+    assert.match(body.signature_hex, /^[0-9a-f]{64}$/);
+    assert.equal(body.expires_at_unix_seconds - body.issued_at_unix_seconds, 30);
+    return Response.json(safeNativeStatus);
+  }};
+  assert.deepEqual(await readOneStepStatus(service, subject, requestId, signingKeyHex), {
+    request_id: requestId, status: "observed", observation: safeNativeStatus,
+  });
+  assert.equal(calls, 1);
+});
+
+test("status transport recognizes six independently constrained SQL/Temporal states", async () => {
+  const cases = [
+    { grant_state: "unclaimed", status: "grant_unclaimed", temporal_start_history_attestation: "unavailable_or_unverified" },
+    { grant_state: "reserved", status: "grant_reserved_outcome_unverified", temporal_start_history_attestation: "unavailable_or_unverified" },
+    { grant_state: "start_outcome_unknown", status: "start_outcome_unknown", temporal_start_history_attestation: "unavailable_or_unverified" },
+    {
+      grant_state: "start_outcome_unknown", status: "temporal_start_history_verified_grant_pending_confirmation",
+      temporal_start_history_attestation: "exact_server_history_matches_independent_sql_governance",
+      parent_workflow_run_id: "temporal-server-run-001",
+    },
+    { grant_state: "start_confirmed", status: "sql_grant_confirmed_history_unverified", temporal_start_history_attestation: "unavailable_or_unverified" },
+    {
+      grant_state: "start_confirmed", status: "temporal_start_history_verified_grant_confirmed",
+      temporal_start_history_attestation: "exact_server_history_matches_independent_sql_governance",
+      parent_workflow_run_id: "temporal-server-run-002",
+    },
+  ];
+  for (const fields of cases) {
+    const nativeStatus = { ...safeNativeStatus, ...fields };
+    const service: AdmissionService = { fetch: async () => Response.json(nativeStatus) };
+    assert.deepEqual(await readOneStepStatus(service, subject, requestId, signingKeyHex), {
+      request_id: requestId, status: "observed", observation: nativeStatus,
+    });
+  }
+});
+
+test("status cannot dispatch without identity, canonical request ID, service or signer", async () => {
+  let calls = 0;
+  const service: AdmissionService = { fetch: async () => { calls++; throw Error("must not be called"); } };
+  const cases = [
+    ["../../private", subject, signingKeyHex, "invalid_request_id"],
+    [requestId, undefined, signingKeyHex, "verified_identity_unavailable"],
+    [requestId, { ...subject, subject: "forged\nidentity" }, signingKeyHex, "verified_identity_unavailable"],
+    [requestId, subject, undefined, "private_admission_signing_key_not_configured"],
+    [requestId, subject, "invalid", "private_admission_signing_key_not_configured"],
+  ] as const;
+  for (const [id, identity, signer, expected] of cases) {
+    assert.deepEqual(await readOneStepStatus(service, identity, id, signer), {
+      request_id: id, status: "status_unavailable", code: expected,
+    });
+  }
+  assert.deepEqual(await readOneStepStatus(undefined, subject, requestId, signingKeyHex), {
+    request_id: requestId, status: "status_unavailable", code: "private_admission_not_configured",
+  });
+  assert.equal(calls, 0);
+});
+
+test("untrusted status transport, shapes, identity mismatch and oversized bodies fail closed without retries", async () => {
+  const badStatus = [
+    { ...safeNativeStatus, request_id: "f1b7be91-9213-4a91-8a28-11c83d5a4726" },
+    { ...safeNativeStatus, parent_workflow_id: "attacker-workflow" },
+    { ...safeNativeStatus, status: "grant_unclaimed" },
+    { ...safeNativeStatus, grant_state: "start_confirmed" },
+    { ...safeNativeStatus, parent_workflow_run_id: "unverified-temporal-run" },
+    { ...safeNativeStatus, temporal_start_history_attestation: "exact_server_history_matches_independent_sql_governance" },
+    { ...safeNativeStatus, status: "owner_execution_confirmed" },
+    { ...safeNativeStatus, execution: "complete" },
+    { ...safeNativeStatus, owner_admission: "issued" },
+    { ...safeNativeStatus, private_token: "secret" },
+    { ...safeNativeStatus, authorization_currently_active: "true" },
+    { ...safeNativeStatus, parent_workflow_run_id: null },
+    { ...safeNativeStatus, next_action: "x".repeat(1025) },
+  ];
+  const services: AdmissionService[] = [
+    { fetch: async () => { throw Error("connection reset"); } },
+    { fetch: async () => Response.json({ detail: "auth refused" }, { status: 403 }) },
+    { fetch: async () => Response.redirect("https://elsewhere.example.test/target") },
+    { fetch: async () => new Response("{".repeat(5000), { headers: { "content-type": "application/json" } }) },
+    { fetch: async () => new Response("{}", { headers: { "content-length": "5000" } }) },
+    { fetch: async () => new Response("broken JSON") },
+    ...badStatus.map((value) => ({ fetch: async () => Response.json(value) })),
+  ];
+  for (const service of services) {
+    let calls = 0;
+    const guarded: AdmissionService = { fetch: async (request) => { calls++; return service.fetch(request); } };
+    const result = await readOneStepStatus(guarded, subject, requestId, signingKeyHex);
+    assert.equal(result.status, "status_unavailable", JSON.stringify(result));
+    assert.equal(calls, 1, "no automatic retry, especially after an ambiguous response");
+  }
 });
 
 test("private handoff carries signed verified subject and opaque ID; never a bearer token", async () => {

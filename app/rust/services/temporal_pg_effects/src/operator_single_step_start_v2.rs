@@ -18,11 +18,12 @@ use operation_protocol::{
     decode_admission_signing_key_v1, operation_dag_parent_workflow_id_v2,
     preflight_issued_one_step_request_for_reservation_v1,
     preflight_unadmitted_single_operation_v2_start, verify_external_source_record_v1,
-    verify_signed_one_step_admission_v1, ArtifactId, IndependentlyAuthenticatedOneStepPolicyV1,
-    OneStepRequestIssuanceStateV1, OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1,
-    OperationDagRunV6, OperationId, OperationRef, PlanHash, SignedOneStepAdmissionV1,
-    SiteArchitectExpectedStartV1, TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1,
-    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
+    verify_signed_one_step_admission_v1, verify_signed_one_step_status_v1, ArtifactId,
+    IndependentlyAuthenticatedOneStepPolicyV1, OneStepRequestIssuanceStateV1,
+    OneStepResourceLimitsV1, OpaqueOneStepRequestLocatorV1, OperationDagRunV6, OperationId,
+    OperationRef, PlanHash, SignedOneStepAdmissionV1, SiteArchitectExpectedStartV1,
+    TrustedExternalSourceRecordV1, TrustedOneStepRequestGrantV1, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, EXTERNAL_SOURCE_ADMISSION_SCHEMA_REVISION_V1,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
@@ -934,12 +935,21 @@ pub(super) async fn read_granted_single_status_from_private_locator(path: &Path)
 async fn try_read_granted_single_status_from_private_locator(
     path: &Path,
 ) -> Result<SafeGrantedStartStatusV1> {
-    let policy = checked_granted_status_policy(|key| env::var(key).ok())?;
     let bytes = operator_dag_governance::read_private_operator_file(
         path,
         "private one-shot status request locator",
     )?;
     let locator = decode_granted_start_status_locator(&bytes)?;
+    try_read_granted_single_status(locator.request_id).await
+}
+
+// Shared internal read from the independently scoped SQL and exact Temporal
+// server History. The signed ingress can supply only a verified opaque UUID;
+// it cannot choose tenant, principal, run ID, SQL role or endpoint.
+async fn try_read_granted_single_status(
+    request_id: uuid::Uuid,
+) -> Result<SafeGrantedStartStatusV1> {
+    let policy = checked_granted_status_policy(|key| env::var(key).ok())?;
     let pool = timeout(
         Duration::from_secs(15),
         checked_one_shot_status_pool(&policy.tenant),
@@ -951,7 +961,7 @@ async fn try_read_granted_single_status_from_private_locator(
     // tenant from enumerating another user's request via a UUID.
     let snapshot = timeout(
         Duration::from_secs(15),
-        checked_granted_status_snapshot(&pool, &policy, locator.request_id),
+        checked_granted_status_snapshot(&pool, &policy, request_id),
     )
     .await
     .context("one-shot status grant read timed out")??;
@@ -983,7 +993,7 @@ async fn try_read_granted_single_status_from_private_locator(
         schema_revision: 1,
         operation: "site_architect_read_granted_single_v1",
         status: snapshot.state.status(exact_server_history),
-        request_id: locator.request_id,
+        request_id,
         canonical_run_id: snapshot.canonical_run_id,
         parent_workflow_id: snapshot.workflow_id,
         grant_state: snapshot.state.as_str(),
@@ -1672,6 +1682,41 @@ fn authorize_signed_one_step_request_bytes(
     signed_bytes: &[u8],
     private_intent_path: &Path,
 ) -> Result<AuthorizedSignedIntent> {
+    let verified_request_id = verify_signed_request_id(signed_bytes, false)?;
+    let intent_bytes = operator_dag_governance::read_private_operator_file(
+        private_intent_path,
+        "separately stored one-use granted private intent",
+    )?;
+    let intent: GrantedSingleOperationStartIntentV1 = serde_json::from_slice(&intent_bytes)
+        .context("invalid stored one-use granted private intent")?;
+    ensure!(
+        serde_json::to_vec(&intent)? == intent_bytes && intent.schema_revision == 1,
+        "noncanonical private granted Start intent"
+    );
+    ensure!(
+        intent.request_id == verified_request_id,
+        "signed ingress request differs from private granted intent"
+    );
+    Ok(AuthorizedSignedIntent(intent_bytes))
+}
+
+/// Separate signed read scope; neither proof can be replayed as the other.
+/// The SQL status enable flag and tenant/principal policy are independently
+/// checked again by the read implementation, after this signature check.
+pub(super) async fn read_signed_granted_single_status_bytes(
+    signed_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    let request_id = verify_signed_request_id(signed_bytes, true)?;
+    let status = try_read_granted_single_status(uuid::Uuid::parse_str(&request_id)?).await?;
+    let response = serde_json::to_vec(&status)?;
+    ensure!(
+        response.len() <= 4096,
+        "signed one-shot status exceeds reply budget"
+    );
+    Ok(response)
+}
+
+fn verify_signed_request_id(signed_bytes: &[u8], read_only: bool) -> Result<String> {
     ensure!(
         !signed_bytes.is_empty() && signed_bytes.len() <= 2048,
         "signed ingress proof exceeds the fixed wire bound"
@@ -1700,31 +1745,29 @@ fn authorize_signed_one_step_request_bytes(
         .duration_since(UNIX_EPOCH)
         .context("operator clock invalid")?
         .as_secs() as i64;
-    verify_signed_one_step_admission_v1(
-        signed_bytes,
-        &key,
-        &issuer,
-        &audience,
-        &subject,
-        &signed.request_id,
-        now,
-    )
-    .context("remote MCP ingress signature or identity invalid")?;
-    let intent_bytes = operator_dag_governance::read_private_operator_file(
-        private_intent_path,
-        "separately stored one-use granted private intent",
-    )?;
-    let intent: GrantedSingleOperationStartIntentV1 = serde_json::from_slice(&intent_bytes)
-        .context("invalid stored one-use granted private intent")?;
-    ensure!(
-        serde_json::to_vec(&intent)? == intent_bytes && intent.schema_revision == 1,
-        "noncanonical private granted Start intent"
-    );
-    ensure!(
-        intent.request_id == signed.request_id,
-        "signed ingress request differs from private granted intent"
-    );
-    Ok(AuthorizedSignedIntent(intent_bytes))
+    let verified = if read_only {
+        verify_signed_one_step_status_v1(
+            signed_bytes,
+            &key,
+            &issuer,
+            &audience,
+            &subject,
+            &signed.request_id,
+            now,
+        )
+    } else {
+        verify_signed_one_step_admission_v1(
+            signed_bytes,
+            &key,
+            &issuer,
+            &audience,
+            &subject,
+            &signed.request_id,
+            now,
+        )
+    };
+    verified.context("remote MCP ingress signature, scope or identity invalid")?;
+    Ok(signed.request_id)
 }
 
 /// Returns `Err` only for an admission refused before any SQL/Temporal effect,

@@ -1,11 +1,11 @@
-// One-tool MCP behind Cloudflare Access Managed OAuth. Access handles human
+// Single-boundary MCP behind Cloudflare Access Managed OAuth. Access handles human
 // sign-in; this Worker independently pins app audience and verified user.
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
-import { admitOneStep, type VerifiedSubject } from "./admission.js";
+import { admitOneStep, readOneStepStatus, type VerifiedSubject } from "./admission.js";
 import { verifiedAccessSubject } from "./access.js";
-import { startToolOutputV1Schema } from "./wire.js";
+import { startToolOutputV1Schema, statusToolOutputV1Schema } from "./wire.js";
 
 // These opt-in bindings are intentionally omitted from the default (offline,
 // non-public) config. The release gate must provision them before deployment;
@@ -34,6 +34,28 @@ function createServer(subject: VerifiedSubject, releaseEnv: Env) {
       };
     },
   );
+
+  server.registerTool(
+    "site_architect_request_status",
+    {
+      description: "Read independent SQL grant and exact Temporal Start-history status for one approved request_id. Read-only: never starts, retries, confirms, authorizes or reports an owner/provider result.",
+      inputSchema: z.object({ request_id: z.uuid() }).strict(),
+      outputSchema: statusToolOutputV1Schema,
+    },
+    async ({ request_id }) => {
+      const result = await readOneStepStatus(
+        releaseEnv.ONE_STEP_ADMISSION,
+        subject,
+        request_id,
+        releaseEnv.ADMISSION_SIGNING_KEY_HEX,
+      );
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        structuredContent: { schema_revision: 1, result },
+        isError: result.status !== "observed",
+      };
+    },
+  );
   return server;
 }
 
@@ -55,7 +77,8 @@ export default {
       return new Response("Access identity required", { status: 403 });
     }
     // Request-local factory: no mutable global identity and no second OAuth
-    // server. Access app policy grants only this single mutating MCP tool;
+    // server. One mutating MCP Start tool plus a separately signed read-only
+    // status tool; neither can issue new SQL grants or provider operations.
     // the native operator still requires its own signed one-use SQL grant.
     // Both MCP wire generations pass through the Access check above on every
     // request. The older transport also uses the same request-local factory.
