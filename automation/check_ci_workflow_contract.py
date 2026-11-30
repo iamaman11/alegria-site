@@ -19,7 +19,8 @@ from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNERS = (
-    "architecture-and-rust", "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
+    "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e",
+    "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness",
     "rust-e2e-pg-harness", "rust-e2e-outbox-harness", "rust-e2e-legacy-binaries",
@@ -134,7 +135,7 @@ def check() -> None:
     assert len(re.findall(r"(?m)^    if: github.event_name == 'pull_request' && needs\.impact\.result == 'success' && contains\(", workflow)) == len(OWNERS)
     # The real Outbox quarantine fence must be a required PR architecture
     # regression, not merely an opt-in comprehensive/deep check.
-    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-e2e-graph-harness:\n", 1)[0]
+    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-scoped-cargo-tests:\n", 1)[0]
     assert "python3 automation/check_reliability_contracts.py" in architecture
     for inventory_gate in (
         "python3 automation/check_temporal_activity_owner_inventory.py",
@@ -268,7 +269,7 @@ def check() -> None:
 
     # The full workspace unit suite runs in the existing verify owner while
     # architecture runs Worker/E2E. Scoped edits retain Rust's narrow runner.
-    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-e2e-graph-harness:\n", 1)[0]
+    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-scoped-cargo-tests:\n", 1)[0]
     product = workflow.split("  product-truth:\n", 1)[1].split("  rust-security:\n", 1)[0]
     verify = workflow.split("  verify:\n", 1)[1].split("  windows-operator-smoke:\n", 1)[0]
     assert "python3 automation/run_scoped_cargo_feedback.py" in architecture
@@ -290,11 +291,57 @@ def check() -> None:
     assert "report.get('scope') not in {'none', 'scoped', 'full'}" in workflow
     assert "not {'architecture-and-rust', 'verify'}.issubset(selected)" in workflow
     assert "f.write('cargo_scope=' + report['scope'] + '\\n')" in workflow
-    assert "if: needs.impact.outputs.cargo_scope != 'full'" in architecture
+    assert "if: needs.impact.outputs.cargo_scope == 'scoped'" in architecture
     assert "--delegate-workspace-unit-tests-to-verify" not in architecture
-    assert "run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json" in architecture
+    assert "run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only" in architecture
     assert 'git fetch --depth=1 origin "refs/pull/${CI_PR_NUMBER}/head"' in architecture
     assert 'test "$(git rev-parse FETCH_HEAD)" = "${CI_SOURCE_SHA}"' in architecture
+
+    # Three independently gated owners must cover every source-selected
+    # scoped command. The architecture job checks dependent consumers, the
+    # Cargo test job runs direct unit tests and each native E2E runs in a
+    # separate matrix slot. A scope=none change may still select physical E2E.
+    scoped_tests = workflow.split("  rust-scoped-cargo-tests:\n", 1)[1].split(
+        "  rust-scoped-native-e2e:\n", 1
+    )[0]
+    scoped_e2e = workflow.split("  rust-scoped-native-e2e:\n", 1)[1].split(
+        "  rust-e2e-graph-harness:\n", 1
+    )[0]
+    assert "--scoped-test-only" in scoped_tests and "--scoped-check-only" not in scoped_tests
+    assert "--scoped-suite \"$CI_SCOPED_SUITE\"" in scoped_e2e
+    assert "Publish scoped Cargo unit-test feedback" in scoped_tests
+    assert "Publish scoped native E2E feedback" in scoped_e2e
+    assert "path: automation/reports/scoped_cargo_feedback_tests.json" in scoped_tests
+    assert "path: automation/reports/scoped_cargo_feedback_suite_*.json" in scoped_e2e
+    assert "--scoped-cargo-only" not in architecture + scoped_tests + scoped_e2e
+    assert "needs: impact\n" in scoped_tests and "needs: impact\n" in scoped_e2e
+    assert "cargo_scope == 'scoped'" in scoped_tests
+    assert "cargo_scope != 'full'" in scoped_e2e
+    assert "suite: ${{ fromJSON(needs.impact.outputs.scoped_native_e2e_suites) }}" in scoped_e2e
+    assert "fail-fast: false" in scoped_e2e
+    assert "CI_SCOPED_SUITE: ${{ matrix.suite }}" in scoped_e2e
+    assert "CI_EXPECTED_SCOPED_SUITES: ${{ needs.impact.outputs.scoped_native_e2e_suites }}" in scoped_e2e
+    assert "expected != selected" in scoped_e2e
+    assert "os.environ['CI_SCOPED_SUITE'] == 'not_applicable'" in scoped_e2e
+    assert "report['source_sha'] != os.environ['GITHUB_SHA']" in scoped_e2e
+    assert "test \"${CI_PLAN_SHA}\" = \"${GITHUB_SHA}\"" in scoped_e2e
+    assert "test \"$(git rev-parse FETCH_HEAD)\" = \"${CI_SOURCE_SHA}\"" in scoped_e2e
+    for job in (scoped_tests, scoped_e2e):
+        assert "uses: actions/download-artifact@v7" in job
+        assert "name: ci-owner-impact" in job
+        assert "uses: actions/cache/restore@v4" in job
+        assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
+        assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
+        assert "uses: actions/github-script@v8" in job
+        assert "sudo install -d -o root -g root -m 0755 /etc/alegria" in job
+        assert "npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund" in job
+        assert "continue-on-error" not in job
+    for required in ("rust-scoped-cargo-tests", "rust-scoped-native-e2e"):
+        assert f"      - {required}\n" in gate
+    assert "scoped_native_e2e_suites: ${{ steps.decide.outputs.scoped_native_e2e_suites }}" in workflow
+    assert "scoped_native_e2e_suites_for_report(report)" in impact
+    assert "CI_SCOPED_NATIVE_E2E_SUITES: ${{ needs.impact.outputs.scoped_native_e2e_suites }}" in gate
+
     def job_block(name: str, next_job: str) -> str:
         return workflow.split(f"  {name}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
 
@@ -622,7 +669,7 @@ def check() -> None:
     # Architecture's real Temporal and graph container suites must not compete
     # on the same runner: CI #492 proved no speed gain and a 40s startup delay.
     assert "--parallel-architecture-e2e" not in architecture
-    assert 'run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json' in architecture
+    assert 'run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
     assert "cache-mode: write" not in workflow
     assert "cargo test -p integration_harness --features e2e" not in architecture
     assert "  rust-contract-smokes:\n" not in workflow

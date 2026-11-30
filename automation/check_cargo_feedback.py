@@ -25,7 +25,8 @@ from run_scoped_cargo_feedback import (
     cargo_commands_for_ci, exact_verify_e2e_filter,
     main as run_scoped_cargo_feedback, precompiled_verify_executable,
     run_exact_precompiled_e2e_shard, run_precompiled_e2e_suites,
-    run_precompiled_e2e_suite, selected_preparations, suite_runtime_environment,
+    run_precompiled_e2e_suite, scoped_suite_expected_test_count, scoped_suite_for_ci,
+    selected_preparations, suite_runtime_environment,
     stage_selected_runtime_binaries,
 )
 
@@ -82,6 +83,18 @@ class CargoFeedbackTests(unittest.TestCase):
         self.assertEqual(result["artifact_evidence"], "unavailable")
         self.assertEqual(result["rebuilt_workspace_targets"], [])
         self.assertIsNone(result["compiler_seconds"])
+
+    def test_cargo_feedback_counts_real_test_runner_summaries_even_with_color(self) -> None:
+        test_lines = [
+            "running 2 tests\n",
+            "\x1b[32mtest result: ok. 2 passed; 0 failed; 0 ignored\x1b[0m\n",
+        ]
+        with patch("cargo_feedback.subprocess.Popen", return_value=FakeProcess(test_lines)):
+            result = run_cargo(
+                ["cargo", "test", "--locked", "-p", "integration_harness"],
+                cwd=WORKSPACE, output=io.StringIO(),
+            )
+        self.assertEqual(result["test_passed_counts"], [2])
 
     def test_failure_is_logged_but_never_turns_into_success(self) -> None:
         output = io.StringIO()
@@ -237,6 +250,149 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 )).read_text(encoding="utf-8")
             )
         return executions, lines, measurements
+
+    def run_scoped_stage(
+        self, selected_suites: list[str], *arguments: str,
+        analysis: str = "scoped", scope: str = "scoped",
+        observed_tests: list[int] | None = None,
+    ) -> tuple[list[list[str]], list[str], str, dict]:
+        report = self.report(selected_suites)
+        report.update({"analysis": analysis, "scope": scope})
+        commands: list[list[str]] = []
+        staged: list[str] = []
+
+        def record(command: list[str], **_kwargs: object) -> dict:
+            commands.append(command)
+            return {
+                "command": command, "exit_code": 0,
+                "test_passed_counts": (
+                    [1] if observed_tests is None else observed_tests
+                ) if "--lib" in command else [],
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report_path = root / "impact.json"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            with (
+                patch("run_scoped_cargo_feedback.ROOT", root),
+                patch("run_scoped_cargo_feedback.WORKSPACE", root / "app/rust"),
+                patch("run_scoped_cargo_feedback.subprocess.check_output",
+                      return_value="exact-test-source-sha\n"),
+                patch("run_scoped_cargo_feedback.commands_for_report",
+                      return_value=[
+                          ["cargo", "check", "--locked", "--package", "cms_domain"],
+                          ["cargo", "test", "--locked", "--package", "cms_domain"],
+                      ]),
+                patch("run_scoped_cargo_feedback.run_cargo", side_effect=record),
+                patch("run_scoped_cargo_feedback.stage_selected_runtime_binaries",
+                      side_effect=staged.append),
+                patch("run_scoped_cargo_feedback.suite_runtime_environment", return_value={}),
+                patch.object(sys, "argv", ["runner", "--report", str(report_path), *arguments]),
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                self.assertEqual(run_scoped_cargo_feedback(), 0)
+                text = output.getvalue()
+            selected_name = arguments[-1] if "--scoped-suite" in arguments else None
+            output_name = (
+                f"scoped_cargo_feedback_suite_{selected_name}.json"
+                if selected_name else (
+                    "scoped_cargo_feedback_tests.json"
+                    if "--scoped-test-only" in arguments else "scoped_cargo_feedback.json"
+                )
+            )
+            evidence = json.loads(
+                (root / "automation/reports" / output_name).read_text(encoding="utf-8")
+            )
+            return commands, staged, text, evidence
+
+    def test_scoped_cargo_only_keeps_all_direct_crate_tests_and_delegates_only_e2e(self) -> None:
+        commands, staged, output, evidence = self.run_scoped_stage(
+            ["pure_dag_v3", "seo_steps_native_v2"], "--scoped-cargo-only",
+        )
+        self.assertEqual(commands, [
+            ["cargo", "check", "--locked", "--package", "cms_domain"],
+            ["cargo", "test", "--locked", "--package", "cms_domain"],
+        ])
+        self.assertEqual(staged, [])
+        self.assertNotIn("CI_SUITE_PREPARE=", output)
+        self.assertNotIn("CI_SUITE=", output)
+        self.assertEqual(evidence["execution_mode"], "scoped_cargo_only")
+        self.assertEqual(evidence["executed_suites"], [])
+        self.assertEqual(evidence["selected_suites"], ["pure_dag_v3", "seo_steps_native_v2"])
+
+    def test_scoped_checks_and_tests_run_in_separate_selected_parallel_jobs(self) -> None:
+        suite = ["pure_dag_v3"]
+        checks, _, _, check_evidence = self.run_scoped_stage(suite, "--scoped-check-only")
+        tests, _, _, test_evidence = self.run_scoped_stage(suite, "--scoped-test-only")
+        self.assertEqual(checks, [["cargo", "check", "--locked", "--package", "cms_domain"]])
+        self.assertEqual(tests, [["cargo", "test", "--locked", "--package", "cms_domain"]])
+        self.assertEqual(check_evidence["execution_mode"], "scoped_check_only")
+        self.assertEqual(check_evidence["suite_job"], "architecture-and-rust")
+        self.assertEqual(test_evidence["execution_mode"], "scoped_test_only")
+        self.assertEqual(test_evidence["suite_job"], "rust-scoped-cargo-tests")
+        self.assertEqual(check_evidence["selected_suites"], test_evidence["selected_suites"])
+        self.assertEqual(check_evidence["executed_suites"], [])
+        self.assertEqual(test_evidence["executed_suites"], [])
+
+    def test_scoped_matrix_suite_executes_one_exact_owner_preparation_and_test(self) -> None:
+        name = "pure_dag_v3"
+        commands, staged, output, evidence = self.run_scoped_stage(
+            [name, "seo_steps_native_v2"], "--scoped-suite", name,
+        )
+        self.assertEqual(commands, [
+            list(SUITE_OWNERS[name]["prepare"]), list(SUITE_OWNERS[name]["command"]),
+        ])
+        self.assertEqual(staged, [name])
+        self.assertIn(f"CI_SUITE_PREPARE={name}", output)
+        self.assertIn(f"CI_SUITE={name}", output)
+        self.assertEqual(evidence["execution_mode"], "scoped_one_native_suite")
+        self.assertEqual(evidence["executed_suites"], [name])
+        self.assertEqual(len(evidence["measurements"]), 2)
+        self.assertEqual(evidence["suite_job"], "rust-scoped-native-e2e")
+        self.assertEqual(scoped_suite_expected_test_count(name, list(SUITE_OWNERS[name]["command"])), 1)
+
+    def test_scoped_native_suite_rejects_zero_or_wrong_test_count(self) -> None:
+        for observed in ([], [0], [2], [1, 1]):
+            with self.subTest(observed=observed):
+                with self.assertRaisesRegex(RuntimeError, "test count differs"):
+                    self.run_scoped_stage(
+                        ["pure_dag_v3"], "--scoped-suite", "pure_dag_v3",
+                        observed_tests=observed,
+                    )
+
+    def test_scoped_matrix_selection_refuses_unselected_or_malformed_source(self) -> None:
+        report = self.report(["pure_dag_v3"])
+        report.update({"scope": "scoped", "analysis": "scoped"})
+        self.assertEqual(scoped_suite_for_ci(report, "pure_dag_v3")[0], "pure_dag_v3")
+        with self.assertRaisesRegex(ValueError, "not selected"):
+            scoped_suite_for_ci(report, "seo_steps_native_v2")
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            scoped_suite_for_ci(report, "not_applicable")
+        with self.assertRaisesRegex(ValueError, "exact-source non-full"):
+            scoped_suite_for_ci({**report, "scope": "full"}, "pure_dag_v3")
+        with self.assertRaisesRegex(ValueError, "CI owner is absent"):
+            scoped_suite_for_ci({**report, "selected_ci_jobs": []}, "pure_dag_v3")
+
+    def test_selected_truth_fixture_suite_remains_required_when_cargo_scope_is_none(self) -> None:
+        commands, staged, _, evidence = self.run_scoped_stage(
+            ["pure_dag_v3"], "--scoped-suite", "pure_dag_v3",
+            analysis="none", scope="none",
+        )
+        self.assertEqual(commands, [
+            list(SUITE_OWNERS["pure_dag_v3"]["prepare"]),
+            list(SUITE_OWNERS["pure_dag_v3"]["command"]),
+        ])
+        self.assertEqual(staged, ["pure_dag_v3"])
+        self.assertEqual(evidence["impact"], "none")
+        with self.assertRaisesRegex(ValueError, "exact-source scoped"):
+            self.run_scoped_stage(["pure_dag_v3"], "--scoped-cargo-only", analysis="none", scope="none")
+
+    def test_scoped_flags_refuse_full_or_mismatched_scope_before_any_cargo(self) -> None:
+        with self.assertRaisesRegex(ValueError, "exact-source scoped"):
+            self.run_scoped_stage(["pure_dag_v3"], "--scoped-cargo-only", analysis="full")
+        with self.assertRaisesRegex(ValueError, "exact-source scoped"):
+            self.run_scoped_stage(["pure_dag_v3"], "--scoped-suite", "pure_dag_v3", scope="full")
 
     def test_runtime_prebuild_runs_once_before_any_e2e_without_changing_tests(self) -> None:
         suites = ["cms_review_revision", "truth_certification", "knowledge_a13", "temporal_restart"]

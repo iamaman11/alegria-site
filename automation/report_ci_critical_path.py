@@ -81,6 +81,14 @@ LIVE_E2E_STEPS = {
     "outbox": "Execute nine exact A14 PostgreSQL/Worker E2E checks",
 }
 
+# Scoped PR suites use one GitHub matrix job per independently selected
+# native suite. The selection is sourced from the exact-SHA impact job, never
+# inferred from convenient/visible successes in a paginated REST response.
+SCOPED_E2E_JOB = "rust-scoped-native-e2e"
+SCOPED_E2E_PREPARE_STEP = "Prepare exact selected scoped native E2E suite"
+SCOPED_E2E_LIVE_STEP = "Execute exact selected scoped native E2E suite"
+SCOPED_E2E_SUITE_ID = re.compile(r"[a-z][a-z0-9_]{1,63}\Z")
+
 
 def timestamp(value: str | None) -> datetime | None:
     if not value:
@@ -125,6 +133,7 @@ def observed_compiler_span(job: dict, owner: str) -> tuple[datetime, datetime]:
 def analyze(
     run: dict, jobs: list[dict], observed_at: datetime,
     *, checkout_sha: str | None = None, expected_attempt: int | None = None,
+    expected_scoped_suites: list[str] | None = None,
 ) -> dict:
     """Explain observed elapsed time without treating skips as passing tests."""
     if run.get("event") != "pull_request":
@@ -167,6 +176,76 @@ def analyze(
             })
 
     completed.sort(key=lambda row: row["finished_at"], reverse=True)
+
+    scoped_paths: list[dict] = []
+    scoped_not_applicable = False
+    if expected_scoped_suites is not None:
+        if (not isinstance(expected_scoped_suites, list)
+                or any(not isinstance(name, str) or not SCOPED_E2E_SUITE_ID.fullmatch(name)
+                       for name in expected_scoped_suites)
+                or len(expected_scoped_suites) != len(set(expected_scoped_suites))
+                or len(expected_scoped_suites) > 64):
+            raise ValueError("invalid exact-SHA scoped native E2E selection")
+        # GitHub rejects an empty matrix, so `impact` emits this explicit
+        # sentinel when the entire job is skipped. It is NEVER an E2E suite.
+        scoped_not_applicable = expected_scoped_suites == ["not_applicable"]
+        if "not_applicable" in expected_scoped_suites and not scoped_not_applicable:
+            raise ValueError("not_applicable cannot accompany a selected native E2E suite")
+        if scoped_not_applicable:
+            expected_scoped_suites = []
+        expected_names = {f"{SCOPED_E2E_JOB} ({suite})" for suite in expected_scoped_suites}
+        observed_names = {name for name in by_name if name.startswith(f"{SCOPED_E2E_JOB} (")}
+        # GitHub may materialize a skipped matrix under its sentinel, an
+        # empty expansion, or the literally unresolved expression. Its own
+        # merge-provenance gate accepts exactly these same spellings, but
+        # none can be accepted as an executed physical suite.
+        sentinel_names = {
+            f"{SCOPED_E2E_JOB} (not_applicable)",
+            f"{SCOPED_E2E_JOB} ()",
+            SCOPED_E2E_JOB + " ($" + "{{ matrix.suite }})",
+        }
+        if scoped_not_applicable:
+            skipped = observed_names & sentinel_names
+            if len(skipped) > 1:
+                raise ValueError("multiple skipped matrix sentinel representations")
+            for sentinel in skipped:
+                if by_name[sentinel].get("conclusion") != "skipped":
+                    raise ValueError("not_applicable matrix sentinel unexpectedly executed")
+                observed_names.remove(sentinel)
+        if observed_names != expected_names:
+            raise ValueError("actual scoped native E2E jobs differ from exact-SHA selection")
+        if expected_names:
+            impact = by_name.get("impact")
+            impact_finished = timestamp(impact.get("completed_at")) if impact else None
+            if not impact or impact.get("conclusion") != "success" or not impact_finished:
+                raise ValueError("scoped E2E jobs have no successful exact-source impact prerequisite")
+            for suite in expected_scoped_suites:
+                name = f"{SCOPED_E2E_JOB} ({suite})"
+                runner = by_name[name]
+                if runner.get("conclusion") != "success":
+                    raise ValueError(f"selected scoped native E2E did not succeed: {name}")
+                started, finished = timestamp(runner.get("started_at")), timestamp(runner.get("completed_at"))
+                if not started or not finished or started < impact_finished:
+                    raise ValueError(f"selected scoped E2E started before successful impact: {name}")
+                setup_started, setup_finished = observed_step(runner, SCOPED_E2E_PREPARE_STEP)
+                live_started, live_finished = observed_step(runner, SCOPED_E2E_LIVE_STEP)
+                if setup_finished > live_started:
+                    raise ValueError(f"selected scoped native E2E executed before runner setup finished: {name}")
+                scoped_paths.append({
+                    "suite": suite,
+                    "job": name,
+                    "event_to_job_start_seconds": seconds(created, started),
+                    "runner_bootstrap_seconds": seconds(started, setup_started),
+                    "runner_prepare_step_seconds": seconds(setup_started, setup_finished),
+                    "runner_pre_suite_gap_seconds": seconds(setup_finished, live_started),
+                    # The scoped runner prepares workers and executes the real
+                    # suite inside one source-bound step. Until these become
+                    # separate steps this is NOT pure provider execution time.
+                    "prepare_and_live_e2e_step_seconds": seconds(live_started, live_finished),
+                    "runner_epilogue_seconds": seconds(live_finished, finished),
+                    "job_seconds": seconds(started, finished),
+                    "event_to_e2e_finish_seconds": seconds(created, finished),
+                })
     paths = []
     for label, (runner_name, upstream_names) in E2E_PATHS.items():
         runner = by_name.get(runner_name)
@@ -223,6 +302,11 @@ def analyze(
         "observed_event_to_current_step_seconds": seconds(created, observed_at),
         "finishers": completed[:6],
         "measured_paths": paths,
+        "scoped_native_paths": scoped_paths,
+        "scoped_native_selection_verified": expected_scoped_suites is not None,
+        "scoped_native_skipped_not_applicable": scoped_not_applicable,
+        "observed_over_180_seconds": seconds(created, observed_at) > 180,
+        "observed_over_300_seconds": seconds(created, observed_at) > 300,
         "status": "PRE_GATE_COMPLETION_OBSERVATION_ONLY",
         "event_to_green_180_confirmed": False,
     }
@@ -240,28 +324,55 @@ def to_summary(report: dict) -> str:
         "The final gate end is measured independently by GitHub Actions; "
         "this observation alone is **not** an accepted ≤180s green result.",
         "",
-        "| Real E2E path | Last required compiler | Ready since event | Runner gap | Real E2E job | End since event |",
-        "| --- | --- | ---: | ---: | ---: | ---: |",
     ]
-    for path in report["measured_paths"]:
-        rows.append(
-            f"| {path['route']} | `{path['last_compiler']}` | "
-            f"{path['compiler_ready_seconds']:.1f}s | {path['runner_gap_seconds']:.1f}s | "
-            f"{path['e2e_job_seconds']:.1f}s | {path['event_to_e2e_finish_seconds']:.1f}s |"
-        )
-    rows += ["", "Precise runner stages from GitHub's successful steps (seconds):", "",
-             "| Route | Cargo owner (actual step) | Setup | Cargo | Pack/upload | Download/setup | Live E2E |",
-             "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
-    for path in report["measured_paths"]:
-        for compiler in path["compiler_steps"]:
+    if report["measured_paths"]:
+        rows += ["| Real E2E path | Last required compiler | Ready since event | Runner gap | Real E2E job | End since event |",
+                 "| --- | --- | ---: | ---: | ---: | ---: |"]
+        for path in report["measured_paths"]:
             rows.append(
-                f"| {path['route']} | `{compiler['owner']}` | "
-                f"{compiler['setup_before_compile_seconds']:.1f} | "
-                f"{compiler['cargo_step_seconds']:.1f} | "
-                f"{compiler['compile_to_artifact_job_finish_seconds']:.1f} | "
-                f"{path['e2e_runner_setup_and_artifact_seconds']:.1f} | "
-                f"{path['real_e2e_step_seconds']:.1f} |"
+                f"| {path['route']} | `{path['last_compiler']}` | "
+                f"{path['compiler_ready_seconds']:.1f}s | {path['runner_gap_seconds']:.1f}s | "
+                f"{path['e2e_job_seconds']:.1f}s | {path['event_to_e2e_finish_seconds']:.1f}s |"
             )
+    if report["scoped_native_selection_verified"] and not report["scoped_native_skipped_not_applicable"]:
+        rows += ["", "Exact-SHA selected scoped native E2E jobs (independent matrix runners):", "",
+                 "| Suite | Bootstrap | Setup | Pre-suite gap | Build + E2E | Epilogue | End since event |",
+                 "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for path in report["scoped_native_paths"]:
+            rows.append(
+                f"| `{path['suite']}` | {path['runner_bootstrap_seconds']:.1f}s | "
+                f"{path['runner_prepare_step_seconds']:.1f}s | "
+                f"{path['runner_pre_suite_gap_seconds']:.1f}s | "
+                f"{path['prepare_and_live_e2e_step_seconds']:.1f}s | "
+                f"{path['runner_epilogue_seconds']:.1f}s | "
+                f"{path['event_to_e2e_finish_seconds']:.1f}s |"
+            )
+        rows += ["", "All scoped E2E selections matched successful exact-SHA matrix jobs. "
+                 "The measured step includes owner preparation and physical E2E; "
+                 "do not label it provider-only execution time."]
+    if report["scoped_native_skipped_not_applicable"]:
+        rows += ["", "Scoped native E2E was not selected by the exact-source impact plan; "
+                 "the GitHub matrix sentinel did not execute a physical suite."]
+    if report["observed_over_180_seconds"]:
+        rows += ["", "**CI target observation: >180s elapsed before the gate finished.** "
+                 "This diagnostic is not an accepted event-to-green sample."]
+    if report["observed_over_300_seconds"]:
+        rows += ["", "**CI performance observation: >300s elapsed before the gate finished.** "
+                 "This is a measured SLA miss, not a reason to suppress successful security or E2E evidence."]
+    if report["measured_paths"]:
+        rows += ["", "Precise runner stages from GitHub's successful steps (seconds):", "",
+                 "| Route | Cargo owner (actual step) | Setup | Cargo | Pack/upload | Download/setup | Live E2E |",
+                 "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
+        for path in report["measured_paths"]:
+            for compiler in path["compiler_steps"]:
+                rows.append(
+                    f"| {path['route']} | `{compiler['owner']}` | "
+                    f"{compiler['setup_before_compile_seconds']:.1f} | "
+                    f"{compiler['cargo_step_seconds']:.1f} | "
+                    f"{compiler['compile_to_artifact_job_finish_seconds']:.1f} | "
+                    f"{path['e2e_runner_setup_and_artifact_seconds']:.1f} | "
+                    f"{path['real_e2e_step_seconds']:.1f} |"
+                )
     rows += ["", "Last successfully finished mandatory jobs (excluding this gate):", ""]
     for job in report["finishers"]:
         rows.append(
@@ -290,6 +401,7 @@ def main() -> int:
     source_sha = os.environ.get("CI_SOURCE_SHA", "")
     checkout_sha = os.environ.get("CI_CHECKOUT_SHA", "")
     run_attempt = os.environ.get("CI_RUN_ATTEMPT", "")
+    scoped_suites_json = os.environ.get("CI_SCOPED_NATIVE_E2E_SUITES")
     if not (token and repository and run_id.isdecimal() and len(source_sha) == 40
             and all(ch in "0123456789abcdef" for ch in source_sha)
             and re.fullmatch(r"[0-9a-f]{40}", checkout_sha)
@@ -309,8 +421,10 @@ def main() -> int:
             raise ValueError("workflow has over 500 jobs; incomplete evidence")
         if run.get("id") != int(run_id) or run.get("head_sha") != source_sha:
             raise ValueError("GitHub workflow run does not attest this exact PR source SHA")
+        scoped_suites = json.loads(scoped_suites_json) if scoped_suites_json is not None else None
         report = analyze(run, jobs, datetime.now(timezone.utc),
-                         checkout_sha=checkout_sha, expected_attempt=int(run_attempt))
+                         checkout_sha=checkout_sha, expected_attempt=int(run_attempt),
+                         expected_scoped_suites=scoped_suites)
         print("CI_CRITICAL_PATH=" + json.dumps({
             k: v for k, v in report.items() if k != "finishers"
         }, sort_keys=True))

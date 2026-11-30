@@ -12,13 +12,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ci_impact import (
-    CI_PR_OWNERS, E2E_ARCH_SHARDS, E2E_SHARD_RUNS, E2E_VERIFY_SHARDS,
+    E2E_ARCH_SHARDS, E2E_SHARD_RUNS, E2E_VERIFY_SHARDS,
     E2E_RUNNER_PARTITIONS, E2E_PG_SHARDS, E2E_OUTBOX_SHARDS, E2E_QDRANT_SHARDS,
-    FULL_VERIFY_E2E_SUITES, SUITE_OWNERS, TRUTH_FIXTURE_PREFIX,
+    FULL_CI_PR_OWNERS, FULL_VERIFY_E2E_SUITES, SUITE_OWNERS, TRUTH_FIXTURE_PREFIX,
     WORKER_E2E_PREPARE, analyze, changed_paths,
     affected_crates_for_lock_change, declared_workspace_owners, parsed_lock_graph,
     e2e_shard_commands_for_report,
     main_cache_prime_required,
+    scoped_native_e2e_suites_for_report,
     suite_commands_by_ci_job, suite_commands_for_report, suite_environment_for_report,
     truth_fixture_ids_for_paths,
     worker_release_decision, workspace_graph,
@@ -27,7 +28,7 @@ from dev_rust_feedback import commands_for_report
 from run_main_cache_prime import prime_commands_for_report
 from run_scoped_cargo_feedback import require_clean_truth_filter_environment
 
-NONTRUTH_FULL_CI_OWNERS = set(CI_PR_OWNERS) - {"rust-e2e-truth-harness", "rust-truth-e2e"}
+NONTRUTH_FULL_CI_OWNERS = set(FULL_CI_PR_OWNERS) - {"rust-e2e-truth-harness", "rust-truth-e2e"}
 
 
 class ImpactFixtures(unittest.TestCase):
@@ -113,7 +114,7 @@ class ImpactFixtures(unittest.TestCase):
         paths = [".github/workflows/ci.yml", "automation/ci_impact.py", "automation/check_ci_impact.py"]
         report = self.impact(*paths)
         self.assertEqual(report["scope"], "full")
-        self.assertEqual(set(report["selected_ci_jobs"]), set(CI_PR_OWNERS) - {
+        self.assertEqual(set(report["selected_ci_jobs"]), set(FULL_CI_PR_OWNERS) - {
             "rust-e2e-truth-harness", "rust-truth-e2e",
         })
         self.assertIn("temporal-worker", report["selected_images"])
@@ -230,12 +231,71 @@ class ImpactFixtures(unittest.TestCase):
             "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",
         })
         self.assertEqual(set(report["selected_ci_jobs"]), {
-            "architecture-and-rust", "rust-security", "verify",
+            "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e",
+            "rust-security", "verify",
         })
         self.assertEqual(
             {name for name, _ in suite_commands_by_ci_job(report)["architecture-and-rust"]},
             set(report["selected_suites"]),
         )
+
+    def test_scoped_native_matrix_is_exact_source_selected_suites(self) -> None:
+        report = self.impact("app/rust/services/temporal/src/main.rs")
+        self.assertEqual(report["scope"], "scoped")
+        self.assertTrue(report["selected_suites"])
+        self.assertEqual(
+            scoped_native_e2e_suites_for_report(report),
+            sorted(report["selected_suites"]),
+        )
+        self.assertIn("rust-scoped-native-e2e", report["selected_ci_jobs"])
+        self.assertEqual(report["ci_job_status"]["rust-scoped-native-e2e"], "required")
+
+        empty_scoped = self.impact("app/rust/services/gsc_sync/src/main.rs")
+        self.assertEqual(empty_scoped["scope"], "scoped")
+        self.assertFalse(empty_scoped["selected_suites"])
+        self.assertNotIn("rust-scoped-native-e2e", empty_scoped["selected_ci_jobs"])
+        self.assertIn("rust-scoped-cargo-tests", empty_scoped["selected_ci_jobs"])
+        self.assertEqual(scoped_native_e2e_suites_for_report(empty_scoped), ["not_applicable"])
+        for source in ("docs/ARCHITECTURE_BOUNDARIES.md", "automation/ci_impact.py"):
+            with self.subTest(source=source):
+                other = self.impact(source)
+                self.assertNotIn("rust-scoped-native-e2e", other["selected_ci_jobs"])
+                self.assertNotIn("rust-scoped-cargo-tests", other["selected_ci_jobs"])
+                self.assertEqual(scoped_native_e2e_suites_for_report(other), ["not_applicable"])
+
+    def test_scoped_native_matrix_rejects_missing_extra_stale_or_inconsistent_evidence(self) -> None:
+        report = self.impact("app/rust/services/temporal/src/main.rs")
+        self.assertGreaterEqual(len(report["selected_suites"]), 1)
+        self.assertEqual(report["source_sha"], report["head_sha"])
+        variants = [
+            {**report, "selected_suites": report["selected_suites"][:-1]},
+            {**report, "selected_suites": [*report["selected_suites"], "invented"]},
+            {**report, "selected_suites": [*report["selected_suites"], report["selected_suites"][0]]},
+            {**report, "source_sha": "stale-source"},
+            {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
+                                            if job != "rust-scoped-native-e2e"]},
+            {**report, "selected_ci_jobs": [job for job in report["selected_ci_jobs"]
+                                            if job != "rust-scoped-cargo-tests"]},
+            {**report, "ci_job_status": {**report["ci_job_status"],
+                                         "rust-scoped-native-e2e": "not_applicable"}},
+            {**report, "selected_suites": [], "suite_reasons": {}},
+            {**report, "mandatory_full_ci_gate": False},
+        ]
+        for index, invalid in enumerate(variants):
+            with self.subTest(variant=index):
+                with self.assertRaises(ValueError):
+                    scoped_native_e2e_suites_for_report(invalid)
+
+        full = self.impact("automation/ci_impact.py")
+        self.assertEqual(full["scope"], "full")
+        illegal_full = {**full, "selected_ci_jobs": [*full["selected_ci_jobs"],
+                                                     "rust-scoped-native-e2e",
+                                                     "rust-scoped-cargo-tests"],
+                        "ci_job_status": {**full["ci_job_status"],
+                                          "rust-scoped-native-e2e": "required",
+                                          "rust-scoped-cargo-tests": "required"}}
+        with self.assertRaises(ValueError):
+            scoped_native_e2e_suites_for_report(illegal_full)
 
     def test_new_native_temporal_test_helper_fails_closed_to_real_cargo_package_suites(self) -> None:
         """An unlisted helper must not compile successfully while its E2E stays skipped."""
@@ -266,7 +326,7 @@ class ImpactFixtures(unittest.TestCase):
     def test_shared_real_provider_fixtures_fail_closed_across_both_e2e_crates(self) -> None:
         report = self.impact("app/rust/crates/integration_data_fixtures/src/postgres.rs")
         self.assertEqual(report["scope"], "full")
-        self.assertEqual(set(report["selected_ci_jobs"]), set(CI_PR_OWNERS) - {
+        self.assertEqual(set(report["selected_ci_jobs"]), set(FULL_CI_PR_OWNERS) - {
             "rust-e2e-truth-harness", "rust-truth-e2e",
         })
         self.assertIn("outbox_a14", report["selected_suites"])
@@ -1853,7 +1913,7 @@ class ImpactFixtures(unittest.TestCase):
         for path in ("app/rust/services/temporal/Dockerfile", "infra/analytics_lab/Dockerfile"):
             with self.subTest(path=path):
                 outcome = self.impact(path)
-                self.assertEqual(set(outcome["selected_ci_jobs"]), set(CI_PR_OWNERS))
+                self.assertEqual(set(outcome["selected_ci_jobs"]), set(FULL_CI_PR_OWNERS))
 
     def test_live_truth_fixture_selects_its_real_e2e_without_other_images(self) -> None:
         path = "app/rust/crates/integration_harness/fixtures/visa_truth_certification/happy_path_publish_allowed_source.html"
@@ -1862,6 +1922,12 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(outcome["direct_crates"], [])
         self.assertEqual(outcome["affected_crates"], [])
         self.assertEqual(outcome["selected_suites"], ["temporal_restart", "truth_certification"])
+        # No Cargo crate changed, but both real native E2E suites must still
+        # run in the gated matrix. `scope=none` is not permission to skip.
+        self.assertIn("rust-scoped-native-e2e", outcome["selected_ci_jobs"])
+        self.assertNotIn("rust-scoped-cargo-tests", outcome["selected_ci_jobs"])
+        self.assertEqual(scoped_native_e2e_suites_for_report(outcome),
+                         ["temporal_restart", "truth_certification"])
         self.assertEqual(commands_for_report(outcome, check_only=False), [])
         self.assertEqual(outcome["suite_fixture_ids"], {"truth_certification": ["happy_path_publish_allowed"]})
         self.assertEqual(SUITE_OWNERS["temporal_restart"]["prepare"],
@@ -1892,6 +1958,8 @@ class ImpactFixtures(unittest.TestCase):
     def test_unrelated_live_html_selects_only_truth_e2e_without_manual_restart(self) -> None:
         outcome = self.impact(TRUTH_FIXTURE_PREFIX + "agency_override_denied.html")
         self.assertEqual(outcome["selected_suites"], ["truth_certification"])
+        self.assertIn("rust-scoped-native-e2e", outcome["selected_ci_jobs"])
+        self.assertEqual(scoped_native_e2e_suites_for_report(outcome), ["truth_certification"])
         self.assertEqual(outcome["suite_fixture_ids"], {"truth_certification": ["agency_override_denied"]})
         self.assertEqual(commands_for_report(outcome, check_only=False), [])
 
@@ -1989,7 +2057,7 @@ class ImpactFixtures(unittest.TestCase):
             with self.subTest(path=path):
                 outcome = self.impact(path)
                 self.assertEqual(outcome["selected_images"], [])
-                self.assertEqual(set(outcome["selected_ci_jobs"]), set(CI_PR_OWNERS))
+                self.assertEqual(set(outcome["selected_ci_jobs"]), set(FULL_CI_PR_OWNERS))
 
     def test_cloudflare_static_is_worker_image_input_without_cargo(self) -> None:
         asset = "infra/cloudflare/seo-static/package.json"
