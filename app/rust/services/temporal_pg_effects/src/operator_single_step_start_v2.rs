@@ -2258,7 +2258,10 @@ mod tests {
         .unwrap();
         assert_eq!(repeated["status"], "start_outcome_unknown");
         assert_eq!(repeated["code"], "one_use_grant_previously_claimed");
-        assert!(repeated["next_action"].as_str().unwrap().contains("Do not retry"));
+        assert!(repeated["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("Do not retry"));
     }
 
     #[test]
