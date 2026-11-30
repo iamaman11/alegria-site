@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    owner_content_hash, ArtifactTypeId, ContractCatalog, ContractHash, Operation,
-    OperationRef, OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerSchemaErrorV3,
+    owner_content_hash, ArtifactTypeId, ContractCatalog, ContractHash, Operation, OperationRef,
+    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerSchemaErrorV3,
     PinnedOwnerOperationSchemaV3, PlanError, PortId,
 };
 use seo_domain::extraction::operations::{
@@ -291,26 +291,28 @@ impl SiteArchitectCatalog {
         let Some(descriptor) = self.owner_schemas.get(operation) else {
             return Ok(None);
         };
-        let describe = |dto: &OwnerDtoDescriptorV3| -> Result<OwnerDtoDescriptionV1, ParameterError> {
-            let (format, json_schema) = match dto.format {
-                OwnerDtoDescriptorFormatV3::JsonSchema2020_12 => (
-                    "json_schema_2020_12",
-                    Some(serde_json::from_slice(&dto.descriptor_bytes)
-                        .map_err(|_| ParameterError::Encoding)?),
-                ),
-                OwnerDtoDescriptorFormatV3::ProtobufFileDescriptorSet => (
-                    "protobuf_file_descriptor_set",
-                    None,
-                ),
+        let describe =
+            |dto: &OwnerDtoDescriptorV3| -> Result<OwnerDtoDescriptionV1, ParameterError> {
+                let (format, json_schema) = match dto.format {
+                    OwnerDtoDescriptorFormatV3::JsonSchema2020_12 => (
+                        "json_schema_2020_12",
+                        Some(
+                            serde_json::from_slice(&dto.descriptor_bytes)
+                                .map_err(|_| ParameterError::Encoding)?,
+                        ),
+                    ),
+                    OwnerDtoDescriptorFormatV3::ProtobufFileDescriptorSet => {
+                        ("protobuf_file_descriptor_set", None)
+                    }
+                };
+                Ok(OwnerDtoDescriptionV1 {
+                    schema_id: dto.schema_id.clone(),
+                    revision: dto.revision,
+                    format,
+                    descriptor_blake3: owner_content_hash(&dto.descriptor_bytes),
+                    json_schema,
+                })
             };
-            Ok(OwnerDtoDescriptionV1 {
-                schema_id: dto.schema_id.clone(),
-                revision: dto.revision,
-                format,
-                descriptor_blake3: owner_content_hash(&dto.descriptor_bytes),
-                json_schema,
-            })
-        };
         let schema = &descriptor.pinned.schema;
         let inputs = schema
             .inputs
@@ -323,7 +325,9 @@ impl SiteArchitectCatalog {
             .map(|(port, dto)| Ok((port.clone(), describe(dto)?)))
             .collect::<Result<_, ParameterError>>()?;
         Ok(Some(OwnerSchemaDescriptionV1 {
-            summary: self.owner_schema_summary(operation).ok_or(ParameterError::UnknownOperation)?,
+            summary: self
+                .owner_schema_summary(operation)
+                .ok_or(ParameterError::UnknownOperation)?,
             inputs,
             outputs,
             failure: describe(&schema.failure)?,

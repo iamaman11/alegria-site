@@ -147,7 +147,9 @@ fn owner_v3_catalog_is_compact_but_one_operation_returns_full_pinned_json_dtos()
         "json_schema_2020_12"
     );
     assert_eq!(
-        details.inputs[&PortId::from("input")].descriptor_blake3.len(),
+        details.inputs[&PortId::from("input")]
+            .descriptor_blake3
+            .len(),
         64
     );
     let input_json = details.inputs[&PortId::from("input")]

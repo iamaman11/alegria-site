@@ -688,7 +688,10 @@ mod tests {
         assert_eq!(loaded.routes.catalog().contracts().count(), 1);
         let discoverable: Vec<_> = loaded.schema_only_contracts().collect();
         assert_eq!(discoverable.len(), 1);
-        assert_eq!(discoverable[0].reference.id.as_str(), "test.owner.other_pure");
+        assert_eq!(
+            discoverable[0].reference.id.as_str(),
+            "test.owner.other_pure"
+        );
         assert!(loaded
             .routes
             .catalog()
