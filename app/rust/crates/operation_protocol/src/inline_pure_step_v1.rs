@@ -247,17 +247,17 @@ mod tests {
 
     #[test]
     fn source_cannot_select_effects_routes_or_unbounded_input() {
-        let (catalog, operation) = catalog(false);
+        let (installed, operation) = catalog(false);
         let run = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
         for payload in [b"[]".as_slice(), b"null", b"{", b"\"text\""] {
             assert_eq!(
-                compile_inline_pure_step_v1(&catalog, "pilot", run, &operation, payload)
+                compile_inline_pure_step_v1(&installed, "pilot", run, &operation, payload)
                     .unwrap_err(),
                 InlinePureStepV1Error::InvalidInput
             );
         }
         assert_eq!(
-            compile_inline_pure_step_v1(&catalog, "pilot", run, &operation, &vec![b'a'; 65537])
+            compile_inline_pure_step_v1(&installed, "pilot", run, &operation, &vec![b'a'; 65537])
                 .unwrap_err(),
             InlinePureStepV1Error::InvalidInput
         );
@@ -271,7 +271,7 @@ mod tests {
             revision: 1,
         };
         assert_eq!(
-            compile_inline_pure_step_v1(&catalog, "pilot", run, &wrong, b"{}").unwrap_err(),
+            compile_inline_pure_step_v1(&installed, "pilot", run, &wrong, b"{}").unwrap_err(),
             InlinePureStepV1Error::OperationNotEligible
         );
     }
