@@ -14,6 +14,13 @@ pub const DAG_READ_TRACE_SCHEMA_REVISION_V2: u16 = 2;
 pub const DAG_READ_MAX_REPLY_BYTES: usize = 64 * 1024;
 pub const DAG_READ_PROGRESS_SCHEMA_REVISION_V1: u16 = 1;
 
+// UUIDs in observed Temporal History are wire strings. This keeps the MCP
+// JSON Schema exact without activating a new optional Cargo dependency.
+#[cfg(feature = "mcp-schema")]
+fn mcp_uuid_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "string", "format": "uuid"})
+}
+
 /// Observed parent events for an incomplete run. In particular, a completed
 /// Child event by itself does not attest the Child's result or any effect.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -135,6 +142,7 @@ pub struct OperationDagReadStepV1 {
     /// Producers of typed inputs, as indices into `steps`.
     pub input_steps: Vec<usize>,
     pub child_workflow_id: String,
+    #[cfg_attr(feature = "mcp-schema", schemars(schema_with = "mcp_uuid_schema"))]
     pub child_run_id: Uuid,
     pub receipt_blake3: String,
 }
@@ -157,6 +165,7 @@ pub struct OperationDagReadStepV2 {
     pub operation: OperationRef,
     pub input_steps: Vec<usize>,
     pub child_workflow_id: String,
+    #[cfg_attr(feature = "mcp-schema", schemars(schema_with = "mcp_uuid_schema"))]
     pub child_run_id: Uuid,
     pub receipt_blake3: String,
     pub child_phase: OperationDagReadChildPhaseV2,
