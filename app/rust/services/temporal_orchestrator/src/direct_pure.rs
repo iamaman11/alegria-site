@@ -6,12 +6,19 @@
 //! The caller already has local process execution rights; this is deliberately
 //! not a public HTTP endpoint or a replacement for remote MCP authentication.
 
-use std::{collections::BTreeMap, env, io::Read, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    io::Read,
+    path::Path,
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
-    InlinePureRecipe, OperationDagReceiptV1, OperationRef, OPERATION_DAG_PARENT_QUEUE_V2,
+    InlinePureRecipe, InlinePureRecipeStep, InlinePureSource, OperationDagReceiptV1,
+    OperationInstanceId, OperationRef, PortId, OPERATION_DAG_PARENT_QUEUE_V2,
     OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +52,37 @@ struct PureOperationCommand {
     // Generic protocol can only check the bounded JSON envelope. The installed
     // owner validates the concrete input/output DTOs at ValidateOnly.
     input: BTreeMap<String, serde_json::Value>,
+}
+
+/// This reviewed CLI adapter is the *only* point that decodes an arbitrary
+/// inline JSON-object DTO. The provider-neutral operation_protocol compiler
+/// sees only opaque canonical bytes and typed owner-declared port identities.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PureRecipeCommand {
+    steps: Vec<PureRecipeCommandStep>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PureRecipeCommandStep {
+    id: OperationInstanceId,
+    operation: OperationRef,
+    inputs: BTreeMap<PortId, PureRecipeCommandSource>,
+    #[serde(default)]
+    after: BTreeSet<OperationInstanceId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum PureRecipeCommandSource {
+    Literal {
+        value: BTreeMap<String, serde_json::Value>,
+    },
+    Produced {
+        step: OperationInstanceId,
+        port: PortId,
+    },
 }
 
 #[derive(Serialize)]
@@ -105,7 +143,41 @@ fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
         !bytes.is_empty() && bytes.len() <= MAX_RECIPE_COMMAND_BYTES,
         "pure recipe command exceeds input limit"
     );
-    serde_json::from_slice(bytes).context("decode strict pure recipe command")
+    let command: PureRecipeCommand =
+        serde_json::from_slice(bytes).context("decode strict pure recipe command")?;
+    let steps = command
+        .steps
+        .into_iter()
+        .map(|step| -> Result<InlinePureRecipeStep> {
+            let inputs = step
+                .inputs
+                .into_iter()
+                .map(|(port, source)| -> Result<(PortId, InlinePureSource)> {
+                    let input = match source {
+                        PureRecipeCommandSource::Literal { value } => {
+                            let payload = serde_json::to_vec(&value)?;
+                            ensure!(
+                                payload.len() <= MAX_INPUT_BYTES,
+                                "pure recipe inline DTO exceeds fixed budget"
+                            );
+                            InlinePureSource::Literal { payload }
+                        }
+                        PureRecipeCommandSource::Produced { step, port } => {
+                            InlinePureSource::Produced { step, port }
+                        }
+                    };
+                    Ok((port, input))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            Ok(InlinePureRecipeStep {
+                id: step.id,
+                operation: step.operation,
+                inputs,
+                after: step.after,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(InlinePureRecipe { steps })
 }
 
 fn installed_tenant(value: &str) -> Result<()> {

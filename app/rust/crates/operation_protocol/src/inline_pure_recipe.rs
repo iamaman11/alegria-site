@@ -45,7 +45,10 @@ pub struct InlinePureRecipeStep {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InlinePureSource {
     Literal {
-        value: BTreeMap<String, serde_json::Value>,
+        /// Canonical bounded JSON-object bytes are prepared only by the
+        /// CLI transport adapter. This generic plan compiler cannot inspect
+        /// untyped input keys or interpret an owner's concrete DTO.
+        payload: Vec<u8>,
     },
     Produced {
         step: OperationInstanceId,
@@ -155,11 +158,14 @@ pub fn compile_inline_pure_recipe(
         let mut inputs = BTreeMap::new();
         for (port, source) in &step.inputs {
             let binding = match source {
-                InlinePureSource::Literal { value } => {
-                    let payload = serde_json::to_vec(value)
-                        .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
+                InlinePureSource::Literal { payload } => {
                     total_bytes = total_bytes.saturating_add(payload.len());
-                    if payload.len() > MAX_LITERAL_BYTES || total_bytes > MAX_TOTAL_LITERAL_BYTES {
+                    if payload.is_empty()
+                        || payload.first() != Some(&b'{')
+                        || payload.last() != Some(&b'}')
+                        || payload.len() > MAX_LITERAL_BYTES
+                        || total_bytes > MAX_TOTAL_LITERAL_BYTES
+                    {
                         return Err(InlinePureRecipeError::InvalidLiteral);
                     }
                     let id = source_artifact(&step.id, port);
@@ -178,7 +184,7 @@ pub fn compile_inline_pure_recipe(
                             schema,
                             scope: scope.clone(),
                             provenance: provenance.clone(),
-                            payload,
+                            payload: payload.clone(),
                         },
                     );
                     ArtifactBinding::External { artifact: id }
@@ -338,13 +344,39 @@ mod tests {
     }
 
     fn recipe() -> InlinePureRecipe {
-        serde_json::from_value(serde_json::json!({"steps":[
-            {"id":"extract","operation":{"id":"semantic.entity_spans","revision":1},
-             "inputs":{"input":{"kind":"literal","value":{"raw_text":"one EUR"}}}},
-            {"id":"normalize","operation":{"id":"semantic.canonicalize_mentions","revision":1},
-             "inputs":{"input":{"kind":"produced","step":"extract","port":"output"}}}
-        ]}))
-        .unwrap()
+        InlinePureRecipe {
+            steps: vec![
+                InlinePureRecipeStep {
+                    id: "extract".into(),
+                    operation: OperationRef {
+                        id: OperationId("semantic.entity_spans".into()),
+                        revision: 1,
+                    },
+                    inputs: BTreeMap::from([(
+                        PortId("input".into()),
+                        InlinePureSource::Literal {
+                            payload: br#"{"raw_text":"one EUR"}"#.to_vec(),
+                        },
+                    )]),
+                    after: BTreeSet::new(),
+                },
+                InlinePureRecipeStep {
+                    id: "normalize".into(),
+                    operation: OperationRef {
+                        id: OperationId("semantic.canonicalize_mentions".into()),
+                        revision: 1,
+                    },
+                    inputs: BTreeMap::from([(
+                        PortId("input".into()),
+                        InlinePureSource::Produced {
+                            step: "extract".into(),
+                            port: "output".into(),
+                        },
+                    )]),
+                    after: BTreeSet::new(),
+                },
+            ],
+        }
     }
 
     #[test]
@@ -393,8 +425,16 @@ mod tests {
             compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
             InlinePureRecipeError::ContractMismatch
         );
-        let bad: Result<InlinePureRecipe, _> =
-            serde_json::from_value(serde_json::json!({"steps":[{"id":"a","route":"attacker"}]}));
-        assert!(bad.is_err());
+        let mut recipe = recipe();
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal {
+                payload: b"[]".to_vec(),
+            },
+        );
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
+        );
     }
 }
