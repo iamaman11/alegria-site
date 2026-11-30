@@ -526,7 +526,10 @@ mod tests {
             execution: OperationDagReadChildProgressV1::Completed { event_id: 9 },
         };
         let incomplete = step.observed_outcome();
-        assert_eq!(incomplete.state, ObservedStepState::ExecutionCompletedReceiptNotObserved);
+        assert_eq!(
+            incomplete.state,
+            ObservedStepState::ExecutionCompletedReceiptNotObserved
+        );
         assert!(incomplete.receipt_blake3.is_none());
 
         let completed = valid_trace().steps[0].observed_outcome();
