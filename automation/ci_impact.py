@@ -2173,6 +2173,36 @@ def analyze(
         if matched:
             suite_reasons[name] = matched
 
+    # A newly introduced helper/test module in an integration test package
+    # might not yet appear in any suite's exact path list. Cargo will still
+    # compile that package, but compilation is not execution: without this
+    # fallback CI can silently skip the newly affected native Temporal test.
+    # Derive its test owners from the existing Cargo `-p` commands, rather
+    # than maintaining a second directory-to-suite registry. Exact known
+    # suite paths retain their narrow fast path.
+    suites_by_test_package: dict[str, list[str]] = {}
+    for name, rule in SUITE_OWNERS.items():
+        command = rule["command"]
+        package = command[command.index("-p") + 1]
+        suites_by_test_package.setdefault(package, []).append(name)
+    for path in sorted(set(paths)):
+        source_owner = next(
+            (package for directory, package in owners.items()
+             if path.startswith(directory + "/") and package in suites_by_test_package),
+            None,
+        )
+        # Broad integration-crate prefixes used by older suites are not an
+        # explicit attribution for a *new* test module. Only an exact source
+        # entry proves its narrow suite identity.
+        if source_owner is None or any(
+            path in rule["paths"] for rule in SUITE_OWNERS.values()
+        ):
+            continue
+        for name in suites_by_test_package[source_owner]:
+            suite_reasons.setdefault(name, []).append(
+                f"unmapped source in native test package {source_owner}: {path}"
+            )
+
     image_reasons: dict[str, list[str]] = {}
     for name, rule in IMAGE_OWNERS.items():
         matched = [f"affected build crate: {crate}" for crate in sorted(rule["crates"] & affected)]

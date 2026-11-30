@@ -1,8 +1,9 @@
 # siteArchitect Access Managed OAuth MCP Worker — code-only release gate
 
 This isolated Cloudflare Worker is **not deployed or user Start-ready**. The
-canonical repository is `iamaman11/alegria-site`, Draft PR #95; `main` and
-`alegria-seo-staging` must remain untouched during this pilot.
+canonical source of truth is `iamaman11/alegria-site`, with the current
+single-operation acceptance plan in issue #94. A successful source build does
+not authorize a deployment or establish a working user Start route.
 
 The only target account is **`site-alegria`**
 (`78e5fcb3762c1473113d51838556da74`). The MCP resource URL is fixed to
@@ -118,13 +119,16 @@ authenticated user to one independently credentialed SQL Start principal;
 general multi-user ACL selection is not implemented and remains a gate.
 
 These are not interchangeable with a SQL connection string, raw token or
-public HTTP URL. The native operator's protected-file reader requires Unix
-`openat`/no-follow/0600 semantics: on a Windows machine it must run inside a
-Linux VM, WSL2 or equivalent Unix environment, not as a native Windows
-process. The technical hostname has an existing Access application with
-Managed OAuth enabled. The pilot Worker deployment, private Tunnel/VPC
-binding to the native ingress and live connection still need release
-verification. Workers VPC is currently in beta. [Cloudflare VPC Service documentation](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)
+public HTTP URL. The native operator checks protected-file access using
+Unix `openat`/no-follow/private-mode rules, or on native Windows using
+handle-scoped NTFS owner/DACL and reparse-point checks. The Windows path
+requires independent Windows compilation, ACL negative tests and a real
+private-ingress smoke test before it can be accepted; no VM or WSL2 is
+required by the intended design. The technical hostname has an existing
+Access application with Managed OAuth enabled. The pilot Worker deployment,
+private Tunnel/VPC binding to the native ingress and live connection still
+need release verification. Workers VPC is currently in beta.
+[Cloudflare VPC Service documentation](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)
 
 ## Mandatory acceptance before user launch
 

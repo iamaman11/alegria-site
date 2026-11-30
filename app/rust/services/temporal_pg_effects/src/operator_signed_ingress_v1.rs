@@ -96,9 +96,13 @@ fn checked_intent_dir(value: &str) -> Result<PathBuf> {
             );
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        anyhow::bail!("signed ingress requires Unix private-file access");
+        operator_dag_governance::checked_private_operator_directory(&path)?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        anyhow::bail!("signed ingress requires native private-file access");
     }
     Ok(path)
 }
@@ -150,7 +154,7 @@ async fn post_admission(State(state): State<IngressState>, request: Request) -> 
     };
     // The UUID can select only a separately provisioned private file. The
     // native operator validates HMAC/subject *before opening that file* and
-    // retains its strict 0600/no-follow directory traversal protections.
+    // retains Unix no-follow/mode or Windows no-reparse/private-ACL checks.
     let intent_path = state.intent_dir.join(format!("{request_id}.json"));
     match operator_single_step_start_v2::admit_signed_one_step_bytes(&bytes, &intent_path).await {
         Err(_) => reply(

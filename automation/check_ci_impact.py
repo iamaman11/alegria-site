@@ -237,6 +237,32 @@ class ImpactFixtures(unittest.TestCase):
             set(report["selected_suites"]),
         )
 
+    def test_new_native_temporal_test_helper_fails_closed_to_real_cargo_package_suites(self) -> None:
+        """An unlisted helper must not compile successfully while its E2E stays skipped."""
+        crate = "integration_qdrant_temporal_e2e"
+        owners = {**self.owners, f"app/rust/crates/{crate}": crate}
+        reverse = {**self.reverse, crate: set()}
+        path = f"app/rust/crates/{crate}/src/tests/new_one_node_helper.rs"
+        report = analyze([path], owners, reverse, head="HEAD", base="BASE")
+        expected = {
+            name for name, rule in SUITE_OWNERS.items()
+            if rule["command"][rule["command"].index("-p") + 1] == crate
+        }
+        self.assertEqual("scoped", report["scope"])
+        self.assertGreater(len(expected), 1)
+        self.assertEqual(expected, set(report["selected_suites"]))
+        for name in expected:
+            self.assertIn("unmapped source in native test package", " ".join(report["suite_reasons"][name]))
+
+        # Existing independently owned test files keep the precise selection;
+        # there is no blanket fan-out merely because a known E2E file changed.
+        known = analyze(
+            [f"app/rust/crates/{crate}/src/tests/native_temporal_truth_tests.rs"],
+            owners, reverse, head="HEAD", base="BASE",
+        )
+        self.assertIn("truth_native_v2", known["selected_suites"])
+        self.assertNotIn("dataforseo_native_v2", known["selected_suites"])
+
     def test_shared_real_provider_fixtures_fail_closed_across_both_e2e_crates(self) -> None:
         report = self.impact("app/rust/crates/integration_data_fixtures/src/postgres.rs")
         self.assertEqual(report["scope"], "full")

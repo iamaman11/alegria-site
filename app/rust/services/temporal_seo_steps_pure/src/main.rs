@@ -366,10 +366,10 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use operation_protocol::{
-        canonical_owner_dispatch_input_bytes, checked_execution_key, ArtifactId, BoundArtifactV1,
-        CheckedDispatch, OperationInstanceId, OperationOwnerId, PlanHash, RunScope,
-        TemporalExecutionIdentityV4, OWNER_INVOCATION_SCHEMA_REVISION,
-        OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        canonical_owner_dispatch_input_bytes, checked_execution_key, owner_child_workflow_id_v2,
+        ArtifactId, BoundArtifactV1, CheckedDispatch, OperationInstanceId, OperationOwnerId,
+        PlanHash, ProducedArtifactEvidenceV1, RunScope, TemporalExecutionIdentityV4,
+        OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use std::collections::BTreeSet;
 
@@ -460,6 +460,20 @@ mod tests {
         assert!(err.to_string().contains("DomainFailure"));
     }
 
+    fn reseal_invocation(invocation: &mut OwnerInvocationV1) {
+        let dispatch_bytes = canonical_owner_dispatch_input_bytes(
+            &invocation.bound_inputs,
+            &invocation.command_bytes,
+        )
+        .unwrap();
+        invocation.checked_dispatch.input_hash = owner_content_hash(&dispatch_bytes);
+        invocation.checked_dispatch.execution_key = checked_execution_key(
+            &invocation.checked_dispatch,
+            &invocation.checked_dispatch.input_hash,
+        )
+        .unwrap();
+    }
+
     fn admitted_one_node_invocation(operation: &OperationRef, input: &[u8]) -> OwnerInvocationV1 {
         let installed = contract(operation).unwrap();
         let scope = RunScope {
@@ -483,7 +497,7 @@ mod tests {
                 produced_evidence: None,
             },
         )]);
-        let mut checked_dispatch = CheckedDispatch {
+        let checked_dispatch = CheckedDispatch {
             plan_hash: PlanHash("sealed-plan".to_owned()),
             scope: scope.clone(),
             instance: OperationInstanceId::from("seo-single-action"),
@@ -494,22 +508,18 @@ mod tests {
             input_hash: String::new(),
             execution_key: String::new(),
         };
-        let command_bytes = b"{}".to_vec();
-        let dispatch_bytes =
-            canonical_owner_dispatch_input_bytes(&bound_inputs, &command_bytes).unwrap();
-        checked_dispatch.input_hash = owner_content_hash(&dispatch_bytes);
-        checked_dispatch.execution_key =
-            checked_execution_key(&checked_dispatch, &checked_dispatch.input_hash).unwrap();
-        OwnerInvocationV1 {
+        let mut invocation = OwnerInvocationV1 {
             schema_revision: OWNER_INVOCATION_SCHEMA_REVISION,
             parent: TemporalExecutionIdentityV4 {
                 workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
                 run_id: "native-parent-server-run-id".to_owned(),
             },
             checked_dispatch,
-            command_bytes,
+            command_bytes: b"{}".to_vec(),
             bound_inputs,
-        }
+        };
+        reseal_invocation(&mut invocation);
+        invocation
     }
 
     #[test]
@@ -537,6 +547,61 @@ mod tests {
             let mut foreign_tenant = invocation;
             foreign_tenant.checked_dispatch.scope.tenant_id = "foreign-tenant".into();
             assert!(verify_owner_invocation(&foreign_tenant).is_err());
+        }
+    }
+
+    #[test]
+    fn seo_steps_rejects_unattested_produced_input_even_with_consistent_hashes() {
+        let (operation, payload) = &sample_operations()[0];
+        let mut invocation = admitted_one_node_invocation(operation, payload);
+        let input = invocation
+            .bound_inputs
+            .get_mut(&PortId::from("input"))
+            .unwrap();
+        let artifact_id = input.artifact_id.clone();
+        let upstream_key = "b".repeat(64);
+        let upstream = OperationInstanceId::from("unattested-upstream");
+        let output_port = PortId::from("output");
+        input.source = ArtifactBinding::Produced {
+            producer: upstream.clone(),
+            port: output_port.clone(),
+            artifact: artifact_id.clone(),
+        };
+        input.produced_evidence = Some(ProducedArtifactEvidenceV1 {
+            producer: upstream,
+            port: output_port,
+            artifact_id,
+            dispatch_execution_key: upstream_key.clone(),
+            child_workflow_id: owner_child_workflow_id_v2(&upstream_key),
+            result_hash: "c".repeat(64),
+            receipt_hash: "d".repeat(64),
+            payload_hash: owner_content_hash(&input.artifact.payload),
+        });
+        reseal_invocation(&mut invocation);
+        let catalog =
+            TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        invocation.verify_integrity(catalog).unwrap();
+        let error = verify_owner_invocation(&invocation).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("independently attested Temporal History"));
+    }
+
+    #[test]
+    fn seo_steps_revalidates_typed_payload_after_reshashed_owner_invocation() {
+        let catalog =
+            TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        for (operation, payload) in sample_operations() {
+            let mut invocation = admitted_one_node_invocation(&operation, payload);
+            invocation
+                .bound_inputs
+                .get_mut(&PortId::from("input"))
+                .unwrap()
+                .artifact
+                .payload = br#"{"unexpected":true}"#.to_vec();
+            reseal_invocation(&mut invocation);
+            invocation.verify_integrity(catalog).unwrap();
+            assert!(verify_owner_invocation(&invocation).is_err());
         }
     }
 

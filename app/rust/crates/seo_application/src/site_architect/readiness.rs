@@ -14,6 +14,7 @@ pub const OPERATION_EXECUTION_READINESS_SCHEMA_REVISION_V1: u16 = 1;
 /// A typed statement about a prerequisite. Runtime-specific, independently
 /// authenticated evidence would be needed to promote `NotVerified`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationGateV1 {
     /// A versioned contract/schema is installed; no execution is implied.
@@ -32,6 +33,7 @@ pub enum OperationGateV1 {
 /// remaining launch gates are still reported independently below: completing
 /// this action cannot promote an operation to `ready` or start Temporal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationNextActionV1 {
     InstallParameterSchema,
@@ -44,6 +46,7 @@ pub enum OperationNextActionV1 {
 /// History. This prevents a local JSON check from being displayed as a
 /// successful executable operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationAuthoringStageV1 {
     DefinitionInstalled,
@@ -52,12 +55,14 @@ pub enum OperationAuthoringStageV1 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationExecutionReadinessStatusV1 {
     CatalogPreviewOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationReadinessSummaryStatusV1 {
     InstalledCatalogOnly,
@@ -66,6 +71,7 @@ pub enum OperationReadinessSummaryStatusV1 {
 /// Derived ONLY from trusted locally installed contracts. An authoring caller
 /// cannot set either executable flag or inject its own runtime attestation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct OperationExecutionReadinessV1 {
     pub schema_revision: u16,
     pub status: OperationExecutionReadinessStatusV1,
@@ -90,6 +96,7 @@ pub struct OperationExecutionReadinessV1 {
 /// product candidates. Never sum unrelated historical test evidence into an
 /// executable acceptance count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct OperationReadinessSummaryV1 {
     pub schema_revision: u16,
     pub status: OperationReadinessSummaryStatusV1,

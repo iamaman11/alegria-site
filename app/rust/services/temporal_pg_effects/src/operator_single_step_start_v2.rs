@@ -79,6 +79,7 @@ enum SingleStartStage {
     TemporalConnection,
     FinalPreflight,
     IndependentRequestGrant,
+    GrantPreviouslyClaimed,
     GrantReservationUncertain,
     GrantUnknownTransitionUncertain,
     GrantUnknownCommittedStartNotSent,
@@ -86,9 +87,24 @@ enum SingleStartStage {
 }
 
 impl SingleStartStage {
+    /// SQL reservation and Temporal submission are each non-repeatable. An
+    /// error after entering these stages cannot be called an admission
+    /// refusal, even if the wire response was lost before a durable ACK.
+    fn requires_reconciliation(self) -> bool {
+        matches!(
+            self,
+            Self::GrantPreviouslyClaimed
+                | Self::GrantReservationUncertain
+                | Self::GrantUnknownTransitionUncertain
+                | Self::GrantUnknownCommittedStartNotSent
+                | Self::StartSubmitted
+        )
+    }
+
     fn status(self) -> &'static str {
         match self {
             Self::StartSubmitted => "start_outcome_unknown",
+            Self::GrantPreviouslyClaimed => "start_outcome_unknown",
             Self::GrantReservationUncertain | Self::GrantUnknownTransitionUncertain => {
                 "grant_state_uncertain_start_not_sent"
             }
@@ -108,6 +124,7 @@ impl SingleStartStage {
             Self::TemporalConnection => "temporal_connection_unavailable",
             Self::FinalPreflight => "authorization_expired_or_revoked",
             Self::IndependentRequestGrant => "independent_request_grant_unavailable",
+            Self::GrantPreviouslyClaimed => "one_use_grant_previously_claimed",
             Self::GrantReservationUncertain => "grant_reservation_unconfirmed",
             Self::GrantUnknownTransitionUncertain => "grant_unknown_state_unconfirmed",
             Self::GrantUnknownCommittedStartNotSent => "grant_consumed_before_start_expired",
@@ -137,6 +154,9 @@ impl SingleStartStage {
             }
             Self::IndependentRequestGrant => {
                 "Check separately issued request grant, authenticated principal, context ACL, budget and one-use state."
+            }
+            Self::GrantPreviouslyClaimed => {
+                "Do not retry Start: this exact one-use request was already claimed. Independently read its SQL state and exact Temporal Workflow History before interpreting the previous result."
             }
             Self::GrantReservationUncertain | Self::GrantUnknownTransitionUncertain => {
                 "Do not retry Start: inspect the exact SQL grant state, reservation nonce and Workflow ID under independent operator authority. No Temporal Start RPC was sent by this invocation."
@@ -497,6 +517,7 @@ async fn independently_check_one_shot_grant(
     intent: &SingleOperationStartIntentV1,
     catalog: &TrustedRouteCatalog,
     now_unix_seconds: i64,
+    previously_claimed: &mut bool,
 ) -> Result<()> {
     let row = sqlx::query(
         "SELECT request_id::text AS request_id,authorization_event_id::text AS authorization_event_id,
@@ -557,6 +578,11 @@ async fn independently_check_one_shot_grant(
         intent.expected == grant.expected && intent.context_key == policy.context_key,
         "sealed private intent differs from independent user-request grant"
     );
+    // An authenticated request may be retried after an ACK was lost. Once its
+    // exact tenant/run grant has been claimed, a failed preflight must be
+    // classified as an uncertain *previous* outcome, not as proof that no
+    // Temporal Start occurred. This flag never permits another reservation.
+    *previously_claimed = grant.state != OneStepRequestIssuanceStateV1::Unclaimed;
     let authenticated = IndependentlyAuthenticatedOneStepPolicyV1 {
         tenant_id: tenant.to_owned(),
         principal_id: policy.principal_id.clone(),
@@ -1452,20 +1478,31 @@ fn authorize_signed_one_step_request_bytes(
     Ok(AuthorizedSignedIntent(intent_bytes))
 }
 
-/// Returns `Err` only for a refusal *before any SQL/Temporal effect*, `Ok(true)`
-/// for an acknowledged bounded Start request, and `Ok(false)` whenever the
-/// existing operator cannot confirm the outcome. Never replay the request.
+/// Returns `Err` only for an admission refused before any SQL/Temporal effect,
+/// `Ok(true)` for an acknowledged Start and `Ok(false)` for a consumed or
+/// uncertain one-use grant/Temporal submission. The caller must never retry
+/// after `Ok(false)`; only independent SQL/History readback can reconcile it.
 pub(super) async fn admit_signed_one_step_bytes(
     signed_bytes: &[u8],
     private_intent_path: &Path,
 ) -> Result<bool> {
     let authorized = authorize_signed_one_step_request_bytes(signed_bytes, private_intent_path)?;
-    Ok(start_private_request_from_source(
+    let mut stage = SingleStartStage::OperatorConfiguration;
+    let mut run_id = None;
+    let mut parent_workflow_id = None;
+    match try_start_from_private_request(
         PrivateStartSource::AuthorizedSigned(&authorized),
         StartMode::IndependentlyGranted,
+        &mut stage,
+        &mut run_id,
+        &mut parent_workflow_id,
     )
     .await
-    .is_ok())
+    {
+        Ok(()) => Ok(true),
+        Err(_) if stage.requires_reconciliation() => Ok(false),
+        Err(_) => anyhow::bail!("signed one-step Start refused before any SQL/Temporal effect"),
+    }
 }
 
 async fn start_private_request_in_mode(path: &Path, mode: StartMode) -> Result<()> {
@@ -1588,7 +1625,8 @@ async fn try_start_from_private_request(
         )
         .await
         .context("independent one-shot grant LOGIN connection timed out")??;
-        timeout(
+        let mut previously_claimed = false;
+        let check = timeout(
             Duration::from_secs(15),
             independently_check_one_shot_grant(
                 &restricted,
@@ -1597,10 +1635,15 @@ async fn try_start_from_private_request(
                 &intent,
                 &catalog,
                 i64::try_from(now)?,
+                &mut previously_claimed,
             ),
         )
         .await
-        .context("independent one-shot grant preflight timed out")??;
+        .context("independent one-shot grant preflight timed out")?;
+        if previously_claimed {
+            *stage = SingleStartStage::GrantPreviouslyClaimed;
+        }
+        check?;
         Some(restricted)
     } else {
         None
@@ -1661,7 +1704,8 @@ async fn try_start_from_private_request(
         // record against independent ACL/ceiling immediately before the
         // transactionally exclusive one-use reserve.
         *stage = SingleStartStage::IndependentRequestGrant;
-        timeout(
+        let mut previously_claimed = false;
+        let check = timeout(
             Duration::from_secs(15),
             independently_check_one_shot_grant(
                 grant_pool,
@@ -1670,10 +1714,15 @@ async fn try_start_from_private_request(
                 &intent,
                 &catalog,
                 i64::try_from(final_dispatch_time)?,
+                &mut previously_claimed,
             ),
         )
         .await
-        .context("final independent one-shot grant preflight timed out")??;
+        .context("final independent one-shot grant preflight timed out")?;
+        if previously_claimed {
+            *stage = SingleStartStage::GrantPreviouslyClaimed;
+        }
+        check?;
         let reservation_nonce = uuid::Uuid::new_v4();
         // From this point a lost SQL acknowledgement can leave a durable
         // reservation. Never issue Temporal Start or retry the claim on an
@@ -2177,6 +2226,42 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Never retry"));
+    }
+
+    #[test]
+    fn signed_ingress_reports_pre_effect_denials_separately_from_unknown_effects() {
+        for stage in [
+            SingleStartStage::OperatorConfiguration,
+            SingleStartStage::PrivateIntent,
+            SingleStartStage::IndependentBusinessRoot,
+            SingleStartStage::ExternalSourceAttestation,
+            SingleStartStage::TemporalConnection,
+            SingleStartStage::FinalPreflight,
+            SingleStartStage::IndependentRequestGrant,
+        ] {
+            assert!(!stage.requires_reconciliation(), "{stage:?}");
+        }
+        for stage in [
+            SingleStartStage::GrantPreviouslyClaimed,
+            SingleStartStage::GrantReservationUncertain,
+            SingleStartStage::GrantUnknownTransitionUncertain,
+            SingleStartStage::GrantUnknownCommittedStartNotSent,
+            SingleStartStage::StartSubmitted,
+        ] {
+            assert!(stage.requires_reconciliation(), "{stage:?}");
+        }
+        let repeated = serde_json::to_value(start_failure_report(
+            SingleStartStage::GrantPreviouslyClaimed,
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(repeated["status"], "start_outcome_unknown");
+        assert_eq!(repeated["code"], "one_use_grant_previously_claimed");
+        assert!(repeated["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("Do not retry"));
     }
 
     #[test]

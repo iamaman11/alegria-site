@@ -13,6 +13,7 @@ use super::{
 /// A digest of the installed owner's typed parameter check, never a copy of
 /// the author's provider settings or a claim that ValidateOnly has run.
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct CheckedOperationParameters {
     pub status: &'static str,
     pub parameter_hash: String,
@@ -23,6 +24,7 @@ pub struct CheckedOperationParameters {
 /// Existing `ToolDescription` is the sole catalog metadata representation;
 /// this report adds explicit current checks without inferring runtime access.
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct OperationInspection {
     pub status: &'static str,
     pub tool: ToolDescription,

@@ -177,46 +177,125 @@ fn site_architect_operation_inspection(
 /// one-use grant, source bytes or a Temporal execution. Keep those gates
 /// explicit even if every owner has a valid schema. Do not hard-code the 52
 /// product-matrix entries as if they were installed executable operations.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectLaunchCountsV1 {
+    installed_versioned_operations: usize,
+    with_parameter_schema: usize,
+    with_local_typed_parameter_check: usize,
+    requiring_independent_owner_validate_only: usize,
+    user_start_verified_by_this_adapter: usize,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectLocalCompositionV1 {
+    single_operation: &'static str,
+    multi_operation: &'static str,
+    selection_order: &'static str,
+    execution_order: &'static str,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectLocalLaunchRequestV1 {
+    tool: &'static str,
+    status: &'static str,
+    scope: &'static str,
+    mutating_temporal_start: bool,
+    authenticated_oauth_resource_server: &'static str,
+    remote_run_one: &'static str,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectLaunchGatesV1 {
+    authenticated_chatgpt_principal_and_tenant_acl: &'static str,
+    budget_and_one_use_grant: &'static str,
+    exact_source_bytes_and_command_attestation: &'static str,
+    native_owner_validate_only_and_effect_admission: &'static str,
+    temporal_start_and_server_history: &'static str,
+    provider_receipt_and_metering: &'static str,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectLocalLaunchReadinessV1 {
+    status: &'static str,
+    typed_operation_readiness: seo_application::site_architect::OperationReadinessSummaryV1,
+    counts: SiteArchitectLaunchCountsV1,
+    composition: SiteArchitectLocalCompositionV1,
+    one_step_launch_request: SiteArchitectLocalLaunchRequestV1,
+    launch_gates: SiteArchitectLaunchGatesV1,
+    mcp_start_exposed: bool,
+    next_action: &'static str,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectToolsReportV1 {
+    status: &'static str,
+    launch_readiness: SiteArchitectLocalLaunchReadinessV1,
+    operations: Vec<seo_application::site_architect::ToolDescription>,
+    matrix: seo_application::site_architect::matrix::OperationMatrix,
+    execution: &'static str,
+}
+
 fn site_architect_launch_readiness(
     operations: &[seo_application::site_architect::ToolDescription],
-) -> Value {
+) -> SiteArchitectLocalLaunchReadinessV1 {
     let verified_catalog =
         seo_application::site_architect::summarize_local_execution_readiness(operations);
-    json!({
-        "status":"catalog_and_authoring_only",
-        "typed_operation_readiness":&verified_catalog,
-        "counts":{
-            "installed_versioned_operations":verified_catalog.installed_versioned_operations,
-            "with_parameter_schema":verified_catalog.installed_versioned_operations - verified_catalog.with_missing_parameter_definition,
-            "with_local_typed_parameter_check":verified_catalog.with_installed_parameter_definition,
-            "requiring_independent_owner_validate_only":verified_catalog.requiring_independent_owner_parameter_validation,
-            "user_start_verified_by_this_adapter":verified_catalog.user_start_verified
+    let counts = SiteArchitectLaunchCountsV1 {
+        installed_versioned_operations: verified_catalog.installed_versioned_operations,
+        with_parameter_schema: verified_catalog.installed_versioned_operations
+            - verified_catalog.with_missing_parameter_definition,
+        with_local_typed_parameter_check: verified_catalog.with_installed_parameter_definition,
+        requiring_independent_owner_validate_only:
+            verified_catalog.requiring_independent_owner_parameter_validation,
+        user_start_verified_by_this_adapter: verified_catalog.user_start_verified,
+    };
+    SiteArchitectLocalLaunchReadinessV1 {
+        status: "catalog_and_authoring_only",
+        typed_operation_readiness: verified_catalog,
+        counts,
+        composition: SiteArchitectLocalCompositionV1 {
+            single_operation: "typed_preview_only",
+            multi_operation: "typed_dag_preview_only",
+            selection_order: "caller_selected_subject_to_typed_input_dependencies",
+            execution_order: "not_verified",
         },
-        "composition":{
-            "single_operation":"typed_preview_only",
-            "multi_operation":"typed_dag_preview_only",
-            "selection_order":"caller_selected_subject_to_typed_input_dependencies",
-            "execution_order":"not_verified"
+        one_step_launch_request: SiteArchitectLocalLaunchRequestV1 {
+            tool: "site_architect_one_step",
+            status: "blocked_authenticated_start_gateway_not_configured",
+            scope: "one_typed_recipe_step",
+            mutating_temporal_start: false,
+            authenticated_oauth_resource_server: "not_installed_in_stdio_adapter",
+            remote_run_one: "separate_oauth_protected_request_id_contract",
         },
-        "one_step_launch_request":{
-            "tool":"site_architect_one_step",
-            "status":"blocked_authenticated_start_gateway_not_configured",
-            "scope":"one_typed_recipe_step",
-            "mutating_temporal_start":false,
-            "authenticated_oauth_resource_server":"not_installed_in_stdio_adapter",
-            "remote_run_one":"separate_oauth_protected_request_id_contract"
+        launch_gates: SiteArchitectLaunchGatesV1 {
+            authenticated_chatgpt_principal_and_tenant_acl: "not_proven_here",
+            budget_and_one_use_grant: "not_proven_here",
+            exact_source_bytes_and_command_attestation: "not_proven_here",
+            native_owner_validate_only_and_effect_admission: "not_proven_here",
+            temporal_start_and_server_history: "not_proven_here",
+            provider_receipt_and_metering: "not_proven_here",
         },
-        "launch_gates":{
-            "authenticated_chatgpt_principal_and_tenant_acl":"not_proven_here",
-            "budget_and_one_use_grant":"not_proven_here",
-            "exact_source_bytes_and_command_attestation":"not_proven_here",
-            "native_owner_validate_only_and_effect_admission":"not_proven_here",
-            "temporal_start_and_server_history":"not_proven_here",
-            "provider_receipt_and_metering":"not_proven_here"
-        },
-        "mcp_start_exposed":false,
-        "next_action":"Complete independent user authorization, atomic one-use grant reservation, owner/source attestation and exact Temporal History checks before enabling mutating ChatGPT Start. Catalog declarations cannot certify any user-ready operation."
-    })
+        mcp_start_exposed: false,
+        next_action: "Complete independent user authorization, atomic one-use grant reservation, owner/source attestation and exact Temporal History checks before enabling mutating ChatGPT Start. Catalog declarations cannot certify any user-ready operation.",
+    }
+}
+
+/// The local one-step response is deliberately weaker than an owner-issued
+/// ValidateOnly result. Its output schema is derived from this same Rust DTO
+/// for MCP consumers; CLI and MCP render the identical report.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectOneStepPreviewV1 {
+    status: &'static str,
+    operation: seo_application::site_architect::OperationInspection,
+    preview: seo_application::site_architect::RecipePreview,
+    source_authentication: &'static str,
+    owner_validate_only: &'static str,
+    operator_admission: &'static str,
+    temporal_history_attestation: &'static str,
+    user_start_admission: &'static str,
+    batch_execution: &'static str,
+    execution: &'static str,
+    next_action: &'static str,
 }
 
 /// The one-step recipe is the smallest typed DAG authoring graph, not a
@@ -235,22 +314,22 @@ fn site_architect_one_step_preview(
         ));
     }
     let step = &recipe.steps[0];
-    let operation =
-        site_architect_operation_inspection(catalog, &step.operation, Some(&step.parameters))?;
+    let operation = inspect_operation(catalog, &step.operation, Some(&step.parameters))
+        .map_err(|error| site_architect_safe_operation_problem(&error))?;
     let preview = preview_recipe(recipe, catalog)
         .map_err(|error| site_architect_safe_recipe_problem(&error))?;
-    Ok(json!({
-        "status": "single_step_preview_only",
-        "operation": operation,
-        "preview": preview,
-        "source_authentication": "not_checked",
-        "owner_validate_only": "required_not_run",
-        "operator_admission": "not_issued",
-        "temporal_history_attestation": "not_checked",
-        "user_start_admission": "not_available_in_read_only_adapter",
-        "batch_execution": "not_started",
-        "execution": "not_started",
-        "next_action": "Verify exact source and command bytes through the native V2 preflight, execute independent owner ValidateOnly and obtain operator admission before any Temporal effects.",
+    Ok(json!(SiteArchitectOneStepPreviewV1 {
+        status: "single_step_preview_only",
+        operation,
+        preview,
+        source_authentication: "not_checked",
+        owner_validate_only: "required_not_run",
+        operator_admission: "not_issued",
+        temporal_history_attestation: "not_checked",
+        user_start_admission: "not_available_in_read_only_adapter",
+        batch_execution: "not_started",
+        execution: "not_started",
+        next_action: "Verify exact source and command bytes through the native V2 preflight, execute independent owner ValidateOnly and obtain operator admission before any Temporal effects.",
     }))
 }
 
@@ -352,12 +431,13 @@ fn site_architect_tools_report(
             &error.to_string(),
             "Correct the bundled product matrix.",
         ))?;
-    Ok(json!({
-        "status": "catalog_preview_only",
-        "launch_readiness": site_architect_launch_readiness(&operations),
-        "operations": operations,
-        "matrix": matrix,
-        "execution": "not_started"
+    let launch_readiness = site_architect_launch_readiness(&operations);
+    Ok(json!(SiteArchitectToolsReportV1 {
+        status: "catalog_preview_only",
+        launch_readiness,
+        operations,
+        matrix,
+        execution: "not_started",
     }))
 }
 
@@ -708,20 +788,17 @@ mod site_architect_cli_tests {
         let catalog = site_architect_installed_catalog().unwrap();
         let operations = describe_tools(&catalog).unwrap();
         let readiness = site_architect_launch_readiness(&operations);
-        assert_eq!(readiness["status"], "catalog_and_authoring_only");
+        assert_eq!(readiness.status, "catalog_and_authoring_only");
+        assert_eq!(readiness.counts.installed_versioned_operations, operations.len());
+        assert_eq!(readiness.counts.user_start_verified_by_this_adapter, 0);
+        assert!(!readiness.mcp_start_exposed);
+        assert_eq!(readiness.composition.single_operation, "typed_preview_only");
+        assert_eq!(readiness.composition.multi_operation, "typed_dag_preview_only");
         assert_eq!(
-            readiness["counts"]["installed_versioned_operations"],
-            operations.len()
-        );
-        assert_eq!(readiness["counts"]["user_start_verified_by_this_adapter"], 0);
-        assert_eq!(readiness["mcp_start_exposed"], false);
-        assert_eq!(readiness["composition"]["single_operation"], "typed_preview_only");
-        assert_eq!(readiness["composition"]["multi_operation"], "typed_dag_preview_only");
-        assert_eq!(
-            readiness["launch_gates"]["authenticated_chatgpt_principal_and_tenant_acl"],
+            readiness.launch_gates.authenticated_chatgpt_principal_and_tenant_acl,
             "not_proven_here"
         );
-        assert_eq!(readiness["launch_gates"]["provider_receipt_and_metering"], "not_proven_here");
+        assert_eq!(readiness.launch_gates.provider_receipt_and_metering, "not_proven_here");
     }
 
     #[test]

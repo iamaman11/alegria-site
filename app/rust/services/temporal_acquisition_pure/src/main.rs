@@ -572,12 +572,17 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use acquisition::operations::{
-        ClassifySourcePage, EvaluateDomBlocks, PrepareEntitySpanInput, SectionHtml,
+        ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, PrepareEntitySpanInput,
+        SectionHtml,
     };
+    use acquisition::source_relevance::{DomBlockRelevanceOutput, PageUtilityClassifierOutput};
     use operation_protocol::{
-        Operation, OperationInstanceId, OperationOwnerId, PlanHash, PortId, RunScope,
-        TemporalExecutionIdentityV4, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        canonical_owner_dispatch_input_bytes, checked_execution_key, ArtifactId, BoundArtifactV1,
+        CheckedDispatch, Operation, OperationInstanceId, OperationOwnerId, PlanHash, PortId,
+        RunScope, TemporalExecutionIdentityV4, OWNER_INVOCATION_SCHEMA_REVISION,
+        OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
+    use std::collections::BTreeSet;
 
     fn valid_owner_validation() -> OwnerValidationRequestV1 {
         let installed = ClassifySourcePage::contract();
@@ -609,6 +614,228 @@ mod tests {
                 },
             )]),
             produced_input_ports: Default::default(),
+        }
+    }
+
+    fn acquisition_samples() -> Vec<(OperationRef, &'static [u8])> {
+        vec![
+            (
+                ClassifySourcePage::contract().reference,
+                br#"{"url":"https://example.org/visa","title":"Visa","raw_text":"Visa fee EUR 25"}"#,
+            ),
+            (
+                EvaluateDomBlocks::contract().reference,
+                br#"{"blocks":[{"dom_block_id":"body","block_role":"content_main","text":"Visa fee EUR 25"}]}"#,
+            ),
+            (
+                PrepareEntitySpanInput::contract().reference,
+                br#"{"page":{"url":"https://example.org/visa","title":"Visa","raw_text":"Visa fee EUR 25"},"block":{"dom_block_id":"body","block_role":"content_main","text":"Visa fee EUR 25"}}"#,
+            ),
+            (
+                SectionHtml::contract().reference,
+                br#"{"url":"https://example.org/visa","html":"<h1>Fees</h1><p>EUR 25</p>"}"#,
+            ),
+        ]
+    }
+
+    fn validation_for(operation: &OperationRef, input: &[u8]) -> OwnerValidationRequestV1 {
+        let installed = contract(operation).unwrap();
+        let mut request = valid_owner_validation();
+        let (port, schema) = installed.inputs.iter().next().unwrap();
+        request.operation = operation.clone();
+        request.contract_hash = installed.fingerprint().unwrap();
+        request.owner = installed.owner.clone();
+        request.input_schemas = installed.inputs.clone();
+        request.external_inputs = BTreeMap::from([(
+            port.clone(),
+            AdmittedArtifactV1 {
+                schema: schema.clone(),
+                scope: request.scope.clone(),
+                provenance: "unattested-external-test-input".to_owned(),
+                payload: input.to_vec(),
+            },
+        )]);
+        request
+    }
+
+    fn one_node_invocation(operation: &OperationRef, input: &[u8]) -> OwnerInvocationV1 {
+        let installed = contract(operation).unwrap();
+        let scope = RunScope {
+            tenant_id: "tenant-a".to_owned(),
+            run_id: "acquisition-one-node".to_owned(),
+        };
+        let (port, schema) = installed.inputs.iter().next().unwrap();
+        let artifact_id = ArtifactId::from("captured-source");
+        let bound_inputs = BTreeMap::from([(
+            port.clone(),
+            BoundArtifactV1 {
+                artifact_id: artifact_id.clone(),
+                source: ArtifactBinding::External {
+                    artifact: artifact_id,
+                },
+                artifact: AdmittedArtifactV1 {
+                    schema: schema.clone(),
+                    scope: scope.clone(),
+                    provenance: "unattested-external-test-input".to_owned(),
+                    payload: input.to_vec(),
+                },
+                produced_evidence: None,
+            },
+        )]);
+        let mut checked_dispatch = CheckedDispatch {
+            plan_hash: PlanHash("sealed-plan".to_owned()),
+            scope: scope.clone(),
+            instance: OperationInstanceId::from("acquisition-one-step"),
+            operation: operation.clone(),
+            owner: installed.owner.clone(),
+            effects: BTreeSet::new(),
+            idempotency: operation_protocol::IdempotencyPolicy::Pure,
+            input_hash: String::new(),
+            execution_key: String::new(),
+        };
+        let command_bytes = b"{}".to_vec();
+        let bytes = canonical_owner_dispatch_input_bytes(&bound_inputs, &command_bytes).unwrap();
+        checked_dispatch.input_hash = owner_content_hash(&bytes);
+        checked_dispatch.execution_key =
+            checked_execution_key(&checked_dispatch, &checked_dispatch.input_hash).unwrap();
+        OwnerInvocationV1 {
+            schema_revision: OWNER_INVOCATION_SCHEMA_REVISION,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                run_id: "server-parent-run-id".to_owned(),
+            },
+            checked_dispatch,
+            command_bytes,
+            bound_inputs,
+        }
+    }
+
+    #[test]
+    fn all_compiled_acquisition_operations_have_independent_validate_only() {
+        for (operation, input) in acquisition_samples() {
+            let request = validation_for(&operation, input);
+            verify_owner_validation(&request).unwrap();
+
+            let mut foreign_owner = request.clone();
+            foreign_owner.owner = OperationOwnerId::from("semantic");
+            assert!(verify_owner_validation(&foreign_owner).is_err());
+
+            let mut foreign_contract = request.clone();
+            foreign_contract.contract_hash = operation_protocol::ContractHash::from("forged");
+            assert!(verify_owner_validation(&foreign_contract).is_err());
+
+            let mut unknown_parameter = request.clone();
+            unknown_parameter
+                .external_inputs
+                .values_mut()
+                .next()
+                .unwrap()
+                .payload = br#"{"extra":"untrusted"}"#.to_vec();
+            assert!(verify_owner_validation(&unknown_parameter).is_err());
+
+            let mut produced = request.clone();
+            produced.external_inputs.clear();
+            let input_port = produced.input_schemas.keys().next().unwrap().clone();
+            produced.produced_input_ports.insert(input_port);
+            produced.validate_shape().unwrap();
+            assert!(verify_owner_validation(&produced).is_err());
+
+            let mut foreign_port = request;
+            let artifact = foreign_port.external_inputs.pop_first().unwrap().1;
+            foreign_port
+                .external_inputs
+                .insert(PortId::from("unregistered"), artifact);
+            assert!(verify_owner_validation(&foreign_port).is_err());
+        }
+    }
+
+    #[test]
+    fn four_compiled_acquisition_one_node_dispatches_have_typed_deterministic_receipts() {
+        TRUSTED_ACQUISITION.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        for (operation, input) in acquisition_samples() {
+            let invocation = one_node_invocation(&operation, input);
+            let first = verify_owner_invocation(&invocation).unwrap();
+            let repeated = verify_owner_invocation(&invocation).unwrap();
+            assert_eq!(first.receipt_bytes, repeated.receipt_bytes);
+            assert_eq!(first.outputs, repeated.outputs);
+            assert_eq!(
+                first.dispatch_execution_key,
+                invocation.checked_dispatch.execution_key
+            );
+            assert_eq!(first.outputs.len(), 1);
+
+            let installed = contract(&operation).unwrap();
+            let output_port = installed.outputs.keys().next().unwrap();
+            let output = &first.outputs[output_port];
+            assert_eq!(output.schema, installed.outputs[output_port]);
+            assert_eq!(output.scope, invocation.checked_dispatch.scope);
+            if operation == ClassifySourcePage::contract().reference {
+                serde_json::from_slice::<PageUtilityClassifierOutput>(&output.payload).unwrap();
+            } else if operation == EvaluateDomBlocks::contract().reference {
+                serde_json::from_slice::<DomBlockRelevanceOutput>(&output.payload).unwrap();
+            } else if operation == PrepareEntitySpanInput::contract().reference {
+                serde_json::from_slice::<<PrepareEntitySpanInput as Operation>::Output>(
+                    &output.payload,
+                )
+                .unwrap();
+            } else {
+                serde_json::from_slice::<DocumentSectionsV1>(&output.payload).unwrap();
+            }
+
+            let mut changed_command = invocation.clone();
+            changed_command.command_bytes = br#"{"unexpected":true}"#.to_vec();
+            assert!(verify_owner_invocation(&changed_command).is_err());
+            let mut changed_scope = invocation.clone();
+            changed_scope.checked_dispatch.scope.tenant_id = "forged-tenant".to_owned();
+            assert!(verify_owner_invocation(&changed_scope).is_err());
+            let mut changed_bytes = invocation;
+            changed_bytes
+                .bound_inputs
+                .values_mut()
+                .next()
+                .unwrap()
+                .artifact
+                .payload = b"{}".to_vec();
+            assert!(verify_owner_invocation(&changed_bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn extraction_prelude_rejects_page_and_block_gate_failures_before_owner_execution() {
+        let operation = PrepareEntitySpanInput::contract().reference;
+        let valid: serde_json::Value = serde_json::from_slice(
+            acquisition_samples()
+                .into_iter()
+                .find(|(reference, _)| *reference == operation)
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+
+        for (field, denied_value, expected_failure) in [
+            ("/page/title", "Login", "PageDisallowsExtraction"),
+            (
+                "/block/block_role",
+                "navigation",
+                "BlockDisallowsExtraction",
+            ),
+            ("/block/dom_block_id", "  ", "InvalidBlockId"),
+            ("/block/text", "  ", "BlankRawText"),
+        ] {
+            let mut denied = valid.clone();
+            *denied.pointer_mut(field).unwrap() =
+                serde_json::Value::String(denied_value.to_owned());
+            let input = serde_json::to_vec(&denied).unwrap();
+            let request = validation_for(&operation, &input);
+            assert!(verify_owner_validation(&request)
+                .unwrap_err()
+                .to_string()
+                .contains(expected_failure));
+            assert!(format!(
+                "{:?}",
+                execute_acquisition_pure(&operation, &input).unwrap_err()
+            )
+            .contains(expected_failure));
         }
     }
 

@@ -16,6 +16,9 @@ use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
     PureExtractionOperation,
 };
+use seo_domain::extraction::signal_owner_operations::{
+    ExtractCommercialSignals, ExtractSeoSignals,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -239,6 +242,23 @@ pub fn validate_semantic_operation_input(
     Err(OperationRunError::MissingExecutor(operation.clone()))
 }
 
+/// EX-07 uses two independent owners and two independent wire contracts.
+/// Their typed codecs must not silently become part of `semantic_extraction`.
+pub fn validate_signal_operation_input(
+    operation: &OperationRef,
+    payload: &[u8],
+) -> Result<(), OperationRunError> {
+    macro_rules! check {
+        ($($op:ty),+ $(,)?) => { $(
+            if operation == &<$op>::contract().reference {
+                return decode_operation_input::<$op>(payload, operation, &ArtifactId::from("input"), PureInputPolicy::StrictV4).map(|_| ());
+            }
+        )+ };
+    }
+    check!(ExtractSeoSignals, ExtractCommercialSignals);
+    Err(OperationRunError::MissingExecutor(operation.clone()))
+}
+
 /// Execute one installed semantic operation with the strict owner DTO codec.
 /// The caller is responsible for authorizing the operation and its envelope.
 pub fn execute_semantic_operation(
@@ -246,6 +266,30 @@ pub fn execute_semantic_operation(
     payload: &[u8],
 ) -> Result<Vec<u8>, OperationRunError> {
     let registry = semantic_extraction_registry()?;
+    execute_from_registry(&registry, operation, payload)
+}
+
+/// Execute an EX-07 operation only from its separately registered owner.
+/// The worker additionally verifies its pinned owner/queue/build before calling.
+pub fn execute_signal_operation(
+    operation: &OperationRef,
+    payload: &[u8],
+) -> Result<Vec<u8>, OperationRunError> {
+    let registry = if operation == &ExtractSeoSignals::contract().reference {
+        seo_signal_extraction_registry()?
+    } else if operation == &ExtractCommercialSignals::contract().reference {
+        commercial_signal_extraction_registry()?
+    } else {
+        return Err(OperationRunError::MissingExecutor(operation.clone()));
+    };
+    execute_from_registry(&registry, operation, payload)
+}
+
+fn execute_from_registry(
+    registry: &OperationRegistry,
+    operation: &OperationRef,
+    payload: &[u8],
+) -> Result<Vec<u8>, OperationRunError> {
     let handler = registry
         .handlers
         .get(operation)
@@ -523,6 +567,20 @@ pub fn semantic_extraction_registry() -> Result<OperationRegistry, OperationRunE
     registry.register_pure::<CanonicalizeMentions>()?;
     registry.register_pure::<EditorialTopics>()?;
     registry.register_pure::<OperationalEntities>()?;
+    Ok(registry)
+}
+
+/// Install one exact owner route per signal worker instance. The binaries can
+/// share code, but their catalogs and Temporal queues remain isolated.
+pub fn seo_signal_extraction_registry() -> Result<OperationRegistry, OperationRunError> {
+    let mut registry = OperationRegistry::default();
+    registry.register_pure::<ExtractSeoSignals>()?;
+    Ok(registry)
+}
+
+pub fn commercial_signal_extraction_registry() -> Result<OperationRegistry, OperationRunError> {
+    let mut registry = OperationRegistry::default();
+    registry.register_pure::<ExtractCommercialSignals>()?;
     Ok(registry)
 }
 
