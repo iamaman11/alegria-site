@@ -122,6 +122,10 @@ foreach ($owner in $owners) {
         $image.Config.Entrypoint[0] -cne $entrypoint) {
         throw "NATIVE_TRANSPORT_NO_GO: $($owner.Role) image identity differs"
     }
+    if ($owner.Role -eq 'orchestrator' -and
+        $image.Config.Labels.'by.alegria.site-architect-direct-pure-v1' -cne 'true') {
+        throw 'NATIVE_TRANSPORT_NO_GO: orchestrator image predates direct pure runner'
+    }
     $expectedEnvironment = @(
         'WORKER_BUILD_ID=' + $sourceSha,
         'TEMPORAL_URL=http://temporal-server:7233',
