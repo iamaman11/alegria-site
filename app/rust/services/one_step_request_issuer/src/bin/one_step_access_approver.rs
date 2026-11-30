@@ -227,9 +227,7 @@ async fn approve_from_private_proof(path: &Path) -> Result<()> {
     .await?
     .rows_affected();
     ensure!(changed == 1, "approval event was not uniquely inserted");
-    tx.commit()
-        .await
-        .context("approval_phase_commit_unknown")?;
+    tx.commit().await.context("approval_phase_commit_unknown")?;
     println!(
         "{}",
         access_approval_json::approved(run_id, event_id, expected.plan_hash.as_str())
@@ -282,8 +280,11 @@ mod tests {
 
     #[test]
     fn lost_approval_commit_ack_is_never_reported_as_refusal() {
-        let problem = anyhow::anyhow!("mock SQL ack missing").context("approval_phase_commit_unknown");
-        assert!(problem.chain().any(|cause| cause.to_string() == "approval_phase_commit_unknown"));
+        let problem =
+            anyhow::anyhow!("mock SQL ack missing").context("approval_phase_commit_unknown");
+        assert!(problem
+            .chain()
+            .any(|cause| cause.to_string() == "approval_phase_commit_unknown"));
         assert!(access_approval_json::outcome_unknown().contains("approval_outcome_unknown"));
         assert!(!access_approval_json::outcome_unknown().contains("approval_refused"));
     }
