@@ -58,6 +58,7 @@ impl Error for UnsupportedDirectSiteCommand {}
 #[derive(Parser, Debug)]
 #[command(name = "cli_tools")]
 #[command(about = "Alegria Rust CLI tools", long_about = None)]
+#[command(version = env!("CARGO_PKG_VERSION"))]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -67,6 +68,8 @@ struct Cli {
 /// workflow, opens a provider connection or grants owner admission.
 #[derive(Subcommand, Debug)]
 enum SiteArchitectCommand {
+    /// Print the installed siteArchitect product version without loading owners.
+    Version,
     /// Show the trusted, installed operation catalog and declared contracts.
     Tools,
     /// Audit the V3 owner DTO coverage of a candidate catalog offline.

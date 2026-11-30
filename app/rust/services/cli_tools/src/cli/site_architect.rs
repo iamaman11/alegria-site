@@ -13,6 +13,22 @@ const SITE_ARCHITECT_SAVED_MAX_BYTES: u64 = 512 * 1024;
 
 const SITE_ARCHITECT_RECIPE_MAX_BYTES: u64 = 256 * 1024;
 
+const SITE_ARCHITECT_PRODUCT_NAME: &str = "siteArchitect";
+const SITE_ARCHITECT_PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SiteArchitectProductIdentity {
+    name: &'static str,
+    version: &'static str,
+}
+
+fn site_architect_product_identity() -> SiteArchitectProductIdentity {
+    SiteArchitectProductIdentity {
+        name: SITE_ARCHITECT_PRODUCT_NAME,
+        version: SITE_ARCHITECT_PRODUCT_VERSION,
+    }
+}
+
 fn site_architect_problem(code: &str, message: &str, next_action: &str) -> Value {
     json!({
         "status": "invalid",
@@ -228,6 +244,7 @@ struct SiteArchitectLocalLaunchReadinessV1 {
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 struct SiteArchitectToolsReportV1 {
+    product: SiteArchitectProductIdentity,
     status: &'static str,
     launch_readiness: SiteArchitectLocalLaunchReadinessV1,
     operations: Vec<seo_application::site_architect::ToolDescription>,
@@ -433,6 +450,7 @@ fn site_architect_tools_report(
         ))?;
     let launch_readiness = site_architect_launch_readiness(&operations);
     Ok(json!(SiteArchitectToolsReportV1 {
+        product: site_architect_product_identity(),
         status: "catalog_preview_only",
         launch_readiness,
         operations,
@@ -442,6 +460,10 @@ fn site_architect_tools_report(
 }
 
 fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
+    if let SiteArchitectCommand::Version = &action {
+        site_architect_print(&json!(site_architect_product_identity()))?;
+        return Ok(0);
+    }
     if let SiteArchitectCommand::CatalogAudit { catalog_file, required_operations } = &action {
         let required = required_operations.iter().map(|selector| {
             let (id, revision) = selector.rsplit_once('@').context("expected operation@revision")?;
@@ -459,6 +481,7 @@ fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
     let catalog = &installed;
 
     match action {
+        SiteArchitectCommand::Version => unreachable!("handled without loading owners"),
         SiteArchitectCommand::CatalogAudit { .. } => unreachable!("audited before loading installed catalog"),
         SiteArchitectCommand::Tools => {
             match site_architect_tools_report(catalog) {
@@ -653,6 +676,7 @@ mod site_architect_cli_tests {
     #[test]
     fn native_architect_commands_are_parseable_without_runtime_configuration() {
         for args in [
+            vec!["cli_tools", "site-architect", "version"],
             vec!["cli_tools", "site-architect", "tools"],
             vec![
                 "cli_tools",
@@ -706,6 +730,21 @@ mod site_architect_cli_tests {
             assert!(Cli::try_parse_from(args).is_err());
         }
         assert!(Cli::try_parse_from(["cli_tools", "mcp-site-architect"]).is_ok());
+    }
+
+    #[test]
+    fn installed_product_release_is_shared_by_cli_catalog_and_mcp() {
+        let identity = serde_json::to_value(site_architect_product_identity()).unwrap();
+        assert_eq!(identity["name"], "siteArchitect");
+        assert_eq!(identity["version"], env!("CARGO_PKG_VERSION"));
+
+        let catalog = site_architect_installed_catalog().unwrap();
+        let report = site_architect_tools_report(&catalog).unwrap();
+        assert_eq!(report["product"], identity);
+
+        let version = Cli::try_parse_from(["cli_tools", "--version"]).unwrap_err();
+        assert_eq!(version.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert!(version.to_string().contains(SITE_ARCHITECT_PRODUCT_VERSION));
     }
 
     #[test]
