@@ -15,7 +15,7 @@ import sys
 
 from cargo_feedback import run_cargo
 from ci_impact import (
-    ROOT, SUITE_OWNERS, WORKSPACE, scoped_native_e2e_suites_for_report,
+    SUITE_OWNERS, WORKSPACE, scoped_native_e2e_suites_for_report,
     suite_commands_by_ci_job,
 )
 from rust_ci_artifacts import (

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from ci_impact import CI_PR_OWNERS, SCHEMA_VERSION, SUITE_OWNERS
 from rust_ci_artifacts import KINDS
 from scoped_ci_artifacts import (
-    FORMAT, HARNESS_KIND_BY_PACKAGE, RUNTIME_KIND_BY_BINARY,
+    HARNESS_KIND_BY_PACKAGE, RUNTIME_KIND_BY_BINARY,
     RUNTIME_KIND_ORDER, main, planned_artifacts_for_report, produce,
     pure_packages_for_kinds, role_manifest, scoped_harness_compile_command,
     install_selected, verify_role_bundle,
