@@ -86,6 +86,19 @@ enum SingleStartStage {
 }
 
 impl SingleStartStage {
+    /// SQL reservation and Temporal submission are each non-repeatable. An
+    /// error after entering these stages cannot be called an admission
+    /// refusal, even if the wire response was lost before a durable ACK.
+    fn requires_reconciliation(self) -> bool {
+        matches!(
+            self,
+            Self::GrantReservationUncertain
+                | Self::GrantUnknownTransitionUncertain
+                | Self::GrantUnknownCommittedStartNotSent
+                | Self::StartSubmitted
+        )
+    }
+
     fn status(self) -> &'static str {
         match self {
             Self::StartSubmitted => "start_outcome_unknown",
@@ -1452,20 +1465,31 @@ fn authorize_signed_one_step_request_bytes(
     Ok(AuthorizedSignedIntent(intent_bytes))
 }
 
-/// Returns `Err` only for a refusal *before any SQL/Temporal effect*, `Ok(true)`
-/// for an acknowledged bounded Start request, and `Ok(false)` whenever the
-/// existing operator cannot confirm the outcome. Never replay the request.
+/// Returns `Err` only for an admission refused before any SQL/Temporal effect,
+/// `Ok(true)` for an acknowledged Start and `Ok(false)` for a consumed or
+/// uncertain one-use grant/Temporal submission. The caller must never retry
+/// after `Ok(false)`; only independent SQL/History readback can reconcile it.
 pub(super) async fn admit_signed_one_step_bytes(
     signed_bytes: &[u8],
     private_intent_path: &Path,
 ) -> Result<bool> {
     let authorized = authorize_signed_one_step_request_bytes(signed_bytes, private_intent_path)?;
-    Ok(start_private_request_from_source(
+    let mut stage = SingleStartStage::OperatorConfiguration;
+    let mut run_id = None;
+    let mut parent_workflow_id = None;
+    match try_start_from_private_request(
         PrivateStartSource::AuthorizedSigned(&authorized),
         StartMode::IndependentlyGranted,
+        &mut stage,
+        &mut run_id,
+        &mut parent_workflow_id,
     )
     .await
-    .is_ok())
+    {
+        Ok(()) => Ok(true),
+        Err(_) if stage.requires_reconciliation() => Ok(false),
+        Err(_) => anyhow::bail!("signed one-step Start refused before any SQL/Temporal effect"),
+    }
 }
 
 async fn start_private_request_in_mode(path: &Path, mode: StartMode) -> Result<()> {
@@ -2177,6 +2201,29 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Never retry"));
+    }
+
+    #[test]
+    fn signed_ingress_reports_pre_effect_denials_separately_from_unknown_effects() {
+        for stage in [
+            SingleStartStage::OperatorConfiguration,
+            SingleStartStage::PrivateIntent,
+            SingleStartStage::IndependentBusinessRoot,
+            SingleStartStage::ExternalSourceAttestation,
+            SingleStartStage::TemporalConnection,
+            SingleStartStage::FinalPreflight,
+            SingleStartStage::IndependentRequestGrant,
+        ] {
+            assert!(!stage.requires_reconciliation(), "{stage:?}");
+        }
+        for stage in [
+            SingleStartStage::GrantReservationUncertain,
+            SingleStartStage::GrantUnknownTransitionUncertain,
+            SingleStartStage::GrantUnknownCommittedStartNotSent,
+            SingleStartStage::StartSubmitted,
+        ] {
+            assert!(stage.requires_reconciliation(), "{stage:?}");
+        }
     }
 
     #[test]

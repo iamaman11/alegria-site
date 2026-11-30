@@ -128,9 +128,283 @@ pub(super) fn read_private_operator_file(path: &Path, purpose: &str) -> Result<V
         );
         return Ok(bytes);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        bail!("private operator file access requires Unix no-follow directory support")
+        return windows_private::read_private_file(path, purpose);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        bail!("private operator file access unsupported on this platform")
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn checked_private_operator_directory(path: &Path) -> Result<()> {
+    windows_private::checked_private_directory(path)
+}
+
+/// Windows uses NTFS DACLs rather than Unix mode bits. Opening the final file
+/// with OPEN_REPARSE_POINT and checking security on that *handle* prevents a
+/// path-based ACL check from authenticating a different opened file. Every
+/// ancestor is checked for reparse points and untrusted write principals.
+/// Operators must install files in a private NTFS directory; broad inherited
+/// file read ACLs are intentionally refused. No shell commands or ACL repairs.
+#[cfg(windows)]
+pub(super) mod windows_private {
+    use std::{
+        ffi::c_void,
+        fs::{File, OpenOptions},
+        io::Read,
+        os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle},
+        path::{Component, Path, Prefix},
+    };
+
+    use anyhow::{ensure, Context, Result};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const OWNER_SECURITY_INFORMATION: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 4;
+    const SE_FILE_OBJECT: u32 = 1;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: u32 = 1;
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+    const MAX_ACES: u16 = 256;
+    const MAX_PRIVATE_BYTES: u64 = 2 * 1024 * 1024;
+    // Relevant directory mutation rights, including generic write/all and
+    // MAXIMUM_ALLOWED. A read-only ACE on a parent is not a file secret leak.
+    const DIR_WRITE_RIGHTS: u32 = 0x000D_0156 | 0x1000_0000 | 0x4000_0000 | 0x0200_0000;
+
+    fn untrusted_directory_ace_is_read_only(mask: u32) -> bool {
+        mask & DIR_WRITE_RIGHTS == 0
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn GetAce(acl: *mut c_void, index: u32, ace: *mut *mut c_void) -> i32;
+        fn EqualSid(first: *const c_void, second: *const c_void) -> i32;
+        fn IsValidSid(sid: *const c_void) -> i32;
+        fn GetLengthSid(sid: *const c_void) -> u32;
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(
+            token: *mut c_void,
+            info_class: u32,
+            info: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn CreateWellKnownSid(
+            kind: u32,
+            domain: *const c_void,
+            buffer: *mut c_void,
+            length: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn LocalFree(pointer: *mut c_void) -> *mut c_void;
+    }
+
+    struct OwnedHandle(*mut c_void);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            // SAFETY: OpenProcessToken returned an owned kernel handle.
+            unsafe { CloseHandle(self.0); }
+        }
+    }
+    struct SecurityDescriptor(*mut c_void);
+    impl Drop for SecurityDescriptor {
+        fn drop(&mut self) {
+            // SAFETY: GetSecurityInfo allocates its descriptor with LocalAlloc.
+            unsafe { LocalFree(self.0); }
+        }
+    }
+
+    fn current_user_sid() -> Result<Vec<u8>> {
+        let mut raw_token = std::ptr::null_mut();
+        // SAFETY: the process pseudo-handle and out pointer are valid.
+        ensure!(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) } != 0,
+            "cannot inspect private file process token");
+        let token = OwnedHandle(raw_token);
+        let mut required = 0u32;
+        // SAFETY: first call obtains the size of TOKEN_USER.
+        unsafe { GetTokenInformation(token.0, TOKEN_USER, std::ptr::null_mut(), 0, &mut required); }
+        ensure!(required >= std::mem::size_of::<*const c_void>() as u32 && required <= 4096,
+            "unexpected Windows process SID size");
+        let mut info = vec![0u8; required as usize];
+        // SAFETY: the buffer is sized by the first call; TOKEN_USER begins
+        // with SID_AND_ATTRIBUTES, whose first member is a SID pointer.
+        ensure!(unsafe { GetTokenInformation(token.0, TOKEN_USER, info.as_mut_ptr().cast(), required, &mut required) } != 0,
+            "cannot read private file process SID");
+        let sid = unsafe { std::ptr::read_unaligned(info.as_ptr().cast::<*const c_void>()) };
+        ensure!(!sid.is_null() && unsafe { IsValidSid(sid) } != 0,
+            "invalid current Windows process SID");
+        let sid_len = unsafe { GetLengthSid(sid) } as usize;
+        ensure!(sid_len >= 8 && sid_len <= 68, "invalid process SID length");
+        // SAFETY: token data owns the valid SID until copied to the result.
+        Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), sid_len) }.to_vec())
+    }
+
+    fn well_known_sid(kind: u32) -> Result<Vec<u8>> {
+        let mut sid = vec![0u8; 68];
+        let mut length = sid.len() as u32;
+        // SAFETY: 68 bytes is the Win32 maximum SID size; the function bounds
+        // writes by length. Null domain uses the machine's well-known SID.
+        ensure!(unsafe { CreateWellKnownSid(kind, std::ptr::null(), sid.as_mut_ptr().cast(), &mut length) } != 0,
+            "cannot inspect well-known Windows SID");
+        sid.truncate(length as usize);
+        Ok(sid)
+    }
+
+    fn is_trusted_sid(sid: *const c_void, principals: &[Vec<u8>; 3]) -> bool {
+        principals.iter().any(|principal| {
+            // SAFETY: GetAce/GetSecurityInfo return valid SIDs and the other
+            // pointer refers to an owned non-empty well-formed SID buffer.
+            unsafe { EqualSid(sid, principal.as_ptr().cast()) != 0 }
+        })
+    }
+
+    fn checked_acl(file: &File, is_private_file: bool, principals: &[Vec<u8>; 3]) -> Result<()> {
+        let mut owner = std::ptr::null_mut();
+        let mut dacl = std::ptr::null_mut();
+        let mut raw_descriptor = std::ptr::null_mut();
+        // SAFETY: GetSecurityInfo reads the security descriptor of the held
+        // handle; LocalFree below frees the returned allocation exactly once.
+        ensure!(unsafe { GetSecurityInfo(file.as_raw_handle().cast(), SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner,
+            std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut raw_descriptor) } == 0,
+            "cannot inspect private Windows ACL");
+        let _descriptor = SecurityDescriptor(raw_descriptor);
+        ensure!(!owner.is_null() && !dacl.is_null() && is_trusted_sid(owner, principals),
+            "private Windows file/directory has untrusted owner or null DACL");
+        // The standard ACL header contains AceCount at offset 4.
+        let ace_count = unsafe { std::ptr::read_unaligned(dacl.cast::<u8>().add(4).cast::<u16>()) };
+        ensure!(ace_count <= MAX_ACES, "private Windows ACL has excessive entries");
+        for index in 0..u32::from(ace_count) {
+            let mut ace = std::ptr::null_mut();
+            // SAFETY: GetAce validates index and returns an ACE within DACL.
+            ensure!(unsafe { GetAce(dacl, index, &mut ace) } != 0 && !ace.is_null(),
+                "invalid Windows access-control entry");
+            let bytes = ace.cast::<u8>();
+            let kind = unsafe { *bytes };
+            let size = unsafe { std::ptr::read_unaligned(bytes.add(2).cast::<u16>()) };
+            ensure!(size >= 12, "short Windows access-control entry");
+            // Denials cannot grant access; more complex/object/callback ACEs
+            // are deliberately unsupported rather than guessed effective.
+            if kind == ACCESS_DENIED_ACE_TYPE { continue; }
+            ensure!(kind == ACCESS_ALLOWED_ACE_TYPE,
+                "unsupported Windows ACL entry type on private operator path");
+            let mask = unsafe { std::ptr::read_unaligned(bytes.add(4).cast::<u32>()) };
+            let sid = unsafe { bytes.add(8).cast::<c_void>() };
+            ensure!(unsafe { IsValidSid(sid) } != 0
+                && 8 + unsafe { GetLengthSid(sid) } <= u32::from(size),
+                "invalid Windows access-control SID");
+            if !is_trusted_sid(sid, principals) {
+                ensure!(!is_private_file && untrusted_directory_ace_is_read_only(mask),
+                    "untrusted Windows principal may read a secret or mutate its ancestry");
+            }
+        }
+        Ok(())
+    }
+
+    fn checked_components(path: &Path) -> Result<()> {
+        ensure!(path.is_absolute(), "private Windows path must be absolute");
+        let mut parts = path.components();
+        ensure!(matches!(parts.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))),
+            "private Windows path must be a local drive, not UNC/device/extended path");
+        ensure!(matches!(parts.next(), Some(Component::RootDir)), "private Windows path lacks drive root");
+        for part in parts {
+            let Component::Normal(name) = part else {
+                anyhow::bail!("private Windows path contains ambiguous components");
+            };
+            let name = name.to_string_lossy();
+            ensure!(!name.contains(':') && !name.ends_with('.') && !name.ends_with(' '),
+                "private Windows path cannot contain alternate streams or ambiguous DOS names");
+            let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+            ensure!(!matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"),
+                "private Windows path cannot contain reserved device names");
+        }
+        Ok(())
+    }
+
+    fn open_checked(path: &Path, directory: bool, private_read: bool, principals: &[Vec<u8>; 3]) -> Result<File> {
+        let file = OpenOptions::new().read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path).with_context(|| format!("cannot open private Windows path {}", path.display()))?;
+        let metadata = file.metadata()?;
+        ensure!(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "Windows private path cannot contain a reparse point/junction");
+        ensure!(if directory { metadata.is_dir() } else { metadata.is_file() },
+            "Windows private path object kind mismatch");
+        checked_acl(&file, private_read, principals)?;
+        Ok(file)
+    }
+
+    fn check_ancestry(path: &Path, principals: &[Vec<u8>; 3]) -> Result<()> {
+        for parent in path.ancestors().skip(1) {
+            if parent.as_os_str().is_empty() { break; }
+            open_checked(parent, true, false, principals)?;
+        }
+        Ok(())
+    }
+
+    fn principals() -> Result<[Vec<u8>; 3]> {
+        // WinLocalSystemSid=22, WinBuiltinAdministratorsSid=26.
+        Ok([current_user_sid()?, well_known_sid(22)?, well_known_sid(26)?])
+    }
+
+    pub(super) fn checked_private_directory(path: &Path) -> Result<()> {
+        checked_components(path)?;
+        let trusted = principals()?;
+        check_ancestry(path, &trusted)?;
+        // The ingress intent directory itself must also deny untrusted LIST.
+        open_checked(path, true, true, &trusted)?;
+        Ok(())
+    }
+
+    pub(super) fn read_private_file(path: &Path, purpose: &str) -> Result<Vec<u8>> {
+        checked_components(path)?;
+        let trusted = principals()?;
+        check_ancestry(path, &trusted)?;
+        let mut file = open_checked(path, false, true, &trusted)?;
+        ensure!(file.metadata()?.len() <= MAX_PRIVATE_BYTES, "{purpose} exceeds private file limit");
+        let mut bytes = Vec::new();
+        file.by_ref().take(MAX_PRIVATE_BYTES + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX_PRIVATE_BYTES, "{purpose} grew past private file limit");
+        // Revalidate all directory handles after reading; an untrusted writer
+        // must never be able to replace ancestry during private-file access.
+        check_ancestry(path, &trusted)?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn windows_operator_paths_reject_unc_and_relative_paths() {
+        for path in [r"\\server\share\intent.json", r"\rooted\intent.json", r"relative\intent.json", r"C:\safe\..\intent.json", r"C:\safe\intent.json:stream", r"C:\safe\NUL.json", r"C:\safe\intent."] {
+            assert!(checked_components(Path::new(path)).is_err());
+        }
+        assert!(checked_components(Path::new(r"C:\private\intent.json")).is_ok());
+    }
+
+    #[test]
+    fn windows_untrusted_parent_aces_may_read_but_never_create_or_mutate() {
+        assert!(untrusted_directory_ace_is_read_only(0x0012_0089)); // FILE_GENERIC_READ
+        for mask in [0x2, 0x4, 0x40, 0x100, 0x0001_0000, 0x0004_0000, 0x4000_0000, 0x1000_0000] {
+            assert!(!untrusted_directory_ace_is_read_only(mask));
+        }
     }
 }
 

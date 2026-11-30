@@ -93,6 +93,7 @@ pub enum ParameterError {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct ParameterDescription {
     pub json_schema: Value,
     pub schema_hash: String,

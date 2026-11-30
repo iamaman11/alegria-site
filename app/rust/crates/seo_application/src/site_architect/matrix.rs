@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Decision {
     Keep,
@@ -14,6 +15,7 @@ pub enum Decision {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Area {
     Acquisition,
@@ -57,6 +59,7 @@ struct SourceRow {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct Candidate {
     pub id: String,
     pub decision: Decision,
@@ -64,6 +67,7 @@ pub struct Candidate {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ContractStatus {
     Planned,
@@ -72,6 +76,7 @@ pub enum ContractStatus {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MatrixNextActionV1 {
     ImplementOwnerDto,
@@ -80,6 +85,7 @@ pub enum MatrixNextActionV1 {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct MatrixOperation {
     pub operation: OperationRef,
     pub status: ContractStatus,
@@ -94,6 +100,7 @@ pub struct MatrixOperation {
 /// Design vocabulary for an action awaiting an owner's concrete DTOs.
 /// Only an installed OperationContract can participate in execution.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProposedPorts {
     pub inputs: BTreeMap<PortId, ArtifactSchema>,
@@ -101,6 +108,7 @@ pub struct ProposedPorts {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct OperationMatrix {
     pub schema_revision: u16,
     pub areas: BTreeMap<Area, Vec<Candidate>>,

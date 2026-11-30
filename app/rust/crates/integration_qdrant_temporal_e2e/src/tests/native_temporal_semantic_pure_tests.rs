@@ -22,10 +22,22 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
     let owner_bin = binary("INTEGRATION_SEMANTIC_PURE_OWNER_BIN");
     let acquisition_bin = binary("INTEGRATION_ACQUISITION_PURE_OWNER_BIN");
     let mut document = serde_json::json!({"schema_revision": 3, "entries": []});
-    for bin in [&owner_bin, &acquisition_bin] {
-        let exported = Command::new(bin)
+    let owner_exports = [
+        (&owner_bin, None),
+        (&acquisition_bin, None),
+        (&owner_bin, Some("seo_signals")),
+        (&owner_bin, Some("commercial_signals")),
+    ];
+    for (bin, kind) in owner_exports {
+        let mut command = Command::new(bin);
+        command
             .arg("--export-trusted-catalog-v3")
             .env("WORKER_BUILD_ID", &build_id)
+            .env_remove("ALEGRIA_SEMANTIC_PURE_WORKER_KIND");
+        if let Some(kind) = kind {
+            command.env("ALEGRIA_SEMANTIC_PURE_WORKER_KIND", kind);
+        }
+        let exported = command
             .output()
             .expect("owner catalog export");
         assert!(
@@ -274,6 +286,7 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
     ));
     let _owner = ChildGuard(Some(
         Command::new(&owner_bin)
+            .env_remove("ALEGRIA_SEMANTIC_PURE_WORKER_KIND")
             .env("ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1", "true")
             .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
             .env("WORKER_BUILD_ID", &build_id)
@@ -282,6 +295,30 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
             .env_remove("DATABASE_URL")
             .spawn()
             .expect("native semantic owner"),
+    ));
+    let _seo_signal_owner = ChildGuard(Some(
+        Command::new(&owner_bin)
+            .env("ALEGRIA_SEMANTIC_PURE_WORKER_KIND", "seo_signals")
+            .env("ALEGRIA_ENABLE_SEO_SIGNAL_PURE_OWNER_V1", "true")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+            .env("WORKER_BUILD_ID", &build_id)
+            .env("TEMPORAL_URL", &temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env_remove("DATABASE_URL")
+            .spawn()
+            .expect("native SEO signal owner"),
+    ));
+    let _commercial_signal_owner = ChildGuard(Some(
+        Command::new(&owner_bin)
+            .env("ALEGRIA_SEMANTIC_PURE_WORKER_KIND", "commercial_signals")
+            .env("ALEGRIA_ENABLE_COMMERCIAL_SIGNAL_PURE_OWNER_V1", "true")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+            .env("WORKER_BUILD_ID", &build_id)
+            .env("TEMPORAL_URL", &temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env_remove("DATABASE_URL")
+            .spawn()
+            .expect("native commercial signal owner"),
     ));
     let _acquisition_owner = ChildGuard(Some(
         Command::new(&acquisition_bin)
@@ -784,6 +821,299 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 producer_complete < consumer_start,
                 "Produced consumer follows completed producer"
             );
+        }
+    }
+
+    // Independently start the other three semantic operations, then both
+    // physically separate EX-07 signal owners. Canonicalization is also
+    // repeated here as its own one-node DAG (not merely a Produced consumer).
+    // These are real Temporal Child executions, but their external source
+    // provenance is deliberately not represented as a user admission.
+    use seo_domain::extraction::{
+        commercial_signals, editorial_topics, layer_routing, operational_entities, seo_signals,
+        operations::{EditorialTopics, LayerRoute, OperationalEntities},
+        signal_owner_operations::{ExtractCommercialSignals, ExtractSeoSignals},
+    };
+    let router_input = layer_routing::LayerRouterInput {
+        section_id: "s1".into(),
+        heading_text: "Visa fees".into(),
+        raw_text: "Passport fee 80 EUR and a procedural guide".into(),
+        source_tier: "official".into(),
+        block_type: "instruction".into(),
+    };
+    let editorial_input = editorial_topics::EditorialExtractionInput {
+        section_id: "s1".into(),
+        raw_text: "Почему отказ и что делать при ошибке?".into(),
+    };
+    let operational_input = operational_entities::OperationalExtractionInput {
+        section_id: "s1".into(),
+        raw_text: "График работы, выходные, запись appointment".into(),
+    };
+    let seo_input = seo_signals::SeoSignalInput {
+        section_id: "s1".into(),
+        raw_text: "SERP SEO keyword и ключевые слова".into(),
+    };
+    let commercial_input = commercial_signals::CommercialSignalInput {
+        section_id: "s1".into(),
+        raw_text: "Service price, под ключ, консультация".into(),
+    };
+    let canonical_input = EntitySpans::evaluate(&entity_spans::EntitySpanInput {
+        section_id: "s1".into(),
+        raw_text: "Visa fee 80 EUR".into(),
+    });
+    let individually_installed = [
+        (
+            LayerRoute::contract().reference,
+            serde_json::to_vec(&router_input).unwrap(),
+            Some(serde_json::to_vec(&LayerRoute::evaluate(&router_input)).unwrap()),
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            EditorialTopics::contract().reference,
+            serde_json::to_vec(&editorial_input).unwrap(),
+            Some(serde_json::to_vec(&EditorialTopics::evaluate(&editorial_input)).unwrap()),
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            OperationalEntities::contract().reference,
+            serde_json::to_vec(&operational_input).unwrap(),
+            Some(serde_json::to_vec(&OperationalEntities::evaluate(&operational_input)).unwrap()),
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            CanonicalizeMentions::contract().reference,
+            serde_json::to_vec(&canonical_input).unwrap(),
+            Some(serde_json::to_vec(&CanonicalizeMentions::evaluate(&canonical_input)).unwrap()),
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            ExtractSeoSignals::contract().reference,
+            serde_json::to_vec(&seo_input).unwrap(),
+            Some(serde_json::to_vec(&ExtractSeoSignals::evaluate(&seo_input)).unwrap()),
+            "alegria-seo-signal-pure-owner-v1",
+            Some("seo_signals"),
+        ),
+        (
+            ExtractCommercialSignals::contract().reference,
+            serde_json::to_vec(&commercial_input).unwrap(),
+            Some(serde_json::to_vec(&ExtractCommercialSignals::evaluate(&commercial_input)).unwrap()),
+            "alegria-commercial-signal-pure-owner-v1",
+            Some("commercial_signals"),
+        ),
+        // Wrong signal DTO: ValidateOnly must fail before a semantic Child
+        // can execute, even though the payload is syntactically valid JSON.
+        (
+            ExtractSeoSignals::contract().reference,
+            br#"{"section_id":"s1","raw_text":true}"#.to_vec(),
+            None,
+            "alegria-seo-signal-pure-owner-v1",
+            Some("seo_signals"),
+        ),
+        (
+            ExtractCommercialSignals::contract().reference,
+            br#"{"section_id":"s1","raw_text":"service","unexpected":true}"#.to_vec(),
+            None,
+            "alegria-commercial-signal-pure-owner-v1",
+            Some("commercial_signals"),
+        ),
+    ];
+    let mut independent_runs = Vec::new();
+    for (operation, input, expected, queue, kind) in individually_installed {
+        let contract = installed.routes.catalog().contract(&operation).unwrap();
+        let scope = RunScope {
+            tenant_id: tenant.into(),
+            run_id: Uuid::new_v4().to_string(),
+        };
+        let source_schema = contract.inputs[&"input".into()].clone();
+        let plan = ExecutionPlan {
+            schema_revision: PLAN_SCHEMA_REVISION,
+            scope: scope.clone(),
+            allowed_effects: BTreeSet::new(),
+            external_artifacts: BTreeMap::from([(
+                "source".into(),
+                ExternalArtifact {
+                    schema: source_schema.clone(),
+                    scope: scope.clone(),
+                    provenance: "ci-unverified-source".into(),
+                },
+            )]),
+            pinned_contracts: Vec::new(),
+            nodes: vec![OperationNode {
+                instance: "only".into(),
+                operation: operation.clone(),
+                inputs: BTreeMap::from([(
+                    "input".into(),
+                    ArtifactBinding::External {
+                        artifact: "source".into(),
+                    },
+                )]),
+                outputs: BTreeMap::from([("output".into(), "result".into())]),
+                after: BTreeSet::new(),
+                permitted_effects: BTreeSet::new(),
+            }],
+            hash: PlanHash(String::new()),
+        }
+        .seal(installed.routes.catalog())
+        .unwrap();
+        let run = OperationDagRunV6 {
+            schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            owner_commands: BTreeMap::from([(
+                "only".into(),
+                OwnerCommandWireV1 {
+                    operation: operation.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: contract.fingerprint().unwrap(),
+                    command_bytes: b"{}".to_vec(),
+                },
+            )]),
+            pinned_routes: installed
+                .routes
+                .trusted_snapshot_for([&operation])
+                .unwrap(),
+            admitted: BTreeMap::from([(
+                "source".into(),
+                AdmittedArtifactV1 {
+                    schema: source_schema,
+                    scope,
+                    provenance: "ci-unverified-source".into(),
+                    payload: input,
+                },
+            )]),
+            plan,
+        };
+        installed.routes.validate_run_routes(&run).unwrap();
+        let parent_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
+        let parent = client
+            .start_workflow(
+                UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run, &PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, parent_id.clone()).build(),
+            )
+            .await
+            .unwrap();
+        let parent_run = parent.info().run_id.clone().unwrap();
+        mixed_v2_authorize_business_root(&roles, &run, &context, &parent_id).await;
+        let issuer_catalog = mixed_v6_governance_issuer_catalog(&run, &installed.routes);
+        let request = locators.request(
+            "semantic-single-governance",
+            &serde_json::json!({
+                "canonical_run_id": run.plan.scope.run_id,
+                "context_key": context,
+                "parent_workflow_id": parent_id,
+                "parent_workflow_run_id": parent_run,
+                "expires_in_seconds": 600,
+            })
+            .to_string(),
+        );
+        let admission = Command::new(&pg_bin)
+            .arg("--operator-admit-dag-run-v2")
+            .arg(&request)
+            .env("ALEGRIA_ENABLE_OPERATION_DAG_GOVERNANCE_OPERATOR_V2", "true")
+            .env("OPERATION_DAG_GOVERNANCE_V2_OPERATOR_DATABASE_URL", &roles.governance_issuer_url)
+            .env("OPERATION_DAG_GOVERNANCE_TENANT_ID", tenant)
+            .env("OPERATION_DAG_GOVERNANCE_TEMPORAL_URL", &temporal.temporal_url)
+            .env("OPERATION_DAG_GOVERNANCE_TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env("OPERATION_DAG_GOVERNANCE_TRUSTED_CATALOG_FILE", &issuer_catalog)
+            .env_remove("DATABASE_URL")
+            .output()
+            .unwrap();
+        assert!(
+            admission.status.success(),
+            "{} admission: stdout={} stderr={}",
+            operation.id.as_str(),
+            String::from_utf8_lossy(&admission.stdout),
+            String::from_utf8_lossy(&admission.stderr),
+        );
+        // Start/authorize every independent operation before awaiting any of
+        // them. Temporal can execute these separate one-node runs concurrently;
+        // the positive and negative assertions remain per-operation below.
+        independent_runs.push((operation, expected, queue, kind, parent));
+    }
+    for (operation, expected, queue, kind, parent) in independent_runs {
+        let completed = timeout(
+            Duration::from_secs(90),
+            parent.get_result(WorkflowGetResultOptions::default()),
+        )
+        .await
+        .expect("independent semantic owner timed out");
+        let events = parent
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events()
+            .await
+            .unwrap();
+        let children = events
+            .iter()
+            .filter_map(|event| match &event.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a)) => {
+                    Some((event.event_id, a))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let validation = children
+            .iter()
+            .filter(|(_, a)| a.workflow_id.starts_with("alegria-owner-validate-v1-"))
+            .collect::<Vec<_>>();
+        let executions = children
+            .iter()
+            .filter(|(_, a)| a.workflow_id.starts_with("alegria-owner-operation-v2-"))
+            .collect::<Vec<_>>();
+        assert_eq!(validation.len(), 1, "{} ValidateOnly", operation.id.as_str());
+        assert_eq!(validation[0].1.task_queue.as_ref().unwrap().name, queue);
+        if let Some(expected) = expected {
+            let completed = completed.expect("independent semantic operation failed");
+            let receipt: OperationDagReceiptV1 =
+                completed.to_value(&PayloadConverter::serde_json());
+            assert_eq!(receipt.owner_results.len(), 1);
+            assert_eq!(receipt.artifacts[&"result".into()].payload, expected);
+            assert_eq!(executions.len(), 1);
+            assert!(validation[0].0 < executions[0].0);
+            assert_eq!(executions[0].1.task_queue.as_ref().unwrap().name, queue);
+            let proof = &receipt.produced_evidence[&"result".into()];
+            assert_eq!(proof.child_workflow_id, executions[0].1.workflow_id);
+            assert_eq!(proof.payload_hash, owner_content_hash(&expected));
+            for (_, child) in &children {
+                let server_history = client
+                    .get_workflow_handle::<UntypedWorkflow>(child.workflow_id.clone())
+                    .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json()
+                    .await
+                    .unwrap();
+                let replay_file = secret(
+                    "semantic-individual-history",
+                    std::str::from_utf8(&server_history).unwrap(),
+                );
+                let mut replay = Command::new(&owner_bin);
+                replay
+                    .arg("--replay-history")
+                    .arg(&replay_file)
+                    .env("WORKER_BUILD_ID", &build_id)
+                    .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+                    .env_remove("ALEGRIA_SEMANTIC_PURE_WORKER_KIND")
+                    .env_remove("DATABASE_URL");
+                if let Some(kind) = kind {
+                    replay.env("ALEGRIA_SEMANTIC_PURE_WORKER_KIND", kind);
+                }
+                let replay = replay.output().unwrap();
+                fs::remove_file(&replay_file).unwrap();
+                assert!(
+                    replay.status.success(),
+                    "{} history replay failed: {}",
+                    operation.id.as_str(),
+                    String::from_utf8_lossy(&replay.stderr)
+                );
+            }
+        } else {
+            assert!(completed.is_err(), "wrong DTO must not execute");
+            assert!(executions.is_empty(), "wrong DTO cannot reach owner execution");
+            assert!(events.iter().any(|event| matches!(
+                &event.attributes,
+                Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
+            )));
         }
     }
 }
