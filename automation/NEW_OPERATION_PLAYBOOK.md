@@ -128,6 +128,33 @@ python automation/check_site_architect_action_matrix.py --coverage-json --catalo
 `--require-complete-v3` завершает проверку ошибкой при любом пропущенном действии.
 Фактический запуск и допуск проверяются в отдельной приёмке владельца.
 
+Машинный отчёт `--coverage-json` (revision 2) показывает для каждого из 55
+действий `evidence_stage`: `proposed_port_only`,
+`rust_source_declaration_only` или `v3_structural_report_only`.
+`readiness` остаётся `not_ready` на **всех** трёх этапах; поле
+`missing_evidence` включает независимый допуск и квитанцию исполнения.
+Ни исходный Rust-контракт, ни переданный JSON-аудит не доказывают реальную
+установку owner, доступ пользователя или Temporal History. JSON-отчёт от
+`catalog-audit` следует получать штатной Rust-командой из операторского
+каталога: Python проверяет форму полученного отчёта, но не проверяет его
+подлинность и не заменяет исходную проверку V3-дескрипторов в Rust.
+
+Для приёмки **конкретного** уже реализуемого действия можно требовать
+декларацию Rust и структурный V3, не блокируя остальные 38 запланированных
+портов:
+
+```sh
+python3 automation/check_site_architect_action_matrix.py \
+  --catalog-audit catalog-audit.json \
+  --require-v3-for acquisition.classify_source_page@1
+```
+
+Это только структурный барьер, **не** продвижение в `ready`. Действующая
+проверка матрицы в CI запрещает как замену общего `not_accepted` на `ready`,
+так и добавление произвольных полей с заявлениями о готовности. Положительная
+готовность возможна только после отдельной проверяемой runtime-приёмки;
+пока такой источник не подключён, ни одно действие не маркируется `ready`.
+
 После принятого PR на `main` штатные `select-image` и `package` определяют,
 нужен ли Worker artifact. `package` проверяет offline startup, source identity,
 архив и подпись. Это не развёртывание на staging или в production.

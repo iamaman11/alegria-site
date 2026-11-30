@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import audit_operation_inventory as ledger
-from check_site_architect_action_matrix import MATRIX, coverage, validate
+from check_site_architect_action_matrix import MATRIX, audit_operations, coverage, validate
 
 
 class ActionMatrixTests(unittest.TestCase):
@@ -31,10 +35,87 @@ class ActionMatrixTests(unittest.TestCase):
     def test_coverage_distinguishes_rust_declaration_from_v3_evidence(self) -> None:
         report = coverage(self.original, {"acquisition.classify_source_page@1"})
         rows = {row["operation"]: row for row in report["operations"]}
+        self.assertEqual(2, report["schema_revision"])
+        self.assertEqual("planning_and_structural_evidence_only", report["status"])
+        self.assertEqual({"proposed_actions": 55, "rust_source_declared": 17,
+                          "v3_reported_for_source_declared": 1, "runtime_ready": 0}, report["summary"])
         self.assertEqual(55, len(rows))
         self.assertTrue(rows["acquisition.classify_source_page@1"]["v3_catalog_evidence"])
+        self.assertEqual("v3_structural_report_only", rows["acquisition.classify_source_page@1"]["evidence_stage"])
+        self.assertEqual("rust_source_declaration_only", rows["truth.judge_completeness@1"]["evidence_stage"])
+        self.assertEqual("proposed_port_only", rows["acquisition.pdf.parse@1"]["evidence_stage"])
         self.assertTrue(rows["truth.judge_completeness@1"]["rust_declaration"])
         self.assertFalse(rows["truth.judge_completeness@1"]["v3_catalog_evidence"])
+        self.assertTrue(all(row["readiness"] == "not_ready" for row in rows.values()))
+        self.assertTrue(all("independent_runtime_admission_and_execution_receipt" in row["missing_evidence"]
+                            for row in rows.values()))
+
+    @staticmethod
+    def structural_audit() -> dict:
+        dto = {"schema_id": "acquisition.example_v1", "revision": 1, "format": "json_schema2020_12"}
+        return {
+            "schema_revision": 1,
+            "status": "structurally_valid_only",
+            "operations": [{
+                "operation": {"id": "acquisition.classify_source_page", "revision": 1},
+                "owner": "acquisition",
+                "build_id": "0123456789abcdef0123456789abcdef01234567",
+                "contract_hash": "contract-hash",
+                "schema_hash": "schema-hash",
+                "route_declared": False,
+                "inputs": {"source": dto},
+                "outputs": {"classification": dto},
+                "failure": dto,
+            }],
+        }
+
+    def test_complete_v3_audit_report_is_structural_only(self) -> None:
+        self.assertEqual({"acquisition.classify_source_page@1"}, audit_operations(self.structural_audit()))
+
+    def test_missing_v3_failure_descriptor_cannot_count_as_evidence(self) -> None:
+        report = self.structural_audit()
+        del report["operations"][0]["failure"]
+        with self.assertRaisesRegex(ValueError, "incomplete or unrecognized"):
+            audit_operations(report)
+
+    def test_malformed_v3_port_and_build_are_rejected(self) -> None:
+        for field, value in (("route_declared", "false"), ("build_id", "caller-selected"),
+                             ("inputs", {"source": {"schema_id": "x", "revision": 0,
+                                                    "format": "json_schema2020_12"}})):
+            with self.subTest(field=field):
+                report = self.structural_audit()
+                report["operations"][0][field] = value
+                with self.assertRaises(ValueError):
+                    audit_operations(report)
+
+    def test_duplicate_audited_operation_is_rejected(self) -> None:
+        report = self.structural_audit()
+        report["operations"].append(copy.deepcopy(report["operations"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicate audited operation"):
+            audit_operations(report)
+
+    def test_per_operation_v3_gate_fails_closed_but_does_not_block_planned_ports(self) -> None:
+        script = Path(__file__).with_name("check_site_architect_action_matrix.py")
+        with tempfile.TemporaryDirectory() as folder:
+            audit_file = Path(folder) / "audit.json"
+            audit_file.write_text(json.dumps(self.structural_audit()), encoding="utf-8")
+            base = [sys.executable, str(script), "--catalog-audit", str(audit_file)]
+            passing = subprocess.run(base + ["--require-v3-for", "acquisition.classify_source_page@1"],
+                                     capture_output=True, text=True, check=False)
+            self.assertEqual(0, passing.returncode, passing.stderr)
+            missing = subprocess.run(base + ["--require-v3-for", "truth.judge_completeness@1"],
+                                     capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, missing.returncode)
+            self.assertIn("missing Rust declaration or structural V3 evidence", missing.stderr)
+            proposed = subprocess.run(base + ["--require-v3-for", "acquisition.pdf.parse@1"],
+                                      capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, proposed.returncode)
+            unselected = subprocess.run(base + ["--require-v3-for", "unknown.action@1"],
+                                        capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, unselected.returncode)
+            self.assertIn("not a selected action", unselected.stderr)
+            ordinary = subprocess.run(base, capture_output=True, text=True, check=False)
+            self.assertEqual(0, ordinary.returncode, ordinary.stderr)
 
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)
@@ -110,6 +191,16 @@ class ActionMatrixTests(unittest.TestCase):
         manifest = copy.deepcopy(self.original)
         manifest["candidate_readiness"] = "ready"
         self.assertIn("must not claim deployed readiness", " ".join(self.check(manifest)))
+
+    def test_silent_extra_ready_claim_is_rejected(self) -> None:
+        manifest = copy.deepcopy(self.original)
+        manifest["ready_operations"] = ["acquisition.classify_source_page@1"]
+        self.assertIn("unexpected planning manifest fields", " ".join(self.check(manifest)))
+
+    def test_canonical_authority_cannot_be_replaced(self) -> None:
+        manifest = copy.deepcopy(self.original)
+        manifest["authority"] = "https://other.example/issues/94"
+        self.assertIn("canonical action decision authority", " ".join(self.check(manifest)))
 
 
 if __name__ == "__main__":
