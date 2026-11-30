@@ -20,6 +20,12 @@ ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
 ACTION_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z][a-z0-9_]*)+@[1-9][0-9]*$")
 DECISIONS = {"KEEP": 29, "SPLIT": 12, "INTERNAL": 11}
+MATRIX_FIELDS = {
+    "revision", "authority", "source_matrix", "purpose", "candidate_readiness",
+    "candidates", "declared_rust_contracts", "proposed_ports",
+    "shared_operation_ids", "legacy_phase_mapping", "legacy_phase_dispositions",
+    "open_source_gaps",
+}
 RESOLVED_LEGACY_PHASES = {
     "load_verified_support_bundle": (["KN-02c"], "reuse_proposed_action", "knowledge.verified_rules.load@1"),
     "raw_knowledge_ingestion": (["ACQ-07", "EX-04", "TR-05", "TR-06", "TR-07"], "decompose_legacy_macro", None),
@@ -38,8 +44,12 @@ def validate(
     root: Path = ROOT,
 ) -> list[str]:
     errors: list[str] = []
+    if set(manifest) != MATRIX_FIELDS:
+        errors.append("unexpected planning manifest fields (readiness claims require independent runtime evidence)")
     if manifest.get("revision") != "site_architect_action_decisions.v1":
         errors.append("unexpected action decision manifest revision")
+    if manifest.get("authority") != "https://github.com/iamaman11/alegria-site/issues/94":
+        errors.append("unexpected canonical action decision authority")
     if manifest.get("source_matrix") != "docs/ISSUE94_OPERATION_DECISION_MATRIX.md":
         errors.append("action manifest points to an unexpected source matrix")
     if manifest.get("candidate_readiness") != "not_accepted":
@@ -183,6 +193,61 @@ def validate(
     return errors
 
 
+def audit_operations(report: dict) -> set[str]:
+    """Read the *report* shape, without treating its JSON as runtime proof.
+
+    Only the Rust owner-catalog loader can check pinned descriptor bytes. Even
+    a well-shaped external audit report is structural evidence, not a signed
+    owner installation, Temporal admission, or executable readiness.
+    """
+    if not isinstance(report, dict) or type(report.get("schema_revision")) is not int \
+            or report["schema_revision"] != 1 or report.get("status") != "structurally_valid_only":
+        raise ValueError("expected a V1 structural catalog audit")
+    rows = report.get("operations")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("structural catalog audit needs at least one operation")
+    audited: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {
+            "operation", "owner", "build_id", "contract_hash", "schema_hash",
+            "route_declared", "inputs", "outputs", "failure",
+        }:
+            raise ValueError("incomplete or unrecognized V3 operation audit fields")
+        ref = row["operation"]
+        if not isinstance(ref, dict) or set(ref) != {"id", "revision"} \
+                or not isinstance(ref["id"], str) or type(ref["revision"]) is not int:
+            raise ValueError("audited operation must have a string ID and integer revision")
+        operation = f'{ref["id"]}@{ref["revision"]}'
+        if not ACTION_ID.fullmatch(operation) or operation in audited:
+            raise ValueError(f"invalid or duplicate audited operation: {operation}")
+        for field in ("owner", "contract_hash", "schema_hash"):
+            if not isinstance(row[field], str) or not row[field]:
+                raise ValueError(f"{operation}: missing V3 {field}")
+        if not isinstance(row["build_id"], str) or not re.fullmatch(r"(?!0{40})[0-9a-fA-F]{40}", row["build_id"]):
+            raise ValueError(f"{operation}: invalid owner build ID")
+        if type(row["route_declared"]) is not bool:
+            raise ValueError(f"{operation}: route_declared must be boolean")
+        for direction in ("inputs", "outputs"):
+            ports = row[direction]
+            if not isinstance(ports, dict):
+                raise ValueError(f"{operation}: {direction} must be a port map")
+            for port, descriptor in ports.items():
+                if not isinstance(port, str) or not port:
+                    raise ValueError(f"{operation}: invalid {direction} port")
+                _check_descriptor(operation, f"{direction}.{port}", descriptor)
+        _check_descriptor(operation, "failure", row["failure"])
+        audited.add(operation)
+    return audited
+
+
+def _check_descriptor(operation: str, label: str, descriptor: object) -> None:
+    if not isinstance(descriptor, dict) or set(descriptor) != {"schema_id", "revision", "format"} \
+            or not isinstance(descriptor["schema_id"], str) or not descriptor["schema_id"] \
+            or type(descriptor["revision"]) is not int or descriptor["revision"] < 1 \
+            or descriptor["format"] not in ("json_schema2020_12", "protobuf_file_descriptor_set"):
+        raise ValueError(f"{operation}: missing or malformed {label} DTO descriptor")
+
+
 def coverage(manifest: dict, audited: set[str]) -> dict:
     declared = set(manifest["declared_rust_contracts"])
     candidates: dict[str, list[str]] = defaultdict(list)
@@ -190,13 +255,31 @@ def coverage(manifest: dict, audited: set[str]) -> dict:
         for operation in row["operations"]:
             candidates[operation].append(row["id"])
     return {
-        "schema_revision": 1,
+        "schema_revision": 2,
+        "status": "planning_and_structural_evidence_only",
+        "summary": {
+            "proposed_actions": len(candidates),
+            "rust_source_declared": len(declared),
+            "v3_reported_for_source_declared": len(declared & audited),
+            "runtime_ready": 0,
+        },
         "operations": [
             {
                 "operation": operation,
                 "candidates": sorted(candidates[operation]),
                 "rust_declaration": operation in declared,
                 "v3_catalog_evidence": operation in audited,
+                "evidence_stage": (
+                    "v3_structural_report_only" if operation in declared and operation in audited
+                    else "rust_source_declaration_only" if operation in declared
+                    else "proposed_port_only"
+                ),
+                "readiness": "not_ready",
+                "missing_evidence": (
+                    ([] if operation in declared else ["rust_contract_declaration"])
+                    + ([] if operation in audited else ["v3_structural_catalog_audit"])
+                    + ["independent_runtime_admission_and_execution_receipt"]
+                ),
             }
             for operation in sorted(candidates)
         ],
@@ -208,9 +291,11 @@ def main() -> int:
     parser.add_argument("--coverage-json", action="store_true", help="report each selected action")
     parser.add_argument("--catalog-audit", type=Path, help="JSON emitted by site-architect catalog-audit")
     parser.add_argument("--require-complete-v3", action="store_true", help="fail if any selected action lacks V3 evidence")
+    parser.add_argument("--require-v3-for", action="append", default=[], metavar="OPERATION@REVISION",
+                        help="require source declaration and V3 structural audit for this specific operation; repeatable")
     args = parser.parse_args()
-    if args.require_complete_v3 and not args.catalog_audit:
-        parser.error("--require-complete-v3 requires --catalog-audit")
+    if (args.require_complete_v3 or args.require_v3_for) and not args.catalog_audit:
+        parser.error("--require-complete-v3 and --require-v3-for require --catalog-audit")
     source_rows, source_errors = ledger.candidates()
     phases, phase_errors = ledger.legacy_phases()
     manifest = json.loads(MATRIX.read_text(encoding="utf-8"))
@@ -225,16 +310,7 @@ def main() -> int:
     if args.catalog_audit:
         try:
             report = json.loads(args.catalog_audit.read_text(encoding="utf-8"))
-            if report["schema_revision"] != 1 or report["status"] != "structurally_valid_only":
-                raise ValueError("expected a V1 structural catalog audit")
-            for row in report["operations"]:
-                ref = row["operation"]
-                if not isinstance(ref["id"], str) or type(ref["revision"]) is not int:
-                    raise ValueError("audited operation must have a string ID and integer revision")
-                operation = f'{ref["id"]}@{ref["revision"]}'
-                if not ACTION_ID.fullmatch(operation) or operation in audited:
-                    raise ValueError(f"invalid or duplicate audited operation: {operation}")
-                audited.add(operation)
+            audited = audit_operations(report)
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"FAIL catalog audit: {error}", file=sys.stderr)
             return 1
@@ -243,6 +319,15 @@ def main() -> int:
     incomplete = selected - (declared & audited)
     if args.require_complete_v3 and incomplete:
         print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(incomplete))}", file=sys.stderr)
+        return 1
+    required = set(args.require_v3_for)
+    unknown = required - selected
+    if unknown:
+        print(f"FAIL not a selected action: {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 1
+    missing_required = required - (declared & audited)
+    if missing_required:
+        print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(missing_required))}", file=sys.stderr)
         return 1
     if args.coverage_json:
         return 0
