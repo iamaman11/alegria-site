@@ -23,7 +23,7 @@ const MAX_INLINE_INPUT_BYTES: usize = 64 * 1024;
 pub enum InlinePureStepV1Error {
     #[error("operation is not a registered, pure, single-input/single-output owner step")]
     OperationNotEligible,
-    #[error("inline operation input is not a bounded JSON object")]
+    #[error("inline operation input has no bounded JSON object envelope")]
     InvalidInput,
     #[error("invalid run scope")]
     InvalidScope,
@@ -54,12 +54,13 @@ pub fn compile_inline_pure_step_v1(
     {
         return Err(InlinePureStepV1Error::InvalidScope);
     }
+    // The provider-neutral protocol may check only size and envelope shape.
+    // Parsing the concrete JSON DTO belongs to the native owner's typed
+    // ValidateOnly adapter, not to an unrestricted protocol JSON boundary.
     if input_bytes.is_empty()
         || input_bytes.len() > MAX_INLINE_INPUT_BYTES
-        || !matches!(
-            serde_json::from_slice::<serde_json::Value>(input_bytes),
-            Ok(serde_json::Value::Object(_))
-        )
+        || input_bytes.first() != Some(&b'{')
+        || input_bytes.last() != Some(&b'}')
     {
         return Err(InlinePureStepV1Error::InvalidInput);
     }
