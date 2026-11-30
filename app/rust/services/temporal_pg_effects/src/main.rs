@@ -834,6 +834,20 @@ async fn main() -> Result<()> {
             .await?;
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--operator-confirm-granted-single-v1") {
+            let path = args.next().context(
+                "--operator-confirm-granted-single-v1 requires one strictly private request UUID locator",
+            )?;
+            anyhow::ensure!(
+                args.next().is_none(),
+                "unexpected one-shot History confirmation arguments"
+            );
+            operator_single_step_start_v2::confirm_granted_single_from_private_locator(
+                std::path::Path::new(&path),
+            )
+            .await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--operator-issue-business-run-v1") {
             let path = args.next().context(
                 "--operator-issue-business-run-v1 requires a private JSON business intent",

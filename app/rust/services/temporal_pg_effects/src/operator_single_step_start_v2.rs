@@ -52,6 +52,7 @@ const GRANTED_POLICY_ENV: &str = "SITE_ARCHITECT_GRANTED_V1_POLICY_ID";
 const GRANTED_CONTEXT_ENV: &str = "SITE_ARCHITECT_GRANTED_V1_CONTEXT_KEY";
 const GRANTED_LIMITS_FILE_ENV: &str = "SITE_ARCHITECT_GRANTED_V1_MAX_LIMITS_FILE";
 const GRANTED_STATUS_ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_GRANTED_V1_STATUS";
+const GRANTED_CONFIRM_ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_GRANTED_V1_CONFIRM";
 const GRANTED_STATUS_DSN_FILE_ENV: &str = "SITE_ARCHITECT_GRANTED_V1_STATUS_DATABASE_URL_FILE";
 const GRANTED_RESERVER_LOGIN_ENV: &str = "SITE_ARCHITECT_GRANTED_V1_RESERVER_LOGIN";
 const GRANTED_STATUS_READER_DSN_ENV: &str = "OPERATION_DAG_READ_V2_DATABASE_URL_FILE";
@@ -629,6 +630,53 @@ struct GrantedStartStatusLocatorV1 {
     request_id: uuid::Uuid,
 }
 
+struct GrantedStatusSnapshot {
+    state: PersistedGrantedStartState,
+    canonical_run_id: uuid::Uuid,
+    workflow_id: String,
+    plan_hash: String,
+    reservation_nonce: Option<uuid::Uuid>,
+    status_reader_login: String,
+    authorization_active: bool,
+}
+
+struct CheckedGrantedStatusPolicy {
+    tenant: String,
+    principal: String,
+    policy: String,
+    context: String,
+    trusted_reserver: String,
+}
+
+fn checked_granted_status_policy(
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<CheckedGrantedStatusPolicy> {
+    ensure!(
+        read(GRANTED_STATUS_ENABLE_ENV).as_deref() == Some("true"),
+        "one-shot independent status reader is disabled"
+    );
+    let tenant = read(TENANT_ENV).context("missing tenant")?;
+    let principal = read(GRANTED_PRINCIPAL_ENV).context("missing principal")?;
+    let policy = read(GRANTED_POLICY_ENV).context("missing policy")?;
+    let context = read(GRANTED_CONTEXT_ENV).context("missing context")?;
+    let trusted_reserver = read(GRANTED_RESERVER_LOGIN_ENV).context("missing reserver login")?;
+    ensure!(
+        bounded_policy_identifier(&tenant)
+            && bounded_policy_identifier(&principal)
+            && bounded_policy_identifier(&policy)
+            && bounded_context_key(&context)
+            && bounded_policy_identifier(&trusted_reserver),
+        "independent one-shot status policy is invalid"
+    );
+    Ok(CheckedGrantedStatusPolicy {
+        tenant,
+        principal,
+        policy,
+        context,
+        trusted_reserver,
+    })
+}
+
 fn decode_granted_start_status_locator(bytes: &[u8]) -> Result<GrantedStartStatusLocatorV1> {
     ensure!(bytes.len() <= 128, "one-shot status locator is unbounded");
     let locator: GrantedStartStatusLocatorV1 = serde_json::from_slice(bytes)?;
@@ -737,6 +785,72 @@ fn status_grant_actors_are_independent(
         }
 }
 
+/// The same tenant/principal-scoped SQL snapshot drives both the read-only
+/// report and the separately opted-in reconciliation. No caller can select a
+/// run, SQL role, Temporal endpoint or reservation nonce through the locator.
+async fn checked_granted_status_snapshot(
+    pool: &PgPool,
+    policy: &CheckedGrantedStatusPolicy,
+    request_id: uuid::Uuid,
+) -> Result<GrantedStatusSnapshot> {
+    let row = sqlx::query(
+        "SELECT run_id,tenant_id,context_key,parent_workflow_id,plan_hash,state,
+                issued_by::text AS issuer,session_user::text AS reader,
+                reserved_by::text AS reserver,reservation_nonce,
+                (revoked_at IS NULL AND expires_at > clock_timestamp()) AS authorization_active
+         FROM pipeline.operation_dag_one_step_request_grants_v1
+         WHERE request_id=$1 AND tenant_id=$2 AND principal_id=$3
+           AND policy_id=$4 AND context_key=$5",
+    )
+    .bind(request_id)
+    .bind(&policy.tenant)
+    .bind(&policy.principal)
+    .bind(&policy.policy)
+    .bind(&policy.context)
+    .fetch_optional(pool)
+    .await?
+    .context("one-shot grant unavailable under independently bound principal")?;
+    let state = PersistedGrantedStartState::from_sql(row.try_get("state")?)?;
+    let issuer = row.try_get::<String, _>("issuer")?;
+    let reader = row.try_get::<String, _>("reader")?;
+    let reserved_by = row.try_get::<Option<String>, _>("reserver")?;
+    let nonce = row.try_get::<Option<uuid::Uuid>, _>("reservation_nonce")?;
+    ensure!(
+        status_grant_actors_are_independent(
+            state,
+            &issuer,
+            &reader,
+            &policy.trusted_reserver,
+            reserved_by.as_deref(),
+            nonce,
+        ),
+        "one-shot grant issuer/reserver or persistence state is untrusted"
+    );
+    let canonical_run_id: uuid::Uuid = row.try_get("run_id")?;
+    let workflow_id: String = row.try_get("parent_workflow_id")?;
+    let plan_hash: String = row.try_get("plan_hash")?;
+    ensure!(
+        !canonical_run_id.is_nil()
+            && workflow_id == operation_dag_parent_workflow_id_v2(&canonical_run_id.to_string())
+            && plan_hash.len() == 64
+            && plan_hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && row.try_get::<String, _>("tenant_id")? == policy.tenant
+            && row.try_get::<String, _>("context_key")? == policy.context,
+        "one-shot SQL scope/parent identity differs from native workflow"
+    );
+    Ok(GrantedStatusSnapshot {
+        state,
+        canonical_run_id,
+        workflow_id,
+        plan_hash,
+        reservation_nonce: nonce,
+        status_reader_login: reader,
+        authorization_active: row.try_get("authorization_active")?,
+    })
+}
+
 #[derive(Serialize)]
 struct SafeGrantedStartStatusV1 {
     schema_revision: u16,
@@ -794,23 +908,7 @@ pub(super) async fn read_granted_single_status_from_private_locator(path: &Path)
 async fn try_read_granted_single_status_from_private_locator(
     path: &Path,
 ) -> Result<SafeGrantedStartStatusV1> {
-    ensure!(
-        env::var(GRANTED_STATUS_ENABLE_ENV).ok().as_deref() == Some("true"),
-        "one-shot status read is not independently enabled"
-    );
-    let tenant = env::var(TENANT_ENV)?;
-    let principal = env::var(GRANTED_PRINCIPAL_ENV)?;
-    let policy = env::var(GRANTED_POLICY_ENV)?;
-    let context = env::var(GRANTED_CONTEXT_ENV)?;
-    let trusted_reserver = env::var(GRANTED_RESERVER_LOGIN_ENV)?;
-    ensure!(
-        bounded_policy_identifier(&tenant)
-            && bounded_policy_identifier(&principal)
-            && bounded_policy_identifier(&policy)
-            && bounded_context_key(&context)
-            && bounded_policy_identifier(&trusted_reserver),
-        "independent one-shot status tenant/principal/reserver policy is invalid"
-    );
+    let policy = checked_granted_status_policy(|key| env::var(key).ok())?;
     let bytes = operator_dag_governance::read_private_operator_file(
         path,
         "private one-shot status request locator",
@@ -818,78 +916,33 @@ async fn try_read_granted_single_status_from_private_locator(
     let locator = decode_granted_start_status_locator(&bytes)?;
     let pool = timeout(
         Duration::from_secs(15),
-        checked_one_shot_status_pool(&tenant),
+        checked_one_shot_status_pool(&policy.tenant),
     )
     .await
     .context("one-shot status SQL reader timed out")??;
     // The independently bound SQL LOGIN, not the opaque locator, defines the
     // tenant. Explicit principal/policy/context filters prevent a shared
     // tenant from enumerating another user's request via a UUID.
-    let row = timeout(
+    let snapshot = timeout(
         Duration::from_secs(15),
-        sqlx::query(
-            "SELECT run_id,tenant_id,context_key,parent_workflow_id,plan_hash,state,
-                    issued_by::text AS issuer,session_user::text AS reader,
-                    reserved_by::text AS reserver,reservation_nonce,
-                    (revoked_at IS NULL AND expires_at > clock_timestamp()) AS authorization_active
-             FROM pipeline.operation_dag_one_step_request_grants_v1
-             WHERE request_id=$1 AND tenant_id=$2 AND principal_id=$3
-               AND policy_id=$4 AND context_key=$5",
-        )
-        .bind(locator.request_id)
-        .bind(&tenant)
-        .bind(&principal)
-        .bind(&policy)
-        .bind(&context)
-        .fetch_optional(&pool),
+        checked_granted_status_snapshot(&pool, &policy, locator.request_id),
     )
     .await
-    .context("one-shot status grant read timed out")??
-    .context("one-shot grant unavailable under independently bound principal")?;
-    let state = PersistedGrantedStartState::from_sql(row.try_get("state")?)?;
-    let issuer = row.try_get::<String, _>("issuer")?;
-    let reader = row.try_get::<String, _>("reader")?;
-    let reserved_by = row.try_get::<Option<String>, _>("reserver")?;
-    let nonce = row.try_get::<Option<uuid::Uuid>, _>("reservation_nonce")?;
-    ensure!(
-        status_grant_actors_are_independent(
-            state,
-            &issuer,
-            &reader,
-            &trusted_reserver,
-            reserved_by.as_deref(),
-            nonce,
-        ),
-        "one-shot grant issuer/reserver or persistence state is untrusted"
-    );
-    let canonical_run_id: uuid::Uuid = row.try_get("run_id")?;
-    let workflow_id: String = row.try_get("parent_workflow_id")?;
-    let plan_hash: String = row.try_get("plan_hash")?;
-    ensure!(
-        !canonical_run_id.is_nil()
-            && workflow_id == operation_dag_parent_workflow_id_v2(&canonical_run_id.to_string())
-            && plan_hash.len() == 64
-            && plan_hash
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            && row.try_get::<String, _>("tenant_id")? == tenant
-            && row.try_get::<String, _>("context_key")? == context,
-        "one-shot SQL scope/parent identity differs from native workflow"
-    );
-    let attested_server_run = if state.requires_history_inspection() {
+    .context("one-shot status grant read timed out")??;
+    let attested_server_run = if snapshot.state.requires_history_inspection() {
         // A separate SELECT-only tenant login reads independently issued
         // governance. Any credential, History or hash mismatch produces NO
         // positive attestation; the grant remains SQL-canonical and consumed.
         timeout(
             Duration::from_secs(30),
             independently_attest_granted_parent_start_history(
-                &tenant,
-                &context,
-                canonical_run_id,
-                &workflow_id,
-                &plan_hash,
-                &reader,
-                &trusted_reserver,
+                &policy.tenant,
+                &policy.context,
+                snapshot.canonical_run_id,
+                &snapshot.workflow_id,
+                &snapshot.plan_hash,
+                &snapshot.status_reader_login,
+                &policy.trusted_reserver,
             ),
         )
         .await
@@ -903,22 +956,215 @@ async fn try_read_granted_single_status_from_private_locator(
     Ok(SafeGrantedStartStatusV1 {
         schema_revision: 1,
         operation: "site_architect_read_granted_single_v1",
-        status: state.status(exact_server_history),
+        status: snapshot.state.status(exact_server_history),
         request_id: locator.request_id,
-        canonical_run_id,
-        parent_workflow_id: workflow_id,
-        grant_state: state.as_str(),
-        authorization_currently_active: row.try_get("authorization_active")?,
+        canonical_run_id: snapshot.canonical_run_id,
+        parent_workflow_id: snapshot.workflow_id,
+        grant_state: snapshot.state.as_str(),
+        authorization_currently_active: snapshot.authorization_active,
         temporal_start_history_attestation: if exact_server_history {
             "exact_server_history_matches_independent_sql_governance"
         } else {
             "unavailable_or_unverified"
         },
-        parent_workflow_run_id: attested_server_run,
+        parent_workflow_run_id: attested_server_run.map(|proof| proof.parent_workflow_run_id),
         execution: "not_confirmed",
         owner_admission: "not_issued_by_status",
-        next_action: state.next_action(exact_server_history),
+        next_action: snapshot.state.next_action(exact_server_history),
     })
+}
+
+/// History verification and grant confirmation deliberately form a separate
+/// operator action. Reading status cannot consume a grant, and confirmation
+/// never issues a Temporal Start or asserts an owner/provider result.
+#[derive(Clone, Copy)]
+enum ConfirmationPhase {
+    Preflight,
+    SqlConfirmationSubmitted,
+    SqlConfirmationRejected,
+}
+
+#[derive(Serialize)]
+struct SafeGrantedConfirmationV1 {
+    schema_revision: u16,
+    operation: &'static str,
+    status: &'static str,
+    request_id: uuid::Uuid,
+    canonical_run_id: uuid::Uuid,
+    parent_workflow_id: String,
+    parent_workflow_run_id: String,
+    grant_state: &'static str,
+    temporal_start_history_attestation: &'static str,
+    execution: &'static str,
+    owner_admission: &'static str,
+    next_action: &'static str,
+}
+
+#[derive(Serialize)]
+struct SafeGrantedConfirmationRefusalV1 {
+    schema_revision: u16,
+    operation: &'static str,
+    status: &'static str,
+    code: &'static str,
+    execution: &'static str,
+    next_action: &'static str,
+}
+
+fn granted_confirmation_refusal(phase: ConfirmationPhase) -> SafeGrantedConfirmationRefusalV1 {
+    let (status, code, next_action) = match phase {
+        ConfirmationPhase::Preflight => (
+            "refused_before_confirmation",
+            "untrusted_or_unverified_grant_history",
+            "Inspect the independent read-only grant status and exact Temporal History. No SQL confirmation or Temporal Start was sent.",
+        ),
+        ConfirmationPhase::SqlConfirmationSubmitted => (
+            "confirmation_outcome_unknown",
+            "sql_confirmation_acknowledgement_unavailable",
+            "Read the exact request with the independent status reader. Do not repeat confirmation or Temporal Start on an ambiguous SQL response.",
+        ),
+        ConfirmationPhase::SqlConfirmationRejected => (
+            "confirmation_refused",
+            "sql_one_use_confirmation_rejected",
+            "Inspect the exact independently scoped grant state and governance; no Temporal Start was sent.",
+        ),
+    };
+    SafeGrantedConfirmationRefusalV1 {
+        schema_revision: 1,
+        operation: "site_architect_confirm_granted_single_v1",
+        status,
+        code,
+        execution: "not_confirmed",
+        next_action,
+    }
+}
+
+pub(super) async fn confirm_granted_single_from_private_locator(path: &Path) -> Result<()> {
+    let mut phase = ConfirmationPhase::Preflight;
+    match try_confirm_granted_single_from_private_locator(path, &mut phase).await {
+        Ok(report) => {
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(())
+        }
+        Err(_) => {
+            println!(
+                "{}",
+                serde_json::to_string(&granted_confirmation_refusal(phase))?
+            );
+            anyhow::bail!(
+                "one-shot grant confirmation refused or uncertain; see redacted JSON diagnostic"
+            )
+        }
+    }
+}
+
+async fn try_confirm_granted_single_from_private_locator(
+    path: &Path,
+    phase: &mut ConfirmationPhase,
+) -> Result<SafeGrantedConfirmationV1> {
+    ensure!(
+        env::var(GRANTED_CONFIRM_ENABLE_ENV).ok().as_deref() == Some("true"),
+        "independent one-shot History confirmation disabled"
+    );
+    let policy = checked_granted_status_policy(|key| env::var(key).ok())?;
+    let bytes = operator_dag_governance::read_private_operator_file(
+        path,
+        "private one-shot confirmation UUID locator",
+    )?;
+    let locator = decode_granted_start_status_locator(&bytes)?;
+    let status_pool = timeout(
+        Duration::from_secs(15),
+        checked_one_shot_status_pool(&policy.tenant),
+    )
+    .await
+    .context("one-shot confirmation status reader timed out")??;
+    let snapshot = timeout(
+        Duration::from_secs(15),
+        checked_granted_status_snapshot(&status_pool, &policy, locator.request_id),
+    )
+    .await
+    .context("one-shot confirmation status snapshot timed out")??;
+    ensure!(
+        matches!(
+            snapshot.state,
+            PersistedGrantedStartState::StartOutcomeUnknown
+        ),
+        "one-shot grant must be unknown and consumed before reconciliation"
+    );
+    let nonce = snapshot
+        .reservation_nonce
+        .context("one-shot reservation nonce absent")?;
+    // This independently SELECT-only governance credential MUST differ from
+    // the status reader and the original grant reserver. Its exact server
+    // History bytes, not an ACK or operator-supplied hash, authorize this step.
+    let proof = timeout(
+        Duration::from_secs(30),
+        independently_attest_granted_parent_start_history(
+            &policy.tenant,
+            &policy.context,
+            snapshot.canonical_run_id,
+            &snapshot.workflow_id,
+            &snapshot.plan_hash,
+            &snapshot.status_reader_login,
+            &policy.trusted_reserver,
+        ),
+    )
+    .await
+    .context("independent one-shot exact History attestation timed out")??
+    .context("no independently attested exact server Start History exists")?;
+    let reserver_pool = timeout(
+        Duration::from_secs(15),
+        checked_one_shot_grant_pool(&policy.tenant),
+    )
+    .await
+    .context("one-shot confirmation reserver connection timed out")??;
+    let confirmer = sqlx::query(
+        "SELECT session_user::text AS login,
+                has_function_privilege(session_user,
+                  'pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text)',
+                  'EXECUTE') AS can_confirm",
+    )
+    .fetch_one(&reserver_pool)
+    .await?;
+    ensure!(
+        confirmer.try_get::<String, _>("login")? == policy.trusted_reserver
+            && confirmer.try_get::<bool, _>("can_confirm")?,
+        "one-shot confirmer is not the original restricted SQL reserver"
+    );
+    *phase = ConfirmationPhase::SqlConfirmationSubmitted;
+    let confirmed: bool = timeout(
+        Duration::from_secs(15),
+        sqlx::query_scalar("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+        .bind(locator.request_id)
+        .bind(nonce)
+        .bind(&proof.parent_workflow_run_id)
+        .bind(&proof.parent_start_sha256)
+        .fetch_one(&reserver_pool),
+    )
+    .await
+    .context("one-shot SQL confirmation acknowledgement uncertain")??;
+    if !confirmed {
+        *phase = ConfirmationPhase::SqlConfirmationRejected;
+        anyhow::bail!("SQL one-use confirmation was rejected")
+    }
+    Ok(SafeGrantedConfirmationV1 {
+        schema_revision: 1,
+        operation: "site_architect_confirm_granted_single_v1",
+        status: "temporal_start_history_verified_grant_confirmed",
+        request_id: locator.request_id,
+        canonical_run_id: snapshot.canonical_run_id,
+        parent_workflow_id: snapshot.workflow_id,
+        parent_workflow_run_id: proof.parent_workflow_run_id,
+        grant_state: "start_confirmed",
+        temporal_start_history_attestation: "exact_server_history_matches_independent_sql_governance",
+        execution: "not_confirmed",
+        owner_admission: "not_issued_by_confirmation",
+        next_action: "Read the exact Temporal owner Child History and independently attested durable receipt before treating the operation as completed.",
+    })
+}
+
+struct GrantedParentStartProof {
+    parent_workflow_run_id: String,
+    parent_start_sha256: String,
 }
 
 async fn independently_attest_granted_parent_start_history(
@@ -929,7 +1175,7 @@ async fn independently_attest_granted_parent_start_history(
     plan_hash: &str,
     status_reader_login: &str,
     trusted_reserver_login: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<GrantedParentStartProof>> {
     let pool =
         operator_dag_read_v2::tenant_read_only_pool(tenant, GRANTED_STATUS_READER_DSN_ENV, true)
             .await?;
@@ -1043,7 +1289,10 @@ async fn independently_attest_granted_parent_start_history(
     );
     run.plan.validate(catalog.catalog())?;
     catalog.validate_run_routes(&run)?;
-    Ok(Some(server_run_id))
+    Ok(Some(GrantedParentStartProof {
+        parent_workflow_run_id: server_run_id,
+        parent_start_sha256: exact_sha256,
+    }))
 }
 
 struct OperatorConfig {
@@ -1805,6 +2054,60 @@ mod tests {
         for &rejected in rejected {
             assert!(decode_granted_start_status_locator(rejected).is_err());
         }
+    }
+
+    #[test]
+    fn grant_confirmation_requires_independently_pinned_status_policy() {
+        let valid = |key: &str| match key {
+            GRANTED_STATUS_ENABLE_ENV => Some("true".to_owned()),
+            TENANT_ENV => Some("tenant-a".to_owned()),
+            GRANTED_PRINCIPAL_ENV => Some("principal-a".to_owned()),
+            GRANTED_POLICY_ENV => Some("policy-a".to_owned()),
+            GRANTED_CONTEXT_ENV => Some("context-a".to_owned()),
+            GRANTED_RESERVER_LOGIN_ENV => Some("reserved_login".to_owned()),
+            _ => None,
+        };
+        let checked = checked_granted_status_policy(valid).unwrap();
+        assert_eq!(checked.tenant, "tenant-a");
+        assert_eq!(checked.trusted_reserver, "reserved_login");
+        assert!(checked_granted_status_policy(|key| {
+            (key != GRANTED_STATUS_ENABLE_ENV).then(|| valid(key)).flatten()
+        })
+        .is_err());
+        assert!(checked_granted_status_policy(|key| {
+            (key != GRANTED_RESERVER_LOGIN_ENV).then(|| valid(key)).flatten()
+        })
+        .is_err());
+        assert!(checked_granted_status_policy(|key| {
+            (key != GRANTED_CONTEXT_ENV)
+                .then(|| valid(key))
+                .flatten()
+                .or_else(|| (key == GRANTED_CONTEXT_ENV).then(|| "bad\ncontext".to_owned()))
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn grant_confirmation_reports_uncertainty_without_claiming_owner_success() {
+        for (phase, expected_status) in [
+            (ConfirmationPhase::Preflight, "refused_before_confirmation"),
+            (
+                ConfirmationPhase::SqlConfirmationSubmitted,
+                "confirmation_outcome_unknown",
+            ),
+            (ConfirmationPhase::SqlConfirmationRejected, "confirmation_refused"),
+        ] {
+            let report = serde_json::to_value(granted_confirmation_refusal(phase)).unwrap();
+            assert_eq!(report["status"], expected_status);
+            assert_eq!(report["execution"], "not_confirmed");
+            assert!(report.get("parent_workflow_run_id").is_none());
+            assert!(report.get("request_id").is_none());
+        }
+        let unknown = serde_json::to_value(granted_confirmation_refusal(
+            ConfirmationPhase::SqlConfirmationSubmitted,
+        ))
+        .unwrap();
+        assert!(unknown["next_action"].as_str().unwrap().contains("Do not repeat"));
     }
 
     #[test]

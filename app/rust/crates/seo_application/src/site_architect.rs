@@ -232,6 +232,7 @@ fn find_step<'a>(
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct ToolDescription {
     pub operation: OperationRef,
     pub owner: String,
@@ -459,6 +460,7 @@ impl SiteArchitectError {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 pub struct RecipePreview {
     pub status: &'static str,
     /// The full authoring identity changes when typed parameters change even

@@ -17,6 +17,7 @@ pub const DAG_READ_PROGRESS_SCHEMA_REVISION_V1: u16 = 1;
 /// Observed parent events for an incomplete run. In particular, a completed
 /// Child event by itself does not attest the Child's result or any effect.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReadProgressV1 {
     pub schema_revision: u16,
@@ -24,6 +25,7 @@ pub struct OperationDagReadProgressV1 {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReadProgressStepV1 {
     pub instance: OperationInstanceId,
@@ -33,6 +35,7 @@ pub struct OperationDagReadProgressStepV1 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OperationDagReadChildProgressV1 {
     NotObserved,
@@ -116,6 +119,7 @@ impl OperationDagReadProgressV1 {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReadTraceV1 {
     pub schema_revision: u16,
@@ -124,6 +128,7 @@ pub struct OperationDagReadTraceV1 {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReadStepV1 {
     pub operation: OperationRef,
@@ -139,12 +144,14 @@ pub struct OperationDagReadStepV1 {
 /// caller's recipe, a provider receipt or a guessed application clock.
 /// The original V1 trace is kept unchanged for existing status consumers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationDagReadChildPhaseV2 {
     ServerCompletedOwnerUnverified,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReadStepV2 {
     pub operation: OperationRef,
@@ -164,6 +171,7 @@ pub struct OperationDagReadStepV2 {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationDagReadTraceV2 {
     pub schema_revision: u16,
@@ -175,6 +183,7 @@ pub struct OperationDagReadTraceV2 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationDagReadEffectAttestationV2 {
     NotIndependentlyVerified,

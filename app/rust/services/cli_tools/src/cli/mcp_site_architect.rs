@@ -65,6 +65,36 @@ struct McpOwnerRunReport {
     next_action: String,
 }
 
+/// Successful read-only projection of the independently queried operator.
+/// This is an observation of native Temporal History, *not* an attested owner
+/// result or provider receipt. Its output schema is generated from the same
+/// Rust type used to serialize `structuredContent`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct McpRunStatusReadReport {
+    status: String,
+    operation: &'static str,
+    #[schemars(schema_with = "mcp_canonical_uuid_schema")]
+    canonical_run_id: uuid::Uuid,
+    parent_workflow_run_id: String,
+    plan_hash: String,
+    parent_start_sha256: String,
+    step_count: usize,
+    owner_result_count: usize,
+    result_blake3: Option<String>,
+    governance_currently_active: bool,
+    temporal_history_attestation: String,
+    owner_receipt_attestation: &'static str,
+    source_authentication: &'static str,
+    execution_control: &'static str,
+    next_action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<seo_application::site_architect::OperationDagReadTraceV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_v2: Option<seo_application::site_architect::OperationDagReadTraceV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<seo_application::site_architect::OperationDagReadProgressV1>,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct McpCall {
@@ -191,24 +221,28 @@ fn mcp_site_architect_tools() -> Value {
             "name":"site_architect_tools", "title":"Available siteArchitect operations",
             "description":"Product action matrix by area and exact revision, installed owner contracts and typed next actions. Planned/source-declared/installed are distinct from owner validation, authorization or execution.",
             "inputSchema":mcp_object_schema(json!({}), &[]),
+            "outputSchema":mcp_output_dto_schema::<SiteArchitectToolsReport>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_operation", "title":"Inspect one installed operation",
             "description":"Versioned ports, settings schema, explicit authoring stage, launch gates and next action. Local or JSON shape checks cannot authorize a provider call; settings never echoed.",
             "inputSchema":mcp_input_dto_schema::<McpOneOperation>(),
+            "outputSchema":mcp_output_dto_schema::<seo_application::site_architect::OperationInspection>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_one_step", "title":"Check one operation as a Temporal recipe",
             "description":"Typed single-step DAG preview, not admission. User ACL, one-use grant, sources, owner ValidateOnly and History unverified.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
+            "outputSchema":mcp_output_dto_schema::<SiteArchitectOneStepPreview>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
             "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
             "description":"Read by canonical UUID through the tenant-bound Unix operator. Request include_progress to see validation and execution observations for unfinished or failed runs. Completed runs can include server timing evidence.",
             "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
+            "outputSchema":mcp_output_dto_schema::<McpRunStatusReadReport>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
@@ -470,35 +504,28 @@ fn mcp_operator_read_result(
         Some(_) => return None,
         None => next_action,
     };
-    let mut result = json!({
-        "status": report.status,
-        "operation":"read_operation_dag_run_v2",
-        "canonical_run_id":canonical_run_id,
-        "parent_workflow_run_id":workflow_run_id,
-        "plan_hash":plan_hash,
-        "parent_start_sha256":start_hash,
-        "step_count":step_count,
-        "owner_result_count":valid_count,
-        "result_blake3":report.result_blake3,
-        "governance_currently_active":report.governance_currently_active,
-        "temporal_history_attestation":report.temporal_history_attestation,
-        "owner_receipt_attestation":"not_independently_verified",
-        "source_authentication":"not_independently_attested",
-        "execution_control":"read_only_no_start_or_retry",
-        "next_action":next_action,
-    });
-    if let Some(trace) = report.trace {
-        result["trace"] = json!(trace);
-    }
-    if let Some(trace_v2) = report.trace_v2 {
-        // These are observed Temporal server timings, not provider latency,
-        // billing, a Start authorization or independently checked receipts.
-        result["trace_v2"] = json!(trace_v2);
-    }
-    if let Some(progress) = report.progress {
-        result["progress"] = json!(progress);
-    }
-    Some((result, false))
+    let result = McpRunStatusReadReport {
+        status: report.status,
+        operation: "read_operation_dag_run_v2",
+        canonical_run_id,
+        parent_workflow_run_id: workflow_run_id.to_owned(),
+        plan_hash: plan_hash.to_owned(),
+        parent_start_sha256: start_hash.to_owned(),
+        step_count,
+        owner_result_count: valid_count,
+        result_blake3: report.result_blake3,
+        governance_currently_active: report.governance_currently_active?,
+        temporal_history_attestation: report.temporal_history_attestation?,
+        owner_receipt_attestation: "not_independently_verified",
+        source_authentication: "not_independently_attested",
+        execution_control: "read_only_no_start_or_retry",
+        next_action,
+        trace: report.trace,
+        // Observed server timings are not provider latency or billing proof.
+        trace_v2: report.trace_v2,
+        progress: report.progress,
+    };
+    Some((json!(result), false))
 }
 
 #[cfg(unix)]
@@ -1013,6 +1040,76 @@ mod site_architect_mcp_tests {
             assert_eq!(reply["result"]["isError"], true);
             assert_eq!(reply["result"]["structuredContent"]["status"], "INVALID_ARGUMENT");
         }
+    }
+
+    #[test]
+    fn user_facing_catalog_operation_one_step_and_status_use_rust_output_dtos() {
+        let listed = mcp_site_architect_tools();
+        let tools = listed["tools"].as_array().unwrap();
+        for (name, required_fields) in [
+            ("site_architect_tools", &["status", "operations", "matrix", "launch_readiness"][..]),
+            ("site_architect_operation", &["status", "tool", "execution_readiness", "authoring_stage"][..]),
+            ("site_architect_one_step", &["status", "operation", "preview", "operator_admission"][..]),
+            ("site_architect_run_status", &["status", "canonical_run_id", "temporal_history_attestation", "owner_receipt_attestation"][..]),
+        ] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
+            for field in required_fields {
+                assert!(tool["outputSchema"]["properties"][field].is_object(), "{name}.{field}");
+            }
+            // An authoring/status output must never falsely imply that its
+            // presence provides a mutating Start capability.
+            assert!(tool["outputSchema"]["properties"].get("start_temporal").is_none());
+        }
+
+        let operation = tool_call("site_architect_operation", json!({
+            "operation":{"id":"semantic.entity_spans","revision":1}, "parameters":{}
+        }));
+        assert_eq!(operation["result"]["isError"], false);
+        let tool = tools.iter().find(|tool| tool["name"] == "site_architect_operation").unwrap();
+        let declared = tool["outputSchema"]["properties"].as_object().unwrap();
+        let actual = operation["result"]["structuredContent"].as_object().unwrap();
+        assert!(actual.keys().all(|key| declared.contains_key(key)));
+        assert_eq!(actual["owner_validate_only"], "required_not_run");
+        assert_eq!(actual["execution"], "not_started");
+
+        let run_id = uuid::Uuid::new_v4();
+        let serialized = serde_json::to_vec(&safe_owner_report(run_id)).unwrap();
+        let (status, is_error) =
+            mcp_operator_read_result(&serialized, run_id, &catalog()).unwrap();
+        assert!(!is_error);
+        let declared = tools.iter().find(|tool| tool["name"] == "site_architect_run_status")
+            .unwrap()["outputSchema"]["properties"].as_object().unwrap().clone();
+        let actual = status.as_object().unwrap();
+        assert!(actual.keys().all(|key| declared.contains_key(key)));
+        assert_eq!(actual["owner_receipt_attestation"], "not_independently_verified");
+
+        let catalog_response = tool_call("site_architect_tools", json!({}));
+        assert_eq!(catalog_response["result"]["isError"], false);
+        let declared = tools.iter().find(|tool| tool["name"] == "site_architect_tools")
+            .unwrap()["outputSchema"]["properties"].as_object().unwrap().clone();
+        let actual = catalog_response["result"]["structuredContent"].as_object().unwrap();
+        assert!(actual.keys().all(|key| declared.contains_key(key)));
+        assert_eq!(actual["launch_readiness"]["mcp_start_exposed"], false);
+        assert_eq!(actual["execution"], "not_started");
+
+        let one_step = tool_call("site_architect_one_step", json!({"recipe":{
+            "schema_revision":2,
+            "scope":{"tenant_id":"lab","run_id":"single-schema-check"},
+            "sources":{"mentions":{
+                "schema":{"id":"semantic.entity_span_input","revision":1},
+                "provenance":"unverified:local-test"
+            }},
+            "steps":[{"id":"extract", "operation":{"id":"semantic.entity_spans","revision":1},
+                "inputs":{"input":{"source":"external","artifact":"mentions"}}, "parameters":{}}]
+        }}));
+        assert_eq!(one_step["result"]["isError"], false);
+        let declared = tools.iter().find(|tool| tool["name"] == "site_architect_one_step")
+            .unwrap()["outputSchema"]["properties"].as_object().unwrap().clone();
+        let actual = one_step["result"]["structuredContent"].as_object().unwrap();
+        assert!(actual.keys().all(|key| declared.contains_key(key)));
+        assert_eq!(actual["owner_validate_only"], "required_not_run");
+        assert_eq!(actual["execution"], "not_started");
     }
 
     #[test]

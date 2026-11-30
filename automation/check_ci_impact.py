@@ -251,7 +251,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 67)
+                             for _, _, _, count in rows), 68)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -433,7 +433,7 @@ class ImpactFixtures(unittest.TestCase):
             ("truth_native_v2", "truth_native_v2_", 1),
         ))
         self.assertEqual(E2E_SHARD_RUNS["temporal_semantic"], (
-            ("semantic_pure_native_v2", "semantic_pure_native_v2_", 1),
+            ("semantic_pure_native_v2", "semantic_pure_native_v2_", 2),
         ))
         self.assertEqual(
             SUITE_OWNERS["semantic_pure_native_v2"]["runtime_binaries"]["INTEGRATION_SEMANTIC_PURE_OWNER_BIN"],
@@ -616,7 +616,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_68_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_69_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -635,7 +635,7 @@ class ImpactFixtures(unittest.TestCase):
             sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 43
         )
         self.assertEqual(
-            sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25
+            sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 26
         )  # Architecture regressions incl. live mixed E2E, catalog and Truth cert.
         self.assertEqual(
             [(name, test_filter) for rows in shards.values()

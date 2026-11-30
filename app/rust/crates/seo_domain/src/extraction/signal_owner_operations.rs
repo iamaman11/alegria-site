@@ -1,8 +1,9 @@
 //! Two separately callable pure EX-07 owner contracts.
 //!
-//! These contract declarations are deliberately owner-only. They are not
-//! registered into the historical five-operation linked runner, nor do they
-//! grant provider effects or Temporal Child deployment readiness.
+//! These contracts are deliberately separate from the historical five-operation
+//! semantic runner. Explicit opt-in native worker modes bind them to distinct
+//! owner identities and Temporal task queues; a compiled route alone is not
+//! evidence that either worker is deployed or available to users.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;

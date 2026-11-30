@@ -12,7 +12,9 @@ import unittest
 from pathlib import Path
 
 import audit_operation_inventory as ledger
-from check_site_architect_action_matrix import MATRIX, audit_operations, coverage, validate
+from check_site_architect_action_matrix import (
+    MATRIX, audit_operations, coverage, declared_catalog_routes, validate,
+)
 
 
 class ActionMatrixTests(unittest.TestCase):
@@ -38,9 +40,12 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertEqual(2, report["schema_revision"])
         self.assertEqual("planning_and_structural_evidence_only", report["status"])
         self.assertEqual({"proposed_actions": 55, "rust_source_declared": 17,
-                          "v3_reported_for_source_declared": 1, "runtime_ready": 0}, report["summary"])
+                          "v3_reported_for_source_declared": 1,
+                          "owner_route_declared_in_structural_audit": 0,
+                          "runtime_ready": 0}, report["summary"])
         self.assertEqual(55, len(rows))
         self.assertTrue(rows["acquisition.classify_source_page@1"]["v3_catalog_evidence"])
+        self.assertFalse(rows["acquisition.classify_source_page@1"]["owner_route_declared"])
         self.assertEqual("v3_structural_report_only", rows["acquisition.classify_source_page@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["truth.judge_completeness@1"]["evidence_stage"])
         self.assertEqual("proposed_port_only", rows["acquisition.pdf.parse@1"]["evidence_stage"])
@@ -72,6 +77,36 @@ class ActionMatrixTests(unittest.TestCase):
     def test_complete_v3_audit_report_is_structural_only(self) -> None:
         self.assertEqual({"acquisition.classify_source_page@1"}, audit_operations(self.structural_audit()))
 
+    def test_declared_route_is_not_live_execution_or_user_readiness(self) -> None:
+        report = self.structural_audit()
+        report["operations"][0]["route_declared"] = True
+        audited = audit_operations(report)
+        routes = declared_catalog_routes(report)
+        coverage_report = coverage(self.original, audited, routes)
+        self.assertEqual({"acquisition.classify_source_page@1"}, routes)
+        self.assertEqual(1, coverage_report["summary"]["owner_route_declared_in_structural_audit"])
+        self.assertEqual(0, coverage_report["summary"]["runtime_ready"])
+        row = next(row for row in coverage_report["operations"]
+                   if row["operation"] == "acquisition.classify_source_page@1")
+        self.assertTrue(row["owner_route_declared"])
+        self.assertEqual("not_ready", row["readiness"])
+        self.assertIn("installed_owner_route_and_build_attestation", row["missing_evidence"])
+        self.assertIn("independent_runtime_admission_and_execution_receipt", row["missing_evidence"])
+        self.assertIn("authenticated_user_start_and_readback", row["missing_evidence"])
+
+    def test_caller_audit_cannot_turn_a_proposed_only_port_into_rust_contract(self) -> None:
+        report = self.structural_audit()
+        report["operations"][0]["operation"]["id"] = "acquisition.pdf.parse"
+        report["operations"][0]["route_declared"] = True
+        audited = audit_operations(report)
+        result = coverage(self.original, audited, declared_catalog_routes(report))
+        row = next(row for row in result["operations"]
+                   if row["operation"] == "acquisition.pdf.parse@1")
+        self.assertFalse(row["rust_declaration"])
+        self.assertFalse(row["v3_catalog_evidence"])
+        self.assertFalse(row["owner_route_declared"])
+        self.assertIn("rust_contract_declaration", row["missing_evidence"])
+
     def test_missing_v3_failure_descriptor_cannot_count_as_evidence(self) -> None:
         report = self.structural_audit()
         del report["operations"][0]["failure"]
@@ -80,6 +115,7 @@ class ActionMatrixTests(unittest.TestCase):
 
     def test_malformed_v3_port_and_build_are_rejected(self) -> None:
         for field, value in (("route_declared", "false"), ("build_id", "caller-selected"),
+                             ("inputs", []), ("outputs", []),
                              ("inputs", {"source": {"schema_id": "x", "revision": 0,
                                                     "format": "json_schema2020_12"}})):
             with self.subTest(field=field):
@@ -87,6 +123,17 @@ class ActionMatrixTests(unittest.TestCase):
                 report["operations"][0][field] = value
                 with self.assertRaises(ValueError):
                     audit_operations(report)
+
+    def test_zero_port_operations_are_valid_structural_shapes(self) -> None:
+        # The native owner V3 verifier must compare exact V2 port identities;
+        # a generic audit must not ban legitimate zero-input or zero-output tools.
+        for direction in ("inputs", "outputs"):
+            with self.subTest(direction=direction):
+                report = self.structural_audit()
+                report["operations"][0][direction] = {}
+                self.assertEqual(
+                    {"acquisition.classify_source_page@1"}, audit_operations(report)
+                )
 
     def test_duplicate_audited_operation_is_rejected(self) -> None:
         report = self.structural_audit()
@@ -116,6 +163,27 @@ class ActionMatrixTests(unittest.TestCase):
             self.assertIn("not a selected action", unselected.stderr)
             ordinary = subprocess.run(base, capture_output=True, text=True, check=False)
             self.assertEqual(0, ordinary.returncode, ordinary.stderr)
+
+    def test_per_operation_route_gate_requires_explicit_structural_declaration(self) -> None:
+        script = Path(__file__).with_name("check_site_architect_action_matrix.py")
+        with tempfile.TemporaryDirectory() as folder:
+            audit_file = Path(folder) / "audit.json"
+            operation = "acquisition.classify_source_page@1"
+            report = self.structural_audit()
+            audit_file.write_text(json.dumps(report), encoding="utf-8")
+            command = [sys.executable, str(script), "--catalog-audit", str(audit_file),
+                       "--require-route-for", operation]
+            absent = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, absent.returncode)
+            self.assertIn("missing source-declared structural V3 owner route", absent.stderr)
+            report["operations"][0]["route_declared"] = True
+            audit_file.write_text(json.dumps(report), encoding="utf-8")
+            present = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(0, present.returncode, present.stderr)
+            unknown = subprocess.run(command[:-1] + ["unknown.action@1"],
+                                     capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, unknown.returncode)
+            self.assertIn("not a selected action", unknown.stderr)
 
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)

@@ -16,6 +16,9 @@ use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
     PureExtractionOperation,
 };
+use seo_domain::extraction::signal_owner_operations::{
+    ExtractCommercialSignals, ExtractSeoSignals,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -239,13 +242,58 @@ pub fn validate_semantic_operation_input(
     Err(OperationRunError::MissingExecutor(operation.clone()))
 }
 
+/// The signal contracts are separate owners, not additional routes assigned to
+/// `semantic_extraction`. The same strict owner DTO codec is reused by their
+/// independently selected native workers.
+pub fn validate_signal_operation_input(
+    operation: &OperationRef,
+    payload: &[u8],
+) -> Result<(), OperationRunError> {
+    let artifact = ArtifactId::from("input");
+    if operation == &ExtractSeoSignals::contract().reference {
+        return decode_operation_input::<ExtractSeoSignals>(
+            payload,
+            operation,
+            &artifact,
+            PureInputPolicy::StrictV4,
+        )
+        .map(|_| ());
+    }
+    if operation == &ExtractCommercialSignals::contract().reference {
+        return decode_operation_input::<ExtractCommercialSignals>(
+            payload,
+            operation,
+            &artifact,
+            PureInputPolicy::StrictV4,
+        )
+        .map(|_| ());
+    }
+    Err(OperationRunError::MissingExecutor(operation.clone()))
+}
+
 /// Execute one installed semantic operation with the strict owner DTO codec.
 /// The caller is responsible for authorizing the operation and its envelope.
 pub fn execute_semantic_operation(
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<Vec<u8>, OperationRunError> {
-    let registry = semantic_extraction_registry()?;
+    execute_registered_pure_operation(semantic_extraction_registry()?, operation, payload)
+}
+
+/// Execute one independently owned signal operation. Route admission is still
+/// performed by the Temporal owner, never by this pure domain adapter.
+pub fn execute_signal_operation(
+    operation: &OperationRef,
+    payload: &[u8],
+) -> Result<Vec<u8>, OperationRunError> {
+    execute_registered_pure_operation(signal_extraction_registry()?, operation, payload)
+}
+
+fn execute_registered_pure_operation(
+    registry: OperationRegistry,
+    operation: &OperationRef,
+    payload: &[u8],
+) -> Result<Vec<u8>, OperationRunError> {
     let handler = registry
         .handlers
         .get(operation)
@@ -523,6 +571,15 @@ pub fn semantic_extraction_registry() -> Result<OperationRegistry, OperationRunE
     registry.register_pure::<CanonicalizeMentions>()?;
     registry.register_pure::<EditorialTopics>()?;
     registry.register_pure::<OperationalEntities>()?;
+    Ok(registry)
+}
+
+/// Both EX-07 contracts are type-checked here, but runtime owner routes are
+/// installed *individually* with their own identity and task queue.
+pub fn signal_extraction_registry() -> Result<OperationRegistry, OperationRunError> {
+    let mut registry = OperationRegistry::default();
+    registry.register_pure::<ExtractSeoSignals>()?;
+    registry.register_pure::<ExtractCommercialSignals>()?;
     Ok(registry)
 }
 

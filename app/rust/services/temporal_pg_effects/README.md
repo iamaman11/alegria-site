@@ -111,6 +111,29 @@ provider receipts. This CLI is a private local operator reader, not a remote
 ChatGPT user authorization bridge. Full remote launch gates are documented in
 `docs/site_architect_authenticated_launch_acceptance_v1.md`.
 
+After an independently observed `start_outcome_unknown`, the *separate*
+`--operator-confirm-granted-single-v1 /absolute/private/request.json` command
+can confirm **only the already submitted Start**, never dispatch or retry it.
+It accepts the identical canonical private UUID locator used by the status
+reader. Set `ALEGRIA_ENABLE_SITE_ARCHITECT_GRANTED_V1_CONFIRM=true` in
+addition to the read-only status opt-in. The command requires three distinct
+tenant-bound SQL roles: SELECT-only grant status reader, SELECT-only
+governance/History verifier, and the original restricted grant reserver with
+permission to call the existing
+`pipeline.confirm_operation_dag_one_step_start_v1` function. It reads the
+unknown-state reservation nonce from SQL (not from the locator), verifies the
+exact server Temporal Parent Start bytes against independent governance and
+the installed trusted owner catalog, then asks the original SQL reserver to
+atomically transition `start_outcome_unknown -> start_confirmed`.
+
+The SQL function revalidates the same reserver, nonce, plan, governance and
+tenant; failures cannot produce a positive result. An ambiguous confirmation
+acknowledgement produces `confirmation_outcome_unknown`: inspect status by
+the same request UUID, **never** blindly repeat Start or confirmation.
+`start_confirmed` is a verified Temporal Start identity, **not** a verified
+operation result, owner receipt or ChatGPT user-ready state. This remains an
+operator-only pilot, not a new public MCP endpoint.
+
 ### Transitional canonical tenant fencing (20261125_0007)
 
 Migration `20261125_0007_authoritative_tenant_truth_rls.sql` is a forward-only,

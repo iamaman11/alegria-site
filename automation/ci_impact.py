@@ -1683,7 +1683,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "temporal_seo_steps": (("seo_steps_native_v2", "seo_steps_native_v2_", 1),),
     "temporal_truth": (("truth_native_v2", "truth_native_v2_", 1),),
-    "temporal_semantic": (("semantic_pure_native_v2", "semantic_pure_native_v2_", 1),),
+    "temporal_semantic": (("semantic_pure_native_v2", "semantic_pure_native_v2_", 2),),
     "truth_certification": (
         ("truth_certification", "truth_certification_suite_matches_fixture_expectations", 1),
     ),

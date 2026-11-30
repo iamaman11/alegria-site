@@ -350,11 +350,13 @@ async fn acquisition_native_v2_operator_refuses_unattested_and_starts_with_sourc
     use acquisition::operation_owner_schema_json::acquisition_owner_schemas;
     use acquisition::operations::{
         ClassifySourcePage, ClassifySourcePageInput, DomBlockRelevanceInput, EvaluateDomBlocks,
+        DocumentSectionsV1, HtmlSnapshotV1, SectionHtml,
     };
     use acquisition::source_relevance::{DomBlockRelevanceOutput, PageUtilityClassifierOutput};
     use acquisition::trusted_source_transform_v1::{
         classify_source_page_payload_from_pinned_html_v1,
-        dom_block_relevance_payload_from_pinned_html_v1, CapturedHtmlPageV1,
+        dom_block_relevance_payload_from_pinned_html_v1,
+        html_section_payload_from_pinned_html_v1, CapturedHtmlPageV1,
     };
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, owner_content_hash, Operation,
@@ -509,6 +511,26 @@ async fn acquisition_native_v2_operator_refuses_unattested_and_starts_with_sourc
     dom_run.plan = dom_run.plan.clone().seal(dom_routes.catalog()).unwrap();
     dom_routes.validate_run_routes(&dom_run).unwrap();
 
+    // ACQ-04b uses the owner's *named* `source` input port and the full
+    // immutable captured HTML, unlike the classifier's derived visible text.
+    let section_derived = html_section_payload_from_pinned_html_v1(&snapshot).unwrap();
+    assert_eq!(section_derived.raw_content_hash, raw_hash);
+    let section_input: HtmlSnapshotV1 =
+        serde_json::from_slice(&section_derived.payload).unwrap();
+    assert_eq!(section_input.html, raw_html);
+    let section_payload = section_derived.payload;
+    let section_record_id = Uuid::new_v4();
+    let section_provenance = format!("source-record-v1:{section_record_id}");
+    let (mut section_run, section_routes) =
+        acquisition_native_v2_case(SectionHtml::contract(), section_payload.clone(), &build_id);
+    section_run
+        .plan.external_artifacts.get_mut(&"source".into()).unwrap()
+        .provenance = section_provenance.clone();
+    section_run.admitted.get_mut(&"source".into()).unwrap().provenance = section_provenance;
+    section_run.plan.hash = PlanHash(String::new());
+    section_run.plan = section_run.plan.clone().seal(section_routes.catalog()).unwrap();
+    section_routes.validate_run_routes(&section_run).unwrap();
+
     // Exact root-owned structural catalog: no user-supplied schema or Task
     // Queue may acquire source-issuer/owner authority.
     let contract = routes
@@ -524,6 +546,10 @@ async fn acquisition_native_v2_operator_refuses_unattested_and_starts_with_sourc
         .unwrap();
     let dom_owner_pin = &schemas[&dom_contract.reference];
     dom_owner_pin.validate(dom_contract).unwrap();
+    let section_contract = section_routes
+        .catalog().contract(&section_run.pinned_routes[0].operation).unwrap();
+    let section_owner_pin = &schemas[&section_contract.reference];
+    section_owner_pin.validate(section_contract).unwrap();
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({
         "schema_revision":3,
@@ -537,6 +563,11 @@ async fn acquisition_native_v2_operator_refuses_unattested_and_starts_with_sourc
             "route":dom_run.pinned_routes[0],
             "parameter_schema":{"type":"object","additionalProperties":false},
             "owner_schema":dom_owner_pin
+        },{
+            "contract":section_contract,
+            "route":section_run.pinned_routes[0],
+            "parameter_schema":{"type":"object","additionalProperties":false},
+            "owner_schema":section_owner_pin
         }]
     }));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
@@ -1024,6 +1055,122 @@ async fn acquisition_native_v2_operator_refuses_unattested_and_starts_with_sourc
     assert!(
         !invoke(&dom_intent, &dom_operator_catalog).status.success(),
         "independent ACQ-02 duplicate Start must fail"
+    );
+
+    // Third independent authorized start: ACQ-04b accepts a named `source`
+    // port and only bytes certified against the stored raw HTML. This is not
+    // an unverified author-created HTML snapshot or a hidden fetch operation.
+    let section_catalog = mixed_v6_governance_issuer_catalog(&section_run, &section_routes);
+    let section_parent_id = operation_dag_parent_workflow_id_v2(&section_run.plan.scope.run_id);
+    let section_intent = make_intent(&section_run, "acquisition-section-source-intent");
+    sqlx::query(
+        "INSERT INTO pipeline.operation_dag_business_runs_v1
+           (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+         VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour')",
+    )
+    .bind(Uuid::parse_str(&section_run.plan.scope.run_id).unwrap())
+    .bind(tenant)
+    .bind(&context)
+    .bind(section_run.plan.hash.as_str())
+    .bind(&section_parent_id)
+    .execute(&business_pool)
+    .await
+    .unwrap();
+    let denied_before_source = invoke(&section_intent, &section_catalog);
+    assert!(!denied_before_source.status.success());
+    let denied_json: serde_json::Value =
+        serde_json::from_slice(&denied_before_source.stdout).unwrap();
+    assert_eq!(denied_json["code"], "independent_external_source_attestation_unavailable");
+
+    let mut forged_section = section_run.clone();
+    forged_section
+        .admitted.get_mut(&"source".into()).unwrap().payload.push(b' ');
+    assert!(
+        !issue_source(&forged_section, "acquisition-section-forged-html")
+            .status.success(),
+        "source issuer must compare the exact HTML-derived typed bytes"
+    );
+    let section_issued = issue_source(&section_run, "acquisition-section-authentic-html");
+    assert!(
+        section_issued.status.success(),
+        "ACQ-04b source issuance failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&section_issued.stdout),
+        String::from_utf8_lossy(&section_issued.stderr),
+    );
+    let section_issue_receipt: serde_json::Value =
+        serde_json::from_slice(&section_issued.stdout).unwrap();
+    assert_eq!(section_issue_receipt["record_id"], section_record_id.to_string());
+    assert_eq!(section_issue_receipt["payload_hash"], owner_content_hash(&section_payload));
+
+    let started_section = invoke(&section_intent, &section_catalog);
+    assert!(
+        started_section.status.success(),
+        "authorized ACQ-04b Start failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&started_section.stdout),
+        String::from_utf8_lossy(&started_section.stderr),
+    );
+    assert!(
+        !invoke(&section_intent, &section_catalog).status.success(),
+        "ACQ-04b one-use grant must reject duplicate Start"
+    );
+    let section_parent = client.get_workflow_handle::<UntypedWorkflow>(section_parent_id);
+    let section_done = timeout(
+        Duration::from_secs(90),
+        section_parent.get_result(WorkflowGetResultOptions::default()),
+    )
+    .await
+    .expect("native source-verified ACQ-04b timed out")
+    .expect("native source-verified ACQ-04b failed");
+    let section_receipt: OperationDagReceiptV1 =
+        section_done.to_value(&PayloadConverter::serde_json());
+    assert_eq!(section_receipt.order, vec!["one_step".into()]);
+    assert_eq!(section_receipt.owner_results.len(), 1);
+    assert_eq!(section_receipt.produced_evidence.len(), 1);
+    assert_eq!(section_receipt.artifacts[&"result".into()].scope, section_run.plan.scope);
+    let sections: DocumentSectionsV1 =
+        serde_json::from_slice(&section_receipt.artifacts[&"result".into()].payload).unwrap();
+    assert_eq!(sections.sections.len(), 1);
+    assert!(sections.sections[0].content_md.contains("All countries"));
+    let section_history = section_parent
+        .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    for child_prefix in ["alegria-owner-validate-v1-", "alegria-owner-operation-v2-"] {
+        assert_eq!(
+            section_history.iter().filter(|event| matches!(
+                &event.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child))
+                    if child.workflow_id.starts_with(child_prefix)
+            )).count(),
+            1,
+            "ACQ-04b must use separate ValidateOnly and owner Child History"
+        );
+    }
+    let section_child_workflow_id = section_history.iter().find_map(|event| match &event.attributes {
+        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child))
+            if child.workflow_id.starts_with("alegria-owner-operation-v2-") =>
+        {
+            Some(child.workflow_id.clone())
+        }
+        _ => None,
+    }).expect("ACQ-04b owner Child ID must appear in server Parent History");
+    let section_owner_history = client
+        .get_workflow_handle::<UntypedWorkflow>(section_child_workflow_id)
+        .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .to_json().await.expect("ACQ-04b immutable server owner History");
+    let section_replay_file = secret("acquisition-section-source-history", "{}");
+    fs::write(&section_replay_file, section_owner_history).unwrap();
+    let section_replay = Command::new(&acquisition_bin)
+        .arg("--replay-history")
+        .arg(&section_replay_file)
+        .env("WORKER_BUILD_ID", &build_id)
+        .env_remove("DATABASE_URL")
+        .output()
+        .expect("replay exact ACQ-04b owner binary on server History");
+    fs::remove_file(&section_replay_file).unwrap();
+    assert!(
+        section_replay.status.success(),
+        "ACQ-04b replay failed: {}",
+        String::from_utf8_lossy(&section_replay.stderr),
     );
     business_pool.close().await;
     source_pool.close().await;
