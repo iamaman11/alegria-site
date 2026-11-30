@@ -1423,8 +1423,54 @@ mod site_architect_mcp_tests {
 
     fn catalog() -> seo_application::site_architect::SiteArchitectCatalog {
         let registry = seo_application::operation_adapter::semantic_extraction_registry().unwrap();
-        seo_application::site_architect::installed_semantic_operation_catalog(registry.catalog().clone())
-            .unwrap()
+        let mut catalog = seo_application::site_architect::installed_semantic_operation_catalog(
+            registry.catalog().clone(),
+        )
+        .unwrap();
+        // Exercise the exact native catalog installation path, without
+        // mutating the shared Temporal catalog environment in parallel tests.
+        site_architect_install_trusted_bundle(&mut catalog, None).unwrap();
+        catalog
+    }
+
+    #[test]
+    fn mcp_lists_structural_local_owner_pins_without_claiming_admission() {
+        let available = tool_call("site_architect_tools", json!({}));
+        assert_eq!(available["result"]["isError"], false);
+        let operations = available["result"]["structuredContent"]["operations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(operations.len(), 5);
+        for operation in operations {
+            let schema = &operation["owner_schema"];
+            assert_eq!(schema["schema_revision"], 3);
+            assert_eq!(schema["verification"], "structurally_valid_only");
+            assert!(schema.get("build_id").is_none());
+            assert_eq!(schema["route_declared"], false);
+            assert_eq!(schema["input_ports"], 1);
+            assert_eq!(schema["output_ports"], 1);
+        }
+        assert_eq!(
+            available["result"]["structuredContent"]["launch_readiness"]["mcp_start_exposed"],
+            false
+        );
+
+        let selected = tool_call("site_architect_operation", json!({
+            "operation":{"id":"semantic.entity_spans","revision":1}
+        }));
+        assert_eq!(selected["result"]["isError"], false);
+        let details = &selected["result"]["structuredContent"]["owner_schema_detail"];
+        assert_eq!(details["summary"]["verification"], "structurally_valid_only");
+        assert!(details["inputs"]["input"]["json_schema"].is_object());
+        assert!(details["outputs"]["output"]["json_schema"].is_object());
+        assert_eq!(
+            selected["result"]["structuredContent"]["owner_validate_only"],
+            "required_not_run"
+        );
+        assert_eq!(
+            selected["result"]["structuredContent"]["execution"],
+            "not_started"
+        );
     }
 
     fn tool_call(name: &str, arguments: Value) -> Value {

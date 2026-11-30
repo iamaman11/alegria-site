@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{
     ArtifactSchema, ArtifactTypeId, EffectId, IdempotencyPolicy, Operation, OperationContract,
-    OperationId, OperationOwnerId, OperationRef, PortId,
+    OperationId, OperationOwnerId, OperationRef, OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3,
+    OwnerOperationSchemaV3, PinnedOwnerOperationSchemaV3, PortId,
+    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 use seo_domain::extraction::operations::LayerRoute;
 use serde_json::json;
@@ -68,6 +70,213 @@ fn register_remote_contract(catalog: &mut SiteArchitectCatalog) {
             idempotency: IdempotencyPolicy::AtMostOnce,
         })
         .expect("trusted independent remote contract");
+}
+
+fn remote_owner_schema(catalog: &SiteArchitectCatalog) -> PinnedOwnerOperationSchemaV3 {
+    let operation = remote_operation();
+    let contract = catalog.catalog().contract(&operation).unwrap();
+    let dto = |id: &str, schema: &[u8]| OwnerDtoDescriptorV3 {
+        schema_id: ArtifactTypeId::from(id),
+        revision: 1,
+        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+        descriptor_bytes: schema.to_vec(),
+    };
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation,
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint().unwrap(),
+        inputs: BTreeMap::from([(
+            PortId::from("input"),
+            dto(
+                "research.query",
+                br#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"topic":{"type":"string","description":"EXACT_SCHEMA_ONLY"}}}"#,
+            ),
+        )]),
+        outputs: BTreeMap::from([(
+            PortId::from("output"),
+            dto(
+                "research.results",
+                br#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"array","items":{"type":"string"}}"#,
+            ),
+        )]),
+        failure: dto("future.infallible", b"false"),
+    }
+    .seal(contract)
+    .unwrap()
+}
+
+#[test]
+fn owner_v3_catalog_is_compact_but_one_operation_returns_full_pinned_json_dtos() {
+    let mut catalog = registry();
+    register_remote_contract(&mut catalog);
+    let operation = remote_operation();
+    let schema = remote_owner_schema(&catalog);
+    let build_id = "0123456789abcdef0123456789abcdef01234567";
+    catalog
+        .register_owner_schema(&operation, &schema, Some(build_id), true)
+        .unwrap();
+    let tool = describe_tools(&catalog)
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.operation == operation)
+        .unwrap();
+    let summary = tool.owner_schema.as_ref().unwrap();
+    assert_eq!(summary.schema_revision, 3);
+    assert_eq!(summary.schema_hash, schema.fingerprint.as_str());
+    assert_eq!(summary.build_id.as_deref(), Some(build_id));
+    assert_eq!((summary.input_ports, summary.output_ports), (1, 1));
+    assert!(summary.route_declared);
+    assert_eq!(summary.verification, "structurally_valid_only");
+    let tool_json = serde_json::to_string(&tool).unwrap();
+    assert!(!tool_json.contains("EXACT_SCHEMA_ONLY"));
+    assert!(!tool_json.contains("descriptor_bytes"));
+    assert_eq!(tool.readiness, "missing_parameter_schema");
+    assert!(!tool.execution_readiness.user_start_verified);
+
+    let inspection = inspect_operation(&catalog, &operation, None).unwrap();
+    let details = inspection.owner_schema_detail.as_ref().unwrap();
+    assert_eq!(details.summary, *summary);
+    assert_eq!(
+        details.inputs[&PortId::from("input")].schema_id.as_str(),
+        "research.query"
+    );
+    assert_eq!(details.inputs[&PortId::from("input")].revision, 1);
+    assert_eq!(
+        details.inputs[&PortId::from("input")].format,
+        "json_schema_2020_12"
+    );
+    assert_eq!(
+        details.inputs[&PortId::from("input")].descriptor_blake3.len(),
+        64
+    );
+    let input_json = details.inputs[&PortId::from("input")]
+        .json_schema
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        input_json["properties"]["topic"]["description"],
+        "EXACT_SCHEMA_ONLY"
+    );
+    assert_eq!(
+        details.outputs[&PortId::from("output")]
+            .json_schema
+            .as_ref()
+            .unwrap()["type"],
+        "array"
+    );
+    assert_eq!(
+        details.failure.json_schema,
+        Some(json!(false)),
+        "valid boolean-false Infallible schema must remain a JSON boolean"
+    );
+    assert_eq!(details.failure.format, "json_schema_2020_12");
+    let inspection_json = serde_json::to_string(&inspection).unwrap();
+    assert!(!inspection_json.contains("descriptor_bytes"));
+    assert_eq!(inspection.executable_owner, "not_verified");
+    assert_eq!(inspection.owner_validate_only, "required_not_run");
+    assert!(!inspection.execution_readiness.user_start_verified);
+    assert!(!inspection.execution_readiness.group_execution_verified);
+
+    // Caller-mutable presentation objects cannot inject data into the
+    // trusted registry or promote its readiness summary.
+    let mut forged_tool = tool;
+    forged_tool.owner_schema.as_mut().unwrap().route_declared = false;
+    forged_tool.execution_readiness.user_start_verified = true;
+    let fresh = inspect_operation(&catalog, &operation, None).unwrap();
+    assert!(fresh.owner_schema_detail.unwrap().summary.route_declared);
+    assert!(!fresh.execution_readiness.user_start_verified);
+
+    // A user-supplied parameters object may contain names that resemble
+    // trusted metadata, but it cannot replace the registered owner pin or
+    // turn an authoring inspection into independently admitted execution.
+    let contract_hash = catalog
+        .catalog()
+        .contract(&operation)
+        .unwrap()
+        .fingerprint()
+        .unwrap();
+    catalog
+        .register_remote(&operation, &contract_hash, json!({ "type": "object" }))
+        .unwrap();
+    let injected = RecipeParameters::from(json!({
+        "owner_schema": { "schema_hash": "FAKE", "route_declared": false },
+        "execution_readiness": { "user_start_verified": true },
+    }));
+    let with_user_json = inspect_operation(&catalog, &operation, Some(&injected)).unwrap();
+    assert_eq!(
+        with_user_json
+            .owner_schema_detail
+            .unwrap()
+            .summary
+            .schema_hash,
+        schema.fingerprint.as_str()
+    );
+    assert!(!with_user_json.execution_readiness.user_start_verified);
+    assert_eq!(
+        with_user_json.checked_parameters.unwrap().verification,
+        "requires_owner_validate_only"
+    );
+}
+
+#[test]
+fn owner_v3_registration_refuses_foreign_pins_tampering_and_duplicate_builds() {
+    let mut catalog = registry();
+    register_remote_contract(&mut catalog);
+    let operation = remote_operation();
+    let schema = remote_owner_schema(&catalog);
+    let foreign_operation = LayerRoute::contract().reference;
+    assert!(matches!(
+        catalog.register_owner_schema(&foreign_operation, &schema, None, false),
+        Err(ParameterError::InvalidOwnerSchema(_))
+    ));
+    assert!(catalog.owner_schema_summary(&foreign_operation).is_none());
+    assert!(matches!(
+        catalog.register_owner_schema(&operation, &schema, Some("not-a-source-sha"), false),
+        Err(ParameterError::InvalidOwnerBuildId)
+    ));
+    assert!(catalog.owner_schema_summary(&operation).is_none());
+    let mut tampered = schema.clone();
+    tampered.schema.failure.descriptor_bytes = b"true".to_vec();
+    assert!(matches!(
+        catalog.register_owner_schema(&operation, &tampered, None, false),
+        Err(ParameterError::InvalidOwnerSchema(_))
+    ));
+    catalog
+        .register_owner_schema(&operation, &schema, None, false)
+        .unwrap();
+    assert!(matches!(
+        catalog.register_owner_schema(&operation, &schema, None, true),
+        Err(ParameterError::DuplicateOwnerSchema)
+    ));
+    let summary = catalog.owner_schema_summary(&operation).unwrap();
+    assert!(summary.build_id.is_none());
+    assert!(!summary.route_declared);
+}
+
+#[test]
+fn protobuf_descriptor_bytes_are_never_returned_by_owner_inspection() {
+    let mut catalog = registry();
+    register_remote_contract(&mut catalog);
+    let operation = remote_operation();
+    let mut schema = remote_owner_schema(&catalog).schema;
+    schema.failure.format = OwnerDtoDescriptorFormatV3::ProtobufFileDescriptorSet;
+    schema.failure.descriptor_bytes = b"opaque-protobuf-only-descriptor-MUST-NOT-LEAK".to_vec();
+    let pin = schema
+        .seal(catalog.catalog().contract(&operation).unwrap())
+        .unwrap();
+    catalog
+        .register_owner_schema(&operation, &pin, None, false)
+        .unwrap();
+    let detail = inspect_operation(&catalog, &operation, None).unwrap();
+    let failure = &detail.owner_schema_detail.as_ref().unwrap().failure;
+    assert_eq!(failure.format, "protobuf_file_descriptor_set");
+    assert_eq!(failure.descriptor_blake3.len(), 64);
+    assert!(failure.json_schema.is_none());
+    let report =
+        serde_json::to_string(&inspect_operation(&catalog, &operation, None).unwrap()).unwrap();
+    assert!(!report.contains("MUST-NOT-LEAK"));
+    assert!(!report.contains("descriptor_bytes"));
 }
 
 #[test]

@@ -233,6 +233,19 @@ pub fn audit_v3_owner_schemas(
 }
 
 impl TrustedOwnerCatalog {
+    /// Pure owner contracts whose V3 structural schema was independently
+    /// installed without an effectful Temporal Child route. Discovery does
+    /// not create a route, prove a live owner, or authorize execution.
+    /// Route-backed contracts remain available through `routes.catalog()`.
+    pub fn schema_only_contracts(&self) -> impl Iterator<Item = &OperationContract> {
+        self.schema_contracts.contracts().filter(|contract| {
+            self.routes
+                .catalog()
+                .contract(&contract.reference)
+                .is_none()
+        })
+    }
+
     pub fn owner_schema(&self, operation: &OperationRef) -> Option<&PinnedOwnerOperationSchemaV3> {
         self.owner_schemas.get(operation)
     }
@@ -619,6 +632,9 @@ mod tests {
         let loaded = decode_trusted_catalog(&trusted_v3).unwrap();
         let reference = registered_test_owner().contract.reference;
         assert_eq!(loaded.routes.catalog().contracts().count(), 0);
+        let discoverable: Vec<_> = loaded.schema_only_contracts().collect();
+        assert_eq!(discoverable.len(), 1);
+        assert_eq!(discoverable[0].reference, reference);
         let installed = loaded.owner_schema(&reference).unwrap();
         assert_eq!(
             loaded.owner_schema_build_id(&reference),
@@ -645,6 +661,49 @@ mod tests {
                 installed
             )
             .is_err());
+    }
+
+    #[test]
+    fn schema_only_discovery_excludes_routes_and_rejects_duplicate_or_forged_pins() {
+        let route = registered_test_owner();
+        let mut pure = route.contract.clone();
+        pure.reference.id = OperationId::from("test.owner.other_pure");
+        let route_schema = pinned_schema(&route.contract);
+        let pure_schema = pinned_schema(&pure);
+        let manifest = json!({
+            "schema_revision": 3,
+            "entries": [{
+                "contract": route.contract,
+                "route": route.route,
+                "parameter_schema": {"type":"object"},
+                "owner_schema": route_schema
+            }],
+            "schema_entries": [{
+                "contract": pure,
+                "owner_schema": pure_schema,
+                "build_id": "0123456789abcdef0123456789abcdef01234567"
+            }]
+        });
+        let loaded = decode_trusted_catalog(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert_eq!(loaded.routes.catalog().contracts().count(), 1);
+        let discoverable: Vec<_> = loaded.schema_only_contracts().collect();
+        assert_eq!(discoverable.len(), 1);
+        assert_eq!(discoverable[0].reference.id.as_str(), "test.owner.other_pure");
+        assert!(loaded
+            .routes
+            .catalog()
+            .contract(&discoverable[0].reference)
+            .is_none());
+
+        let mut duplicate = manifest.clone();
+        duplicate["schema_entries"][0]["contract"] = manifest["entries"][0]["contract"].clone();
+        duplicate["schema_entries"][0]["owner_schema"] =
+            manifest["entries"][0]["owner_schema"].clone();
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&duplicate).unwrap()).is_err());
+
+        let mut forged = manifest;
+        forged["schema_entries"][0]["owner_schema"]["fingerprint"] = json!("forged");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&forged).unwrap()).is_err());
     }
 
     #[test]
