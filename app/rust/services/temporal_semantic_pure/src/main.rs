@@ -422,7 +422,10 @@ struct EmptyParameterSchema {
     additional_properties: bool,
 }
 
-fn build_catalog(build_id: &str, mode: OwnerMode) -> Result<(TrustedRouteCatalog, CatalogDocument)> {
+fn build_catalog(
+    build_id: &str,
+    mode: OwnerMode,
+) -> Result<(TrustedRouteCatalog, CatalogDocument)> {
     ensure!(
         build_id.len() == 40
             && build_id.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -491,7 +494,8 @@ async fn run_worker() -> Result<()> {
         ConnectionOptions::new(endpoint)
             .identity(format!(
                 "alegria-{}-owner:{}",
-                mode.owner(), std::process::id()
+                mode.owner(),
+                std::process::id()
             ))
             .build(),
     )
@@ -626,40 +630,61 @@ mod tests {
                 assert_eq!(entry.route.build_id, BUILD_ID);
                 assert_eq!(
                     &entry.contract,
-                    trusted.catalog().contract(&entry.contract.reference).unwrap()
+                    trusted
+                        .catalog()
+                        .contract(&entry.contract.reference)
+                        .unwrap()
                 );
                 assert!(all.insert(entry.contract.reference));
             }
         }
         assert_eq!(all.len(), 7);
-        assert_ne!(OwnerMode::SeoSignals.opt_in(), OwnerMode::CommercialSignals.opt_in());
+        assert_ne!(
+            OwnerMode::SeoSignals.opt_in(),
+            OwnerMode::CommercialSignals.opt_in()
+        );
     }
 
     #[test]
     fn signal_worker_codec_is_strict_and_disjoint_from_semantic_owner() {
-        let seo = OperationRef { id: "semantic.seo_signals".into(), revision: 1 };
-        let commercial = OperationRef { id: "semantic.commercial_signals".into(), revision: 1 };
+        let seo = OperationRef {
+            id: "semantic.seo_signals".into(),
+            revision: 1,
+        };
+        let commercial = OperationRef {
+            id: "semantic.commercial_signals".into(),
+            revision: 1,
+        };
         let seo_input = br#"{"section_id":"one","raw_text":"SERP keyword"}"#;
         let commercial_input = br#"{"section_id":"two","raw_text":"Price service"}"#;
 
         OwnerMode::SeoSignals.validate(&seo, seo_input).unwrap();
-        OwnerMode::CommercialSignals.validate(&commercial, commercial_input).unwrap();
+        OwnerMode::CommercialSignals
+            .validate(&commercial, commercial_input)
+            .unwrap();
         assert!(OwnerMode::Semantic.validate(&seo, seo_input).is_err());
-        assert!(OwnerMode::SeoSignals.validate(&commercial, commercial_input).is_err());
-        assert!(OwnerMode::CommercialSignals.execute(&seo, seo_input).is_err());
+        assert!(OwnerMode::SeoSignals
+            .validate(&commercial, commercial_input)
+            .is_err());
+        assert!(OwnerMode::CommercialSignals
+            .execute(&seo, seo_input)
+            .is_err());
         for bad in [
             br#"{"section_id":"one","raw_text":"SERP", "unknown":true}"#.as_slice(),
             br#"{"section_id":"one","section_id":"two","raw_text":"SERP"}"#.as_slice(),
         ] {
             assert!(OwnerMode::SeoSignals.validate(&seo, bad).is_err());
         }
-        let output: serde_json::Value = serde_json::from_slice(
-            &OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap(),
-        ).unwrap();
+        let output: serde_json::Value =
+            serde_json::from_slice(&OwnerMode::SeoSignals.execute(&seo, seo_input).unwrap())
+                .unwrap();
         assert_eq!(output["signals"].as_array().unwrap().len(), 2);
         let output: serde_json::Value = serde_json::from_slice(
-            &OwnerMode::CommercialSignals.execute(&commercial, commercial_input).unwrap(),
-        ).unwrap();
+            &OwnerMode::CommercialSignals
+                .execute(&commercial, commercial_input)
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(output["signals"].as_array().unwrap().len(), 2);
     }
 }

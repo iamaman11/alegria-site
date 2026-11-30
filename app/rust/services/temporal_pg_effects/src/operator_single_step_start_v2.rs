@@ -1134,11 +1134,11 @@ async fn try_confirm_granted_single_from_private_locator(
     let confirmed: bool = timeout(
         Duration::from_secs(15),
         sqlx::query_scalar("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
-        .bind(locator.request_id)
-        .bind(nonce)
-        .bind(&proof.parent_workflow_run_id)
-        .bind(&proof.parent_start_sha256)
-        .fetch_one(&reserver_pool),
+            .bind(locator.request_id)
+            .bind(nonce)
+            .bind(&proof.parent_workflow_run_id)
+            .bind(&proof.parent_start_sha256)
+            .fetch_one(&reserver_pool),
     )
     .await
     .context("one-shot SQL confirmation acknowledgement uncertain")??;
@@ -2071,11 +2071,15 @@ mod tests {
         assert_eq!(checked.tenant, "tenant-a");
         assert_eq!(checked.trusted_reserver, "reserved_login");
         assert!(checked_granted_status_policy(|key| {
-            (key != GRANTED_STATUS_ENABLE_ENV).then(|| valid(key)).flatten()
+            (key != GRANTED_STATUS_ENABLE_ENV)
+                .then(|| valid(key))
+                .flatten()
         })
         .is_err());
         assert!(checked_granted_status_policy(|key| {
-            (key != GRANTED_RESERVER_LOGIN_ENV).then(|| valid(key)).flatten()
+            (key != GRANTED_RESERVER_LOGIN_ENV)
+                .then(|| valid(key))
+                .flatten()
         })
         .is_err());
         assert!(checked_granted_status_policy(|key| {
@@ -2095,7 +2099,10 @@ mod tests {
                 ConfirmationPhase::SqlConfirmationSubmitted,
                 "confirmation_outcome_unknown",
             ),
-            (ConfirmationPhase::SqlConfirmationRejected, "confirmation_refused"),
+            (
+                ConfirmationPhase::SqlConfirmationRejected,
+                "confirmation_refused",
+            ),
         ] {
             let report = serde_json::to_value(granted_confirmation_refusal(phase)).unwrap();
             assert_eq!(report["status"], expected_status);
@@ -2107,7 +2114,10 @@ mod tests {
             ConfirmationPhase::SqlConfirmationSubmitted,
         ))
         .unwrap();
-        assert!(unknown["next_action"].as_str().unwrap().contains("Do not repeat"));
+        assert!(unknown["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("Do not repeat"));
     }
 
     #[test]

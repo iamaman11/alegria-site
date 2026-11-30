@@ -274,7 +274,10 @@ fn section_source_refuses_unattested_html_and_json_budget_overflow() {
     );
     // Stored HTML may fit the raw capture limit, but expanding it to JSON
     // must still obey the owner input limit without truncation.
-    let html = format!("<html><body><main>{}</main></body></html>", "x".repeat(DAG_MAX_INPUT_BYTES));
+    let html = format!(
+        "<html><body><main>{}</main></body></html>",
+        "x".repeat(DAG_MAX_INPUT_BYTES)
+    );
     assert_eq!(
         html_section_payload_from_pinned_html_v1(&snapshot(&html)).unwrap_err(),
         TrustedSourceTransformErrorV1::WirePayloadTooLarge

@@ -423,7 +423,11 @@ pub fn html_section_payload_from_pinned_html_v1(
 ) -> Result<DerivedHtmlSectionInputV1, TrustedSourceTransformErrorV1> {
     let (raw_html, raw_content_hash) = verified_raw_html_v1(source)?;
     let input = HtmlSnapshotV1 {
-        url: source.final_url.as_deref().unwrap_or(&source.url).to_owned(),
+        url: source
+            .final_url
+            .as_deref()
+            .unwrap_or(&source.url)
+            .to_owned(),
         html: raw_html.to_owned(),
     };
     let payload = serde_json::to_vec(&input)

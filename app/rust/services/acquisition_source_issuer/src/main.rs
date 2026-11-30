@@ -20,8 +20,8 @@ use acquisition::{
     operations::{acquisition_pure_contracts, ClassifySourcePage, EvaluateDomBlocks, SectionHtml},
     trusted_source_transform_v1::{
         classify_source_page_payload_from_pinned_html_v1,
-        dom_block_relevance_payload_from_pinned_html_v1,
-        html_section_payload_from_pinned_html_v1, CapturedHtmlPageV1,
+        dom_block_relevance_payload_from_pinned_html_v1, html_section_payload_from_pinned_html_v1,
+        CapturedHtmlPageV1,
     },
 };
 use anyhow::{ensure, Context, Result};
