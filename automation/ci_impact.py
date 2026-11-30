@@ -150,8 +150,11 @@ CI_ONLY_VERIFY_FILES = {
     "infra/local/windows_site_architect_process.ps1",
     "infra/local/windows_site_architect_transport.ps1",
     "infra/local/windows_site_architect_pure_owners.ps1",
+    "infra/local/windows_site_architect_direct_pure.ps1",
     "automation/smoke_windows_stack.ps1",
     "automation/smoke_windows_site_architect_image_artifact.ps1",
+    "automation/smoke_windows_site_architect_direct_pure.ps1",
+    "automation/smoke_windows_site_architect_direct_pure.ps1",
 } | PHYSICAL_STUDY_ONLY_FILES
 
 # Release packaging has a narrower input graph than PR verification. These
@@ -186,6 +189,7 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/check_windows_staging_rollback.py",
     "automation/smoke_windows_stack.ps1",
     "automation/smoke_windows_site_architect_image_artifact.ps1",
+    "automation/smoke_windows_site_architect_direct_pure.ps1",
     "infra/local/windows_staging.ps1",
     "infra/local/windows_stack.ps1",
     # Operator runbook text is never an input to the Linux Worker image.
@@ -197,6 +201,7 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "infra/local/windows_site_architect_process.ps1",
     "infra/local/windows_site_architect_transport.ps1",
     "infra/local/windows_site_architect_pure_owners.ps1",
+    "infra/local/windows_site_architect_direct_pure.ps1",
     # Native pilot Compose deployment topology does not enter Worker images.
     "infra/site_architect/compose.transport-pilot.yml",
     "infra/site_architect/compose.pure-owners-pilot.yml",
@@ -1506,7 +1511,8 @@ def ci_jobs_for_change(
                     "infra/local/windows_site_architect_image_verify.ps1",
                     "infra/local/windows_site_architect_process.ps1",
                     "infra/local/windows_site_architect_transport.ps1",
-                    "infra/local/windows_site_architect_pure_owners.ps1"} or
+                    "infra/local/windows_site_architect_pure_owners.ps1",
+                    "infra/local/windows_site_architect_direct_pure.ps1"} or
            path.startswith("automation/") and path.endswith(".ps1") or
            path.startswith("automation/check_windows_") for path in changed):
         require("windows-operator-smoke", "native Windows operator contract")

@@ -1,4 +1,4 @@
-//! Local single-step execution in the generic, provider-free orchestrator.
+//! Local single-step and multi-step execution in the provider-free orchestrator.
 //!
 //! This boundary accepts only an installed pure operation and JSON input.
 //! No Cloudflare Access identity, SQL approval, one-use grant, business root,
@@ -6,20 +6,29 @@
 //! The caller already has local process execution rights; this is deliberately
 //! not a public HTTP endpoint or a replacement for remote MCP authentication.
 
-use std::{collections::BTreeMap, env, io::Read, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    io::Read,
+    path::Path,
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2, OperationDagReceiptV1,
-    OperationRef, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
+    InlinePureRecipe, InlinePureRecipeStep, InlinePureSource, OperationDagReceiptV1,
+    OperationInstanceId, OperationRef, PortId, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
-    WorkflowGetResultOptions, WorkflowIdConflictPolicy, WorkflowIdReusePolicy,
-    WorkflowStartOptions,
+    WorkflowFetchHistoryOptions, WorkflowGetResultOptions, WorkflowIdConflictPolicy,
+    WorkflowIdReusePolicy, WorkflowStartOptions,
 };
 use temporalio_common::data_converters::{PayloadConverter, RawValue};
+use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
@@ -27,6 +36,7 @@ use uuid::Uuid;
 use trusted_owner_catalog::load_trusted_owner_catalog;
 
 const MAX_COMMAND_BYTES: usize = 16_384;
+const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
 const MAX_INPUT_BYTES: usize = 8_192;
 const ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE";
 const TENANT_ENV: &str = "SITE_ARCHITECT_DIRECT_PURE_TENANT_ID";
@@ -44,6 +54,37 @@ struct PureOperationCommand {
     input: BTreeMap<String, serde_json::Value>,
 }
 
+/// This reviewed CLI adapter is the *only* point that decodes an arbitrary
+/// inline JSON-object DTO. The provider-neutral operation_protocol compiler
+/// sees only opaque canonical bytes and typed owner-declared port identities.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PureRecipeCommand {
+    steps: Vec<PureRecipeCommandStep>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PureRecipeCommandStep {
+    id: OperationInstanceId,
+    operation: OperationRef,
+    inputs: BTreeMap<PortId, PureRecipeCommandSource>,
+    #[serde(default)]
+    after: BTreeSet<OperationInstanceId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum PureRecipeCommandSource {
+    Literal {
+        value: BTreeMap<String, serde_json::Value>,
+    },
+    Produced {
+        step: OperationInstanceId,
+        port: PortId,
+    },
+}
+
 #[derive(Serialize)]
 struct PureOperationResult<'a> {
     status: &'static str,
@@ -55,10 +96,31 @@ struct PureOperationResult<'a> {
 }
 
 #[derive(Serialize)]
+struct PureRecipeResult<'a> {
+    status: &'static str,
+    request_id: &'a str,
+    step_count: usize,
+    parent_workflow_id: &'a str,
+    parent_workflow_run_id: &'a str,
+    receipt: &'a OperationDagReceiptV1,
+}
+
+#[derive(Serialize)]
 struct PureOperationStartAttempt<'a> {
     status: &'static str,
     request_id: &'a str,
     parent_workflow_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct PureRunObservation<'a> {
+    status: &'static str,
+    request_id: &'a str,
+    parent_workflow_id: &'a str,
+    history_event_count: usize,
+    validation_children_started: usize,
+    execution_children_started: usize,
+    receipt: Option<&'a OperationDagReceiptV1>,
 }
 
 fn decode_command(bytes: &[u8]) -> Result<PureOperationCommand> {
@@ -74,6 +136,48 @@ fn decode_command(bytes: &[u8]) -> Result<PureOperationCommand> {
         "pure operation input exceeds fixed budget"
     );
     Ok(command)
+}
+
+fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_RECIPE_COMMAND_BYTES,
+        "pure recipe command exceeds input limit"
+    );
+    let command: PureRecipeCommand =
+        serde_json::from_slice(bytes).context("decode strict pure recipe command")?;
+    let steps = command
+        .steps
+        .into_iter()
+        .map(|step| -> Result<InlinePureRecipeStep> {
+            let inputs = step
+                .inputs
+                .into_iter()
+                .map(|(port, source)| -> Result<(PortId, InlinePureSource)> {
+                    let input = match source {
+                        PureRecipeCommandSource::Literal { value } => {
+                            let payload = serde_json::to_vec(&value)?;
+                            ensure!(
+                                payload.len() <= MAX_INPUT_BYTES,
+                                "pure recipe inline DTO exceeds fixed budget"
+                            );
+                            InlinePureSource::Literal { payload }
+                        }
+                        PureRecipeCommandSource::Produced { step, port } => {
+                            InlinePureSource::Produced { step, port }
+                        }
+                    };
+                    Ok((port, input))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            Ok(InlinePureRecipeStep {
+                id: step.id,
+                operation: step.operation,
+                inputs,
+                after: step.after,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(InlinePureRecipe { steps })
 }
 
 fn installed_tenant(value: &str) -> Result<()> {
@@ -98,34 +202,7 @@ fn parse_local_request_id(value: &str) -> Result<String> {
     Ok(id.to_string())
 }
 
-pub(super) async fn run_from_stdin() -> Result<()> {
-    ensure!(
-        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
-        "local pure operations are not enabled"
-    );
-    // Bounded stdin: a shell caller supplies only the selected pure operation
-    // and its input. Tenant, routes and Temporal endpoint are all installed.
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((MAX_COMMAND_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let command = decode_command(&bytes)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    installed_tenant(&tenant)?;
-    let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
-    let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
-    // A native transport can print this identifier BEFORE an uncertain Docker
-    // exec/Temporal Start. A missing env retains the interactive CLI default.
-    let request_id = match env::var(REQUEST_ID_ENV) {
-        Ok(value) => parse_local_request_id(&value)?,
-        Err(env::VarError::NotPresent) => Uuid::new_v4().to_string(),
-        Err(error) => return Err(error.into()),
-    };
-    let input = serde_json::to_vec(&command.input)?;
-    let (run, _expected) =
-        compile_inline_pure_step_v1(&catalog, &tenant, &request_id, &command.operation, &input)
-            .context("operation is not an installed zero-effect pure step")?;
+async fn installed_temporal_client() -> Result<Client> {
     let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
     let namespace =
         env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;
@@ -155,7 +232,144 @@ pub(super) async fn run_from_stdin() -> Result<()> {
     )
     .await
     .context("Temporal connection timed out")??;
-    let client = Client::new(connection, ClientOptions::new(&namespace).build())?;
+    Ok(Client::new(
+        connection,
+        ClientOptions::new(&namespace).build(),
+    )?)
+}
+
+/// Closed native readback after an unknown Start. It never schedules a second
+/// Workflow, requests a grant, or classifies the owner receipt as verified.
+pub(super) async fn read_run_from_env() -> Result<()> {
+    ensure!(
+        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
+        "local pure operations are not enabled"
+    );
+    let request_id = parse_local_request_id(
+        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
+    )?;
+    let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
+    let client = installed_temporal_client().await?;
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
+    let events = timeout(
+        Duration::from_secs(15),
+        handle
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events(),
+    )
+    .await
+    .context("Temporal History read outcome unknown")??;
+    ensure!(
+        events.first().is_some_and(|event| matches!(
+            event.attributes.as_ref(),
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(_))
+        )),
+        "native parent Start History not observed"
+    );
+    let mut validations = 0;
+    let mut executions = 0;
+    let mut state = "temporal_running";
+    for event in &events {
+        match event.attributes.as_ref() {
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
+                if child.workflow_id.starts_with("alegria-owner-validate-v1-") {
+                    validations += 1;
+                } else if child.workflow_id.starts_with("alegria-owner-operation-v2-") {
+                    executions += 1;
+                }
+            }
+            Some(Attributes::WorkflowExecutionCompletedEventAttributes(_)) => {
+                state = "completed_history_observed_owner_unverified";
+            }
+            Some(Attributes::WorkflowExecutionFailedEventAttributes(_)) => {
+                state = "temporal_failed";
+            }
+            Some(Attributes::WorkflowExecutionCanceledEventAttributes(_)) => {
+                state = "temporal_canceled";
+            }
+            Some(Attributes::WorkflowExecutionTerminatedEventAttributes(_)) => {
+                state = "temporal_terminated";
+            }
+            Some(Attributes::WorkflowExecutionTimedOutEventAttributes(_)) => {
+                state = "temporal_timed_out";
+            }
+            _ => {}
+        }
+    }
+    let receipt: Option<OperationDagReceiptV1> =
+        if state == "completed_history_observed_owner_unverified" {
+            let completed = timeout(
+                Duration::from_secs(10),
+                handle.get_result(WorkflowGetResultOptions::default()),
+            )
+            .await
+            .context("History completed but result read is unavailable")??;
+            let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+            ensure!(
+                !result.order.is_empty() && result.order.len() == result.owner_results.len(),
+                "completed History has an invalid native owner result count"
+            );
+            Some(result)
+        } else {
+            None
+        };
+    println!(
+        "{}",
+        serde_json::to_string(&PureRunObservation {
+            status: state,
+            request_id: &request_id,
+            parent_workflow_id: &workflow_id,
+            history_event_count: events.len(),
+            validation_children_started: validations,
+            execution_children_started: executions,
+            receipt: receipt.as_ref(),
+        })?
+    );
+    Ok(())
+}
+
+pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
+    ensure!(
+        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
+        "local pure operations are not enabled"
+    );
+    // Bounded stdin supplies an operation or recipe, never caller-controlled
+    // routing, tenant, policy, budget or executable command.
+    let max_command = if recipe_mode {
+        MAX_RECIPE_COMMAND_BYTES
+    } else {
+        MAX_COMMAND_BYTES
+    };
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((max_command + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    installed_tenant(&tenant)?;
+    let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
+    let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
+    // A native transport can print this identifier BEFORE an uncertain Docker
+    // exec/Temporal Start. A missing env retains the interactive CLI default.
+    let request_id = match env::var(REQUEST_ID_ENV) {
+        Ok(value) => parse_local_request_id(&value)?,
+        Err(env::VarError::NotPresent) => Uuid::new_v4().to_string(),
+        Err(error) => return Err(error.into()),
+    };
+    let (run, selected_operation) = if recipe_mode {
+        let recipe = decode_recipe(&bytes)?;
+        let (run, _expected) = compile_inline_pure_recipe(&catalog, &tenant, &request_id, &recipe)
+            .context("recipe contains an invalid or uninstalled pure operation")?;
+        (run, None)
+    } else {
+        let command = decode_command(&bytes)?;
+        let input = serde_json::to_vec(&command.input)?;
+        let (run, _expected) =
+            compile_inline_pure_step_v1(&catalog, &tenant, &request_id, &command.operation, &input)
+                .context("operation is not an installed zero-effect pure step")?;
+        (run, Some(command.operation))
+    };
+    let client = installed_temporal_client().await?;
     let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
     // Print the exact immutable lookup ID before any uncertain network Start.
     // This is stderr diagnostics, not a second result or an authorization.
@@ -194,23 +408,33 @@ pub(super) async fn run_from_stdin() -> Result<()> {
     .await
     .context("pure operation result not yet observed; inspect Temporal History")??;
     let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    let expected_nodes = run.plan.nodes.len();
     ensure!(
         receipt.plan_hash == run.plan.hash
-            && receipt.order.len() == 1
-            && receipt.owner_results.len() == 1,
-        "Temporal result does not match the pure one-step plan"
+            && receipt.order.len() == expected_nodes
+            && receipt.owner_results.len() == expected_nodes,
+        "Temporal result does not match the pure execution plan"
     );
-    println!(
-        "{}",
+    let result = if let Some(operation) = &selected_operation {
         serde_json::to_string(&PureOperationResult {
             status: "completed_temporal_result_owner_receipt_unverified",
             request_id: &request_id,
-            operation: &command.operation,
+            operation,
             parent_workflow_id: &workflow_id,
             parent_workflow_run_id: &server_run_id,
             receipt: &receipt,
         })?
-    );
+    } else {
+        serde_json::to_string(&PureRecipeResult {
+            status: "completed_temporal_result_owner_receipt_unverified",
+            request_id: &request_id,
+            step_count: expected_nodes,
+            parent_workflow_id: &workflow_id,
+            parent_workflow_run_id: &server_run_id,
+            receipt: &receipt,
+        })?
+    };
+    println!("{result}");
     Ok(())
 }
 
@@ -254,5 +478,25 @@ mod tests {
         ] {
             assert!(parse_local_request_id(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn direct_pure_recipe_has_only_installed_operation_inputs_and_typed_links() {
+        let valid = br#"{"steps":[
+            {"id":"extract","operation":{"id":"semantic.entity_spans","revision":1},
+             "inputs":{"input":{"kind":"literal","value":{"raw_text":"one EUR"}}}},
+            {"id":"canonical","operation":{"id":"semantic.canonicalize_mentions","revision":1},
+             "inputs":{"input":{"kind":"produced","step":"extract","port":"output"}}}
+        ]}"#;
+        assert_eq!(decode_recipe(valid).unwrap().steps.len(), 2);
+        for invalid in [
+            br#"{}"#.as_slice(),
+            br#"{"steps":[],"tenant":"attacker"}"#.as_slice(),
+            br#"{"steps":[{"id":"extract","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{},"route":"attacker"}]}"#.as_slice(),
+            br#"{"steps":[{"id":"extract","operation":{"id":"semantic.entity_spans","revision":1},"inputs":{"input":{"kind":"literal","value":[]}}}]}"#.as_slice(),
+        ] {
+            assert!(decode_recipe(invalid).is_err());
+        }
+        assert!(decode_recipe(&vec![b'x'; MAX_RECIPE_COMMAND_BYTES + 1]).is_err());
     }
 }

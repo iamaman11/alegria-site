@@ -68,23 +68,32 @@ pub fn compile_inline_pure_step_v1(
         .catalog()
         .contract(operation)
         .ok_or(InlinePureStepV1Error::OperationNotEligible)?;
-    // This authoring capability is not a shortcut to a provider call, a
-    // Truth commit, or to a multi-port source mapping supplied by a model.
+    // This authoring capability is not a shortcut to a provider call or
+    // Truth commit. The sole port names belong to the installed owner, not
+    // to a hard-coded input/output convention in the generic runner.
     if contract.idempotency != IdempotencyPolicy::Pure
         || !contract.effects.is_empty()
         || contract.inputs.len() != 1
-        || !contract.inputs.contains_key(&"input".into())
         || contract.outputs.len() != 1
-        || !contract.outputs.contains_key(&"output".into())
     {
         return Err(InlinePureStepV1Error::OperationNotEligible);
     }
+    let (input_port, schema) = contract
+        .inputs
+        .iter()
+        .next()
+        .ok_or(InlinePureStepV1Error::OperationNotEligible)?;
+    let output_port = contract
+        .outputs
+        .keys()
+        .next()
+        .ok_or(InlinePureStepV1Error::OperationNotEligible)?;
     let scope = RunScope {
         tenant_id: tenant_id.into(),
         run_id: run_id.into(),
     };
     let provenance = "inline-user-input-unverified".to_owned();
-    let schema = contract.inputs[&"input".into()].clone();
+    let schema = schema.clone();
     let plan = ExecutionPlan {
         schema_revision: PLAN_SCHEMA_REVISION,
         scope: scope.clone(),
@@ -102,12 +111,12 @@ pub fn compile_inline_pure_step_v1(
             instance: "one_step".into(),
             operation: operation.clone(),
             inputs: BTreeMap::from([(
-                "input".into(),
+                input_port.clone(),
                 ArtifactBinding::External {
                     artifact: "source".into(),
                 },
             )]),
-            outputs: BTreeMap::from([("output".into(), "result".into())]),
+            outputs: BTreeMap::from([(output_port.clone(), "result".into())]),
             after: BTreeSet::new(),
             permitted_effects: BTreeSet::new(),
         }],
@@ -274,5 +283,62 @@ mod tests {
             compile_inline_pure_step_v1(&installed, "pilot", run, &wrong, b"{}").unwrap_err(),
             InlinePureStepV1Error::OperationNotEligible
         );
+    }
+
+    #[test]
+    fn installed_nondefault_ports_are_not_rewritten_to_input_output() {
+        let reference = OperationRef {
+            id: OperationId("acquisition.html.section".into()),
+            revision: 1,
+        };
+        let contract = OperationContract {
+            reference: reference.clone(),
+            owner: OperationOwnerId("acquisition".into()),
+            inputs: BTreeMap::from([(
+                PortId("source".into()),
+                ArtifactSchema {
+                    id: "evidence.html_snapshot".into(),
+                    revision: 1,
+                },
+            )]),
+            outputs: BTreeMap::from([(
+                PortId("sections".into()),
+                ArtifactSchema {
+                    id: "acquisition.document_sections".into(),
+                    revision: 1,
+                },
+            )]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::new(),
+            idempotency: IdempotencyPolicy::Pure,
+        };
+        let mut installed = TrustedRouteCatalog::default();
+        installed
+            .register(
+                contract.clone(),
+                PinnedOwnerRouteV1 {
+                    operation: reference.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: contract.fingerprint().unwrap(),
+                    workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                    task_queue: "alegria-acquisition-pure-owner-v1".into(),
+                    build_id: "a".repeat(40),
+                },
+            )
+            .unwrap();
+        let (run, _) = compile_inline_pure_step_v1(
+            &installed,
+            "pilot",
+            "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a",
+            &reference,
+            br#"{"html":"<h1>Hi</h1>","url":"https://example.test/"}"#,
+        )
+        .unwrap();
+        assert!(run.plan.nodes[0]
+            .inputs
+            .contains_key(&PortId("source".into())));
+        assert!(run.plan.nodes[0]
+            .outputs
+            .contains_key(&PortId("sections".into())));
     }
 }

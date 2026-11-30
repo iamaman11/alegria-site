@@ -315,7 +315,20 @@ async fn main() -> Result<()> {
     if let Some(argument) = args.next() {
         if argument == std::ffi::OsStr::new("--run-pure-one") {
             anyhow::ensure!(args.next().is_none(), "unexpected pure operation arguments");
-            direct_pure::run_from_stdin().await?;
+            direct_pure::run_from_stdin(false).await?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--run-pure-recipe") {
+            anyhow::ensure!(args.next().is_none(), "unexpected pure recipe arguments");
+            direct_pure::run_from_stdin(true).await?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--read-pure-run") {
+            anyhow::ensure!(
+                args.next().is_none(),
+                "unexpected pure run reader arguments"
+            );
+            direct_pure::read_run_from_env().await?;
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--healthcheck") {

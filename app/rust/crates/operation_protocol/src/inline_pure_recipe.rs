@@ -1,0 +1,440 @@
+//! Compile a bounded native user recipe into the existing generic Temporal V2 DAG.
+//!
+//! The recipe contains only installed operation references, literal JSON DTOs
+//! and typed producer links. It cannot supply a tenant, effect, route, task
+//! queue, owner command or authorization policy. Concrete DTO validation is
+//! still performed by each owner's ValidateOnly child before execution.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    owner_content_hash, preflight_unadmitted_site_architect_v2_start, AdmittedArtifactV1,
+    ArtifactBinding, ArtifactId, ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
+    OperationContract, OperationDagRunV6, OperationInstanceId, OperationNode, OperationRef,
+    OwnerCommandWireV1, PlanHash, PortId, RunScope, SiteArchitectExpectedStartV1,
+    TrustedRouteCatalog, DAG_MAX_NODES, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
+    SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+};
+
+const MAX_LITERAL_BYTES: usize = 8 * 1024;
+const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
+const MAX_STEP_ID_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlinePureRecipe {
+    pub steps: Vec<InlinePureRecipeStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlinePureRecipeStep {
+    pub id: OperationInstanceId,
+    pub operation: OperationRef,
+    pub inputs: BTreeMap<PortId, InlinePureSource>,
+    #[serde(default)]
+    pub after: BTreeSet<OperationInstanceId>,
+}
+
+/// Each concrete input port gets either an inline user DTO or one exact
+/// installed producer port. Output names are always inferred from the owner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InlinePureSource {
+    Literal {
+        /// Canonical bounded JSON-object bytes are prepared only by the
+        /// CLI transport adapter. This generic plan compiler cannot inspect
+        /// untyped input keys or interpret an owner's concrete DTO.
+        payload: Vec<u8>,
+    },
+    Produced {
+        step: OperationInstanceId,
+        port: PortId,
+    },
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum InlinePureRecipeError {
+    #[error("pure recipe must contain a bounded nonempty set of steps")]
+    InvalidStepCount,
+    #[error("recipe step identifier is invalid or duplicated")]
+    InvalidStepIdentity,
+    #[error("recipe tenant or correlation identifier is invalid")]
+    InvalidScope,
+    #[error("recipe operation is not an installed zero-effect pure owner")]
+    OperationNotEligible,
+    #[error("recipe input ports or producer references do not match installed contracts")]
+    InvalidBinding,
+    #[error("recipe inline DTO exceeds the bounded JSON input budget")]
+    InvalidLiteral,
+    #[error("recipe cannot compile to a checked native Temporal V2 plan")]
+    ContractMismatch,
+}
+
+fn valid_step_id(id: &OperationInstanceId) -> bool {
+    !id.as_str().is_empty()
+        && id.as_str().len() <= MAX_STEP_ID_BYTES
+        && id
+            .as_str()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn valid_scope(tenant_id: &str, run_id: &str) -> bool {
+    !tenant_id.is_empty()
+        && tenant_id.len() <= 128
+        && tenant_id.trim() == tenant_id
+        && tenant_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        && uuid::Uuid::parse_str(run_id)
+            .ok()
+            .is_some_and(|id| !id.is_nil() && id.to_string() == run_id)
+}
+
+fn result_artifact(step: &OperationInstanceId, port: &PortId) -> ArtifactId {
+    ArtifactId(format!("produced:{}:{}", step.as_str(), port.as_str()))
+}
+
+fn source_artifact(step: &OperationInstanceId, port: &PortId) -> ArtifactId {
+    ArtifactId(format!("source:{}:{}", step.as_str(), port.as_str()))
+}
+
+/// One reusable compiler for arbitrary *installed* pure owner graphs.
+/// It performs no provider I/O or Temporal Start and issues no admission.
+pub fn compile_inline_pure_recipe(
+    installed: &TrustedRouteCatalog,
+    tenant_id: &str,
+    run_id: &str,
+    recipe: &InlinePureRecipe,
+) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureRecipeError> {
+    if !valid_scope(tenant_id, run_id) {
+        return Err(InlinePureRecipeError::InvalidScope);
+    }
+    if recipe.steps.is_empty() || recipe.steps.len() > DAG_MAX_NODES {
+        return Err(InlinePureRecipeError::InvalidStepCount);
+    }
+
+    // Collect only independently installed owner contracts first. Produced
+    // links can reference a later node, while cycles are rejected by seal.
+    let mut contracts = BTreeMap::<OperationInstanceId, OperationContract>::new();
+    let mut operations = BTreeSet::<OperationRef>::new();
+    for step in &recipe.steps {
+        if !valid_step_id(&step.id) || contracts.contains_key(&step.id) {
+            return Err(InlinePureRecipeError::InvalidStepIdentity);
+        }
+        let contract = installed
+            .catalog()
+            .contract(&step.operation)
+            .ok_or(InlinePureRecipeError::OperationNotEligible)?;
+        if contract.idempotency != IdempotencyPolicy::Pure || !contract.effects.is_empty() {
+            return Err(InlinePureRecipeError::OperationNotEligible);
+        }
+        if step.inputs.keys().collect::<BTreeSet<_>>()
+            != contract.inputs.keys().collect::<BTreeSet<_>>()
+        {
+            return Err(InlinePureRecipeError::InvalidBinding);
+        }
+        contracts.insert(step.id.clone(), contract.clone());
+        operations.insert(step.operation.clone());
+    }
+
+    let scope = RunScope {
+        tenant_id: tenant_id.into(),
+        run_id: run_id.into(),
+    };
+    let provenance = "inline-user-input-unverified".to_owned();
+    let mut external_artifacts = BTreeMap::new();
+    let mut admitted = BTreeMap::new();
+    let mut owner_commands = BTreeMap::new();
+    let mut nodes = Vec::with_capacity(recipe.steps.len());
+    let mut total_bytes = 0_usize;
+
+    for step in &recipe.steps {
+        let contract = &contracts[&step.id];
+        let mut inputs = BTreeMap::new();
+        for (port, source) in &step.inputs {
+            let binding = match source {
+                InlinePureSource::Literal { payload } => {
+                    total_bytes = total_bytes.saturating_add(payload.len());
+                    if payload.is_empty()
+                        || payload.first() != Some(&b'{')
+                        || payload.last() != Some(&b'}')
+                        || payload.len() > MAX_LITERAL_BYTES
+                        || total_bytes > MAX_TOTAL_LITERAL_BYTES
+                    {
+                        return Err(InlinePureRecipeError::InvalidLiteral);
+                    }
+                    let id = source_artifact(&step.id, port);
+                    let schema = contract.inputs[port].clone();
+                    external_artifacts.insert(
+                        id.clone(),
+                        ExternalArtifact {
+                            schema: schema.clone(),
+                            scope: scope.clone(),
+                            provenance: provenance.clone(),
+                        },
+                    );
+                    admitted.insert(
+                        id.clone(),
+                        AdmittedArtifactV1 {
+                            schema,
+                            scope: scope.clone(),
+                            provenance: provenance.clone(),
+                            payload: payload.clone(),
+                        },
+                    );
+                    ArtifactBinding::External { artifact: id }
+                }
+                InlinePureSource::Produced {
+                    step: producer,
+                    port: producer_port,
+                } => {
+                    let producer_contract = contracts
+                        .get(producer)
+                        .ok_or(InlinePureRecipeError::InvalidBinding)?;
+                    if producer == &step.id
+                        || !producer_contract.outputs.contains_key(producer_port)
+                    {
+                        return Err(InlinePureRecipeError::InvalidBinding);
+                    }
+                    ArtifactBinding::Produced {
+                        producer: producer.clone(),
+                        port: producer_port.clone(),
+                        artifact: result_artifact(producer, producer_port),
+                    }
+                }
+            };
+            inputs.insert(port.clone(), binding);
+        }
+        let outputs = contract
+            .outputs
+            .keys()
+            .map(|port| (port.clone(), result_artifact(&step.id, port)))
+            .collect();
+        nodes.push(OperationNode {
+            instance: step.id.clone(),
+            operation: step.operation.clone(),
+            inputs,
+            outputs,
+            after: step.after.clone(),
+            permitted_effects: BTreeSet::new(),
+        });
+        owner_commands.insert(
+            step.id.clone(),
+            OwnerCommandWireV1 {
+                operation: step.operation.clone(),
+                owner: contract.owner.clone(),
+                contract_hash: contract
+                    .fingerprint()
+                    .map_err(|_| InlinePureRecipeError::ContractMismatch)?,
+                command_bytes: b"{}".to_vec(),
+            },
+        );
+    }
+
+    let plan = ExecutionPlan {
+        schema_revision: PLAN_SCHEMA_REVISION,
+        scope,
+        allowed_effects: BTreeSet::new(),
+        external_artifacts,
+        pinned_contracts: Vec::new(),
+        nodes,
+        hash: PlanHash(String::new()),
+    }
+    .seal(installed.catalog())
+    .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    let pinned_routes = installed
+        .trusted_snapshot_for(operations.iter())
+        .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    let run = OperationDagRunV6 {
+        schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+        plan,
+        admitted,
+        owner_commands,
+        pinned_routes,
+    };
+    let expected = SiteArchitectExpectedStartV1 {
+        schema_revision: SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+        plan_hash: run.plan.hash.clone(),
+        command_hashes: run
+            .owner_commands
+            .iter()
+            .map(|(id, cmd)| (id.clone(), owner_content_hash(&cmd.command_bytes)))
+            .collect(),
+        source_payload_hashes: run
+            .admitted
+            .iter()
+            .map(|(id, artifact)| (id.clone(), owner_content_hash(&artifact.payload)))
+            .collect(),
+    };
+    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
+        .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    Ok((run, expected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ArtifactSchema, OperationId, OperationOwnerId, PinnedOwnerRouteV1,
+        OWNER_OPERATION_CHILD_TYPE_V1,
+    };
+
+    fn installed() -> TrustedRouteCatalog {
+        let mut routes = TrustedRouteCatalog::default();
+        for (index, (id, input, output)) in [
+            (
+                "semantic.entity_spans",
+                "semantic.text",
+                "semantic.mentions",
+            ),
+            (
+                "semantic.canonicalize_mentions",
+                "semantic.mentions",
+                "semantic.canonical",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let reference = OperationRef {
+                id: OperationId(id.into()),
+                revision: 1,
+            };
+            let contract = OperationContract {
+                reference: reference.clone(),
+                owner: OperationOwnerId(format!("pure_owner_{index}")),
+                inputs: BTreeMap::from([(
+                    PortId("input".into()),
+                    ArtifactSchema {
+                        id: input.into(),
+                        revision: 1,
+                    },
+                )]),
+                outputs: BTreeMap::from([(
+                    PortId("output".into()),
+                    ArtifactSchema {
+                        id: output.into(),
+                        revision: 1,
+                    },
+                )]),
+                invalidates: BTreeSet::new(),
+                effects: BTreeSet::new(),
+                idempotency: IdempotencyPolicy::Pure,
+            };
+            routes
+                .register(
+                    contract.clone(),
+                    PinnedOwnerRouteV1 {
+                        operation: reference,
+                        owner: contract.owner.clone(),
+                        contract_hash: contract.fingerprint().unwrap(),
+                        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                        task_queue: format!("alegria-pure-owner-{index}-v1"),
+                        build_id: "a".repeat(40),
+                    },
+                )
+                .unwrap();
+        }
+        routes
+    }
+
+    fn example_recipe() -> InlinePureRecipe {
+        InlinePureRecipe {
+            steps: vec![
+                InlinePureRecipeStep {
+                    id: "extract".into(),
+                    operation: OperationRef {
+                        id: OperationId("semantic.entity_spans".into()),
+                        revision: 1,
+                    },
+                    inputs: BTreeMap::from([(
+                        PortId("input".into()),
+                        InlinePureSource::Literal {
+                            payload: br#"{"raw_text":"one EUR"}"#.to_vec(),
+                        },
+                    )]),
+                    after: BTreeSet::new(),
+                },
+                InlinePureRecipeStep {
+                    id: "normalize".into(),
+                    operation: OperationRef {
+                        id: OperationId("semantic.canonicalize_mentions".into()),
+                        revision: 1,
+                    },
+                    inputs: BTreeMap::from([(
+                        PortId("input".into()),
+                        InlinePureSource::Produced {
+                            step: "extract".into(),
+                            port: "output".into(),
+                        },
+                    )]),
+                    after: BTreeSet::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn composes_two_installed_pure_owners_with_a_real_typed_produced_edge() {
+        let installed = installed();
+        let recipe = example_recipe();
+        let (run, expected) = compile_inline_pure_recipe(
+            &installed,
+            "tenant",
+            "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a",
+            &recipe,
+        )
+        .unwrap();
+        assert_eq!(run.plan.nodes.len(), 2);
+        assert_eq!(run.admitted.len(), 1);
+        assert_eq!(run.pinned_routes.len(), 2);
+        assert_ne!(run.pinned_routes[0].owner, run.pinned_routes[1].owner);
+        assert!(run.plan.allowed_effects.is_empty());
+        assert_eq!(expected.plan_hash, run.plan.hash);
+        assert!(matches!(
+            &run.plan.nodes[1].inputs[&PortId("input".into())],
+            ArtifactBinding::Produced { producer, port, .. }
+                if producer.as_str() == "extract" && port.as_str() == "output"
+        ));
+    }
+
+    #[test]
+    fn uninstalled_invalid_ports_or_cycle_never_compile() {
+        let installed = installed();
+        let run_id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        let mut recipe = example_recipe();
+        recipe.steps[1].inputs.clear();
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidBinding
+        );
+        let mut recipe = example_recipe();
+        recipe.steps[1].operation.id = "provider.unknown".into();
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::OperationNotEligible
+        );
+        let mut recipe = example_recipe();
+        recipe.steps[0].after.insert("normalize".into());
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::ContractMismatch
+        );
+        let mut recipe = example_recipe();
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal {
+                payload: b"[]".to_vec(),
+            },
+        );
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
+        );
+    }
+}

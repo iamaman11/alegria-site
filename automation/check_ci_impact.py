@@ -159,7 +159,9 @@ class ImpactFixtures(unittest.TestCase):
             "infra/local/windows_site_architect_process.ps1",
             "infra/local/windows_site_architect_transport.ps1",
             "infra/local/windows_site_architect_pure_owners.ps1",
+            "infra/local/windows_site_architect_direct_pure.ps1",
             "automation/smoke_windows_site_architect_image_artifact.ps1",
+            "automation/smoke_windows_site_architect_direct_pure.ps1",
         ):
             with self.subTest(path=path):
                 report = self.impact(path)
@@ -192,7 +194,9 @@ class ImpactFixtures(unittest.TestCase):
             "infra/local/windows_site_architect_image_verify.ps1",
             "infra/local/windows_site_architect_process.ps1",
             "infra/local/windows_site_architect_pure_owners.ps1",
+            "infra/local/windows_site_architect_direct_pure.ps1",
             "infra/local/windows_site_architect_transport.ps1",
+            "automation/smoke_windows_site_architect_direct_pure.ps1",
             "infra/site_architect/compose.transport-pilot.yml",
             "infra/site_architect/compose.pure-owners-pilot.yml",
         ]
