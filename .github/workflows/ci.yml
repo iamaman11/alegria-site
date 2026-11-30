@@ -360,6 +360,14 @@ jobs:
           test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
 
+      - uses: actions/setup-node@v7
+        if: needs.impact.outputs.cargo_scope != 'full'
+        with:
+          node-version: "26"
+      - name: Install MCP loopback dependencies for scoped native E2E
+        if: needs.impact.outputs.cargo_scope != 'full'
+        run: npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
+
       - name: Changed Rust crates and dependent consumers
         if: needs.impact.outputs.cargo_scope != 'full'
         env:
