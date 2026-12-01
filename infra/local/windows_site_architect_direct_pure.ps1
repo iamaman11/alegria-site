@@ -7,6 +7,8 @@ Status:   inspect the exact installed native owner set; no Temporal Start.
 Validate: validate the outer JSON envelope offline; no Docker access.
 Run:      send operation + input to the installed orchestrator over Docker stdin.
 RunRecipe: send typed steps and produced-port bindings to the same orchestrator.
+Start:    return the accepted Temporal workflow identity without waiting for completion.
+StartRecipe: async start of a typed DAG; later read with GetRun.
 GetRun:   read the exact Temporal parent History by a stable request UUID.
 
 The operator must already be authorized to use Windows B and its Docker engine.
@@ -16,7 +18,7 @@ after a timeout. Unknown Starts are NEVER automatically replayed.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Validate', 'Run', 'ValidateRecipe', 'RunRecipe', 'GetRun')][string]$Action = 'Status',
+    [ValidateSet('Status', 'Validate', 'Run', 'Start', 'ValidateRecipe', 'RunRecipe', 'StartRecipe', 'GetRun')][string]$Action = 'Status',
     [string]$CommandJson,
     [string]$RequestId,
     [string]$HomeOnB = 'B:\Alegria'
@@ -142,9 +144,10 @@ function Get-ExpectedPureOwnerEnvironment([string]$Role, [string]$BuildId) {
     return $expected
 }
 
-if ($Action -in @('Run','Validate')) { $pureCommand = Assert-PureCommand $CommandJson }
-if ($Action -in @('RunRecipe','ValidateRecipe')) { $pureRecipe = Assert-PureRecipe $CommandJson }
+if ($Action -in @('Run','Start','Validate')) { $pureCommand = Assert-PureCommand $CommandJson }
+if ($Action -in @('RunRecipe','StartRecipe','ValidateRecipe')) { $pureRecipe = Assert-PureRecipe $CommandJson }
 if ($Action -eq 'GetRun') { Assert-PureRequestId $RequestId }
+if ($Action -in @('Start','StartRecipe') -and $RequestId) { Assert-PureRequestId $RequestId }
 if ($Action -eq 'Validate') {
     Write-Output 'PURE_COMMAND=STRUCTURALLY_VALID_NOT_STARTED OWNER_DTO=NOT_VALIDATED'
     return
@@ -249,7 +252,7 @@ if ($Action -eq 'Status') {
 
 # Only this process-owner-scoped opt-in is added to the already confined
 # orchestrator. Never add a user-controlled route, tenant, budget or command.
-$requestId = if ($Action -eq 'GetRun') { $RequestId } else {
+$requestId = if ($Action -eq 'GetRun' -or ($Action -in @('Start','StartRecipe') -and $RequestId)) { $RequestId } else {
     [guid]::NewGuid().ToString('D').ToLowerInvariant()
 }
 $workflowId = 'alegria-operation-dag-v2-' + $requestId
@@ -257,6 +260,8 @@ if ($Action -ne 'GetRun') {
     Write-Output "DIRECT_PURE_START_ATTEMPT request_id=$requestId parent_workflow_id=$workflowId"
 }
 $nativeAction = if ($Action -eq 'GetRun') { '--read-pure-run' }
+    elseif ($Action -eq 'StartRecipe') { '--start-pure-recipe' }
+    elseif ($Action -eq 'Start') { '--start-pure-one' }
     elseif ($Action -eq 'RunRecipe') { '--run-pure-recipe' }
     else { '--run-pure-one' }
 $argsForDocker = @('--context','desktop-linux','exec',
@@ -269,7 +274,8 @@ if ($Action -eq 'GetRun') {
     $result = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 35 `
         -Arguments $argsForDocker
 } else {
-    $result = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds 160 `
+    $timeoutSeconds = if ($Action -in @('Start','StartRecipe')) { 45 } else { 160 }
+    $result = Invoke-BoundedSiteArchitectProcess -Executable $docker -TimeoutSeconds $timeoutSeconds `
         -Arguments (@('--context','desktop-linux','exec','-i') + $argsForDocker[3..($argsForDocker.Count-1)]) `
         -StandardInput $CommandJson
 }
@@ -292,6 +298,19 @@ if ($Action -eq 'GetRun') {
             'completed_history_observed_owner_unverified') -or
         $response.history_event_count -lt 1) {
         throw 'DIRECT_PURE_HISTORY_MISMATCH: unexpected native readback identity'
+    }
+    Write-Output $result.stdout.Trim()
+    return
+}
+if ($Action -in @('Start','StartRecipe')) {
+    if ($response.status -cne 'accepted' -or
+        $response.request_id -cne $requestId -or
+        $response.parent_workflow_id -cne $workflowId -or
+        [string]::IsNullOrWhiteSpace($response.parent_workflow_run_id) -or
+        $response.step_count -lt 1 -or
+        ($Action -eq 'StartRecipe' -and $response.step_count -ne $pureRecipe.steps.Count) -or
+        ($Action -eq 'Start' -and $response.step_count -ne 1)) {
+        throw "DIRECT_PURE_START_UNVERIFIED: inspect Temporal History for $workflowId"
     }
     Write-Output $result.stdout.Trim()
     return

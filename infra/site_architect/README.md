@@ -61,6 +61,62 @@ then replace only exact pilot containers with these attested images. Do not
 remove live images or declare the MCP E2E/SQL grant accepted merely because
 an image import succeeded.
 
+## Pre-merge isolated native MCP canary (PR #152 only)
+
+The **stable** `site-architect-images` operation above remains main-only. A
+separate, explicit `site-architect-native-canary` workflow-dispatch operation
+is allowed only on `feat/cloudflare-full-mcp-async` while its exact commit is
+the live head of PR #152. This is a PR-scope *test artifact*, **never** an
+accepted-main release. The GitHub job requires a previously successful
+full-scope PR CI for the exact source SHA and checks that the current PR merge
+tree equals the candidate source tree. Failure of any provenance check stops
+before Docker Buildx runs. Re-dispatch is not an implicit authorization to
+change Windows or Cloudflare.
+
+The canary job builds **one image only**:
+`alegria-site-architect-native-canary:<exact-40-hex-pr-head>` from the
+`orchestrator` Dockerfile target. The tag/label cannot collide with any of the
+six stable release tags. It ships a separate archive with archive SHA-256,
+one exact image ID, exact commit and tree, PR #152, exact previously green PR
+CI run ID, source branch, and `channel=pr_native_canary`. The archive and
+manifest are both GitHub-attested. Nothing is deployed by this workflow.
+
+After the updated PR head has a complete successful PR CI, dispatch `ci` at
+that exact branch and provide `operation=site-architect-native-canary` and
+`expected_source_sha=<that exact PR head>`. The operation may be dispatched
+with `gh workflow run ci.yml --ref feat/cloudflare-full-mcp-async -f operation=site-architect-native-canary -f expected_source_sha=<SHA>`.
+
+On Windows B, a *clean exact checkout of the same PR head* may import this
+one image using the separate installer:
+
+```powershell
+pwsh -NoProfile -File infra/local/windows_site_architect_canary_images.ps1 `
+  -Action Plan -SourceSha '<40-character-current-PR-152-head>' -RunId <canary-workflow-run-id>
+pwsh -NoProfile -File infra/local/windows_site_architect_canary_images.ps1 `
+  -Action Import `
+  -SourceSha '<40-character-current-PR-152-head>' -RunId <canary-workflow-run-id>
+```
+
+The canary importer refuses a dirty installer, stale/other PR, wrong source
+tree, incorrect run type, missing successful source PR CI, invalid or unsigned
+manifest, non-canary image name, unauthorized Docker context, and immutable
+tag conflict. Default `Plan` is strictly read-only: it neither creates cache
+directories nor downloads artifacts. When the exact artifact is not already
+cached, it reports `SITE_ARCHITECT_NATIVE_CANARY_PLAN=NEEDS_ARTIFACT` and
+`READINESS=NO_GO`; only an explicit `Import` may download and verify the bytes.
+With a cached artifact, `Plan` verifies it and its attestations before reporting
+readiness. Both actions share the stable import mutex but never use stable tags.
+It imports an image **without starting or replacing containers**, attaching
+networks, changing Access/Tunnel/VPC, or requesting Temporal Start. A timeout
+is an unknown Docker image-store effect and requires independent readback.
+
+The installer intentionally does not create a native MCP server or prove any
+VPC connectivity. A separately guarded **private** container acceptance must
+bind the new image to the existing isolated Temporal and private transport
+networks, verify the intended signing identity, and record server History and
+owner evidence. Until then `PILOT_E2E=NOT_CHECKED`. No stable Worker changes
+or promotion to accepted-main provenance are implied.
+
 ## Windows B: repeatable **transport-only** pilot lifecycle
 
 Once the attested native image is imported and the operator has verified the

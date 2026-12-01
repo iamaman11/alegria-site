@@ -13,7 +13,11 @@ mkdir -p "$tool_dir"
 
 fetch_verified() {
   local url="$1" sha256="$2" archive="$3"
-  curl --fail --location --silent --show-error --retry 3 --max-time 90 \
+  # GitHub release CDN has intermittently returned HTTP 618. Plain --retry
+  # does not classify that response as transient, so retry all download errors
+  # within the existing finite attempt/time bounds; SHA-256 remains mandatory.
+  curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+    --retry-delay 1 --max-time 90 \
     --output "$archive" "$url"
   printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status
 }

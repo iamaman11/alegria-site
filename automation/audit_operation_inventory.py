@@ -26,6 +26,10 @@ PURE_CATALOG = ROOT / "app/rust/crates/seo_application/src/site_architect/parame
 PURE_RUNNER = ROOT / "app/rust/crates/seo_application/src/operation_adapter.rs"
 ACQUISITION_OWNER_OPS = ROOT / "app/rust/crates/acquisition/src/operations.rs"
 MATRIX = ROOT / "docs/ISSUE94_OPERATION_DECISION_MATRIX.md"
+ACTION_MATRIX = (
+    ROOT
+    / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
+)
 
 # Counts apply to the audited 851c3fa baseline. They are drift tripwires, not
 # desired architecture: changing a count requires a new source inventory.
@@ -577,12 +581,250 @@ def audit() -> dict:
     }
 
 
+def action_readiness_ledger(
+    inventory: dict, manifest: dict, structural_catalog: dict | None = None
+) -> dict:
+    """Project 52 decisions onto 55 actions without asserting runtime readiness.
+
+    Every assertion here is limited to checked-in source or an explicitly
+    *untrusted* external V3 structural report. An owner route declaration and
+    build ID are not proof that this build is installed, that Temporal accepted
+    a request, or that its History/receipt has been verified independently.
+
+    Do not add a writable "accepted" toggle to this offline audit. Promotion
+    requires a separate trusted runtime evidence verifier, not JSON supplied
+    to an audit script or a passing fixture.
+    """
+    # Import locally to avoid a module dependency during the legacy source
+    # audit. The checker uses this module for its original 52-row inventory.
+    import check_site_architect_action_matrix as actions
+
+    errors = list(inventory.get("validation_errors", ["missing source validation"]))
+    if not isinstance(inventory.get("candidate_decisions"), list):
+        errors.append("source inventory has no candidate decisions")
+    if not isinstance(inventory.get("legacy_phases"), list):
+        errors.append("source inventory has no legacy phases")
+    if errors:
+        raise ValueError("source audit failed: " + "; ".join(str(error) for error in errors))
+
+    source_rows = inventory["candidate_decisions"]
+    manifest_errors = actions.validate(manifest, source_rows, inventory["legacy_phases"])
+    if manifest_errors:
+        raise ValueError("action manifest failed: " + "; ".join(manifest_errors))
+
+    audited: set[str] = set()
+    declared_routes: set[str] = set()
+    descriptor_rows: dict[str, dict] = {}
+    if structural_catalog is not None:
+        audited = actions.audit_operations(structural_catalog)
+        declared_routes = actions.declared_catalog_routes(structural_catalog)
+        descriptor_rows = {
+            f'{row["operation"]["id"]}@{row["operation"]["revision"]}': row
+            for row in structural_catalog["operations"]
+        }
+
+    declared = manifest["declared_rust_contracts"]
+    proposed = manifest["proposed_ports"]
+    # These seven concrete Rust type names were independently extracted from
+    # known owner implementations by the source audit above. Other declared
+    # operations have been verified by the action checker, but their names
+    # are not inferred by this deliberately narrow source parser.
+    parsed_owner_dtos = {
+        f'{typed["operation_id"]}@1': {
+            "input_rust_type": typed["input_type"],
+            "output_rust_type": typed["output_type"],
+            "failure_rust_type": typed["failure_type"],
+        }
+        for owner_group in (
+            inventory.get("source_evidenced_pure_contracts", {}),
+            inventory.get("source_evidenced_acquisition_owner_contracts", {}),
+        )
+        for typed in owner_group.values()
+    }
+    selected: dict[str, list[str]] = {}
+    for candidate in manifest["candidates"]:
+        for operation in candidate["operations"]:
+            selected.setdefault(operation, []).append(candidate["id"])
+    if len(selected) != 55 or len(declared) != 17 or len(proposed) != 38:
+        raise ValueError("unreviewed 52-to-55 action identity or source declaration drift")
+
+    # A proposed port is a planning hypothesis, not a checked Rust DTO. Keep
+    # its shape constrained so the report itself never becomes an untyped
+    # escape hatch (`Value`, arbitrary schema keys, zero/negative revisions).
+    for operation, ports in proposed.items():
+        if not isinstance(ports, dict) or set(ports) != {"inputs", "outputs"}:
+            raise ValueError(f"{operation}: invalid proposed input/output port groups")
+        for direction in ("inputs", "outputs"):
+            group = ports[direction]
+            if not isinstance(group, dict) or not group:
+                raise ValueError(f"{operation}: empty or invalid proposed {direction}")
+            for port, schema in group.items():
+                if not isinstance(port, str) or not port or not isinstance(schema, dict) \
+                        or set(schema) != {"id", "revision"} \
+                        or not isinstance(schema["id"], str) \
+                        or not actions.ACTION_ID.fullmatch(f'{schema["id"]}@{schema["revision"]}') \
+                        or type(schema["revision"]) is not int or schema["revision"] < 1:
+                    raise ValueError(f"{operation}: malformed proposed {direction}.{port} schema")
+
+    operations: list[dict] = []
+    for operation in sorted(selected):
+        has_source = operation in declared
+        has_descriptor = operation in audited and has_source
+        descriptor = descriptor_rows.get(operation) if has_descriptor else None
+        route_reported = operation in declared_routes and has_source
+        evidence = [{
+            "kind": "reviewed_action_plan",
+            "path": ACTION_MATRIX.relative_to(ROOT).as_posix(),
+            "verification": "reviewed_source_only",
+            "proves": "selected_action_id_and_candidate_mapping_only",
+        }]
+        if has_source:
+            evidence.append({
+                "kind": "checked_rust_source",
+                "path": declared[operation],
+                "verification": "reviewed_source_only",
+                "proves": "concrete_operation_input_output_failure_declaration_only",
+            })
+        else:
+            evidence.append({
+                "kind": "proposed_port_schema",
+                "path": ACTION_MATRIX.relative_to(ROOT).as_posix(),
+                "verification": "planning_only",
+                "proves": "unimplemented_planning_port_shape_only",
+            })
+        if has_descriptor:
+            evidence.append({
+                "kind": "external_structural_catalog_report",
+                "path": None,
+                "verification": "untrusted_external_report",
+                "proves": "well_formed_owner_descriptor_not_authentic_installation",
+            })
+        operations.append({
+            "operation": operation,
+            "candidate_ids": sorted(selected[operation]),
+            "contract": {
+                "stage": "rust_source_declared" if has_source else "proposed_ports_only",
+                "rust_source": declared.get(operation),
+                "parsed_owner_rust_dto_types": parsed_owner_dtos.get(operation),
+                "proposed_ports": proposed.get(operation),
+            },
+            "structural_owner": {
+                "stage": "externally_reported_unverified" if has_descriptor else "not_reported",
+                "route_declared_in_report": route_reported,
+                "owner": descriptor["owner"] if descriptor else None,
+                "build_id": descriptor["build_id"] if descriptor else None,
+                "contract_hash": descriptor["contract_hash"] if descriptor else None,
+                "schema_hash": descriptor["schema_hash"] if descriptor else None,
+                "input_schemas": descriptor["inputs"] if descriptor else None,
+                "output_schemas": descriptor["outputs"] if descriptor else None,
+                "failure_schema": descriptor["failure"] if descriptor else None,
+            },
+            "runtime_gates": {
+                "owner_installed": "not_verified",
+                "owner_polling": "not_verified",
+                "direct_executable": "not_verified",
+                "temporal_server_history": "not_verified",
+                "owner_receipt": "not_verified",
+                "effect_receipt": "not_verified",
+                # Kept for previously generated read-only reports: the
+                # combined gate cannot pass until *both* independent facts do.
+                "independent_temporal_history_and_receipt": "not_verified",
+                "authenticated_user_start_and_readback": "not_verified",
+                "user_accepted": "not_accepted",
+            },
+            "readiness": "not_runtime_verified",
+            "evidence": evidence,
+            "missing_gates": (
+                ([] if has_source else ["concrete_rust_input_output_failure_contract"])
+                + ([] if has_descriptor else ["v3_structural_descriptor_audit"])
+                + ([] if route_reported else ["source_declared_owner_route"])
+                + [
+                    "authenticated_installed_owner_build",
+                    "trusted_owner_validate_and_direct_execute",
+                    "independent_temporal_server_history",
+                    "independent_owner_receipt_verification",
+                    "independent_effect_receipt_verification_if_applicable",
+                    "authenticated_user_start_and_readback",
+                    "explicit_candidate_acceptance",
+                ]
+            ),
+        })
+
+    candidates = [{
+        "id": row["id"],
+        "decision": row["decision"],
+        "operation_ids": list(row["operations"]),
+        "disposition": (
+            "not_independent_user_operation" if row["decision"] == "INTERNAL"
+            else "requires_multiple_action_acceptances" if row["decision"] == "SPLIT"
+            else "requires_action_acceptance"
+        ),
+        "complete_candidate_acceptance": "not_accepted",
+    } for row in manifest["candidates"]]
+    if len(candidates) != 52:
+        raise ValueError("unreviewed candidate count drift")
+    return {
+        "schema_revision": 1,
+        "status": "source_and_optional_untrusted_structural_evidence_only",
+        "authority": {
+            "action_plan": ACTION_MATRIX.relative_to(ROOT).as_posix(),
+            "reviewed_issue": manifest["authority"],
+            "live_catalog": "not_queried",
+            "temporal_history": "not_queried",
+            "effect_receipts": "not_queried",
+        },
+        "summary": {
+            "candidate_decisions": len(candidates),
+            "independent_user_actions": len(operations),
+            "rust_source_declared": len(declared),
+            "proposed_ports_only": len(proposed),
+            "externally_reported_structural_descriptors": sum(
+                row["structural_owner"]["stage"] == "externally_reported_unverified"
+                for row in operations
+            ),
+            "source_declared_routes_in_external_report": sum(
+                row["structural_owner"]["route_declared_in_report"] for row in operations
+            ),
+            "installed_owner_verified": 0,
+            "direct_executable_verified": 0,
+            "independent_temporal_history_verified": 0,
+            "owner_receipt_verified": 0,
+            "effect_receipt_verified": 0,
+            "authenticated_user_start_verified": 0,
+            "candidate_user_accepted": 0,
+        },
+        "operations": operations,
+        "candidates": candidates,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--format", choices=("json", "summary", "readiness"), default="summary")
+    parser.add_argument("--format", choices=("json", "summary", "readiness", "readiness-json"), default="summary")
+    parser.add_argument(
+        "--catalog-audit", type=Path,
+        help="optional external V3 structural JSON; never proves installation or readiness",
+    )
     args = parser.parse_args()
+    if args.catalog_audit and args.format != "readiness-json":
+        parser.error("--catalog-audit is only valid with --format readiness-json")
     report = audit()
-    if args.format == "json":
+    if args.format == "readiness-json":
+        # Fail before any JSON is written if source/manifest/catalog checks
+        # fail: consumers must never treat an incomplete report as ready.
+        try:
+            structural = (
+                json.loads(args.catalog_audit.read_text(encoding="utf-8"))
+                if args.catalog_audit else None
+            )
+            readiness = action_readiness_ledger(
+                report, json.loads(ACTION_MATRIX.read_text(encoding="utf-8")), structural
+            )
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"ERROR: readiness ledger: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps(readiness, ensure_ascii=False, indent=2))
+    elif args.format == "json":
         print(json.dumps(report, ensure_ascii=False, indent=2))
     elif args.format == "readiness":
         print("candidate\tdecision\ttyped_contract\tsingle_step\tphysical_e2e\taccepted")
