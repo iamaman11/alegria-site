@@ -200,7 +200,7 @@ mod tests {
         let padding = NATIVE_MCP_MAX_WIRE_BYTES + 1 - wire.len();
         wire.extend(std::iter::repeat_n(b' ', padding));
         assert_eq!(wire.len(), NATIVE_MCP_MAX_WIRE_BYTES + 1);
-        assert_eq!(
+        assert!(matches!(
             verify_signed_native_mcp_command_v1(
                 &wire,
                 &key,
@@ -210,7 +210,7 @@ mod tests {
                 1002,
             ),
             Err("invalid_wire_size")
-        );
+        ));
     }
 
     #[test]
