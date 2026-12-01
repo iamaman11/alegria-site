@@ -52,6 +52,24 @@ export type NativePayload<A extends NativeAction> = z.infer<(typeof nativePayloa
 const resultStatus = z.enum(["available", "valid", "accepted", "running", "completed_history_observed_owner_unverified", "failed", "cancel_requested"]);
 const errorStatus = z.enum(["invalid", "not_ready", "start_outcome_unknown", "unavailable"]);
 type NativeErrorStatus = z.infer<typeof errorStatus>;
+// The native owner is authoritative for its closed error vocabulary. The
+// remaining codes are local Worker transport failures; neither side may
+// introduce a new error without updating the checked cross-language contract.
+const nativeErrorCodeSchema = z.enum([
+  "invalid_payload", "unexpected_payload", "catalog_unavailable",
+  "invalid_operation_reference", "operation_not_installed", "invalid_recipe",
+  "recipe_or_installation_invalid", "invalid_execution_input",
+  "operation_or_recipe_not_runnable", "temporal_start_unconfirmed",
+  "temporal_history_not_observed", "temporal_history_state_unknown",
+  "cancel_outcome_not_confirmed", "invalid_run_comparison",
+  "first_history_not_observed", "second_history_not_observed",
+  "runs_not_both_completed",
+  "invalid_identity_or_request", "private_native_route_not_configured",
+  "native_signing_key_not_configured", "invalid_or_oversized_native_command",
+  "native_command_refused", "native_reply_too_large", "native_reply_unattested",
+  "native_command_outcome_unconfirmed",
+]);
+type NativeErrorCode = z.infer<typeof nativeErrorCodeSchema>;
 const nativeReplyIdentity = {
   schema_revision: z.literal(1), action: nativeActionSchema, request_id: nativeRequestIdSchema,
 };
@@ -61,7 +79,7 @@ const nativeReplyIdentity = {
 // remains an observed result, not a transport failure.
 export const nativeResponseSchema = z.discriminatedUnion("status", [
   z.strictObject({ ...nativeReplyIdentity, status: resultStatus, result: z.record(z.string(), z.json()), code: z.never().optional() }),
-  z.strictObject({ ...nativeReplyIdentity, status: errorStatus, code: z.string().regex(/^[a-z0-9_]{1,96}$/), result: z.never().optional() }),
+  z.strictObject({ ...nativeReplyIdentity, status: errorStatus, code: nativeErrorCodeSchema, result: z.never().optional() }),
 ]);
 export type NativeResponse = z.infer<typeof nativeResponseSchema>;
 
@@ -163,7 +181,7 @@ export async function invokeNativeCommand(
   signingKeyHex: string | undefined, action: NativeAction,
   requestId: string, payload: Record<string, unknown>,
 ): Promise<NativeResponse> {
-  const unavailable = (code: string, status: NativeErrorStatus = "unavailable"): NativeResponse => ({
+  const unavailable = (code: NativeErrorCode, status: NativeErrorStatus = "unavailable"): NativeResponse => ({
     schema_revision: 1, action, request_id: requestId, status, code,
   });
   if (!nativeRequestIdSchema.safeParse(requestId).success || !validVerifiedSubject(subject)) return unavailable("invalid_identity_or_request");

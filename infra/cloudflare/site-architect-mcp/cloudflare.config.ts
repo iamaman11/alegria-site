@@ -4,9 +4,17 @@
 import { bindings, defineConfig } from "cf/config";
 
 const publicRelease = process.env.SITE_ARCHITECT_ENABLE_PUBLIC_MCP === "yes";
+// An explicit canary is a different Worker and a different Access resource.
+// Never overwrite the legacy MCP while native private readiness is unknown.
+const releaseChannel = process.env.SITE_ARCHITECT_MCP_RELEASE_CHANNEL ?? "stable";
+if (releaseChannel !== "stable" && releaseChannel !== "canary") {
+  throw new Error("Unknown siteArchitect MCP release channel");
+}
+const canary = releaseChannel === "canary";
 // Account and technical hostname are canonical for this project. A release
 // cannot silently inherit another Cloudflare account or point at alegria.by.
-const technicalMcpResourceUrl = "https://alegria-site-architect-mcp.alegria-site.workers.dev/mcp";
+const workerName = canary ? "alegria-site-architect-mcp-canary" : "alegria-site-architect-mcp";
+const technicalMcpResourceUrl = `https://${workerName}.alegria-site.workers.dev/mcp`;
 const accessIssuerUrl = process.env.SITE_ARCHITECT_ACCESS_ISSUER_URL;
 const accessAud = process.env.SITE_ARCHITECT_ACCESS_AUD;
 const nativeVpcServiceId = process.env.SITE_ARCHITECT_NATIVE_VPC_SERVICE_ID;
@@ -21,7 +29,7 @@ if (publicRelease && !accessIssuerUrl?.startsWith("https://")) {
 export default defineConfig({
   accountId: "78e5fcb3762c1473113d51838556da74",
   worker: {
-    name: "alegria-site-architect-mcp",
+    name: workerName,
     entrypoint: "./src/index.ts",
     compatibilityDate: "2026-11-27",
     compatibilityFlags: ["nodejs_compat"],

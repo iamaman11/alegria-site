@@ -477,6 +477,13 @@ async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, 
     )
 }
 
+fn native_router(config: Config) -> Router {
+    Router::new()
+        .route("/v1/site-architect/command", post(handle))
+        .layer(DefaultBodyLimit::max(NATIVE_MCP_MAX_WIRE_BYTES))
+        .with_state(Arc::new(config))
+}
+
 pub(super) async fn serve() -> Result<()> {
     ensure!(
         env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP")
@@ -537,11 +544,7 @@ pub(super) async fn serve() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .context("bind private native MCP")?;
-    let app = Router::new()
-        .route("/v1/site-architect/command", post(handle))
-        .layer(DefaultBodyLimit::max(NATIVE_MCP_MAX_WIRE_BYTES))
-        .with_state(Arc::new(config));
-    axum::serve(listener, app)
+    axum::serve(listener, native_router(config))
         .await
         .context("serve private native MCP")
 }
@@ -549,6 +552,109 @@ pub(super) async fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{body::{to_bytes, Body}, http::{Method, Request}};
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+    use tower::ServiceExt;
+
+    const TEST_KEY: [u8; 32] = [0xabu8; 32];
+
+    fn signed_http_command(
+        action: NativeMcpAction,
+        payload_json: &str,
+        now: i64,
+    ) -> SignedNativeMcpCommandV1 {
+        let payload_sha256_hex = hex::encode(Sha256::digest(payload_json.as_bytes()));
+        let mut command = SignedNativeMcpCommandV1 {
+            schema_revision: 1,
+            request_id: "2b65f0b4-1e4d-40c3-8ef4-e8fe1a94d8cc".into(),
+            issuer: "https://auth.example.test".into(),
+            resource: "https://mcp.example.test/mcp".into(),
+            subject: "32085907-1ada-4de0-89da-642cb58cbcba".into(),
+            action,
+            issued_at_unix_seconds: now,
+            expires_at_unix_seconds: now + 30,
+            nonce: "55af6d62-9968-407a-90d9-39b632a44f35".into(),
+            payload_json: payload_json.into(),
+            payload_sha256_hex: payload_sha256_hex.clone(),
+            signature_hex: String::new(),
+        };
+        let message = format!(
+            "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            command.request_id, command.issuer, command.resource,
+            command.subject, command.action.as_str(),
+            command.issued_at_unix_seconds, command.expires_at_unix_seconds,
+            command.nonce, payload_sha256_hex,
+        );
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&TEST_KEY).unwrap();
+        mac.update(message.as_bytes());
+        command.signature_hex = hex::encode(mac.finalize().into_bytes());
+        command
+    }
+
+    fn test_router() -> Router {
+        native_router(Config {
+            key: TEST_KEY,
+            issuer: "https://auth.example.test".into(),
+            resource: "https://mcp.example.test/mcp".into(),
+            subject: "32085907-1ada-4de0-89da-642cb58cbcba".into(),
+        })
+    }
+
+    async fn post_wire(wire: Vec<u8>) -> (StatusCode, Value) {
+        let response = test_router()
+            .oneshot(Request::builder()
+                .method(Method::POST)
+                .uri("/v1/site-architect/command")
+                .header("content-type", "application/json")
+                .body(Body::from(wire))
+                .unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 512 * 1024).await.unwrap();
+        let reply = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, reply)
+    }
+
+    #[tokio::test]
+    async fn private_http_ingress_accepts_signed_diagnostics_without_temporal_or_catalog() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let wire = serde_json::to_vec(&signed_http_command(
+            NativeMcpAction::Diagnostics, "{}", now,
+        )).unwrap();
+        let (status, reply) = post_wire(wire).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply["schema_revision"], 1);
+        assert_eq!(reply["action"], "diagnostics");
+        assert_eq!(reply["status"], "available");
+        assert_eq!(reply["result"]["transport_signature_verified"], true);
+        assert_eq!(reply["result"]["no_per_run_approval_or_grant"], true);
+        assert!(reply.get("code").is_none());
+    }
+
+    #[tokio::test]
+    async fn private_http_ingress_rejects_tampering_identity_expiry_and_oversize() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let valid = signed_http_command(NativeMcpAction::Diagnostics, "{}", now);
+        let mut tampered_action = valid.clone();
+        tampered_action.action = NativeMcpAction::Execute;
+        let mut tampered_payload = valid.clone();
+        tampered_payload.payload_json = r#"{"tenant":"attacker"}"#.into();
+        let mut forged_subject = valid.clone();
+        forged_subject.subject = "another_subject".into();
+        let expired = signed_http_command(NativeMcpAction::Diagnostics, "{}", now - 120);
+        for forged in [tampered_action, tampered_payload, forged_subject, expired] {
+            let (status, reply) = post_wire(serde_json::to_vec(&forged).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(reply, json!({"error": "invalid_signed_native_command"}));
+        }
+
+        let mut oversize = serde_json::to_vec(&valid).unwrap();
+        oversize.extend(std::iter::repeat_n(b' ', NATIVE_MCP_MAX_WIRE_BYTES + 1 - oversize.len()));
+        let (status, _) = post_wire(oversize).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
 
     fn command(action: NativeMcpAction) -> SignedNativeMcpCommandV1 {
         SignedNativeMcpCommandV1 {

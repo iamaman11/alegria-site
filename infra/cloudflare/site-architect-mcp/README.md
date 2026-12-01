@@ -83,8 +83,15 @@ cargo test -p operation_protocol -p temporal_orchestrator --locked
 default. Set `SITE_ARCHITECT_ENABLE_PUBLIC_MCP=yes` only for an explicitly
 authorized deployment; it additionally requires `SITE_ARCHITECT_ACCESS_ISSUER_URL`,
 `SITE_ARCHITECT_ACCESS_AUD` and `SITE_ARCHITECT_NATIVE_VPC_SERVICE_ID`.
-The resource stays at
+The default stable resource stays at
 `https://alegria-site-architect-mcp.alegria-site.workers.dev/mcp`.
+Set `SITE_ARCHITECT_MCP_RELEASE_CHANNEL=canary` for the isolated Worker
+`alegria-site-architect-mcp-canary`, with its own Access application, AUD,
+resource `https://alegria-site-architect-mcp-canary.alegria-site.workers.dev/mcp`
+and matching native pinned resource. An unknown channel aborts configuration.
+Never reuse the stable Access AUD for canary or replace the stable Worker
+before private native Start/History acceptance. The channel selects a
+*deployment target*, not a task-specific grant or user-selectable owner.
 
 Native startup is independent of the web service:
 
@@ -105,3 +112,6 @@ enable this new route. Do not deploy the Worker until the native endpoint,
 container network, signed request/response and owner/Temporal History have
 passed a physical integration test; otherwise the live old pilot would be
 replaced with nine unavailable tool handlers.
+
+Isolated canary sequence, exact environmental blockers and non-promotable
+acceptance evidence: [native pilot runbook](../../../docs/SITE_ARCHITECT_NATIVE_PILOT_RUNBOOK.md).

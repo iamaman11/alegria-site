@@ -22,6 +22,12 @@ EXPECTED_ACTIONS = {
     "list_operations", "get_operation", "validate", "execute", "execute_dag",
     "get_run", "cancel_run", "diagnostics", "compare_runs",
 }
+WORKER_LOCAL_ERROR_CODES = {
+    "invalid_identity_or_request", "private_native_route_not_configured",
+    "native_signing_key_not_configured", "invalid_or_oversized_native_command",
+    "native_command_refused", "native_reply_too_large", "native_reply_unattested",
+    "native_command_outcome_unconfirmed",
+}
 
 
 def matching_actions(source: str, pattern: str) -> list[str]:
@@ -60,16 +66,12 @@ def ts_literal_enum(source: str, enum_name: str) -> list[str]:
 
 
 def check_wire_status_parity(native_adapter: str, typescript: str) -> list[str]:
-    """Static serde/Zod parity; not a Temporal/runtime attestation.
-
-    TS intentionally accepts a bounded *string* error code, not a closed code
-    enum. Therefore we check Rust codes against that exact lexical wire bound,
-    but do not claim a one-to-one code-set comparison that TS cannot express.
-    """
+    """Static serde/Zod status and closed error-code parity; not runtime proof."""
     errors: list[str] = []
     result = rust_wire_enum(native_adapter, "NativeObservationStatus")
     failure = rust_wire_enum(native_adapter, "NativeErrorStatus")
     codes = rust_wire_enum(native_adapter, "NativeErrorCode")
+    ts_codes = ts_literal_enum(typescript, "nativeErrorCodeSchema")
     ts_result = ts_literal_enum(typescript, "resultStatus")
     ts_failure = ts_literal_enum(typescript, "errorStatus")
     for label, left, right in (
@@ -115,14 +117,17 @@ def check_wire_status_parity(native_adapter: str, typescript: str) -> list[str]:
         if body.count("z.strictObject(") != 2 or not all((
             "result: z.record(" in observation,
             "code: z.never().optional()" in observation,
-            "code: z.string().regex(/^[a-z0-9_]{1,96}$/)" in error,
+            "code: nativeErrorCodeSchema" in error,
             "result: z.never().optional()" in error,
         )):
-            errors.append("Cloudflare result/error reply shape or error-code bound drift")
-    if not codes or len(codes) != len(set(codes)) or any(
-        not re.fullmatch(r"[a-z0-9_]{1,96}", code) for code in codes
-    ):
-        errors.append("native Rust error codes exceed the Cloudflare bounded string contract")
+            errors.append("Cloudflare result/error reply shape or closed error-code drift")
+    if not codes or len(codes) != len(set(codes)) or not ts_codes \
+            or len(ts_codes) != len(set(ts_codes)) \
+            or set(ts_codes) != set(codes) | WORKER_LOCAL_ERROR_CODES:
+        errors.append(
+            f"native error-code vocabulary drift: Rust={codes}, "
+            f"Worker={ts_codes}, Worker-local={sorted(WORKER_LOCAL_ERROR_CODES)}"
+        )
 
     # A status may be valid in the wire union but invalid for a particular
     # action. Preserve action allowlists without accepting unknown additions.

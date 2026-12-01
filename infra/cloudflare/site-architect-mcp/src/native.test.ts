@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { sealNativeCommand, invokeNativeCommand, signedNativeMessage } from "./native.ts";
+import { sealNativeCommand, invokeNativeCommand, signedNativeMessage, nativeResponseSchema } from "./native.ts";
 import type { VerifiedSubject } from "./admission.ts";
 
 const subject: VerifiedSubject = {
@@ -95,6 +95,16 @@ test("a private response cannot claim a successful action with an error or incom
   }); } }, subject, key, "get_run", requestId, {});
   assert.equal(impossible.status, "unavailable");
   assert.equal(impossible.code, "native_reply_unattested");
+});
+
+test("native error codes are a closed Rust/Worker vocabulary, not arbitrary strings", async () => {
+  const identity = { schema_revision: 1, action: "get_run", request_id: requestId, status: "unavailable" };
+  assert.equal(nativeResponseSchema.safeParse({ ...identity, code: "temporal_history_not_observed" }).success, true);
+  assert.equal(nativeResponseSchema.safeParse({ ...identity, code: "native_reply_unattested" }).success, true);
+  assert.equal(nativeResponseSchema.safeParse({ ...identity, code: "owner_verified" }).success, false);
+  const forged = await invokeNativeCommand({ async fetch() { return Response.json({ ...identity, code: "unknown_native_code" }); } },
+    subject, key, "get_run", requestId, {});
+  assert.equal(forged.code, "native_reply_unattested");
 });
 
 test("an oversized streamed native reply cannot exhaust the Worker or downgrade Start uncertainty", async () => {

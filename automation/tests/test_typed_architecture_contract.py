@@ -52,13 +52,20 @@ class TypedArchitectureContractTest(unittest.TestCase):
             " ".join(contract.check(self.rust, self.adapter, changed, self.tools, self.spec)),
         )
 
-    def test_error_code_must_fit_typescript_bound_without_fabricated_enum_parity(self) -> None:
-        huge_variant = "A" + "VeryLong" * 14
+    def test_rust_error_code_requires_matching_closed_worker_enum(self) -> None:
+        new_variant = "TemporalOwnerVerified"
         changed = self.adapter.replace("    TemporalHistoryStateUnknown,",
-                                       f"    {huge_variant},", 1)
+                                       f"    {new_variant},", 1)
         self.assertIn(
-            "error codes exceed",
+            "error-code vocabulary drift",
             " ".join(contract.check(self.rust, changed, self.ts, self.tools, self.spec)),
+        )
+
+    def test_worker_must_reject_unknown_native_error_codes(self) -> None:
+        changed = self.ts.replace('"native_reply_unattested",', '"owner_verified",', 1)
+        self.assertIn(
+            "error-code vocabulary drift",
+            " ".join(contract.check(self.rust, self.adapter, changed, self.tools, self.spec)),
         )
 
     def test_worker_must_reject_error_field_on_success(self) -> None:
