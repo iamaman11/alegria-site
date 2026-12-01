@@ -913,7 +913,10 @@ mod tests {
     fn native_diagnostics_never_elevates_temporal_visibility_to_owner_proof() {
         let no_runtime = serde_json::to_value(native_diagnostic_result(None, false, None)).unwrap();
         assert_eq!(no_runtime["temporal_connection_verified"], false);
-        assert_eq!(no_runtime["checks"]["temporal_read"]["verdict"], "not_checked");
+        assert_eq!(
+            no_runtime["checks"]["temporal_read"]["verdict"],
+            "not_checked"
+        );
         assert_eq!(no_runtime["execution_readiness"], "not_ready");
 
         let namespace_verified = serde_json::to_value(native_diagnostic_result(

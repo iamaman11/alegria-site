@@ -292,7 +292,10 @@ pub(super) async fn probe_temporal_read() -> TemporalReadProbe {
     })
     .await;
     let (verified, reason) = match observed {
-        Ok(Ok(())) => (true, TemporalReadProbeReason::NamespaceVisibilityReadVerified),
+        Ok(Ok(())) => (
+            true,
+            TemporalReadProbeReason::NamespaceVisibilityReadVerified,
+        ),
         Ok(Err(_)) => (false, TemporalReadProbeReason::TemporalReadUnavailable),
         Err(_) => (false, TemporalReadProbeReason::TemporalReadTimeout),
     };
@@ -360,7 +363,11 @@ fn check_receipt_plan_identity(
     );
     let expected = step_ids.iter().cloned().collect::<BTreeSet<_>>();
     let observed_order = receipt.order.iter().cloned().collect::<BTreeSet<_>>();
-    let result_steps = receipt.owner_results.keys().cloned().collect::<BTreeSet<_>>();
+    let result_steps = receipt
+        .owner_results
+        .keys()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     ensure!(
         !expected.is_empty()
             && expected.len() == step_ids.len()
@@ -380,7 +387,8 @@ fn check_parent_start_receipt(
     receipt: &OperationDagReceiptV1,
     request_id: &str,
 ) -> Result<()> {
-    let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = &started.attributes else {
+    let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = &started.attributes
+    else {
         anyhow::bail!("native parent Start History not observed")
     };
     ensure!(
@@ -459,8 +467,7 @@ pub(super) async fn observe_native_run(request_id: &str) -> Result<serde_json::V
         let mut total_bytes = 0;
         while let Some(event) = history.next().await {
             let event = event.context("native parent History read failed")?;
-            total_bytes =
-                accumulate_history_bytes(events.len(), total_bytes, event.encoded_len())?;
+            total_bytes = accumulate_history_bytes(events.len(), total_bytes, event.encoded_len())?;
             events.push(event);
         }
         Ok::<_, anyhow::Error>(events)

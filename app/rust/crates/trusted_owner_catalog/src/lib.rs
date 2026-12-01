@@ -914,7 +914,10 @@ mod tests {
             serde_json::to_value(&readiness).unwrap()["evidence"]["owner_receipt"],
             "not_assessed"
         );
-        assert!(serde_json::to_value(&declared).unwrap().get("readiness").is_none());
+        assert!(serde_json::to_value(&declared)
+            .unwrap()
+            .get("readiness")
+            .is_none());
         let installed = loaded.owner_schema(&reference).unwrap();
         assert_eq!(
             loaded.owner_schema_build_id(&reference),
