@@ -594,7 +594,7 @@ mod tests {
             command.nonce,
             payload_sha256_hex,
         );
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&TEST_KEY).unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&TEST_KEY).unwrap();
         mac.update(message.as_bytes());
         command.signature_hex = hex::encode(mac.finalize().into_bytes());
         command

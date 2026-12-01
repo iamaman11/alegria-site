@@ -5536,7 +5536,7 @@ dependencies = [
  "seo_application",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
