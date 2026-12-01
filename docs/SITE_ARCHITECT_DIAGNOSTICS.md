@@ -9,8 +9,9 @@
 **Статус на 01.12.2026:** это целевой операционный контракт, **не** заявление
 о готовой физической сквозной диагностике. Девять Cloudflare MCP-команд
 находятся в [Draft PR #152](https://github.com/iamaman11/alegria-site/pull/152).
-Текущий `diagnostics` в PR проверяет конфигурацию/каталог, но не удостоверяет
-живую Temporal-связь, heartbeat владельца, History или внешний эффект.
+Текущий `diagnostics` в PR проверяет конфигурацию/каталог и делает ограниченный
+read-only запрос видимости namespace к Temporal; успешный запрос **не**
+удостоверяет heartbeat владельца, отдельную History или внешний эффект.
 Физическая приёмка — [native canary runbook](SITE_ARCHITECT_NATIVE_PILOT_RUNBOOK.md).
 
 ## Что видит пользователь
