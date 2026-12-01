@@ -2295,7 +2295,12 @@ jobs:
           set -euo pipefail
           archive="$(mktemp -t cargo-audit.XXXXXX.tgz)"
           trap 'rm -f "$archive"' EXIT
-          curl --fail --location --silent --show-error --retry 3 --max-time 90 \
+          # GitHub Release's CDN intermittently returns HTTP 618, which curl's
+          # default transient-error retry set does not include. Retry all HTTP
+          # failures within a fixed budget; the SHA-256 pin remains mandatory.
+          curl --fail --location --silent --show-error \
+            --retry 8 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
+            --connect-timeout 15 --max-time 90 \
             -o "$archive" \
             https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
           printf '%s  %s\n' 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59' "$archive" | sha256sum -c -
