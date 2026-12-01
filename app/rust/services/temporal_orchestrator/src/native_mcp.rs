@@ -552,13 +552,13 @@ pub(super) async fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{
-        body::{to_bytes, Body},
-        http::{Method, Request},
-    };
     use hmac::{Hmac, Mac};
     use sha2::{Digest, Sha256};
-    use tower::ServiceExt;
+    use std::{
+        io::{Read, Write},
+        net::TcpStream,
+        time::Duration,
+    };
 
     const TEST_KEY: [u8; 32] = [0xabu8; 32];
 
@@ -610,21 +610,45 @@ mod tests {
     }
 
     async fn post_wire(wire: Vec<u8>) -> (StatusCode, Value) {
-        let response = test_router()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/v1/site-architect/command")
-                    .header("content-type", "application/json")
-                    .body(Body::from(wire))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 512 * 1024).await.unwrap();
-        let reply = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, reply)
+        // A genuine HTTP listener exercises Axum's body limit and routing,
+        // without importing a forbidden external HTTP/Service SDK into the
+        // Temporal owner. The blocking client is isolated from Tokio's tasks.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, test_router()).await.unwrap();
+        });
+        let outcome = tokio::task::spawn_blocking(move || {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let headers = format!(
+                "POST /v1/site-architect/command HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                wire.len()
+            );
+            socket.write_all(headers.as_bytes()).unwrap();
+            socket.write_all(&wire).unwrap();
+            let mut response = Vec::new();
+            socket.read_to_end(&mut response).unwrap();
+            let boundary = response
+                .windows(4)
+                .position(|bytes| bytes == b"\r\n\r\n")
+                .unwrap();
+            let status_line = String::from_utf8_lossy(&response[..boundary]);
+            let status = status_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap();
+            let reply = serde_json::from_slice(&response[boundary + 4..]).unwrap_or(Value::Null);
+            (StatusCode::from_u16(status).unwrap(), reply)
+        })
+        .await
+        .unwrap();
+        server.abort();
+        outcome
     }
 
     #[tokio::test]

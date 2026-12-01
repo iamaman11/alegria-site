@@ -5543,7 +5543,6 @@ dependencies = [
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
- "tower",
  "tracing",
  "tracing-subscriber",
  "trusted_owner_catalog",

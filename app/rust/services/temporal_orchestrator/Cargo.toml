@@ -39,4 +39,3 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 hmac = "0.12"
 sha2 = "0.10"
-tower = { workspace = true }
