@@ -101,6 +101,14 @@ pub fn decode_unique_schema_json(bytes: &[u8]) -> Result<Value, serde_json::Erro
     Ok(value)
 }
 
+/// A provider-neutral JSON syntax guard for inline input envelopes. It does
+/// not interpret the concrete owner Input DTO or validate its JSON Schema;
+/// only the installed owner can make that typed claim at ValidateOnly.
+/// Repeated keys (including nested ones) are never silently last-wins.
+pub(crate) fn is_unique_json_object(bytes: &[u8]) -> bool {
+    matches!(decode_unique_schema_json(bytes), Ok(Value::Object(_)))
+}
+
 pub(crate) fn validate_json_schema_2020_12(bytes: &[u8]) -> Result<(), &'static str> {
     let schema =
         decode_unique_schema_json(bytes).map_err(|_| "invalid/ambiguous descriptor JSON")?;

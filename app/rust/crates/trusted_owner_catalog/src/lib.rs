@@ -23,6 +23,7 @@ use serde_json::Value;
 
 const TRUSTED_CATALOG_ROOT: &str = "/etc/alegria";
 pub const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
+pub const TRUSTED_DECLARATION_SCHEMA_REVISION_V1: u16 = 1;
 
 #[cfg(unix)]
 fn verify_immutable_directory(path: &Path, trusted_uid: u32) -> Result<()> {
@@ -137,6 +138,41 @@ pub struct TrustedOwnerCatalog {
     schema_build_ids: BTreeMap<OperationRef, String>,
 }
 
+/// A catalog entry is a *declaration*, not evidence of a polling worker or a
+/// successful Temporal execution. In particular a pure owner schema is useful
+/// for typed authoring without creating a runnable owner route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustedDeclarationKindV1 {
+    SchemaOnlyPure,
+    PinnedRoute,
+}
+
+/// Runtime/History evidence must be supplied by an independent execution
+/// probe. The trust-root reader is deliberately incapable of upgrading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeProofV1 {
+    NotAssessed,
+}
+
+/// Safe, typed projection of an independently installed catalog. It carries
+/// the actual pinned port/artifact/effect contract, while its readiness claim
+/// is explicitly limited to structural trust-root evidence.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrustedOperationDeclarationV1 {
+    pub schema_revision: u16,
+    pub contract: OperationContract,
+    pub contract_hash: ContractHash,
+    pub declaration: TrustedDeclarationKindV1,
+    /// Absent for historical route catalogs without a V3 owner DTO pin.
+    pub owner_schema_hash: Option<ContractHash>,
+    /// Identity of the owner build that published a V3 DTO descriptor, not a
+    /// runtime attestation that the same build is currently polling.
+    pub owner_schema_build_id: Option<String>,
+    pub runtime_proof: RuntimeProofV1,
+}
+
 #[derive(Debug, Serialize)]
 pub struct OwnerSchemaAuditV1 {
     pub schema_revision: u16,
@@ -233,6 +269,60 @@ pub fn audit_v3_owner_schemas(
 }
 
 impl TrustedOwnerCatalog {
+    /// Read one trusted, source-declared operation; `None` means it is absent
+    /// from this installation (not that it is absent from the planning matrix).
+    /// Neither a declaration nor a structural V3 schema authorizes Start.
+    pub fn operation_declaration(
+        &self,
+        operation: &OperationRef,
+    ) -> Result<Option<TrustedOperationDeclarationV1>> {
+        let route = self.routes.catalog().contract(operation);
+        let schema_only = self.schema_contracts.contract(operation);
+        let Some(contract) = route.or(schema_only) else {
+            return Ok(None);
+        };
+        let declaration = if route.is_some() {
+            TrustedDeclarationKindV1::PinnedRoute
+        } else {
+            TrustedDeclarationKindV1::SchemaOnlyPure
+        };
+        Ok(Some(TrustedOperationDeclarationV1 {
+            schema_revision: TRUSTED_DECLARATION_SCHEMA_REVISION_V1,
+            contract: contract.clone(),
+            contract_hash: contract.fingerprint()?,
+            declaration,
+            owner_schema_hash: self
+                .owner_schemas
+                .get(operation)
+                .map(|pin| pin.fingerprint.clone()),
+            owner_schema_build_id: self.schema_build_ids.get(operation).cloned(),
+            runtime_proof: RuntimeProofV1::NotAssessed,
+        }))
+    }
+
+    /// Discover every declaration from the same trusted catalog used by
+    /// Temporal. A stable operation-id ordering makes a wire projection
+    /// deterministic across deployments and independent of file entry order.
+    pub fn operation_declarations(&self) -> Result<Vec<TrustedOperationDeclarationV1>> {
+        let mut operations = BTreeMap::new();
+        for contract in self
+            .routes
+            .catalog()
+            .contracts()
+            .chain(self.schema_only_contracts())
+        {
+            let reference = &contract.reference;
+            let declaration = self
+                .operation_declaration(reference)?
+                .expect("registered catalog contract must be discoverable");
+            anyhow::ensure!(
+                operations.insert(reference.clone(), declaration).is_none(),
+                "duplicate trusted operation declaration"
+            );
+        }
+        Ok(operations.into_values().collect())
+    }
+
     /// Pure owner contracts whose V3 structural schema was independently
     /// installed without an effectful Temporal Child route. Discovery does
     /// not create a route, prove a live owner, or authorize execution.
@@ -635,6 +725,25 @@ mod tests {
         let discoverable: Vec<_> = loaded.schema_only_contracts().collect();
         assert_eq!(discoverable.len(), 1);
         assert_eq!(discoverable[0].reference, reference);
+        let declared = loaded.operation_declaration(&reference).unwrap().unwrap();
+        assert_eq!(
+            declared.declaration,
+            TrustedDeclarationKindV1::SchemaOnlyPure
+        );
+        assert_eq!(declared.runtime_proof, RuntimeProofV1::NotAssessed);
+        assert_eq!(
+            declared.contract_hash,
+            declared.contract.fingerprint().unwrap()
+        );
+        assert!(declared.owner_schema_hash.is_some());
+        assert_eq!(
+            serde_json::to_value(&declared).unwrap()["declaration"],
+            "schema_only_pure"
+        );
+        assert_eq!(
+            serde_json::to_value(&declared).unwrap()["runtime_proof"],
+            "not_assessed"
+        );
         let installed = loaded.owner_schema(&reference).unwrap();
         assert_eq!(
             loaded.owner_schema_build_id(&reference),
@@ -661,6 +770,13 @@ mod tests {
                 installed
             )
             .is_err());
+        assert!(loaded
+            .operation_declaration(&OperationRef {
+                id: OperationId::from("proposed.only"),
+                revision: 1,
+            })
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -697,6 +813,26 @@ mod tests {
             .catalog()
             .contract(&discoverable[0].reference)
             .is_none());
+
+        let declarations = loaded.operation_declarations().unwrap();
+        assert_eq!(declarations.len(), 2);
+        assert_eq!(
+            declarations[0].contract.reference.id.as_str(),
+            "test.owner.other_pure"
+        );
+        assert_eq!(
+            declarations[0].declaration,
+            TrustedDeclarationKindV1::SchemaOnlyPure
+        );
+        assert_eq!(declarations[1].contract.reference.id.as_str(), "test.owner.pure");
+        assert_eq!(
+            declarations[1].declaration,
+            TrustedDeclarationKindV1::PinnedRoute
+        );
+        assert!(declarations
+            .iter()
+            .all(|d| d.runtime_proof == RuntimeProofV1::NotAssessed));
+        assert!(declarations.iter().all(|d| d.owner_schema_hash.is_some()));
 
         let mut duplicate = manifest.clone();
         duplicate["schema_entries"][0]["contract"] = manifest["entries"][0]["contract"].clone();
@@ -781,6 +917,14 @@ mod tests {
         let loaded = decode_trusted_catalog(&manifest(1, None)).unwrap();
         assert_eq!(loaded.routes.catalog().contracts().count(), 1);
         assert!(loaded.parameter_schemas.is_empty());
+        let declaration = loaded.operation_declarations().unwrap().remove(0);
+        assert_eq!(
+            declaration.declaration,
+            TrustedDeclarationKindV1::PinnedRoute
+        );
+        assert_eq!(declaration.runtime_proof, RuntimeProofV1::NotAssessed);
+        assert!(declaration.owner_schema_hash.is_none());
+        assert!(declaration.owner_schema_build_id.is_none());
         assert!(decode_trusted_catalog(&manifest(1, Some(json!({"type":"object"})))).is_err());
     }
 

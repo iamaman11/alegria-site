@@ -249,6 +249,16 @@ export function validVerifiedSubject(subject: VerifiedSubject): boolean {
 /** Stable bytes for preview → independently granted Start. Reordered JSON
  * object keys must never change the SQL-pinned source payload digest. */
 export function canonicalInlineInputJson(input: Record<string, unknown>): string {
+  return canonicalBoundedJson(input, MAX_INLINE_INPUT_JSON_BYTES);
+}
+
+/** Shared canonical JSON rules for both historical bounded admission and the
+ * new native command protocol. The bound is chosen by each wire protocol; a
+ * larger native recipe must not silently enlarge legacy grant payloads. */
+export function canonicalBoundedJson(input: Record<string, unknown>, maxBytes: number): string {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 2 || maxBytes > 65_536) {
+    throw new Error("unsupported canonical JSON budget");
+  }
   let nodes = 0;
   const normalize = (value: unknown, depth: number): unknown => {
     if (++nodes > 4096 || depth > 32) throw new Error("unbounded inline JSON");
@@ -265,7 +275,7 @@ export function canonicalInlineInputJson(input: Record<string, unknown>): string
   };
   const canonical = JSON.stringify(normalize(input, 0));
   if (!canonical.startsWith("{") || !canonical.endsWith("}")
-    || new TextEncoder().encode(canonical).byteLength > MAX_INLINE_INPUT_JSON_BYTES) {
+    || new TextEncoder().encode(canonical).byteLength > maxBytes) {
     throw new Error("inline JSON envelope exceeds fixed budget");
   }
   return canonical;

@@ -61,6 +61,7 @@ pub fn compile_inline_pure_step_v1(
         || input_bytes.len() > MAX_INLINE_INPUT_BYTES
         || input_bytes.first() != Some(&b'{')
         || input_bytes.last() != Some(&b'}')
+        || !crate::owner_schema_json::is_unique_json_object(input_bytes)
     {
         return Err(InlinePureStepV1Error::InvalidInput);
     }
@@ -258,7 +259,16 @@ mod tests {
     fn source_cannot_select_effects_routes_or_unbounded_input() {
         let (installed, operation) = catalog(false);
         let run = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
-        for payload in [b"[]".as_slice(), b"null", b"{", b"\"text\""] {
+        for payload in [
+            b"[]".as_slice(),
+            b"null",
+            b"{",
+            b"\"text\"",
+            br#"{"raw_text":}"#,
+            br#"{"raw_text":"one","raw_text":"two"}"#,
+            br#"{"nested":{"a":1,"a":2}}"#,
+            br#"{"raw_text":"one"}{"raw_text":"two"}"#,
+        ] {
             assert_eq!(
                 compile_inline_pure_step_v1(&installed, "pilot", run, &operation, payload)
                     .unwrap_err(),

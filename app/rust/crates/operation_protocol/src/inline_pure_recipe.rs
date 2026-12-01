@@ -165,6 +165,7 @@ pub fn compile_inline_pure_recipe(
                         || payload.last() != Some(&b'}')
                         || payload.len() > MAX_LITERAL_BYTES
                         || total_bytes > MAX_TOTAL_LITERAL_BYTES
+                        || !crate::owner_schema_json::is_unique_json_object(payload)
                     {
                         return Err(InlinePureRecipeError::InvalidLiteral);
                     }
@@ -436,5 +437,26 @@ mod tests {
             compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
             InlinePureRecipeError::InvalidLiteral
         );
+
+        // Braces alone are not a JSON DTO. A duplicate nested key could
+        // otherwise change meaning between a generic decoder and the owner.
+        for payload in [
+            br#"{"raw_text":}"#.as_slice(),
+            br#"{"raw_text":"one","raw_text":"two"}"#,
+            br#"{"nested":{"a":1,"a":2}}"#,
+            br#"{"raw_text":"one"}{"raw_text":"two"}"#,
+        ] {
+            let mut recipe = example_recipe();
+            recipe.steps[0].inputs.insert(
+                "input".into(),
+                InlinePureSource::Literal {
+                    payload: payload.to_vec(),
+                },
+            );
+            assert_eq!(
+                compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+                InlinePureRecipeError::InvalidLiteral
+            );
+        }
     }
 }

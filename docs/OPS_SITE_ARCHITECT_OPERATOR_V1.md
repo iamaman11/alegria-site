@@ -1,5 +1,12 @@
 # siteArchitect: MCP для ChatGPT, типизированные рецепты и проверка результатов (recipe v2)
 
+> **Актуальная архитектурная норма:**
+> [строгий типизированный контракт исполнения siteArchitect](SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md)
+> и [основной план #150](https://github.com/iamaman11/alegria-site/issues/150).
+> Этот операторский документ сохраняет исторические маршруты, команды и
+> требования совместимости; его описания SQL approval / one-use grant **не**
+> задают штатный путь новых native pure-запусков.
+
 `siteArchitect` — единое название инструмента. CLI использует `site-architect`,
 Rust API — `site_architect` / `SiteArchitect*`, переменные окружения оператора —
 `SITE_ARCHITECT_SINGLE_V2_*`, MCP публикует `site_architect_*`, а оба MCP-сервера

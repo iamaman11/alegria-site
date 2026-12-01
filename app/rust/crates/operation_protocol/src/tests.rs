@@ -423,6 +423,68 @@ fn plan(nodes: Vec<OperationNode>) -> ExecutionPlan {
 }
 
 #[test]
+fn entire_plan_has_bounded_nodes_and_bytes_before_topology_or_hashing() {
+    let within_limit = (0..DAG_MAX_NODES)
+        .map(|index| score_node(&format!("step-{index}"), &format!("result-{index}")))
+        .collect();
+    let checked = plan(within_limit);
+    assert_eq!(
+        checked.validate(&catalog()).unwrap().execution_order().len(),
+        DAG_MAX_NODES
+    );
+
+    let oversized = (0..=DAG_MAX_NODES)
+        .map(|index| score_node(&format!("step-{index}"), &format!("result-{index}")))
+        .collect();
+    let unsealed = ExecutionPlan {
+        schema_revision: PLAN_SCHEMA_REVISION,
+        scope: scope(),
+        allowed_effects: BTreeSet::new(),
+        external_artifacts: external(),
+        pinned_contracts: Vec::new(),
+        nodes: oversized,
+        hash: PlanHash(String::new()),
+    };
+    assert_eq!(
+        unsealed.clone().seal(&catalog()),
+        Err(PlanError::PlanNodeBudgetExceeded {
+            limit: DAG_MAX_NODES,
+        })
+    );
+    assert_eq!(
+        unsealed.validate(&catalog()),
+        Err(PlanError::PlanNodeBudgetExceeded {
+            limit: DAG_MAX_NODES,
+        })
+    );
+
+    let mut huge_plan = plan(vec![score_node("score", "result")]);
+    huge_plan
+        .external_artifacts
+        .get_mut(&"external-evidence".into())
+        .unwrap()
+        .provenance = "a".repeat(DAG_MAX_INPUT_BYTES);
+    assert_eq!(
+        huge_plan.canonical_hash(),
+        Err(PlanError::PlanBytesBudgetExceeded {
+            limit: DAG_MAX_INPUT_BYTES,
+        })
+    );
+    assert_eq!(
+        huge_plan.validate(&catalog()),
+        Err(PlanError::PlanBytesBudgetExceeded {
+            limit: DAG_MAX_INPUT_BYTES,
+        })
+    );
+    assert_eq!(
+        huge_plan.seal(&catalog()),
+        Err(PlanError::PlanBytesBudgetExceeded {
+            limit: DAG_MAX_INPUT_BYTES,
+        })
+    );
+}
+
+#[test]
 fn freshness_reader_before_invalidator_requires_real_happens_before() {
     let reader = score_node("reader", "scored-before-change");
     let mut invalidator = invalidate_node("invalidate");

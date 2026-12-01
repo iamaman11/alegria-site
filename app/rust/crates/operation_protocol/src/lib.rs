@@ -530,6 +530,10 @@ pub enum PlanError {
     },
     #[error("operation dependency graph contains a cycle")]
     Cycle,
+    #[error("operation DAG exceeds the maximum of {limit} nodes")]
+    PlanNodeBudgetExceeded { limit: usize },
+    #[error("operation DAG plan JSON exceeds the maximum of {limit} bytes")]
+    PlanBytesBudgetExceeded { limit: usize },
     #[error("immutable plan hash differs from its canonical contents")]
     PlanHashMismatch,
     #[error("plan serialization failed: {0}")]
@@ -581,12 +585,39 @@ fn verify_contract(contract: &OperationContract) -> Result<(), PlanError> {
 }
 
 impl ExecutionPlan {
+    /// Apply the same structural envelope bounds at the first trust boundary
+    /// (authoring/sealing or readback/validation), *before* allocating the
+    /// canonical hash payload or constructing transitive dependency sets.
+    /// The Temporal machine also checks the full run envelope separately.
+    fn enforce_plan_budget(&self) -> Result<(), PlanError> {
+        if self.nodes.len() > DAG_MAX_NODES {
+            return Err(PlanError::PlanNodeBudgetExceeded {
+                limit: DAG_MAX_NODES,
+            });
+        }
+        enforce_json_budget(self, DAG_MAX_INPUT_BYTES, "operation_plan").map_err(
+            |error| match error {
+                JsonBudgetError::ResourceBudgetExceeded { limit, .. } => {
+                    PlanError::PlanBytesBudgetExceeded { limit }
+                }
+                JsonBudgetError::EnvelopeSerialization(message) => {
+                    PlanError::Serialization(message)
+                }
+            },
+        )
+    }
+
     /// A manifest is sealed once, prior to scheduling. No ambient current
     /// state, remote service, clock or random generator affects its identity.
     /// Only use on a newly authored draft: sealing replaces pinned contracts.
     /// Loaded, untrusted or resumed plans MUST call `validate` as-is instead,
     /// so an owner contract change cannot be silently re-pinned.
     pub fn seal(mut self, catalog: &ContractCatalog) -> Result<Self, PlanError> {
+        if self.nodes.len() > DAG_MAX_NODES {
+            return Err(PlanError::PlanNodeBudgetExceeded {
+                limit: DAG_MAX_NODES,
+            });
+        }
         let referenced: BTreeSet<_> = self
             .nodes
             .iter()
@@ -603,12 +634,15 @@ impl ExecutionPlan {
             });
         }
         self.hash = self.canonical_hash()?;
+        // A computed hash adds bytes to the formerly unsealed envelope.
+        self.enforce_plan_budget()?;
         Ok(self)
     }
 
     /// Normalizing independent node order avoids a spurious identity change
     /// when two authors serialize the same DAG in a different vector order.
     pub fn canonical_hash(&self) -> Result<PlanHash, PlanError> {
+        self.enforce_plan_budget()?;
         #[derive(Serialize)]
         struct Canonical<'a> {
             schema_revision: u16,
@@ -639,6 +673,7 @@ impl ExecutionPlan {
     }
 
     pub fn validate(&self, catalog: &ContractCatalog) -> Result<ValidatedPlan, PlanError> {
+        self.enforce_plan_budget()?;
         if self.schema_revision != PLAN_SCHEMA_REVISION {
             return Err(PlanError::UnsupportedPlanRevision(self.schema_revision));
         }

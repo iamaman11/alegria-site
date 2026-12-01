@@ -40,38 +40,100 @@ struct Config {
     subject: String,
 }
 
+/// A read-only History observation can report a failed Workflow while still
+/// carrying evidence. It is not a transport failure: only `NativeReply::Error`
+/// has a reason code, and only `NativeReply::Observation` has a result.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum NativeObservationStatus {
+    Available,
+    Valid,
+    Accepted,
+    Running,
+    CompletedHistoryObservedOwnerUnverified,
+    Failed,
+    CancelRequested,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum NativeErrorStatus {
+    Invalid,
+    NotReady,
+    StartOutcomeUnknown,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum NativeErrorCode {
+    InvalidPayload,
+    UnexpectedPayload,
+    CatalogUnavailable,
+    InvalidOperationReference,
+    OperationNotInstalled,
+    InvalidRecipe,
+    RecipeOrInstallationInvalid,
+    InvalidExecutionInput,
+    OperationOrRecipeNotRunnable,
+    TemporalStartUnconfirmed,
+    TemporalHistoryNotObserved,
+    TemporalHistoryStateUnknown,
+    CancelOutcomeNotConfirmed,
+    InvalidRunComparison,
+    FirstHistoryNotObserved,
+    SecondHistoryNotObserved,
+    RunsNotBothCompleted,
+}
+
+/// The wire shape is a closed tagged-by-fields union. This makes it
+/// impossible to accidentally return both a successful result and a failure
+/// code, while preserving the original native MCP schema revision 1.
 #[derive(Debug, Serialize)]
-struct NativeReply {
-    schema_revision: u16,
-    action: NativeMcpAction,
-    request_id: String,
-    status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'static str>,
+#[serde(untagged)]
+enum NativeReply {
+    Observation {
+        schema_revision: u16,
+        action: NativeMcpAction,
+        request_id: String,
+        status: NativeObservationStatus,
+        result: Value,
+    },
+    Error {
+        schema_revision: u16,
+        action: NativeMcpAction,
+        request_id: String,
+        status: NativeErrorStatus,
+        code: NativeErrorCode,
+    },
 }
 
 impl NativeReply {
-    fn new(command: &SignedNativeMcpCommandV1, status: &'static str, result: Value) -> Self {
-        Self {
+    fn new(
+        command: &SignedNativeMcpCommandV1,
+        status: NativeObservationStatus,
+        result: Value,
+    ) -> Self {
+        Self::Observation {
             schema_revision: 1,
             action: command.action,
             request_id: command.request_id.clone(),
             status,
-            result: Some(result),
-            code: None,
+            result,
         }
     }
 
-    fn error(command: &SignedNativeMcpCommandV1, status: &'static str, code: &'static str) -> Self {
-        Self {
+    fn error(
+        command: &SignedNativeMcpCommandV1,
+        status: NativeErrorStatus,
+        code: NativeErrorCode,
+    ) -> Self {
+        Self::Error {
             schema_revision: 1,
             action: command.action,
             request_id: command.request_id.clone(),
             status,
-            result: None,
-            code: Some(code),
+            code,
         }
     }
 }
@@ -109,182 +171,275 @@ fn parse_payload(command: &SignedNativeMcpCommandV1) -> Result<Value> {
     Ok(payload)
 }
 
+/// Do not collapse an unfamiliar History shape into `running` or a successful
+/// result: Temporal status is independent evidence, not an owner attestation.
+fn observed_history_status(result: &Value) -> Option<NativeObservationStatus> {
+    match result.get("status")?.as_str()? {
+        "completed_history_observed_owner_unverified" => {
+            Some(NativeObservationStatus::CompletedHistoryObservedOwnerUnverified)
+        }
+        "temporal_running" => Some(NativeObservationStatus::Running),
+        "temporal_failed" | "temporal_canceled" | "temporal_terminated" | "temporal_timed_out" => {
+            Some(NativeObservationStatus::Failed)
+        }
+        _ => None,
+    }
+}
+
 async fn run_command(command: &SignedNativeMcpCommandV1) -> NativeReply {
     let payload = match parse_payload(command) {
         Ok(value) => value,
-        Err(_) => return NativeReply::error(command, "invalid", "invalid_payload"),
+        Err(_) => {
+            return NativeReply::error(
+                command,
+                NativeErrorStatus::Invalid,
+                NativeErrorCode::InvalidPayload,
+            )
+        }
     };
     match command.action {
         NativeMcpAction::ListOperations => {
             if payload != json!({}) {
-                return NativeReply::error(command, "invalid", "unexpected_payload");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::UnexpectedPayload,
+                );
             }
             let Ok(bundle) = pinned_catalog() else {
-                return NativeReply::error(command, "not_ready", "catalog_unavailable");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::NotReady,
+                    NativeErrorCode::CatalogUnavailable,
+                );
             };
-            let mut rows = Vec::new();
-            for contract in bundle.routes.catalog().contracts() {
-                let runnable = contract.effects.is_empty();
-                rows.push(json!({"contract": contract, "status": if runnable { "installed_pure" } else { "effectful_requires_installed_runner" }}));
-            }
-            for contract in bundle.schema_only_contracts() {
-                rows.push(json!({"contract": contract, "status": "schema_only_not_runnable"}));
-            }
+            let Ok(rows) = bundle.operation_declarations() else {
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::NotReady,
+                    NativeErrorCode::CatalogUnavailable,
+                );
+            };
             NativeReply::new(
                 command,
-                "available",
-                json!({"operations": rows, "readiness": "catalog_only; execution_requires_live_temporal_and_owner"}),
+                NativeObservationStatus::Available,
+                json!({
+                    "operations": rows,
+                    "readiness": "declarations_only; live_temporal_owner_and_history_not_assessed",
+                }),
             )
         }
         NativeMcpAction::GetOperation => {
             let Ok(request) = serde_json::from_value::<OperationRequest>(payload) else {
-                return NativeReply::error(command, "invalid", "invalid_operation_reference");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::InvalidOperationReference,
+                );
             };
             let Ok(bundle) = pinned_catalog() else {
-                return NativeReply::error(command, "not_ready", "catalog_unavailable");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::NotReady,
+                    NativeErrorCode::CatalogUnavailable,
+                );
             };
-            let operation = &request.operation;
-            if let Some(contract) = bundle.routes.catalog().contract(operation) {
-                NativeReply::new(
+            match bundle.operation_declaration(&request.operation) {
+                Ok(Some(declaration)) => NativeReply::new(
                     command,
-                    "available",
-                    json!({"contract": contract, "runnable_pure": contract.effects.is_empty(), "owner_live": "not_attested"}),
-                )
-            } else if let Some(contract) = bundle
-                .schema_only_contracts()
-                .find(|c| &c.reference == operation)
-            {
-                NativeReply::new(
+                    NativeObservationStatus::Available,
+                    json!({
+                        "operation": declaration,
+                        "readiness": "declaration_only; runtime_not_attested",
+                    }),
+                ),
+                Ok(None) => NativeReply::error(
                     command,
-                    "available",
-                    json!({"contract": contract, "runnable_pure": false, "status": "schema_only"}),
-                )
-            } else {
-                NativeReply::error(command, "unavailable", "operation_not_installed")
+                    NativeErrorStatus::Unavailable,
+                    NativeErrorCode::OperationNotInstalled,
+                ),
+                Err(_) => NativeReply::error(
+                    command,
+                    NativeErrorStatus::NotReady,
+                    NativeErrorCode::CatalogUnavailable,
+                ),
             }
         }
         NativeMcpAction::Validate => {
             let input = match serde_json::to_vec(&payload) {
                 Ok(bytes) => bytes,
-                Err(_) => return NativeReply::error(command, "invalid", "invalid_recipe"),
+                Err(_) => {
+                    return NativeReply::error(
+                        command,
+                        NativeErrorStatus::Invalid,
+                        NativeErrorCode::InvalidRecipe,
+                    )
+                }
             };
             match direct_pure::validate_native_input(&input, true, &command.request_id) {
-                Ok(result) => NativeReply::new(command, "valid", result),
-                Err(_) => NativeReply::error(command, "invalid", "recipe_or_installation_invalid"),
+                Ok(result) => NativeReply::new(command, NativeObservationStatus::Valid, result),
+                Err(_) => NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::RecipeOrInstallationInvalid,
+                ),
             }
         }
         NativeMcpAction::Execute | NativeMcpAction::ExecuteDag => {
             let recipe_mode = command.action == NativeMcpAction::ExecuteDag;
             let input = match serde_json::to_vec(&payload) {
                 Ok(bytes) => bytes,
-                Err(_) => return NativeReply::error(command, "invalid", "invalid_execution_input"),
+                Err(_) => {
+                    return NativeReply::error(
+                        command,
+                        NativeErrorStatus::Invalid,
+                        NativeErrorCode::InvalidExecutionInput,
+                    )
+                }
             };
             // Validate synchronously before any Temporal Start. A transport
             // timeout AFTER dispatch is uncertain, not a reason to auto-retry.
             if direct_pure::validate_native_input(&input, recipe_mode, &command.request_id).is_err()
             {
-                return NativeReply::error(command, "invalid", "operation_or_recipe_not_runnable");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::OperationOrRecipeNotRunnable,
+                );
             }
             match direct_pure::execute_native_start(&input, recipe_mode, false, &command.request_id)
                 .await
             {
-                Ok(result) => NativeReply::new(command, "accepted", result),
+                Ok(result) => NativeReply::new(command, NativeObservationStatus::Accepted, result),
                 Err(_) => NativeReply::error(
                     command,
-                    "start_outcome_unknown",
-                    "temporal_start_unconfirmed",
+                    NativeErrorStatus::StartOutcomeUnknown,
+                    NativeErrorCode::TemporalStartUnconfirmed,
                 ),
             }
         }
         NativeMcpAction::GetRun => {
             if payload != json!({}) {
-                return NativeReply::error(command, "invalid", "unexpected_payload");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::UnexpectedPayload,
+                );
             }
             match direct_pure::observe_native_run(&command.request_id).await {
-                Ok(result) => {
-                    let status = match result["status"].as_str() {
-                        Some("completed_history_observed_owner_unverified") => {
-                            "completed_history_observed_owner_unverified"
-                        }
-                        Some("temporal_running") => "running",
-                        Some(
-                            "temporal_failed"
-                            | "temporal_canceled"
-                            | "temporal_terminated"
-                            | "temporal_timed_out",
-                        ) => "failed",
-                        _ => "unavailable",
-                    };
-                    NativeReply::new(command, status, result)
-                }
-                Err(_) => {
-                    NativeReply::error(command, "unavailable", "temporal_history_not_observed")
-                }
+                Ok(result) => match observed_history_status(&result) {
+                    Some(status) => NativeReply::new(command, status, result),
+                    None => NativeReply::error(
+                        command,
+                        NativeErrorStatus::Unavailable,
+                        NativeErrorCode::TemporalHistoryStateUnknown,
+                    ),
+                },
+                Err(_) => NativeReply::error(
+                    command,
+                    NativeErrorStatus::Unavailable,
+                    NativeErrorCode::TemporalHistoryNotObserved,
+                ),
             }
         }
         NativeMcpAction::CancelRun => {
             if payload != json!({}) {
-                return NativeReply::error(command, "invalid", "unexpected_payload");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::UnexpectedPayload,
+                );
             }
             match direct_pure::cancel_native_run(&command.request_id).await {
-                Ok(result) => NativeReply::new(command, "cancel_requested", result),
-                Err(_) => {
-                    NativeReply::error(command, "unavailable", "cancel_outcome_not_confirmed")
+                Ok(result) => {
+                    NativeReply::new(command, NativeObservationStatus::CancelRequested, result)
                 }
+                Err(_) => NativeReply::error(
+                    command,
+                    NativeErrorStatus::Unavailable,
+                    NativeErrorCode::CancelOutcomeNotConfirmed,
+                ),
             }
         }
         NativeMcpAction::Diagnostics => {
             if payload != json!({}) {
-                return NativeReply::error(command, "invalid", "unexpected_payload");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::UnexpectedPayload,
+                );
             }
             let catalog = pinned_catalog();
             let configured =
                 env::var("TEMPORAL_URL").is_ok() && env::var("TEMPORAL_NAMESPACE").is_ok();
             NativeReply::new(
                 command,
-                if catalog.is_ok() && configured {
-                    "available"
-                } else {
-                    "not_ready"
-                },
+                NativeObservationStatus::Available,
                 json!({
                     "private_ingress": true, "transport_signature_verified": true,
-                    "installed_catalog_readable": catalog.is_ok(), "temporal_configured": configured,
+                    "installed_catalog_readable": catalog.is_ok(),
+                    "temporal_configured": configured,
                     "temporal_connection_verified": false, "owner_heartbeat_verified": false,
+                    "execution_readiness": if catalog.is_ok() && configured {
+                        "configured_but_not_runtime_attested"
+                    } else {
+                        "not_ready"
+                    },
                     "no_per_run_approval_or_grant": true,
                 }),
             )
         }
         NativeMcpAction::CompareRuns => {
             let Ok(request) = serde_json::from_value::<CompareRequest>(payload) else {
-                return NativeReply::error(command, "invalid", "invalid_run_comparison");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::InvalidRunComparison,
+                );
             };
             if !uuid_v4(&request.first_request_id)
                 || !uuid_v4(&request.second_request_id)
                 || request.first_request_id == request.second_request_id
             {
-                return NativeReply::error(command, "invalid", "invalid_run_comparison");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Invalid,
+                    NativeErrorCode::InvalidRunComparison,
+                );
             }
             let Ok(first) = direct_pure::observe_native_run(&request.first_request_id).await else {
-                return NativeReply::error(command, "unavailable", "first_history_not_observed");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Unavailable,
+                    NativeErrorCode::FirstHistoryNotObserved,
+                );
             };
             let Ok(second) = direct_pure::observe_native_run(&request.second_request_id).await
             else {
-                return NativeReply::error(command, "unavailable", "second_history_not_observed");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Unavailable,
+                    NativeErrorCode::SecondHistoryNotObserved,
+                );
             };
             if first["status"] != "completed_history_observed_owner_unverified"
                 || second["status"] != "completed_history_observed_owner_unverified"
             {
-                return NativeReply::error(command, "unavailable", "runs_not_both_completed");
+                return NativeReply::error(
+                    command,
+                    NativeErrorStatus::Unavailable,
+                    NativeErrorCode::RunsNotBothCompleted,
+                );
             }
             NativeReply::new(
                 command,
-                "available",
+                NativeObservationStatus::Available,
                 json!({
                     "first_request_id": request.first_request_id,
                     "second_request_id": request.second_request_id,
                     "same_plan": first["receipt"]["plan_hash"] == second["receipt"]["plan_hash"],
-                    "same_observed_owner_results": first["receipt"]["owner_results"] == second["receipt"]["owner_results"],
+                    "same_observed_owner_results":
+                        first["receipt"]["owner_results"] == second["receipt"]["owner_results"],
                     "comparison_level": "temporal_history_and_unverified_owner_receipts",
                 }),
             )
@@ -395,10 +550,99 @@ pub(super) async fn serve() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn command(action: NativeMcpAction) -> SignedNativeMcpCommandV1 {
+        SignedNativeMcpCommandV1 {
+            schema_revision: 1,
+            request_id: "2b65f0b4-1e4d-40c3-8ef4-e8fe1a94d8cc".into(),
+            issuer: "https://example.test".into(),
+            resource: "https://example.test/mcp".into(),
+            subject: "verified-user".into(),
+            action,
+            issued_at_unix_seconds: 10,
+            expires_at_unix_seconds: 20,
+            nonce: "55af6d62-9968-407a-90d9-39b632a44f35".into(),
+            payload_json: "{}".into(),
+            payload_sha256_hex: "0".repeat(64),
+            signature_hex: "0".repeat(64),
+        }
+    }
+
     #[test]
     fn native_mcp_does_not_accept_implicit_run_ids() {
         assert!(uuid_v4(&Uuid::new_v4().to_string()));
         assert!(!uuid_v4("request-123"));
         assert!(!uuid_v4("00000000-0000-0000-0000-000000000000"));
+    }
+
+    #[test]
+    fn native_observation_and_error_replies_are_disjoint_typed_wire_shapes() {
+        let command = command(NativeMcpAction::GetRun);
+        let observation = serde_json::to_value(NativeReply::new(
+            &command,
+            NativeObservationStatus::CompletedHistoryObservedOwnerUnverified,
+            json!({"receipt": {"plan_hash": "aabb"}}),
+        ))
+        .unwrap();
+        assert_eq!(observation["status"], "completed_history_observed_owner_unverified");
+        assert_eq!(observation["action"], "get_run");
+        assert_eq!(observation["request_id"], command.request_id);
+        assert!(observation.get("result").is_some());
+        assert!(observation.get("code").is_none());
+
+        let failure = serde_json::to_value(NativeReply::error(
+            &command,
+            NativeErrorStatus::Unavailable,
+            NativeErrorCode::TemporalHistoryStateUnknown,
+        ))
+        .unwrap();
+        assert_eq!(failure["status"], "unavailable");
+        assert_eq!(failure["code"], "temporal_history_state_unknown");
+        assert_eq!(failure["action"], "get_run");
+        assert!(failure.get("result").is_none());
+    }
+
+    #[test]
+    fn history_terminal_failures_are_observations_not_transport_errors() {
+        for state in [
+            "temporal_failed",
+            "temporal_canceled",
+            "temporal_terminated",
+            "temporal_timed_out",
+        ] {
+            assert_eq!(
+                observed_history_status(&json!({"status": state})),
+                Some(NativeObservationStatus::Failed)
+            );
+        }
+        assert_eq!(
+            observed_history_status(&json!({"status": "temporal_running"})),
+            Some(NativeObservationStatus::Running)
+        );
+        assert_eq!(
+            observed_history_status(&json!({
+                "status": "completed_history_observed_owner_unverified"
+            })),
+            Some(NativeObservationStatus::CompletedHistoryObservedOwnerUnverified)
+        );
+        for unknown in [
+            json!({}),
+            json!({"status": "completed_owner_verified"}),
+            json!({"status": null}),
+        ] {
+            assert_eq!(observed_history_status(&unknown), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_native_payload_never_reaches_a_runner() {
+        let mut command = command(NativeMcpAction::ExecuteDag);
+        command.payload_json = r#"{"steps":[],"tenant":"attacker"}"#.into();
+        // The native runner's catalog/tenant might not be configured in a
+        // unit test. An opaque error never attests an owner; any invalid
+        // compilation returns the strict error variant without a result.
+        let reply = serde_json::to_value(run_command(&command).await).unwrap();
+        assert_eq!(reply["status"], "invalid");
+        assert_eq!(reply["code"], "operation_or_recipe_not_runnable");
+        assert!(reply.get("result").is_none());
     }
 }

@@ -2,7 +2,11 @@
 // installed native siteArchitect command boundary. This does not select a
 // Docker command, Task Queue, owner, SQL grant or user-controlled endpoint.
 import { z } from "zod";
-import { canonicalInlineInputJson, hmacHex, validRequestId, validVerifiedSubject, type AdmissionService, type VerifiedSubject } from "./admission.ts";
+import { canonicalBoundedJson, hmacHex, validVerifiedSubject, type AdmissionService, type VerifiedSubject } from "./admission.ts";
+
+// Rust accepts canonical, lowercase version-4 IDs only. The broader generic
+// UUID shape would pass MCP validation and then fail native attestation.
+export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
 export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
@@ -17,7 +21,7 @@ export const pureRecipeSchema = z.strictObject({
     id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     operation: operationRefSchema,
     inputs: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), recipeSourceSchema),
-    after: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).optional(),
+    after: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(64).optional(),
   })).min(1).max(64),
 });
 export const nativeActionSchema = z.enum([
@@ -25,23 +29,61 @@ export const nativeActionSchema = z.enum([
   "get_run", "cancel_run", "diagnostics", "compare_runs",
 ]);
 export type NativeAction = z.infer<typeof nativeActionSchema>;
-export const nativeResponseSchema = z.strictObject({
-  schema_revision: z.literal(1),
-  action: nativeActionSchema,
-  request_id: z.uuid(),
-  status: z.enum(["available", "valid", "invalid", "accepted", "running", "completed_history_observed_owner_unverified", "failed", "cancel_requested", "not_ready", "start_outcome_unknown", "unavailable"]),
-  result: z.json().optional(),
-  code: z.string().regex(/^[a-z0-9_]{1,96}$/).optional(),
-});
+
+const emptyPayload = z.strictObject({});
+const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json());
+
+/** Exactly one runtime DTO per fixed MCP command. Dynamic owner data lives
+ * only inside typed operation ports, never in transport/control fields. */
+export const nativePayloadSchemas = {
+  list_operations: emptyPayload,
+  get_operation: z.strictObject({ operation: operationRefSchema }),
+  validate: pureRecipeSchema,
+  execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
+  execute_dag: pureRecipeSchema,
+  get_run: emptyPayload,
+  cancel_run: emptyPayload,
+  diagnostics: emptyPayload,
+  compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
+    .refine((value) => value.first_request_id !== value.second_request_id, "run identities must differ"),
+} as const satisfies Record<NativeAction, z.ZodType>;
+export type NativePayload<A extends NativeAction> = z.infer<(typeof nativePayloadSchemas)[A]>;
+
+const resultStatus = z.enum(["available", "valid", "accepted", "running", "completed_history_observed_owner_unverified", "failed", "cancel_requested"]);
+const errorStatus = z.enum(["invalid", "not_ready", "start_outcome_unknown", "unavailable"]);
+type NativeErrorStatus = z.infer<typeof errorStatus>;
+const nativeReplyIdentity = {
+  schema_revision: z.literal(1), action: nativeActionSchema, request_id: nativeRequestIdSchema,
+};
+
+// A reply cannot simultaneously claim a result and an error, nor claim
+// success without an actual typed payload. A failed Temporal History result
+// remains an observed result, not a transport failure.
+export const nativeResponseSchema = z.discriminatedUnion("status", [
+  z.strictObject({ ...nativeReplyIdentity, status: resultStatus, result: z.record(z.string(), z.json()), code: z.never().optional() }),
+  z.strictObject({ ...nativeReplyIdentity, status: errorStatus, code: z.string().regex(/^[a-z0-9_]{1,96}$/), result: z.never().optional() }),
+]);
 export type NativeResponse = z.infer<typeof nativeResponseSchema>;
 
+const allowedReplyStatuses: Record<NativeAction, ReadonlySet<NativeResponse["status"]>> = {
+  list_operations: new Set(["available", "invalid", "not_ready", "unavailable"]),
+  get_operation: new Set(["available", "invalid", "not_ready", "unavailable"]),
+  validate: new Set(["valid", "invalid", "not_ready", "unavailable"]),
+  execute: new Set(["accepted", "invalid", "not_ready", "start_outcome_unknown", "unavailable"]),
+  execute_dag: new Set(["accepted", "invalid", "not_ready", "start_outcome_unknown", "unavailable"]),
+  get_run: new Set(["running", "completed_history_observed_owner_unverified", "failed", "invalid", "not_ready", "unavailable"]),
+  cancel_run: new Set(["cancel_requested", "invalid", "not_ready", "unavailable"]),
+  diagnostics: new Set(["available", "invalid", "not_ready", "unavailable"]),
+  compare_runs: new Set(["available", "invalid", "not_ready", "unavailable"]),
+};
+
 export const signedNativeCommandSchema = z.strictObject({
-  schema_revision: z.literal(1), request_id: z.uuid(),
+  schema_revision: z.literal(1), request_id: nativeRequestIdSchema,
   issuer: z.string(), resource: z.string(), subject: z.string(),
   action: nativeActionSchema,
   issued_at_unix_seconds: z.number().int().safe(),
   expires_at_unix_seconds: z.number().int().safe(),
-  nonce: z.uuid(), payload_json: z.string().min(2).max(65_536),
+  nonce: nativeRequestIdSchema, payload_json: z.string().min(2).max(65_536),
   payload_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
   signature_hex: z.string().regex(/^[0-9a-f]{64}$/),
 });
@@ -51,6 +93,37 @@ const NATIVE_COMMAND_URL = "http://admission.internal/v1/site-architect/command"
 const NATIVE_REPLY_MAX_BYTES = 262_144;
 const NATIVE_COMMAND_TIMEOUT_MS = 60_000;
 const KEY = /^[0-9a-f]{64}$/;
+
+/** Enforce the reply cap while streaming, rather than allocating an unbounded
+ * ArrayBuffer before testing its length. Large native diagnostics are not an
+ * excuse to exceed the Worker resource budget. */
+async function boundedNativeReplyBytes(response: Response): Promise<Uint8Array | undefined> {
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > NATIVE_REPLY_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 export function signedNativeMessage(command: Omit<SignedNativeCommand, "signature_hex">): string {
   return [
@@ -66,13 +139,13 @@ export async function sealNativeCommand(
   payload: Record<string, unknown>, signingKeyHex: string,
   nowSeconds = Math.floor(Date.now() / 1000), nonce = crypto.randomUUID(),
 ): Promise<SignedNativeCommand> {
-  if (!validRequestId(requestId) || !validVerifiedSubject(subject) || !KEY.test(signingKeyHex)) {
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !nativeRequestIdSchema.safeParse(nonce).success
+    || !validVerifiedSubject(subject) || !KEY.test(signingKeyHex)) {
     throw new Error("untrusted native command signing inputs");
   }
-  const payload_json = canonicalInlineInputJson(payload);
-  if (new TextEncoder().encode(payload_json).length > 65_536) {
-    throw new Error("native command exceeds bounded recipe size");
-  }
+  const parsedPayload = nativePayloadSchemas[action].safeParse(payload);
+  if (!parsedPayload.success) throw new Error("invalid native action payload");
+  const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, 65_536);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
   const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
   const unsigned = {
@@ -90,10 +163,10 @@ export async function invokeNativeCommand(
   signingKeyHex: string | undefined, action: NativeAction,
   requestId: string, payload: Record<string, unknown>,
 ): Promise<NativeResponse> {
-  const unavailable = (code: string, status: NativeResponse["status"] = "unavailable"): NativeResponse => ({
+  const unavailable = (code: string, status: NativeErrorStatus = "unavailable"): NativeResponse => ({
     schema_revision: 1, action, request_id: requestId, status, code,
   });
-  if (!validRequestId(requestId) || !validVerifiedSubject(subject)) return unavailable("invalid_identity_or_request");
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !validVerifiedSubject(subject)) return unavailable("invalid_identity_or_request");
   if (!service) return unavailable("private_native_route_not_configured");
   if (!signingKeyHex || !KEY.test(signingKeyHex)) return unavailable("native_signing_key_not_configured");
   let command: SignedNativeCommand;
@@ -109,10 +182,11 @@ export async function invokeNativeCommand(
     if (!response.ok || Number(response.headers.get("content-length") ?? 0) > NATIVE_REPLY_MAX_BYTES) {
       return unavailable("native_command_refused", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length > NATIVE_REPLY_MAX_BYTES) return unavailable("native_reply_too_large");
+    const bytes = await boundedNativeReplyBytes(response);
+    if (!bytes) return unavailable("native_reply_too_large", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
     const reply = nativeResponseSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-    if (!reply.success || reply.data.request_id !== requestId || reply.data.action !== action) {
+    if (!reply.success || reply.data.request_id !== requestId || reply.data.action !== action
+      || !allowedReplyStatuses[action].has(reply.data.status)) {
       return unavailable("native_reply_unattested", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
     }
     return reply.data;
