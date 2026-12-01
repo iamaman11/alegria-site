@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::decode_unique_schema_json;
+
 // The signed command embeds up to 64 KiB of canonical payload JSON as a JSON
 // string. Backslashes and quotes may therefore occupy twice as many bytes
 // in the outer HTTP envelope. Reserve bounded space for pinned identity,
@@ -88,6 +90,10 @@ pub fn verify_signed_native_mcp_command_v1(
     if raw.is_empty() || raw.len() > NATIVE_MCP_MAX_WIRE_BYTES {
         return Err("invalid_wire_size");
     }
+    // The HMAC signs canonical field values. Reject an ambiguous outer JSON
+    // envelope before typed deserialization (including duplicate nested keys),
+    // even if a last-wins parser would produce an otherwise valid command.
+    decode_unique_schema_json(raw).map_err(|_| "invalid_wire")?;
     let command: SignedNativeMcpCommandV1 =
         serde_json::from_slice(raw).map_err(|_| "invalid_wire")?;
     if command.schema_revision != 1
@@ -210,6 +216,27 @@ mod tests {
                 1002,
             ),
             Err("invalid_wire_size")
+        ));
+    }
+
+    #[test]
+    fn signed_mcp_proof_rejects_duplicate_outer_keys_before_hmac_validation() {
+        let key = [0xabu8; 32];
+        let command = signed_command(r#"{"input":{"raw_text":"safe"}}"#.into());
+        let canonical_wire = serde_json::to_vec(&command).unwrap();
+        assert_eq!(canonical_wire.first(), Some(&b'{'));
+        let mut ambiguous_wire = br#"{"schema_revision":1,"#.to_vec();
+        ambiguous_wire.extend_from_slice(&canonical_wire[1..]);
+        assert!(matches!(
+            verify_signed_native_mcp_command_v1(
+                &ambiguous_wire,
+                &key,
+                "https://auth.example.test",
+                "https://mcp.example.test/mcp",
+                "signed_subject",
+                1002,
+            ),
+            Err("invalid_wire")
         ));
     }
 

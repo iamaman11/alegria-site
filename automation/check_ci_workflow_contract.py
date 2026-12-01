@@ -222,6 +222,47 @@ def check() -> None:
     assert "alegria_site_architect_semantic_pilot_v1" in owner_compose
     assert '["CMD", "/usr/local/bin/temporal_semantic_pure", "--healthcheck"]' in owner_compose
     assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1" in workflow
+    # Pre-merge native canary is intentionally one image and one explicit
+    # non-main PR head, never a second accepted-main release mechanism.
+    assert "          - site-architect-native-canary\n" in workflow
+    canary = release.split("  package-site-architect-canary:\n", 1)[1]
+    assert "inputs.operation == 'site-architect-native-canary'" in canary
+    assert "github.ref == 'refs/heads/feat/cloudflare-full-mcp-async'" in canary
+    assert "github.sha == inputs.expected_source_sha" in canary
+    assert "pull_number: 152" in canary and "pr.head.sha !== expected" in canary
+    assert "mergeCommit.tree.sha !== sourceTree" in canary
+    assert "No complete successful PR CI for this exact source SHA" in canary
+    assert "--target orchestrator --tag \"$tag\"" in canary
+    assert "alegria-site-architect-native-canary:${SOURCE_SHA}" in canary
+    assert "by.alegria.site-architect-native-canary=true" in canary
+    assert canary.count("uses: actions/attest@v4") == 2
+    assert "channel': 'pr_native_canary'" in canary
+    assert "      - name: Upload isolated, non-production native canary image" in canary
+    assert "      - name: Attest the exact native canary archive" in canary
+    canary_installer = (ROOT / "infra/local/windows_site_architect_canary_images.ps1").read_text(encoding="utf-8")
+    assert "[ValidateSet('Plan', 'Import')][string]$Action = 'Plan'" in canary_installer
+    assert "'Global\\AlegriaSiteArchitectImageImport'" in canary_installer
+    assert "--source-digest $SourceSha --source-ref $ref" in canary_installer
+    assert "--signer-workflow \"$repo/.github/workflows/ci.yml\"" in canary_installer
+    # Default Plan must make its read-only cache decision and return NO_GO
+    # before any mkdir/download. Only an explicit Import may touch disk.
+    cache_gate = "if ($Action -eq 'Plan' -and $cacheState -cne 'CACHED') {"
+    import_gate = "if ($Action -eq 'Import' -and $cacheState -cne 'CACHED') {"
+    assert "Get-SiteArchitect-CanaryArtifactCacheState" in canary_installer
+    assert "SITE_ARCHITECT_NATIVE_CANARY_PLAN=NEEDS_ARTIFACT READINESS=NO_GO" in canary_installer
+    assert canary_installer.index(cache_gate) < canary_installer.index(import_gate)
+    assert canary_installer.index(import_gate) < canary_installer.index("New-Item")
+    assert canary_installer.index(import_gate) < canary_installer.index("gh run download")
+    canary_cache = (ROOT / "infra/local/windows_site_architect_canary_image_verify.ps1").read_text(encoding="utf-8")
+    cache_helper = canary_cache.split("function Get-SiteArchitect-CanaryArtifactCacheState {", 1)[1].split(
+        "function Read-SiteArchitect-Verified-CanaryImageArchive {", 1
+    )[0]
+    assert "Test-Path -LiteralPath" in cache_helper
+    assert not re.search(r"\b(?:New-Item|Remove-Item|Set-Content|WriteAll|Copy-Item|Move-Item|gh\s+run)\b", cache_helper)
+    assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_canary_image_artifact.ps1" in workflow
+    assert not re.search(r"\bdocker\s+(?:build|compose\s+build|run)\b", "\n".join(
+        line for line in canary_installer.splitlines() if not line.lstrip().startswith("#")
+    ))
     assert "pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1" in workflow
     windows = workflow.split("  windows-operator-smoke:\n", 1)[1].split("  gate:\n", 1)[0]
     # Native parser regression must not execute either operator entrypoint

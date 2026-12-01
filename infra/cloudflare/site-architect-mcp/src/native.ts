@@ -95,6 +95,112 @@ const allowedReplyStatuses: Record<NativeAction, ReadonlySet<NativeResponse["sta
   compare_runs: new Set(["available", "invalid", "not_ready", "unavailable"]),
 };
 
+// The outer reply union is closed, but a status alone cannot prove that the
+// correct action returned its expected evidence. These small projections
+// validate only *transport facts*; owner-specific DTO validation stays with
+// the installed Rust owner and is never invented in the Worker.
+const acceptedResultSchema = z.object({
+  status: z.literal("accepted"), request_id: nativeRequestIdSchema,
+  step_count: z.number().int().min(1).max(64),
+  parent_workflow_id: z.string().min(1), parent_workflow_run_id: z.string().min(1),
+});
+const observedRunResultSchema = z.object({
+  request_id: nativeRequestIdSchema, parent_workflow_id: z.string().min(1),
+  history_event_count: z.number().int().nonnegative(),
+  status: z.enum([
+    "temporal_running", "temporal_failed", "temporal_canceled",
+    "temporal_terminated", "temporal_timed_out",
+    "completed_history_observed_owner_unverified",
+  ]),
+});
+
+function nativeResultMatchesAction(
+  action: NativeAction, response: NativeResponse, requestId: string, payload: Record<string, unknown>,
+): boolean {
+  if (response.result === undefined) return true;
+  const result = response.result;
+  switch (action) {
+    case "list_operations":
+      return Array.isArray(result.operations);
+    case "get_operation": {
+      const observed = operationRefSchema.safeParse(
+        z.object({ contract: z.object({ reference: operationRefSchema }) })
+          .safeParse(result.operation).data?.contract.reference,
+      );
+      const requested = operationRefSchema.safeParse(payload.operation);
+      return observed.success && requested.success
+        && observed.data.id === requested.data.id && observed.data.revision === requested.data.revision;
+    }
+    case "validate": {
+      const parsed = z.object({
+        validation_level: z.literal("installed_pure_contract_and_dag_structure_only"),
+        step_count: z.number().int().min(1).max(64),
+        plan_hash: z.string().min(1), owner_dto_validated: z.literal(false),
+        execution_started: z.literal(false),
+      }).safeParse(result);
+      return parsed.success && Array.isArray(payload.steps) && parsed.data.step_count === payload.steps.length;
+    }
+    case "execute":
+    case "execute_dag": {
+      const parsed = acceptedResultSchema.safeParse(result);
+      return parsed.success && parsed.data.request_id === requestId
+        && parsed.data.step_count === (action === "execute" ? 1
+          : Array.isArray(payload.steps) ? payload.steps.length : -1);
+    }
+    case "get_run": {
+      const parsed = observedRunResultSchema.safeParse(result);
+      if (!parsed.success || parsed.data.request_id !== requestId) return false;
+      const expectedStatus = parsed.data.status === "temporal_running" ? "running"
+        : parsed.data.status === "completed_history_observed_owner_unverified"
+          ? "completed_history_observed_owner_unverified" : "failed";
+      return response.status === expectedStatus;
+    }
+    case "cancel_run": {
+      const parsed = z.object({ request_id: nativeRequestIdSchema,
+        status: z.literal("cancel_requested"), cancellation_observed: z.literal(false),
+      }).safeParse(result);
+      return parsed.success && parsed.data.request_id === requestId;
+    }
+    case "diagnostics":
+      return z.object({ private_ingress: z.literal(true), transport_signature_verified: z.literal(true),
+        installed_catalog_readable: z.boolean(), temporal_configured: z.boolean(),
+      }).safeParse(result).success;
+    case "compare_runs": {
+      const parsed = z.object({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema,
+        same_plan: z.boolean(), same_observed_owner_results: z.boolean(),
+        comparison_level: z.literal("temporal_history_and_unverified_owner_receipts"),
+      }).safeParse(result);
+      return parsed.success && parsed.data.first_request_id === payload.first_request_id
+        && parsed.data.second_request_id === payload.second_request_id;
+    }
+  }
+}
+
+type NativeDiagnosticStage = "identity" | "configuration" | "preflight" | "dispatch"
+  | "private_http" | "private_transport" | "reply_size" | "reply_decode"
+  | "reply_contract" | "native_reply";
+
+/** Redacted, bounded, request-correlated logs. Never include a subject,
+ * email, signature, input DTO, provider response, raw exception or URL. */
+function logNativeCommand(
+  action: NativeAction, requestId: string, stage: NativeDiagnosticStage, outcome: string,
+  startedAt: number, code?: NativeErrorCode, httpStatus?: number,
+): void {
+  const event = {
+    event: "site_architect.native_command", stage, action,
+    request_id: nativeRequestIdSchema.safeParse(requestId).success ? requestId : null,
+    outcome, ...(code ? { code } : {}),
+    ...(httpStatus !== undefined ? { private_http_status: httpStatus } : {}),
+    elapsed_ms: Math.max(0, Date.now() - startedAt),
+  };
+  const line = JSON.stringify(event);
+  if (["start_outcome_unknown", "unavailable", "not_ready", "failed"].includes(outcome)) {
+    console.warn(line);
+  } else {
+    console.log(line);
+  }
+}
+
 export const signedNativeCommandSchema = z.strictObject({
   schema_revision: z.literal(1), request_id: nativeRequestIdSchema,
   issuer: z.string(), resource: z.string(), subject: z.string(),
@@ -181,36 +287,65 @@ export async function invokeNativeCommand(
   signingKeyHex: string | undefined, action: NativeAction,
   requestId: string, payload: Record<string, unknown>,
 ): Promise<NativeResponse> {
-  const unavailable = (code: NativeErrorCode, status: NativeErrorStatus = "unavailable"): NativeResponse => ({
-    schema_revision: 1, action, request_id: requestId, status, code,
-  });
-  if (!nativeRequestIdSchema.safeParse(requestId).success || !validVerifiedSubject(subject)) return unavailable("invalid_identity_or_request");
-  if (!service) return unavailable("private_native_route_not_configured");
-  if (!signingKeyHex || !KEY.test(signingKeyHex)) return unavailable("native_signing_key_not_configured");
+  const startedAt = Date.now();
+  const unavailable = (
+    code: NativeErrorCode, status: NativeErrorStatus = "unavailable",
+    stage: NativeDiagnosticStage = "private_transport", httpStatus?: number,
+  ): NativeResponse => {
+    logNativeCommand(action, requestId, stage, status, startedAt, code, httpStatus);
+    return { schema_revision: 1, action, request_id: requestId, status, code };
+  };
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !validVerifiedSubject(subject)) {
+    return unavailable("invalid_identity_or_request", "unavailable", "identity");
+  }
+  if (!service) return unavailable("private_native_route_not_configured", "unavailable", "configuration");
+  if (!signingKeyHex || !KEY.test(signingKeyHex)) {
+    return unavailable("native_signing_key_not_configured", "unavailable", "configuration");
+  }
   let command: SignedNativeCommand;
   try { command = await sealNativeCommand(subject, requestId, action, payload, signingKeyHex); }
-  catch { return unavailable("invalid_or_oversized_native_command", "invalid"); }
+  catch { return unavailable("invalid_or_oversized_native_command", "invalid", "preflight"); }
+  // This is an attempted dispatch, not evidence that the native server
+  // received the command or that Temporal started. Keep its exact request ID.
+  logNativeCommand(action, requestId, "dispatch", "attempted", startedAt);
+  let response: Response;
   try {
-    const response = await service.fetch(new Request(NATIVE_COMMAND_URL, {
+    response = await service.fetch(new Request(NATIVE_COMMAND_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(command),
       signal: AbortSignal.timeout(NATIVE_COMMAND_TIMEOUT_MS),
     }));
-    if (!response.ok || Number(response.headers.get("content-length") ?? 0) > NATIVE_REPLY_MAX_BYTES) {
-      return unavailable("native_command_refused", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
-    }
-    const bytes = await boundedNativeReplyBytes(response);
-    if (!bytes) return unavailable("native_reply_too_large", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
-    const reply = nativeResponseSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-    if (!reply.success || reply.data.request_id !== requestId || reply.data.action !== action
-      || !allowedReplyStatuses[action].has(reply.data.status)) {
-      return unavailable("native_reply_unattested", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
-    }
-    return reply.data;
   } catch {
     // The operator may have persisted Temporal Start before losing its reply.
     // Never dispatch it again; get_run must reconcile the stable request_id.
-    return unavailable("native_command_outcome_unconfirmed", action.startsWith("execute") ? "start_outcome_unknown" : "unavailable");
+    return unavailable("native_command_outcome_unconfirmed",
+      action.startsWith("execute") ? "start_outcome_unknown" : "unavailable", "private_transport");
   }
+  const uncertain = action.startsWith("execute") ? "start_outcome_unknown" : "unavailable";
+  if (!response.ok) {
+    return unavailable("native_command_refused", uncertain, "private_http", response.status);
+  }
+  const declaredSize = Number(response.headers.get("content-length") ?? 0);
+  if (!Number.isFinite(declaredSize) || declaredSize > NATIVE_REPLY_MAX_BYTES) {
+    return unavailable("native_reply_too_large", uncertain, "reply_size", response.status);
+  }
+  let bytes: Uint8Array | undefined;
+  try { bytes = await boundedNativeReplyBytes(response); }
+  catch {
+    return unavailable("native_command_outcome_unconfirmed", uncertain, "private_transport", response.status);
+  }
+  if (!bytes) return unavailable("native_reply_too_large", uncertain, "reply_size", response.status);
+  let decoded: unknown;
+  try { decoded = JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { return unavailable("native_reply_unattested", uncertain, "reply_decode", response.status); }
+  const reply = nativeResponseSchema.safeParse(decoded);
+  if (!reply.success || reply.data.request_id !== requestId || reply.data.action !== action
+    || !allowedReplyStatuses[action].has(reply.data.status)
+    || !nativeResultMatchesAction(action, reply.data, requestId, payload)) {
+    return unavailable("native_reply_unattested", uncertain, "reply_contract", response.status);
+  }
+  logNativeCommand(action, requestId, "native_reply", reply.data.status,
+    startedAt, "code" in reply.data ? reply.data.code : undefined, response.status);
+  return reply.data;
 }

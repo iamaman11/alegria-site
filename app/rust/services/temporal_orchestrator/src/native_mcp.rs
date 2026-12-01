@@ -22,12 +22,12 @@ use axum::{
     Json, Router,
 };
 use operation_protocol::{
-    verify_signed_native_mcp_command_v1, NativeMcpAction, OperationRef, SignedNativeMcpCommandV1,
-    NATIVE_MCP_MAX_WIRE_BYTES,
+    decode_unique_schema_json, verify_signed_native_mcp_command_v1, NativeMcpAction, OperationRef,
+    SignedNativeMcpCommandV1, NATIVE_MCP_MAX_WIRE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use trusted_owner_catalog::load_trusted_owner_bundle;
+use trusted_owner_catalog::{load_trusted_owner_bundle, TrustedDeclarationKindV1};
 use uuid::Uuid;
 
 use crate::direct_pure;
@@ -151,6 +151,167 @@ struct CompareRequest {
     second_request_id: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DiagnosticVerdict {
+    Verified,
+    Failed,
+    NotChecked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DiagnosticReason {
+    SignedNativeIdentityVerified,
+    TrustedOwnerCatalogVerified,
+    TrustedOwnerCatalogUnavailable,
+    TemporalConfigurationValid,
+    TemporalConfigurationMissingOrInvalid,
+    NamespaceVisibilityReadVerified,
+    TemporalReadUnavailable,
+    TemporalReadTimeout,
+    OwnerPollersNotAttestedByCatalogOrVisibility,
+    ExactRequestIdRequiredForHistory,
+}
+
+#[derive(Debug, Serialize)]
+struct DiagnosticCheck {
+    verdict: DiagnosticVerdict,
+    reason: DiagnosticReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+}
+
+impl DiagnosticCheck {
+    fn new(verdict: DiagnosticVerdict, reason: DiagnosticReason) -> Self {
+        Self {
+            verdict,
+            reason,
+            elapsed_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct DiagnosticChecks {
+    identity: DiagnosticCheck,
+    catalog: DiagnosticCheck,
+    temporal_configuration: DiagnosticCheck,
+    temporal_read: DiagnosticCheck,
+    owner_pollers: DiagnosticCheck,
+    history_receipt: DiagnosticCheck,
+}
+
+#[derive(Debug, Serialize)]
+struct NativeDiagnosticResult {
+    private_ingress: bool,
+    transport_signature_verified: bool,
+    installed_catalog_readable: bool,
+    temporal_configured: bool,
+    temporal_connection_verified: bool,
+    owner_heartbeat_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_pinned_routes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_declarations: Option<usize>,
+    execution_readiness: &'static str,
+    no_per_run_approval_or_grant: bool,
+    checks: DiagnosticChecks,
+}
+
+fn native_diagnostic_result(
+    catalog_declarations: Option<(usize, usize)>,
+    temporal_configured: bool,
+    read: Option<direct_pure::TemporalReadProbe>,
+) -> NativeDiagnosticResult {
+    let catalog_ok = catalog_declarations.is_some();
+    let read_ok = read.as_ref().is_some_and(|probe| probe.verified);
+    let temporal_read = match read {
+        Some(probe) => DiagnosticCheck {
+            verdict: if probe.verified {
+                DiagnosticVerdict::Verified
+            } else {
+                DiagnosticVerdict::Failed
+            },
+            reason: match probe.reason {
+                direct_pure::TemporalReadProbeReason::NamespaceVisibilityReadVerified => {
+                    DiagnosticReason::NamespaceVisibilityReadVerified
+                }
+                direct_pure::TemporalReadProbeReason::TemporalReadTimeout => {
+                    DiagnosticReason::TemporalReadTimeout
+                }
+                direct_pure::TemporalReadProbeReason::TemporalReadUnavailable => {
+                    DiagnosticReason::TemporalReadUnavailable
+                }
+            },
+            elapsed_ms: Some(probe.elapsed_ms),
+        },
+        None => DiagnosticCheck::new(
+            DiagnosticVerdict::NotChecked,
+            DiagnosticReason::TemporalConfigurationMissingOrInvalid,
+        ),
+    };
+    NativeDiagnosticResult {
+        private_ingress: true,
+        transport_signature_verified: true,
+        installed_catalog_readable: catalog_ok,
+        temporal_configured,
+        // A successful bounded namespace visibility RPC is actual server
+        // readback. It does NOT prove owner pollers, History or receipts.
+        temporal_connection_verified: read_ok,
+        owner_heartbeat_verified: false,
+        installed_pinned_routes: catalog_declarations.map(|(_, pinned)| pinned),
+        catalog_declarations: catalog_declarations.map(|(count, _)| count),
+        execution_readiness: if catalog_ok && read_ok {
+            "temporal_read_verified_owner_unverified"
+        } else if catalog_ok && temporal_configured {
+            "configured_but_not_runtime_attested"
+        } else {
+            "not_ready"
+        },
+        no_per_run_approval_or_grant: true,
+        checks: DiagnosticChecks {
+            identity: DiagnosticCheck::new(
+                DiagnosticVerdict::Verified,
+                DiagnosticReason::SignedNativeIdentityVerified,
+            ),
+            catalog: DiagnosticCheck::new(
+                if catalog_ok {
+                    DiagnosticVerdict::Verified
+                } else {
+                    DiagnosticVerdict::Failed
+                },
+                if catalog_ok {
+                    DiagnosticReason::TrustedOwnerCatalogVerified
+                } else {
+                    DiagnosticReason::TrustedOwnerCatalogUnavailable
+                },
+            ),
+            temporal_configuration: DiagnosticCheck::new(
+                if temporal_configured {
+                    DiagnosticVerdict::Verified
+                } else {
+                    DiagnosticVerdict::Failed
+                },
+                if temporal_configured {
+                    DiagnosticReason::TemporalConfigurationValid
+                } else {
+                    DiagnosticReason::TemporalConfigurationMissingOrInvalid
+                },
+            ),
+            temporal_read,
+            owner_pollers: DiagnosticCheck::new(
+                DiagnosticVerdict::NotChecked,
+                DiagnosticReason::OwnerPollersNotAttestedByCatalogOrVisibility,
+            ),
+            history_receipt: DiagnosticCheck::new(
+                DiagnosticVerdict::NotChecked,
+                DiagnosticReason::ExactRequestIdRequiredForHistory,
+            ),
+        },
+    }
+}
+
 fn pinned_catalog() -> Result<trusted_owner_catalog::TrustedOwnerCatalog> {
     let path = env::var("TEMPORAL_OPERATION_DAG_CATALOG_PATH").context("catalog not configured")?;
     load_trusted_owner_bundle(Path::new(&path))
@@ -163,7 +324,9 @@ fn uuid_v4(value: &str) -> bool {
 }
 
 fn parse_payload(command: &SignedNativeMcpCommandV1) -> Result<Value> {
-    let payload: Value = serde_json::from_str(&command.payload_json)?;
+    // A native command may be signed yet still contain ambiguous user JSON.
+    // Keep the duplicate-key guard at the final Rust trust boundary.
+    let payload = decode_unique_schema_json(command.payload_json.as_bytes())?;
     ensure!(
         payload.is_object(),
         "native command payload must be an object"
@@ -213,7 +376,10 @@ async fn run_command(command: &SignedNativeMcpCommandV1) -> NativeReply {
                     NativeErrorCode::CatalogUnavailable,
                 );
             };
-            let Ok(rows) = bundle.operation_declarations() else {
+            let (Ok(rows), Ok(operation_readiness)) = (
+                bundle.operation_declarations(),
+                bundle.operation_readiness_declarations(),
+            ) else {
                 return NativeReply::error(
                     command,
                     NativeErrorStatus::NotReady,
@@ -225,6 +391,7 @@ async fn run_command(command: &SignedNativeMcpCommandV1) -> NativeReply {
                 NativeObservationStatus::Available,
                 json!({
                     "operations": rows,
+                    "operation_readiness": operation_readiness,
                     "readiness": "declarations_only; live_temporal_owner_and_history_not_assessed",
                 }),
             )
@@ -244,21 +411,25 @@ async fn run_command(command: &SignedNativeMcpCommandV1) -> NativeReply {
                     NativeErrorCode::CatalogUnavailable,
                 );
             };
-            match bundle.operation_declaration(&request.operation) {
-                Ok(Some(declaration)) => NativeReply::new(
+            match (
+                bundle.operation_declaration(&request.operation),
+                bundle.operation_readiness(&request.operation),
+            ) {
+                (Ok(Some(declaration)), Ok(Some(operation_readiness))) => NativeReply::new(
                     command,
                     NativeObservationStatus::Available,
                     json!({
                         "operation": declaration,
+                        "operation_readiness": operation_readiness,
                         "readiness": "declaration_only; runtime_not_attested",
                     }),
                 ),
-                Ok(None) => NativeReply::error(
+                (Ok(None), Ok(None)) => NativeReply::error(
                     command,
                     NativeErrorStatus::Unavailable,
                     NativeErrorCode::OperationNotInstalled,
                 ),
-                Err(_) => NativeReply::error(
+                _ => NativeReply::error(
                     command,
                     NativeErrorStatus::NotReady,
                     NativeErrorCode::CatalogUnavailable,
@@ -369,24 +540,27 @@ async fn run_command(command: &SignedNativeMcpCommandV1) -> NativeReply {
                     NativeErrorCode::UnexpectedPayload,
                 );
             }
-            let catalog = pinned_catalog();
-            let configured =
-                env::var("TEMPORAL_URL").is_ok() && env::var("TEMPORAL_NAMESPACE").is_ok();
+            let catalog = pinned_catalog()
+                .and_then(|bundle| bundle.operation_declarations())
+                .ok()
+                .map(|declarations| {
+                    let pinned = declarations
+                        .iter()
+                        .filter(|item| item.declaration == TrustedDeclarationKindV1::PinnedRoute)
+                        .count();
+                    (declarations.len(), pinned)
+                });
+            let configured = direct_pure::temporal_configuration_valid();
+            let temporal_read = if configured {
+                Some(direct_pure::probe_temporal_read().await)
+            } else {
+                None
+            };
             NativeReply::new(
                 command,
                 NativeObservationStatus::Available,
-                json!({
-                    "private_ingress": true, "transport_signature_verified": true,
-                    "installed_catalog_readable": catalog.is_ok(),
-                    "temporal_configured": configured,
-                    "temporal_connection_verified": false, "owner_heartbeat_verified": false,
-                    "execution_readiness": if catalog.is_ok() && configured {
-                        "configured_but_not_runtime_attested"
-                    } else {
-                        "not_ready"
-                    },
-                    "no_per_run_approval_or_grant": true,
-                }),
+                serde_json::to_value(native_diagnostic_result(catalog, configured, temporal_read))
+                    .expect("fixed native diagnostic DTO is serializable"),
             )
         }
         NativeMcpAction::CompareRuns => {
@@ -670,6 +844,15 @@ mod tests {
         assert_eq!(reply["status"], "available");
         assert_eq!(reply["result"]["transport_signature_verified"], true);
         assert_eq!(reply["result"]["no_per_run_approval_or_grant"], true);
+        assert_eq!(reply["result"]["owner_heartbeat_verified"], false);
+        assert_eq!(
+            reply["result"]["checks"]["owner_pollers"]["verdict"],
+            "not_checked"
+        );
+        assert_eq!(
+            reply["result"]["checks"]["history_receipt"]["verdict"],
+            "not_checked"
+        );
         assert!(reply.get("code").is_none());
     }
 
@@ -724,6 +907,59 @@ mod tests {
         assert!(uuid_v4(&Uuid::new_v4().to_string()));
         assert!(!uuid_v4("request-123"));
         assert!(!uuid_v4("00000000-0000-0000-0000-000000000000"));
+    }
+
+    #[test]
+    fn native_diagnostics_never_elevates_temporal_visibility_to_owner_proof() {
+        let no_runtime = serde_json::to_value(native_diagnostic_result(None, false, None)).unwrap();
+        assert_eq!(no_runtime["temporal_connection_verified"], false);
+        assert_eq!(no_runtime["checks"]["temporal_read"]["verdict"], "not_checked");
+        assert_eq!(no_runtime["execution_readiness"], "not_ready");
+
+        let namespace_verified = serde_json::to_value(native_diagnostic_result(
+            Some((2, 1)),
+            true,
+            Some(direct_pure::TemporalReadProbe {
+                verified: true,
+                reason: direct_pure::TemporalReadProbeReason::NamespaceVisibilityReadVerified,
+                elapsed_ms: 12,
+            }),
+        ))
+        .unwrap();
+        assert_eq!(namespace_verified["temporal_connection_verified"], true);
+        assert_eq!(
+            namespace_verified["checks"]["temporal_read"]["verdict"],
+            "verified"
+        );
+        assert_eq!(
+            namespace_verified["checks"]["temporal_read"]["elapsed_ms"],
+            12
+        );
+        assert_eq!(namespace_verified["owner_heartbeat_verified"], false);
+        assert_eq!(
+            namespace_verified["checks"]["owner_pollers"]["verdict"],
+            "not_checked"
+        );
+        assert_eq!(
+            namespace_verified["checks"]["history_receipt"]["verdict"],
+            "not_checked"
+        );
+        assert_eq!(
+            namespace_verified["execution_readiness"],
+            "temporal_read_verified_owner_unverified"
+        );
+    }
+
+    #[test]
+    fn native_payload_rejects_nested_duplicate_keys_before_typed_decode() {
+        let mut command = command(NativeMcpAction::Validate);
+        for ambiguous in [
+            r#"{"steps":[],"steps":[]}"#,
+            r#"{"input":{"raw_text":"one","raw_text":"two"}}"#,
+        ] {
+            command.payload_json = ambiguous.into();
+            assert!(parse_payload(&command).is_err());
+        }
     }
 
     #[test]

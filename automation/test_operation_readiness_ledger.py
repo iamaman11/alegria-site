@@ -32,7 +32,8 @@ class ActionReadinessLedgerTests(unittest.TestCase):
         self.assertEqual(summary["proposed_ports_only"], 38)
         for gate in (
             "installed_owner_verified", "direct_executable_verified",
-            "independent_temporal_history_verified", "authenticated_user_start_verified",
+            "independent_temporal_history_verified", "owner_receipt_verified",
+            "effect_receipt_verified", "authenticated_user_start_verified",
             "candidate_user_accepted",
         ):
             self.assertEqual(summary[gate], 0, gate)
@@ -48,7 +49,11 @@ class ActionReadinessLedgerTests(unittest.TestCase):
             "entity_spans::EntitySpanInput",
         )
         self.assertEqual(ex02["runtime_gates"]["owner_installed"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["owner_polling"], "not_verified")
         self.assertEqual(ex02["runtime_gates"]["direct_executable"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["temporal_server_history"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["owner_receipt"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["effect_receipt"], "not_verified")
         self.assertEqual(ex02["runtime_gates"]["user_accepted"], "not_accepted")
         self.assertIn("trusted_owner_validate_and_direct_execute", ex02["missing_gates"])
         pdf = by_id["acquisition.pdf.parse@1"]
@@ -110,7 +115,22 @@ class ActionReadinessLedgerTests(unittest.TestCase):
             ex02["structural_owner"]["input_schemas"]["input"]["revision"], 1
         )
         self.assertEqual(ex02["runtime_gates"]["owner_installed"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["temporal_server_history"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["owner_receipt"], "not_verified")
+        self.assertEqual(ex02["runtime_gates"]["effect_receipt"], "not_verified")
         self.assertIn("authenticated_installed_owner_build", ex02["missing_gates"])
+
+    def test_source_evidence_kind_cannot_claim_runtime_attestation(self) -> None:
+        for operation in self.report["operations"]:
+            evidences = operation["evidence"]
+            self.assertTrue(evidences)
+            self.assertTrue(all(item["verification"] in (
+                "reviewed_source_only", "planning_only", "untrusted_external_report"
+            ) for item in evidences))
+            self.assertNotIn("runtime_verified", [item["verification"] for item in evidences])
+            self.assertEqual(operation["runtime_gates"]["temporal_server_history"], "not_verified")
+            self.assertEqual(operation["runtime_gates"]["owner_receipt"], "not_verified")
+            self.assertEqual(operation["runtime_gates"]["user_accepted"], "not_accepted")
 
     def test_malformed_external_catalog_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "structural catalog audit"):

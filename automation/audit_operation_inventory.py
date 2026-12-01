@@ -675,24 +675,28 @@ def action_readiness_ledger(
         evidence = [{
             "kind": "reviewed_action_plan",
             "path": ACTION_MATRIX.relative_to(ROOT).as_posix(),
+            "verification": "reviewed_source_only",
             "proves": "selected_action_id_and_candidate_mapping_only",
         }]
         if has_source:
             evidence.append({
                 "kind": "checked_rust_source",
                 "path": declared[operation],
+                "verification": "reviewed_source_only",
                 "proves": "concrete_operation_input_output_failure_declaration_only",
             })
         else:
             evidence.append({
                 "kind": "proposed_port_schema",
                 "path": ACTION_MATRIX.relative_to(ROOT).as_posix(),
+                "verification": "planning_only",
                 "proves": "unimplemented_planning_port_shape_only",
             })
         if has_descriptor:
             evidence.append({
                 "kind": "external_structural_catalog_report",
                 "path": None,
+                "verification": "untrusted_external_report",
                 "proves": "well_formed_owner_descriptor_not_authentic_installation",
             })
         operations.append({
@@ -717,7 +721,13 @@ def action_readiness_ledger(
             },
             "runtime_gates": {
                 "owner_installed": "not_verified",
+                "owner_polling": "not_verified",
                 "direct_executable": "not_verified",
+                "temporal_server_history": "not_verified",
+                "owner_receipt": "not_verified",
+                "effect_receipt": "not_verified",
+                # Kept for previously generated read-only reports: the
+                # combined gate cannot pass until *both* independent facts do.
                 "independent_temporal_history_and_receipt": "not_verified",
                 "authenticated_user_start_and_readback": "not_verified",
                 "user_accepted": "not_accepted",
@@ -731,7 +741,9 @@ def action_readiness_ledger(
                 + [
                     "authenticated_installed_owner_build",
                     "trusted_owner_validate_and_direct_execute",
-                    "independent_temporal_history_and_effect_receipts",
+                    "independent_temporal_server_history",
+                    "independent_owner_receipt_verification",
+                    "independent_effect_receipt_verification_if_applicable",
                     "authenticated_user_start_and_readback",
                     "explicit_candidate_acceptance",
                 ]
@@ -776,6 +788,8 @@ def action_readiness_ledger(
             "installed_owner_verified": 0,
             "direct_executable_verified": 0,
             "independent_temporal_history_verified": 0,
+            "owner_receipt_verified": 0,
+            "effect_receipt_verified": 0,
             "authenticated_user_start_verified": 0,
             "candidate_user_accepted": 0,
         },

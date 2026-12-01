@@ -16,6 +16,7 @@ on:
           - comprehensive
           - worker-image
           - site-architect-images
+          - site-architect-native-canary
           - dependency-refresh
           - physical-study
       expected_source_sha:
@@ -2614,6 +2615,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_docker_boundary.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_image_artifact.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1
+          pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_canary_image_artifact.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_pilot_acceptance.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_direct_pure.ps1
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1
@@ -3510,6 +3512,180 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+  # Isolated pre-merge *artifact*, never a release or installation. This
+  # explicit manual operation builds only the native orchestrator, using an
+  # already green exact PR head. It cannot change the accepted-main package,
+  # stable image tags, public Worker, or Windows B. A PR merge is not a way to
+  # bypass the physical canary gate.
+  package-site-architect-canary:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+      inputs.operation == 'site-architect-native-canary' &&
+      github.ref == 'refs/heads/feat/cloudflare-full-mcp-async' &&
+      github.sha == inputs.expected_source_sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      SOURCE_SHA: ${{ inputs.expected_source_sha }}
+      CANARY_BRANCH: feat/cloudflare-full-mcp-async
+    steps:
+      - name: Checkout the exact non-main candidate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+
+      - name: Require this exact PR head, source tree, and prior successful full PR CI
+        id: provenance
+        uses: actions/github-script@v8
+        env:
+          EXPECTED_SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          EXPECTED_BRANCH: ${{ env.CANARY_BRANCH }}
+        with:
+          script: |
+            const { execFileSync } = require('node:child_process');
+            const expected = process.env.EXPECTED_SOURCE_SHA;
+            const branch = process.env.EXPECTED_BRANCH;
+            if (!/^[0-9a-f]{40}$/.test(expected) || context.sha !== expected ||
+                context.ref !== `refs/heads/${branch}`) {
+              throw new Error('Canary requires the exact selected PR branch head');
+            }
+            const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+            if (git('rev-parse', 'HEAD') !== expected || git('status', '--porcelain') !== '') {
+              throw new Error('Canary checkout is not the clean exact source commit');
+            }
+            const sourceTree = git('rev-parse', 'HEAD^{tree}');
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner, repo: context.repo.repo, pull_number: 152,
+            });
+            if (pr.state !== 'open' || pr.base.ref !== 'main' ||
+                pr.head.repo.full_name !== context.repo.owner + '/' + context.repo.repo ||
+                pr.head.ref !== branch || pr.head.sha !== expected) {
+              throw new Error('Source is not the active canonical siteArchitect native MCP PR head');
+            }
+            // This branch must be current with main. The exact merge-ref tree
+            // is required to equal the candidate tree; otherwise prior PR CI
+            // may have tested different source bytes.
+            const { data: mergeRef } = await github.rest.git.getRef({
+              owner: context.repo.owner, repo: context.repo.repo, ref: 'pull/152/merge',
+            });
+            const { data: mergeCommit } = await github.rest.git.getCommit({
+              owner: context.repo.owner, repo: context.repo.repo,
+              commit_sha: mergeRef.object.sha,
+            });
+            if (mergeCommit.tree.sha !== sourceTree) {
+              throw new Error('PR merge source tree differs from candidate source tree');
+            }
+            const { data: runs } = await github.rest.actions.listWorkflowRunsForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              head_sha: expected, event: 'pull_request', per_page: 100,
+            });
+            const candidates = runs.workflow_runs.filter(run =>
+              run.name === 'ci' && run.head_sha === expected &&
+              run.status === 'completed' && run.conclusion === 'success');
+            const mustPass = ['CI', 'impact', 'verify', 'rust-e2e-temporal-harness',
+              'Native Windows first-site operator regression'];
+            let attested = null;
+            for (const run of candidates.slice(0, 5)) {
+              const { data: jobs } = await github.rest.actions.listJobsForWorkflowRun({
+                owner: context.repo.owner, repo: context.repo.repo,
+                run_id: run.id, per_page: 100,
+              });
+              if (jobs.total_count !== jobs.jobs.length) {
+                throw new Error('Canary cannot inspect the complete PR CI job set');
+              }
+              const success = new Set(jobs.jobs.filter(j => j.conclusion === 'success').map(j => j.name));
+              if (mustPass.every(name => success.has(name))) { attested = run; break; }
+            }
+            if (!attested) {
+              throw new Error('No complete successful PR CI for this exact source SHA');
+            }
+            core.setOutput('source_tree_sha', sourceTree);
+            core.setOutput('pr_ci_run_id', String(attested.id));
+            core.info(`CANARY_SOURCE_ATTESTED sha=${expected} tree=${sourceTree} pr_ci=${attested.id}`);
+
+      - name: Set up official Docker Buildx builder
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build only the isolated native MCP orchestrator candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="alegria-site-architect-native-canary:${SOURCE_SHA}"
+          docker buildx build --load --platform linux/amd64 \
+            --file infra/site_architect/Dockerfile.images \
+            --target orchestrator --tag "$tag" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            --label "by.alegria.source-head-sha=$SOURCE_SHA" \
+            --label 'by.alegria.site-architect-native-canary=true' \
+            --cache-from 'type=gha,scope=site-architect-native' .
+          test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.site-architect-native-canary"}}' "$tag")" = true
+          test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' "$tag")" = "$SOURCE_SHA"
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$tag")" = '["/usr/local/bin/temporal_orchestrator"]'
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --entrypoint /bin/sh "$tag" -ec 'test -x /usr/local/bin/temporal_orchestrator'
+
+      - name: Create canary-only image archive and exact-source identity manifest
+        shell: bash
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/site-architect-native-canary-artifact
+          SOURCE_TREE_SHA: ${{ steps.provenance.outputs.source_tree_sha }}
+          TESTED_PR_CI_RUN_ID: ${{ steps.provenance.outputs.pr_ci_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACT_DIR"
+          tag="alegria-site-architect-native-canary:${SOURCE_SHA}"
+          docker save "$tag" | gzip -1 > "$ARTIFACT_DIR/site-architect-native-canary.tar.gz"
+          (cd "$ARTIFACT_DIR" && sha256sum site-architect-native-canary.tar.gz > site-architect-native-canary.tar.gz.sha256)
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          source = os.environ['SOURCE_SHA']
+          tree = os.environ['SOURCE_TREE_SHA']
+          pr_ci = int(os.environ['TESTED_PR_CI_RUN_ID'])
+          root = Path(os.environ['ARTIFACT_DIR'])
+          tag = f'alegria-site-architect-native-canary:{source}'
+          image_id = subprocess.check_output(['docker','image','inspect','--format','{{.Id}}',tag], text=True).strip()
+          archive_sha = (root / 'site-architect-native-canary.tar.gz.sha256').read_text().split()[0]
+          if not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id):
+              raise SystemExit('Invalid canary image identity')
+          payload = {
+              'schema_revision': 1, 'channel': 'pr_native_canary',
+              'source_sha': source, 'source_tree_sha': tree,
+              'source_ref': 'refs/heads/feat/cloudflare-full-mcp-async',
+              'pr_number': 152, 'tested_pr_ci_run_id': pr_ci,
+              'archive_sha256': archive_sha,
+              'image': {'owner': 'orchestrator', 'tag': tag, 'image_id': image_id},
+          }
+          (root / 'manifest.json').write_text(json.dumps(payload, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+          PY
+
+      - name: Attest the exact native canary archive
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-native-canary-artifact/site-architect-native-canary.tar.gz
+
+      - name: Attest its independent exact image identity manifest
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-native-canary-artifact/manifest.json
+
+      - name: Upload isolated, non-production native canary image
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-architect-native-canary-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/site-architect-native-canary-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
   # A manual lockfile refresh is also a mode of this single workflow. It may
   # update only a reviewed non-main branch; its candidate still needs PR CI.

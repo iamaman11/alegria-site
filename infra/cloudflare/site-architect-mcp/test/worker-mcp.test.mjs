@@ -53,8 +53,34 @@ export default {
             : action === "validate" ? "valid"
             : action === "cancel_run" ? "cancel_requested"
             : action === "get_run" ? "running" : "available";
+          const handle = {
+            request_id: proof.request_id,
+            parent_workflow_id: "alegria-operation-dag-v2-" + proof.request_id,
+          };
+          const evidence = action === "list_operations" ? { operations: [] }
+            : action === "get_operation" ? { operation: { contract: { reference: payload.operation } } }
+            : action === "validate" ? {
+              validation_level: "installed_pure_contract_and_dag_structure_only",
+              step_count: payload.steps.length, plan_hash: "synthetic-plan-hash",
+              owner_dto_validated: false, execution_started: false,
+            }
+            : action === "execute" || action === "execute_dag" ? {
+              ...handle, status: "accepted", step_count: action === "execute" ? 1 : payload.steps.length,
+              parent_workflow_run_id: "synthetic-server-run-id",
+            }
+            : action === "get_run" ? { ...handle, status: "temporal_running", history_event_count: 1 }
+            : action === "cancel_run" ? { ...handle, status: "cancel_requested", cancellation_observed: false }
+            : action === "diagnostics" ? {
+              private_ingress: true, transport_signature_verified: true,
+              installed_catalog_readable: true, temporal_configured: true,
+            }
+            : action === "compare_runs" ? {
+              first_request_id: payload.first_request_id, second_request_id: payload.second_request_id,
+              same_plan: false, same_observed_owner_results: false,
+              comparison_level: "temporal_history_and_unverified_owner_receipts",
+            } : {};
           return Response.json({ schema_revision: 1, action, request_id: proof.request_id, status,
-            result: { proof_action: action, payload, parent_workflow_id: "alegria-operation-dag-v2-" + proof.request_id } });
+            result: { ...evidence, proof_action: action, payload } });
         },
       },
     } : env;

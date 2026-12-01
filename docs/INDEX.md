@@ -2,12 +2,48 @@
 
 Этот индекс фиксирует, какие файлы в `docs/` являются источником истины, а какие — domain-spec, reference или immutable artifacts.
 
-## Путь запроса до публикации
+## siteArchitect: один пользовательский путь
+
+**Продукт:** `siteArchitect 0.1.0`. ChatGPT выбирает установленную операцию
+или составляет типизированный рецепт, проверяет его и запускает через
+**один** Temporal DAG. Изменение входа, порядка или совместимых связей между
+установленными операциями не требует новой сборки Rust/Worker/Docker.
+
+**Нормативные источники по областям:** [#150](https://github.com/iamaman11/alegria-site/issues/150)
+задаёт штатное исполнение, интерфейс, диагностику и порядок принятия;
+[#94](https://github.com/iamaman11/alegria-site/issues/94) — предметную матрицу
+52 кандидатов / 55 спроектированных действий;
+[#43](https://github.com/iamaman11/alegria-site/issues/43) — модульность и CI;
+[#107](https://github.com/iamaman11/alegria-site/issues/107) — Windows B/Docker CONTROL.
+Код, SQL/протоколы и проверки на удалённом каноническом `main` определяют
+фактическую реализацию. Draft PR, CI fixture, локальный catalog-audit или
+этот индекс не удостоверяют runtime-готовность.
+
+| Пользовательское действие | Штатный механизм | Что подтверждается |
+|---|---|---|
+| Посмотреть/настроить инструмент | Cloudflare MCP `list_operations`, `get_operation`, `validate` → доверенный каталог/проверка плана | Контракт и структурная допустимость; owner `ValidateOnly` и доступность отдельно |
+| Запустить одно действие или сценарий | `execute` / `execute_dag` → приватный Rust ingress → Temporal Parent → owner Child | Асинхронный Start с неизменным `request_id`; не завершение и не внешний эффект |
+| Получить результат | `get_run` → серверная Temporal History и owner receipt | Наблюдённое исполнение; owner/provider attestation требует независимой сверки |
+| Управлять и разбирать результаты | `cancel_run`, `compare_runs`, `diagnostics` | Запрос отмены, ограниченное сравнение и точные диагностические факты |
+
+**Статус на 01.12.2026:** полный native Cloudflare MCP находится в
+[Draft PR #152](https://github.com/iamaman11/alegria-site/pull/152),
+а не в каноническом `main` и не принят физически. Не описывать девять новых
+команд как уже подключённые к ChatGPT. Действующий исторический
+`site_architect_run_one`/SQL grant — только старый пилотный путь, а не
+норма для новых pure-операций. Для действий с внешними эффектами нужна
+установленная `ExecutionPolicy` и независимые receipts; это ещё не готово.
+
+Подробности: [единый типизированный контракт](SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md),
+[операторская диагностика](SITE_ARCHITECT_DIAGNOSTICS.md),
+[физическая приёмка native canary](SITE_ARCHITECT_NATIVE_PILOT_RUNBOOK.md).
+
+## Исторический путь до публикации сайта
 
 | Переход | Владелец и результат |
 |---|---|
-| Утверждённый запрос → резервирование | [siteArchitect MCP](../infra/cloudflare/site-architect-mcp/README.md) передаёт UUID запроса в native ingress. `request_reserved` подтверждает резервирование. |
-| Резервирование → выполнение | [Temporal и PostgreSQL](ARCHITECTURE_BOUNDARIES.md) ведут историю исполнения и долговечные результаты. Для пилота исполнение подтверждается отдельно по точному workflow. |
+| Исторический one-step pilot | [Операторский архив](OPS_SITE_ARCHITECT_OPERATOR_V1.md) описывает `request_reserved`, SQL grant и signed ingress. Эти объекты не нужны для новых native pure-запусков. |
+| Legacy-сценарий сайта | [Temporal и PostgreSQL](ARCHITECTURE_BOUNDARIES.md) ведут историю и долговечные результаты старого бизнес-процесса; он не является вторым siteArchitect DAG-исполнителем. |
 | CMS-ревизия → сайт | [Контур публикации](../infra/cloudflare/seo-static/README.md) требует утверждённой ревизии, непустого релиза и HTTPS-проверки. Там же зафиксирован статус приёмки. |
 
 ## Priority Order
@@ -19,9 +55,13 @@
    - `app/db/schema.sql`
    - `app/contracts/proto/**`
    - `automation/**`
-2. Canonical owner document
+2. siteArchitect execution plan and domain matrix (only in their own areas)
+   - [#150](https://github.com/iamaman11/alegria-site/issues/150) — native execution / диагностика
+   - [#94](https://github.com/iamaman11/alegria-site/issues/94) — матрица предметных действий
+   - [SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md](SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md) — контракт целевого пути из Draft PR, не runtime-аттестация
+3. Canonical owner document for the historical site-build runtime
    - [V6_Expert_Truth_Graph_Runtime.md](V6_Expert_Truth_Graph_Runtime.md)
-3. Current runtime and implementation satellites
+4. Current runtime and implementation satellites
    - [V5_Runtime_Contract.md](V5_Runtime_Contract.md)
    - [V5_Truth_Extraction_LLM_Contract.md](V5_Truth_Extraction_LLM_Contract.md)
    - [V5_SEO_Graph_And_Retrieval_Projection_Spec.md](V5_SEO_Graph_And_Retrieval_Projection_Spec.md)
@@ -35,14 +75,14 @@
    - [V6_10_10_COMPLETION_PLAN.md](V6_10_10_COMPLETION_PLAN.md)
    - [SEO_SUPERSITE_10_10_EXECUTION_PLAN.md](SEO_SUPERSITE_10_10_EXECUTION_PLAN.md)
    - [V5_SEO_Identity_And_Applicability_Hardening_Plan.md](V5_SEO_Identity_And_Applicability_Hardening_Plan.md)
-4. Superseded V5 owner/execution docs
+5. Superseded V5 owner/execution docs
    - [V5_Ultimate_Extraction_Protocol.md](V5_Ultimate_Extraction_Protocol.md)
    - [SUPERSITE_10_10_EXPERT_GAP_CLOSURE_PLAN.md](SUPERSITE_10_10_EXPERT_GAP_CLOSURE_PLAN.md)
-5. Current domain/reference docs
+6. Current domain/reference docs
    - [DOMAIN_MODEL.md](DOMAIN_MODEL.md)
-6. Research / backlog / reference snapshots
+7. Research / backlog / reference snapshots
    - everything explicitly marked below as `research` or `reference`
-7. Immutable run artifacts
+8. Immutable run artifacts
    - machine-generated files under `docs/` root listed below
    - machine-generated evidence under `docs/runs/**`
 
@@ -53,6 +93,10 @@
 | File | Class | Implementation status | Role |
 |---|---|---|---|
 | [INDEX.md](INDEX.md) | current | live | documentation map and priority rules |
+| [SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md](SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md) | target-contract | Draft PR #152, not deployed | one native typed operation/DAG/History architecture under #150 |
+| [SITE_ARCHITECT_DIAGNOSTICS.md](SITE_ARCHITECT_DIAGNOSTICS.md) | target-diagnostics | partial, physical acceptance pending | one request ID, observable phases, failure/readiness proof and minimal user-facing explanation |
+| [SITE_ARCHITECT_NATIVE_PILOT_RUNBOOK.md](SITE_ARCHITECT_NATIVE_PILOT_RUNBOOK.md) | ops-canary | infrastructure preflight only | isolated canary acceptance; no claim of native E2E |
+| [OPS_SITE_ARCHITECT_OPERATOR_V1.md](OPS_SITE_ARCHITECT_OPERATOR_V1.md) | legacy-ops-reference | historical pilot and local authoring | old SQL grant/stdio pilot; newer native path is defined by #150 |
 | [V6_Expert_Truth_Graph_Runtime.md](V6_Expert_Truth_Graph_Runtime.md) | current-canonical-owner | live | single owner-document for active runtime, target expert flow, authority boundaries, and execution sequence |
 | [V6_SeoSiteBuildWorkflow_Working_Plan.md](V6_SeoSiteBuildWorkflow_Working_Plan.md) | current-execution-satellite | live | versioned detailed working plan for the canonical 56-step site-build flow under `V6`, executed by `SeoSiteBuildCanonicalCutoverWorkflow` |
 | [V6_Support_Process_Registry.md](V6_Support_Process_Registry.md) | current-support-plane-registry | live | named support processes outside the 56-step flow, with contracts, owners, evidence, and automation coverage |

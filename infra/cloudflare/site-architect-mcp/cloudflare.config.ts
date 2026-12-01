@@ -34,7 +34,14 @@ export default defineConfig({
     compatibilityDate: "2026-11-27",
     compatibilityFlags: ["nodejs_compat"],
     workersDev: publicRelease,
-    observability: { enabled: true, traces: { enabled: true } },
+    // Pilot operations must be traceable by request UUID without exposing
+    // query-string material in Cloudflare's invocation diagnostics.
+    observability: {
+      enabled: true,
+      redactQueryString: true,
+      logs: { enabled: true, headSamplingRate: 1 },
+      traces: { enabled: true, headSamplingRate: 1 },
+    },
     env: {
       // Set only with Cloudflare's secret management; never committed as text.
       NATIVE_MCP_SIGNING_KEY_HEX: bindings.secret(),
