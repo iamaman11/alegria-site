@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE_RUST = ROOT / "app/rust/crates/operation_protocol/src/signed_native_mcp_v1.rs"
+NATIVE_ADAPTER = ROOT / "app/rust/services/temporal_orchestrator/src/native_mcp.rs"
 NATIVE_TYPESCRIPT = ROOT / "infra/cloudflare/site-architect-mcp/src/native.ts"
 NATIVE_TOOLS = ROOT / "infra/cloudflare/site-architect-mcp/src/native_tools.ts"
 TYPED_SPEC = ROOT / "docs/SITE_ARCHITECT_TYPED_EXECUTION_CONTRACT.md"
@@ -27,7 +28,126 @@ def matching_actions(source: str, pattern: str) -> list[str]:
     return re.findall(pattern, source, flags=re.MULTILINE)
 
 
-def check(rust: str, typescript: str, tools: str, spec: str) -> list[str]:
+def rust_wire_enum(source: str, enum_name: str) -> list[str]:
+    """Decode only simple serde snake_case unit variants, never guess renames."""
+    match = re.search(
+        rf'#\[serde\(rename_all = "snake_case"\)\]\s*enum {enum_name}\s*\{{(?P<body>[^{{}}]*)\}}',
+        source,
+    )
+    if not match:
+        return []
+    body = re.sub(r"(?m)//[^\n]*", "", match["body"])
+    variants = [variant.strip() for variant in body.split(",") if variant.strip()]
+    if not variants or any(
+        not re.fullmatch(r"[A-Z][A-Za-z0-9]*", variant)
+        or re.search(r"[A-Z]{2}", variant)
+        for variant in variants
+    ):
+        return []
+    return [re.sub(r"(?<!^)([A-Z])", r"_\1", variant).lower() for variant in variants]
+
+
+def ts_literal_enum(source: str, enum_name: str) -> list[str]:
+    match = re.search(
+        rf"\bconst {enum_name}\s*=\s*z\.enum\(\[(?P<body>.*?)\]\)",
+        source, flags=re.DOTALL,
+    )
+    if not match or not re.fullmatch(
+        r'\s*"[a-z_]+"(?:\s*,\s*"[a-z_]+")*\s*,?\s*', match["body"]
+    ):
+        return []
+    return re.findall(r'"([a-z_]+)"', match["body"])
+
+
+def check_wire_status_parity(native_adapter: str, typescript: str) -> list[str]:
+    """Static serde/Zod parity; not a Temporal/runtime attestation.
+
+    TS intentionally accepts a bounded *string* error code, not a closed code
+    enum. Therefore we check Rust codes against that exact lexical wire bound,
+    but do not claim a one-to-one code-set comparison that TS cannot express.
+    """
+    errors: list[str] = []
+    result = rust_wire_enum(native_adapter, "NativeObservationStatus")
+    failure = rust_wire_enum(native_adapter, "NativeErrorStatus")
+    codes = rust_wire_enum(native_adapter, "NativeErrorCode")
+    ts_result = ts_literal_enum(typescript, "resultStatus")
+    ts_failure = ts_literal_enum(typescript, "errorStatus")
+    for label, left, right in (
+        ("observed result statuses", result, ts_result),
+        ("error statuses", failure, ts_failure),
+    ):
+        if not left or not right or len(left) != len(set(left)) or len(right) != len(set(right)) \
+                or set(left) != set(right):
+            errors.append(f"native Rust/TypeScript {label} drift: Rust={left}, TypeScript={right}")
+
+    # `NativeReply` is a closed two-variant Rust enum, not one struct with two
+    # optional fields. The Worker must reject each opposite-variant field.
+    reply = re.search(
+        r'(?s)#\[serde\(untagged\)\]\s*enum NativeReply\s*\{'
+        r'\s*Observation\s*\{(?P<observation>[^{}]*)\},'
+        r'\s*Error\s*\{(?P<error>[^{}]*)\},\s*\}',
+        native_adapter,
+    )
+    if not reply:
+        errors.append("native Rust reply must have untagged Observation/Error variants")
+    else:
+        observation = reply["observation"]
+        error = reply["error"]
+        if not re.search(r"\bstatus:\s*NativeObservationStatus\b", observation) \
+                or not re.search(r"\bresult:\s*Value\b", observation) \
+                or re.search(r"\bcode\s*:", observation):
+            errors.append("native Rust Observation must contain result but no code")
+        if not re.search(r"\bstatus:\s*NativeErrorStatus\b", error) \
+                or not re.search(r"\bcode:\s*NativeErrorCode\b", error) \
+                or re.search(r"\bresult\s*:", error):
+            errors.append("native Rust Error must contain code but no result")
+
+    response = re.search(
+        r'export const nativeResponseSchema\s*=\s*z\.discriminatedUnion\("status",\s*\['
+        r'(?P<body>.*?)\]\);', typescript, flags=re.DOTALL,
+    )
+    if not response:
+        errors.append("Cloudflare native reply must use a status-discriminated union")
+    else:
+        body = response["body"]
+        observation = next((line for line in body.splitlines() if "status: resultStatus" in line), "")
+        error = next((line for line in body.splitlines() if "status: errorStatus" in line), "")
+        if body.count("z.strictObject(") != 2 or not all((
+            "result: z.record(" in observation,
+            "code: z.never().optional()" in observation,
+            "code: z.string().regex(/^[a-z0-9_]{1,96}$/)" in error,
+            "result: z.never().optional()" in error,
+        )):
+            errors.append("Cloudflare result/error reply shape or error-code bound drift")
+    if not codes or len(codes) != len(set(codes)) or any(
+        not re.fullmatch(r"[a-z0-9_]{1,96}", code) for code in codes
+    ):
+        errors.append("native Rust error codes exceed the Cloudflare bounded string contract")
+
+    # A status may be valid in the wire union but invalid for a particular
+    # action. Preserve action allowlists without accepting unknown additions.
+    allowed_block = re.search(
+        r'const allowedReplyStatuses\s*:\s*Record<.*?>\s*=\s*\{(?P<body>.*?)\n\};',
+        typescript, flags=re.DOTALL,
+    )
+    allowed = {} if not allowed_block else {
+        match["action"]: re.findall(r'"([a-z_]+)"', match["statuses"])
+        for match in re.finditer(
+            r'(?m)^\s*(?P<action>[a-z_]+):\s*new Set\(\[(?P<statuses>[^\]]*)\]\)',
+            allowed_block["body"],
+        )
+    }
+    all_statuses = set(result) | set(failure)
+    if set(allowed) != EXPECTED_ACTIONS or any(
+        not statuses or len(statuses) != len(set(statuses))
+        or not set(statuses) <= all_statuses
+        for statuses in allowed.values()
+    ) or not all_statuses <= set().union(*(set(row) for row in allowed.values())):
+        errors.append("Cloudflare per-action native reply status allowlist drift")
+    return errors
+
+
+def check(rust: str, native_adapter: str, typescript: str, tools: str, spec: str) -> list[str]:
     errors: list[str] = []
     rust_block = re.search(
         r"impl NativeMcpAction\s*\{(?P<body>.*?)\n\}", rust, flags=re.DOTALL
@@ -78,12 +198,14 @@ def check(rust: str, typescript: str, tools: str, spec: str) -> list[str]:
         errors.append("typed spec must distinguish schema-only from installed routes")
     if "не заявление, что effectful native execution уже" not in spec:
         errors.append("typed spec must not claim effectful native execution as implemented")
+    errors.extend(check_wire_status_parity(native_adapter, typescript))
     return errors
 
 
 def main() -> int:
     failures = check(
         NATIVE_RUST.read_text(encoding="utf-8"),
+        NATIVE_ADAPTER.read_text(encoding="utf-8"),
         NATIVE_TYPESCRIPT.read_text(encoding="utf-8"),
         NATIVE_TOOLS.read_text(encoding="utf-8"),
         TYPED_SPEC.read_text(encoding="utf-8"),

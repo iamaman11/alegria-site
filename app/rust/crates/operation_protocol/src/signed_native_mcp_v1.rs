@@ -7,7 +7,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const NATIVE_MCP_MAX_WIRE_BYTES: usize = 70_000;
+// The signed command embeds up to 64 KiB of canonical payload JSON as a JSON
+// string. Backslashes and quotes may therefore occupy twice as many bytes
+// in the outer HTTP envelope. Reserve bounded space for pinned identity,
+// signatures and field names, without accepting unbounded request bodies.
+// This cap covers the canonical Worker serializer, not arbitrary 6x \u escapes.
+pub const NATIVE_MCP_MAX_WIRE_BYTES: usize = 144 * 1024;
 pub const NATIVE_MCP_MAX_PAYLOAD_BYTES: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +141,77 @@ pub fn verify_signed_native_mcp_command_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn signed_command(payload_json: String) -> SignedNativeMcpCommandV1 {
+        let key = [0xabu8; 32];
+        let mut command = SignedNativeMcpCommandV1 {
+            schema_revision: 1,
+            request_id: Uuid::new_v4().to_string(),
+            issuer: "https://auth.example.test".into(),
+            resource: "https://mcp.example.test/mcp".into(),
+            subject: "signed_subject".into(),
+            action: NativeMcpAction::Execute,
+            issued_at_unix_seconds: 1000,
+            expires_at_unix_seconds: 1030,
+            nonce: Uuid::new_v4().to_string(),
+            payload_sha256_hex: hex::encode(Sha256::digest(payload_json.as_bytes())),
+            payload_json,
+            signature_hex: String::new(),
+        };
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&key).unwrap();
+        mac.update(canonical_message(&command).as_bytes());
+        command.signature_hex = hex::encode(mac.finalize().into_bytes());
+        command
+    }
+
+    #[test]
+    fn canonical_double_encoded_json_with_many_escapes_remains_within_wire_budget() {
+        let key = [0xabu8; 32];
+        // All are valid owner JSON objects within the 64 KiB payload cap.
+        // A 70,000-byte *outer* limit previously rejected these before HMAC.
+        for raw_text in [
+            "\\".repeat(32_000),
+            "\n".repeat(32_000),
+            "\u{0001}".repeat(10_000),
+        ] {
+            let payload = serde_json::json!({"input": {"raw_text": raw_text}}).to_string();
+            assert!(payload.len() <= NATIVE_MCP_MAX_PAYLOAD_BYTES);
+            let command = signed_command(payload);
+            let wire = serde_json::to_vec(&command).unwrap();
+            assert!(wire.len() > 70_000, "exercise the historical rejected size");
+            assert!(wire.len() <= NATIVE_MCP_MAX_WIRE_BYTES);
+            assert!(verify_signed_native_mcp_command_v1(
+                &wire,
+                &key,
+                "https://auth.example.test",
+                "https://mcp.example.test/mcp",
+                "signed_subject",
+                1002,
+            )
+            .is_ok());
+        }
+    }
+
+    #[test]
+    fn excessive_outer_wire_is_rejected_even_when_decoded_payload_is_valid() {
+        let key = [0xabu8; 32];
+        let command = signed_command(r#"{"input":{"raw_text":"safe"}}"#.into());
+        let mut wire = serde_json::to_vec(&command).unwrap();
+        let padding = NATIVE_MCP_MAX_WIRE_BYTES + 1 - wire.len();
+        wire.extend(std::iter::repeat_n(b' ', padding));
+        assert_eq!(wire.len(), NATIVE_MCP_MAX_WIRE_BYTES + 1);
+        assert_eq!(
+            verify_signed_native_mcp_command_v1(
+                &wire,
+                &key,
+                "https://auth.example.test",
+                "https://mcp.example.test/mcp",
+                "signed_subject",
+                1002,
+            ),
+            Err("invalid_wire_size")
+        );
+    }
 
     #[test]
     fn signed_mcp_proof_rejects_mutated_payload_and_cross_action_replay() {
