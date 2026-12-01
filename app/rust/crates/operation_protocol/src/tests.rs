@@ -429,7 +429,11 @@ fn entire_plan_has_bounded_nodes_and_bytes_before_topology_or_hashing() {
         .collect();
     let checked = plan(within_limit);
     assert_eq!(
-        checked.validate(&catalog()).unwrap().execution_order().len(),
+        checked
+            .validate(&catalog())
+            .unwrap()
+            .execution_order()
+            .len(),
         DAG_MAX_NODES
     );
 

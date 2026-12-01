@@ -583,7 +583,10 @@ mod tests {
             json!({"receipt": {"plan_hash": "aabb"}}),
         ))
         .unwrap();
-        assert_eq!(observation["status"], "completed_history_observed_owner_unverified");
+        assert_eq!(
+            observation["status"],
+            "completed_history_observed_owner_unverified"
+        );
         assert_eq!(observation["action"], "get_run");
         assert_eq!(observation["request_id"], command.request_id);
         assert!(observation.get("result").is_some());

@@ -824,7 +824,10 @@ mod tests {
             declarations[0].declaration,
             TrustedDeclarationKindV1::SchemaOnlyPure
         );
-        assert_eq!(declarations[1].contract.reference.id.as_str(), "test.owner.pure");
+        assert_eq!(
+            declarations[1].contract.reference.id.as_str(),
+            "test.owner.pure"
+        );
         assert_eq!(
             declarations[1].declaration,
             TrustedDeclarationKindV1::PinnedRoute
