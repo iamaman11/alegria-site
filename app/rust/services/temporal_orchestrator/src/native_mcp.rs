@@ -552,7 +552,10 @@ pub(super) async fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::{to_bytes, Body}, http::{Method, Request}};
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Method, Request},
+    };
     use hmac::{Hmac, Mac};
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
@@ -581,10 +584,15 @@ mod tests {
         };
         let message = format!(
             "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
-            command.request_id, command.issuer, command.resource,
-            command.subject, command.action.as_str(),
-            command.issued_at_unix_seconds, command.expires_at_unix_seconds,
-            command.nonce, payload_sha256_hex,
+            command.request_id,
+            command.issuer,
+            command.resource,
+            command.subject,
+            command.action.as_str(),
+            command.issued_at_unix_seconds,
+            command.expires_at_unix_seconds,
+            command.nonce,
+            payload_sha256_hex,
         );
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&TEST_KEY).unwrap();
         mac.update(message.as_bytes());
@@ -603,12 +611,14 @@ mod tests {
 
     async fn post_wire(wire: Vec<u8>) -> (StatusCode, Value) {
         let response = test_router()
-            .oneshot(Request::builder()
-                .method(Method::POST)
-                .uri("/v1/site-architect/command")
-                .header("content-type", "application/json")
-                .body(Body::from(wire))
-                .unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/site-architect/command")
+                    .header("content-type", "application/json")
+                    .body(Body::from(wire))
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let status = response.status();
@@ -619,10 +629,16 @@ mod tests {
 
     #[tokio::test]
     async fn private_http_ingress_accepts_signed_diagnostics_without_temporal_or_catalog() {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let wire = serde_json::to_vec(&signed_http_command(
-            NativeMcpAction::Diagnostics, "{}", now,
-        )).unwrap();
+            NativeMcpAction::Diagnostics,
+            "{}",
+            now,
+        ))
+        .unwrap();
         let (status, reply) = post_wire(wire).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply["schema_revision"], 1);
@@ -635,7 +651,10 @@ mod tests {
 
     #[tokio::test]
     async fn private_http_ingress_rejects_tampering_identity_expiry_and_oversize() {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let valid = signed_http_command(NativeMcpAction::Diagnostics, "{}", now);
         let mut tampered_action = valid.clone();
         tampered_action.action = NativeMcpAction::Execute;
@@ -651,7 +670,10 @@ mod tests {
         }
 
         let mut oversize = serde_json::to_vec(&valid).unwrap();
-        oversize.extend(std::iter::repeat_n(b' ', NATIVE_MCP_MAX_WIRE_BYTES + 1 - oversize.len()));
+        oversize.extend(std::iter::repeat_n(
+            b' ',
+            NATIVE_MCP_MAX_WIRE_BYTES + 1 - oversize.len(),
+        ));
         let (status, _) = post_wire(oversize).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
