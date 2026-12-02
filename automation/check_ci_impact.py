@@ -1743,6 +1743,8 @@ class ImpactFixtures(unittest.TestCase):
             "automation/report_sccache_failures.py",
             "automation/check_json_boundary_policy.py",
             "automation/check_json_boundary_policy_tests.py",
+            "automation/check_operation_wire_boundary.py",
+            "automation/test_operation_wire_boundary.py",
             "automation/measure_owner_rebuild.py",
             "automation/check_owner_rebuild.py",
         ):
@@ -1835,6 +1837,33 @@ class ImpactFixtures(unittest.TestCase):
                 result = self.impact(*checker_paths, unknown)
                 self.assertEqual(result["scope"], "full")
                 self.assertEqual(set(result["selected_ci_jobs"]), NONTRUTH_FULL_CI_OWNERS)
+
+    def test_wire_and_topology_audits_preserve_exact_ci_owners(self) -> None:
+        wire = (
+            "automation/check_operation_wire_boundary.py",
+            "automation/test_operation_wire_boundary.py",
+        )
+        topology = "infra/temporal/check_v3_evaluation_topology.py"
+        checked = self.impact(*wire)
+        self.assertEqual(checked["scope"], "none")
+        self.assertEqual(checked["selected_ci_jobs"], ["verify"])
+        self.assertEqual(checked["selected_images"], [])
+        topo = self.impact(*wire, topology)
+        self.assertEqual(topo["scope"], "none")
+        self.assertEqual(topo["affected_crates"], [])
+        self.assertEqual(topo["selected_images"], [])
+        self.assertEqual(set(topo["selected_ci_jobs"]), {"verify", "stack-temporal-postgres18"})
+        live = self.impact(*wire, topology, "app/rust/services/temporal/src/main.rs")
+        self.assertEqual(live["scope"], "scoped")
+        self.assertIn("temporal_restart", live["selected_suites"])
+        self.assertTrue({"verify", "architecture-and-rust", "stack-temporal-postgres18"}
+                        .issubset(live["selected_ci_jobs"]))
+        for unknown in ("automation/future_wire_checker.py", "infra/temporal/new_runtime_script.py",
+                        "automation/ci_impact.py"):
+            with self.subTest(unknown=unknown):
+                full = self.impact(*wire, topology, unknown)
+                self.assertEqual(full["scope"], "full")
+                self.assertEqual(set(full["selected_ci_jobs"]), NONTRUTH_FULL_CI_OWNERS)
 
     def test_unknown_file_is_full_scope(self) -> None:
         self.assertEqual(self.impact("unmapped/thing.txt")["analysis"], "full")

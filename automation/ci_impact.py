@@ -136,6 +136,13 @@ CI_ONLY_VERIFY_FILES = {
     # all unknown automation drivers remain fail-closed/full.
     "automation/check_json_boundary_policy.py",
     "automation/check_json_boundary_policy_tests.py",
+    # Static wire-contract checkers and their mutation tests are executed by
+    # mandatory verify; neither changes the compiled contracts or owner DTOs.
+    "automation/check_operation_wire_boundary.py",
+    "automation/test_operation_wire_boundary.py",
+    # This read-only source audit also runs in stack-temporal-postgres18.
+    # Keep that existing Compose owner selected by the infra/temporal prefix.
+    "infra/temporal/check_v3_evaluation_topology.py",
     "infra/local/windows_stack.ps1",
     # Exact read-only native operator entrypoint. Its parser is exercised by
     # windows-operator-smoke, not by live Docker/credential access in PR CI.
