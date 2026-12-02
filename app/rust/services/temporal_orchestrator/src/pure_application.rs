@@ -184,6 +184,23 @@ pub(super) async fn cancel(
     history::cancel_observed(client, config, observation).await
 }
 
+pub(super) async fn compare(
+    client: Client,
+    config: &TemporalConfig,
+    first: &RequestId,
+    second: &RequestId,
+    tenant: &str,
+) -> Result<history::PureRunComparison, PureApplicationError> {
+    if first.as_str() == second.as_str() {
+        return Err(PureApplicationError::InvalidRunComparison);
+    }
+    let (first, second) = tokio::try_join!(
+        observe(client.clone(), config, first, tenant),
+        observe(client, config, second, tenant),
+    )?;
+    history::compare_observed(first, second)
+}
+
 /// The application receives a typed command with bounded, opaque owner DTO bytes.
 /// The owner remains responsible for concrete Input/Output/Failure semantics.
 pub(super) enum PureRequest {
@@ -294,6 +311,10 @@ pub(super) enum PureApplicationError {
     RunNotCancellable,
     #[error("Temporal cancellation outcome unknown; inspect original History")]
     CancelOutcomeUnknown(#[source] anyhow::Error),
+    #[error("comparison requires two distinct request IDs")]
+    InvalidRunComparison,
+    #[error("comparison requires two completed observed parent receipts")]
+    RunsNotBothCompleted,
     #[error("operation is absent from the installed catalog")]
     OperationNotInstalled,
     #[error("Temporal Start outcome unknown; inspect the original History before retrying")]
@@ -322,9 +343,43 @@ impl PureApplicationError {
             Self::CatalogUnavailable(_) => {
                 ("catalog", "catalog_unavailable", "inspect_installed_catalog")
             }
-            Self::SingleCompile(_) | Self::RecipeCompile(_) => {
-                ("compile", "invalid_pure_plan", "inspect_contract_and_input_ports")
-            }
+            Self::SingleCompile(error) => match error {
+                InlinePureStepV1Error::OperationNotEligible => {
+                    ("contract", "operation_not_eligible", "inspect_installed_catalog")
+                }
+                InlinePureStepV1Error::InvalidInput => {
+                    ("input", "invalid_inline_dto", "inspect_input_budget")
+                }
+                InlinePureStepV1Error::InvalidScope => {
+                    ("input", "invalid_run_scope", "inspect_request_and_tenant")
+                }
+                InlinePureStepV1Error::ContractMismatch => {
+                    ("compile", "contract_mismatch", "inspect_installed_contract")
+                }
+            },
+            Self::RecipeCompile(error) => match error {
+                InlinePureRecipeError::InvalidStepCount => {
+                    ("input", "invalid_step_count", "inspect_recipe_node_budget")
+                }
+                InlinePureRecipeError::InvalidStepIdentity => {
+                    ("input", "invalid_step_identity", "inspect_recipe_step_ids")
+                }
+                InlinePureRecipeError::InvalidScope => {
+                    ("input", "invalid_run_scope", "inspect_request_and_tenant")
+                }
+                InlinePureRecipeError::OperationNotEligible => {
+                    ("contract", "operation_not_eligible", "inspect_installed_catalog")
+                }
+                InlinePureRecipeError::InvalidBinding => {
+                    ("ports", "invalid_binding", "inspect_contract_and_input_ports")
+                }
+                InlinePureRecipeError::InvalidLiteral => {
+                    ("input", "invalid_inline_dto", "inspect_input_budget")
+                }
+                InlinePureRecipeError::ContractMismatch => {
+                    ("compile", "contract_mismatch", "inspect_installed_contract")
+                }
+            },
             Self::InvalidTemporalConfig(_) => {
                 ("configuration", "invalid_temporal_config", "inspect_temporal_configuration")
             }
@@ -339,6 +394,12 @@ impl PureApplicationError {
             }
             Self::CancelOutcomeUnknown(_) => {
                 ("cancel", "cancel_outcome_unknown", "inspect_original_run_history")
+            }
+            Self::InvalidRunComparison => {
+                ("input", "invalid_run_comparison", "supply_two_distinct_request_ids")
+            }
+            Self::RunsNotBothCompleted => {
+                ("compare", "runs_not_both_completed", "inspect_original_run_history")
             }
             Self::OperationNotInstalled => {
                 ("catalog", "operation_not_installed", "inspect_installed_catalog")
@@ -471,6 +532,16 @@ mod tests {
         for value in ["", " tenant", "tenant/a", "a\nother"] {
             assert!(!valid_tenant(value));
         }
+    }
+
+    #[test]
+    fn compiler_diagnostic_preserves_specific_binding_failure() {
+        let diagnostic =
+            PureApplicationError::RecipeCompile(InlinePureRecipeError::InvalidBinding)
+                .diagnostic();
+        assert_eq!(diagnostic.stage, "ports");
+        assert_eq!(diagnostic.code, "invalid_binding");
+        assert_eq!(diagnostic.next_action, "inspect_contract_and_input_ports");
     }
 
     #[test]
