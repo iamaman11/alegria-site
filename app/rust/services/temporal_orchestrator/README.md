@@ -157,8 +157,20 @@ qualify. Owner ValidateOnly checks the concrete DTO before running any child.
 For an unknown Start or a still-running recipe, set the exact request UUID in
 `SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID` and run
 `temporal_orchestrator --read-pure-run` to observe the parent Temporal History.
+Use `--start-pure-one` or `--start-pure-recipe` with the same JSON input
+to return an accepted handle without waiting for completion. These flags and
+the blocking commands share the exact same SDK Start and sealed plan. A
+failed or ambiguous Start returns a typed error; never retry automatically.
+
+The readback binds the exact server Run ID, streams at most 10,000 events
+and 16 MiB within 15 seconds, and checks completed receipt plan identity
+against the canonical server Start and exact step set. Parent Start input
+is bounded to 1 MiB and readback receipt to 192 KiB. It reports whether
+parent plan/receipt consistency was checked, not independent child proof.
 The readback does **not** retry Start and deliberately labels the returned
 owner receipt **unverified**, pending independent child History/owner proof.
+Only the dedicated `pure_application/history.rs` adapter decodes bounded
+native server History JSON; the application and other domain code do not.
 
 This CLI is a local native capability, not a registered ChatGPT MCP `execute`
 tool. Publishing a closed, authenticated ChatGPT transport and proving Windows B
