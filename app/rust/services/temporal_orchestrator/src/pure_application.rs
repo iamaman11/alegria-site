@@ -326,10 +326,7 @@ pub(super) struct TemporalConfig {
 }
 
 impl TemporalConfig {
-    pub(super) fn parse(
-        temporal_url: &str,
-        namespace: &str,
-    ) -> Result<Self, PureApplicationError> {
+    pub(super) fn parse(temporal_url: &str, namespace: &str) -> Result<Self, PureApplicationError> {
         if namespace.is_empty() || namespace.len() > 128 || namespace.trim() != namespace {
             return Err(PureApplicationError::InvalidTemporalConfig(
                 "invalid configured Temporal namespace",
@@ -426,79 +423,125 @@ impl PureApplicationError {
         let (stage, code, next_action) = match self {
             Self::InvalidRequestId => ("input", "invalid_request_id", "supply_canonical_uuid_v4"),
             Self::InvalidTenant => ("configuration", "invalid_tenant", "check_installed_tenant"),
-            Self::CatalogUnavailable(_) => {
-                ("catalog", "catalog_unavailable", "inspect_installed_catalog")
-            }
+            Self::CatalogUnavailable(_) => (
+                "catalog",
+                "catalog_unavailable",
+                "inspect_installed_catalog",
+            ),
             Self::SingleCompile(error) => match error {
-                InlinePureStepV1Error::OperationNotEligible => {
-                    ("contract", "operation_not_eligible", "inspect_installed_catalog")
-                }
-                InlinePureStepV1Error::InvalidInput => {
-                    ("input", "invalid_inline_dto", "inspect_input_budget")
-                }
-                InlinePureStepV1Error::InvalidScope => {
-                    ("input", "invalid_run_scope", "inspect_request_and_tenant")
-                }
-                InlinePureStepV1Error::ContractMismatch => {
-                    ("compile", "contract_mismatch", "inspect_installed_contract")
-                }
+                InlinePureStepV1Error::OperationNotEligible => (
+                    "contract",
+                    "operation_not_eligible",
+                    "inspect_installed_catalog",
+                ),
+                InlinePureStepV1Error::InvalidInput => (
+                    "input",
+                    "invalid_inline_dto",
+                    "inspect_input_budget",
+                ),
+                InlinePureStepV1Error::InvalidScope => (
+                    "input",
+                    "invalid_run_scope",
+                    "inspect_request_and_tenant",
+                ),
+                InlinePureStepV1Error::ContractMismatch => (
+                    "compile",
+                    "contract_mismatch",
+                    "inspect_installed_contract",
+                ),
             },
             Self::RecipeCompile(error) => match error {
-                InlinePureRecipeError::InvalidStepCount => {
-                    ("input", "invalid_step_count", "inspect_recipe_node_budget")
-                }
-                InlinePureRecipeError::InvalidStepIdentity => {
-                    ("input", "invalid_step_identity", "inspect_recipe_step_ids")
-                }
-                InlinePureRecipeError::InvalidScope => {
-                    ("input", "invalid_run_scope", "inspect_request_and_tenant")
-                }
-                InlinePureRecipeError::OperationNotEligible => {
-                    ("contract", "operation_not_eligible", "inspect_installed_catalog")
-                }
-                InlinePureRecipeError::InvalidBinding => {
-                    ("ports", "invalid_binding", "inspect_contract_and_input_ports")
-                }
-                InlinePureRecipeError::InvalidLiteral => {
-                    ("input", "invalid_inline_dto", "inspect_input_budget")
-                }
-                InlinePureRecipeError::ContractMismatch => {
-                    ("compile", "contract_mismatch", "inspect_installed_contract")
-                }
+                InlinePureRecipeError::InvalidStepCount => (
+                    "input",
+                    "invalid_step_count",
+                    "inspect_recipe_node_budget",
+                ),
+                InlinePureRecipeError::InvalidStepIdentity => (
+                    "input",
+                    "invalid_step_identity",
+                    "inspect_recipe_step_ids",
+                ),
+                InlinePureRecipeError::InvalidScope => (
+                    "input",
+                    "invalid_run_scope",
+                    "inspect_request_and_tenant",
+                ),
+                InlinePureRecipeError::OperationNotEligible => (
+                    "contract",
+                    "operation_not_eligible",
+                    "inspect_installed_catalog",
+                ),
+                InlinePureRecipeError::InvalidBinding => (
+                    "ports",
+                    "invalid_binding",
+                    "inspect_contract_and_input_ports",
+                ),
+                InlinePureRecipeError::InvalidLiteral => (
+                    "input",
+                    "invalid_inline_dto",
+                    "inspect_input_budget",
+                ),
+                InlinePureRecipeError::ContractMismatch => (
+                    "compile",
+                    "contract_mismatch",
+                    "inspect_installed_contract",
+                ),
             },
-            Self::InvalidTemporalConfig(_) => {
-                ("configuration", "invalid_temporal_config", "inspect_temporal_configuration")
-            }
-            Self::TemporalConnection(_) => {
-                ("connection", "temporal_unavailable", "inspect_temporal_health")
-            }
-            Self::HistoryUnavailable(_) => {
-                ("history", "history_unavailable", "inspect_original_run_history")
-            }
-            Self::RunNotCancellable => {
-                ("cancel", "run_not_cancellable", "inspect_original_run_history")
-            }
-            Self::CancelOutcomeUnknown(_) => {
-                ("cancel", "cancel_outcome_unknown", "inspect_original_run_history")
-            }
-            Self::InvalidRunComparison => {
-                ("input", "invalid_run_comparison", "supply_two_distinct_request_ids")
-            }
-            Self::RunsNotBothCompleted => {
-                ("compare", "runs_not_both_completed", "inspect_original_run_history")
-            }
-            Self::OperationNotInstalled => {
-                ("catalog", "operation_not_installed", "inspect_installed_catalog")
-            }
-            Self::StartOutcomeUnknown(_) | Self::MissingServerRunId => {
-                ("start", "start_outcome_unknown", "inspect_original_run_before_retry")
-            }
-            Self::ResultNotObserved(_) => {
-                ("result", "result_not_observed", "inspect_original_run_history")
-            }
-            Self::ReceiptMismatch(_) => {
-                ("receipt", "receipt_mismatch", "inspect_original_run_history")
-            }
+            Self::InvalidTemporalConfig(_) => (
+                "configuration",
+                "invalid_temporal_config",
+                "inspect_temporal_configuration",
+            ),
+            Self::TemporalConnection(_) => (
+                "connection",
+                "temporal_unavailable",
+                "inspect_temporal_health",
+            ),
+            Self::HistoryUnavailable(_) => (
+                "history",
+                "history_unavailable",
+                "inspect_original_run_history",
+            ),
+            Self::RunNotCancellable => (
+                "cancel",
+                "run_not_cancellable",
+                "inspect_original_run_history",
+            ),
+            Self::CancelOutcomeUnknown(_) => (
+                "cancel",
+                "cancel_outcome_unknown",
+                "inspect_original_run_history",
+            ),
+            Self::InvalidRunComparison => (
+                "input",
+                "invalid_run_comparison",
+                "supply_two_distinct_request_ids",
+            ),
+            Self::RunsNotBothCompleted => (
+                "compare",
+                "runs_not_both_completed",
+                "inspect_original_run_history",
+            ),
+            Self::OperationNotInstalled => (
+                "catalog",
+                "operation_not_installed",
+                "inspect_installed_catalog",
+            ),
+            Self::StartOutcomeUnknown(_) | Self::MissingServerRunId => (
+                "start",
+                "start_outcome_unknown",
+                "inspect_original_run_before_retry",
+            ),
+            Self::ResultNotObserved(_) => (
+                "result",
+                "result_not_observed",
+                "inspect_original_run_history",
+            ),
+            Self::ReceiptMismatch(_) => (
+                "receipt",
+                "receipt_mismatch",
+                "inspect_original_run_history",
+            ),
         };
         PureDiagnostic {
             stage,

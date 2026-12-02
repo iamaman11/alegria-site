@@ -13,17 +13,17 @@ use std::{
     path::Path,
 };
 
+use crate::pure_application::{
+    self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
+    TemporalConfig, TenantId,
+};
+
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     decode_unique_schema_json, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
     OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
-
-use crate::pure_application::{
-    self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
-    TemporalConfig, TenantId,
-};
 
 const MAX_COMMAND_BYTES: usize = 16_384;
 const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
@@ -264,8 +264,7 @@ pub(super) fn list_from_env() -> Result<()> {
 pub(super) fn get_operation_from_stdin() -> Result<()> {
     ensure_enabled()?;
     let bytes = read_bounded_stdin(MAX_COMMAND_BYTES)?;
-    let operation: OperationRef =
-        serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
+    let operation: OperationRef = serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
     let application = installed_application()?;
     let declaration = application
         .get_operation(&operation)
@@ -319,12 +318,19 @@ pub(super) async fn read_run_from_env() -> Result<()> {
     ensure_enabled()?;
     let request_id = required_request_id()?;
     let context = InstalledRunContext::load()?;
-    let client = context.temporal.connect().await.map_err(report_application_error)?;
-    let observation = pure_application::observe(
-        client, &context.temporal, &request_id, &context.tenant,
-    )
+    let client = context
+        .temporal
+        .connect()
         .await
         .map_err(report_application_error)?;
+    let observation = pure_application::observe(
+        client,
+        &context.temporal,
+        &request_id,
+        &context.tenant,
+    )
+    .await
+    .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&observation)?);
     Ok(())
 }
@@ -335,12 +341,19 @@ pub(super) async fn cancel_run_from_env() -> Result<()> {
     ensure_enabled()?;
     let request_id = required_request_id()?;
     let context = InstalledRunContext::load()?;
-    let client = context.temporal.connect().await.map_err(report_application_error)?;
-    let cancellation = pure_application::cancel(
-        client, &context.temporal, &request_id, &context.tenant,
-    )
+    let client = context
+        .temporal
+        .connect()
         .await
         .map_err(report_application_error)?;
+    let cancellation = pure_application::cancel(
+        client,
+        &context.temporal,
+        &request_id,
+        &context.tenant,
+    )
+    .await
+    .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&cancellation)?);
     Ok(())
 }
@@ -355,17 +368,24 @@ struct PureCompareCommand {
 pub(super) async fn compare_runs_from_stdin() -> Result<()> {
     ensure_enabled()?;
     let bytes = read_bounded_stdin(MAX_COMMAND_BYTES)?;
-    let command: PureCompareCommand =
-        serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
+    let command: PureCompareCommand = serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
     let first = RequestId::parse(&command.first_request_id).map_err(report_application_error)?;
     let second = RequestId::parse(&command.second_request_id).map_err(report_application_error)?;
     let context = InstalledRunContext::load()?;
-    let client = context.temporal.connect().await.map_err(report_application_error)?;
-    let comparison = pure_application::compare(
-        client, &context.temporal, &first, &second, &context.tenant,
-    )
+    let client = context
+        .temporal
+        .connect()
         .await
         .map_err(report_application_error)?;
+    let comparison = pure_application::compare(
+        client,
+        &context.temporal,
+        &first,
+        &second,
+        &context.tenant,
+    )
+    .await
+    .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&comparison)?);
     Ok(())
 }

@@ -153,7 +153,10 @@ fn matches_pure_scope(plan: &ExecutionPlan, request_id: &str, tenant: &str) -> b
         && plan.scope.tenant_id == tenant
         && !plan.nodes.is_empty()
         && plan.allowed_effects.is_empty()
-        && plan.nodes.iter().all(|node| node.permitted_effects.is_empty())
+        && plan
+            .nodes
+            .iter()
+            .all(|node| node.permitted_effects.is_empty())
 }
 
 fn check_parent_receipt(
@@ -215,7 +218,9 @@ pub(crate) async fn observe(
     })
     .await
     .context("Temporal History read outcome unknown")??;
-    let started = events.first().context("native parent Start History not observed")?;
+    let started = events
+        .first()
+        .context("native parent Start History not observed")?;
     let run = decode_parent_start(started, request_id, tenant)?;
     let mut validations = 0;
     let mut executions = 0;
@@ -506,8 +511,14 @@ mod tests {
         artifact.scope.run_id = "second".into();
         artifact.provenance = "second-receipt".into();
         assert_eq!(output_fingerprints(&first), output_fingerprints(&second));
-        first.owner_results.get_mut(&step).unwrap().outputs.get_mut(&port).unwrap().payload =
-            b"two".to_vec();
+        first
+            .owner_results
+            .get_mut(&step)
+            .unwrap()
+            .outputs
+            .get_mut(&port)
+            .unwrap()
+            .payload = b"two".to_vec();
         assert_ne!(output_fingerprints(&first), output_fingerprints(&second));
     }
 

@@ -28,14 +28,13 @@ mod pure_application;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
 mod replay;
+mod worker_config;
 mod workflow;
 
-mod worker_config;
-
 use worker_config::{
-    build_worker_options, checked_live_config, OrchestratorMode,
-    EFFECT_DAG_ORCHESTRATOR_V4_QUEUE, EFFECT_DAG_ORCHESTRATOR_V5_QUEUE,
-    PURE_DAG_ORCHESTRATOR_QUEUE, PURE_DAG_ORCHESTRATOR_V4_QUEUE, PURE_DAG_ORCHESTRATOR_V5_QUEUE,
+    build_worker_options, checked_live_config, OrchestratorMode, EFFECT_DAG_ORCHESTRATOR_V4_QUEUE,
+    EFFECT_DAG_ORCHESTRATOR_V5_QUEUE, PURE_DAG_ORCHESTRATOR_QUEUE, PURE_DAG_ORCHESTRATOR_V4_QUEUE,
+    PURE_DAG_ORCHESTRATOR_V5_QUEUE,
 };
 
 /// Read-only Docker health probe. A valid local catalog and reachable
