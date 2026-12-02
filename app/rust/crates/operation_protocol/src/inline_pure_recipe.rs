@@ -11,16 +11,17 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    owner_content_hash, preflight_unadmitted_site_architect_v2_start, AdmittedArtifactV1,
-    ArtifactBinding, ArtifactId, ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
+    owner_content_hash, preflight_unadmitted_single_operation_v2_start,
+    preflight_unadmitted_site_architect_v2_start, AdmittedArtifactV1, ArtifactBinding, ArtifactId,
+    ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
     OperationContract, OperationDagRunV6, OperationInstanceId, OperationNode, OperationRef,
     OwnerCommandWireV1, PlanHash, PortId, RunScope, SiteArchitectExpectedStartV1,
     TrustedRouteCatalog, DAG_MAX_NODES, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
 
-const MAX_LITERAL_BYTES: usize = 8 * 1024;
-const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_LITERAL_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
 const MAX_STEP_ID_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,7 +84,7 @@ fn valid_step_id(id: &OperationInstanceId) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-fn valid_scope(tenant_id: &str, run_id: &str) -> bool {
+pub(crate) fn valid_scope(tenant_id: &str, run_id: &str) -> bool {
     !tenant_id.is_empty()
         && tenant_id.len() <= 128
         && tenant_id.trim() == tenant_id
@@ -95,12 +96,35 @@ fn valid_scope(tenant_id: &str, run_id: &str) -> bool {
             .is_some_and(|id| !id.is_nil() && id.to_string() == run_id)
 }
 
-fn result_artifact(step: &OperationInstanceId, port: &PortId) -> ArtifactId {
-    ArtifactId(format!("produced:{}:{}", step.as_str(), port.as_str()))
+/// Frozen single-step artifact names and byte budget are compatibility
+/// details of the old authoring API, not a second plan compiler.
+#[derive(Clone, Copy)]
+pub(crate) enum InlinePureLayout {
+    Recipe,
+    SingleV1,
 }
 
-fn source_artifact(step: &OperationInstanceId, port: &PortId) -> ArtifactId {
-    ArtifactId(format!("source:{}:{}", step.as_str(), port.as_str()))
+impl InlinePureLayout {
+    fn literal_limit(self) -> usize {
+        match self {
+            Self::Recipe => MAX_LITERAL_BYTES,
+            Self::SingleV1 => MAX_TOTAL_LITERAL_BYTES,
+        }
+    }
+
+    fn result_artifact(self, step: &OperationInstanceId, port: &PortId) -> ArtifactId {
+        match self {
+            Self::Recipe => ArtifactId(format!("produced:{}:{}", step.as_str(), port.as_str())),
+            Self::SingleV1 => "result".into(),
+        }
+    }
+
+    fn source_artifact(self, step: &OperationInstanceId, port: &PortId) -> ArtifactId {
+        match self {
+            Self::Recipe => ArtifactId(format!("source:{}:{}", step.as_str(), port.as_str())),
+            Self::SingleV1 => "source".into(),
+        }
+    }
 }
 
 /// One reusable compiler for arbitrary *installed* pure owner graphs.
@@ -111,11 +135,40 @@ pub fn compile_inline_pure_recipe(
     run_id: &str,
     recipe: &InlinePureRecipe,
 ) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureRecipeError> {
+    compile_inline_pure_recipe_inner(
+        installed,
+        tenant_id,
+        run_id,
+        recipe,
+        InlinePureLayout::Recipe,
+    )
+}
+
+pub(crate) fn compile_inline_pure_recipe_inner(
+    installed: &TrustedRouteCatalog,
+    tenant_id: &str,
+    run_id: &str,
+    recipe: &InlinePureRecipe,
+    layout: InlinePureLayout,
+) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureRecipeError> {
     if !valid_scope(tenant_id, run_id) {
         return Err(InlinePureRecipeError::InvalidScope);
     }
     if recipe.steps.is_empty() || recipe.steps.len() > DAG_MAX_NODES {
         return Err(InlinePureRecipeError::InvalidStepCount);
+    }
+
+    if matches!(layout, InlinePureLayout::SingleV1)
+        && (recipe.steps.len() != 1
+            || recipe.steps[0].id.as_str() != "one_step"
+            || recipe.steps[0].inputs.len() != 1
+            || !recipe.steps[0].after.is_empty()
+            || !matches!(
+                recipe.steps[0].inputs.values().next(),
+                Some(InlinePureSource::Literal { .. })
+            ))
+    {
+        return Err(InlinePureRecipeError::InvalidBinding);
     }
 
     // Collect only independently installed owner contracts first. Produced
@@ -131,6 +184,9 @@ pub fn compile_inline_pure_recipe(
             .contract(&step.operation)
             .ok_or(InlinePureRecipeError::OperationNotEligible)?;
         if contract.idempotency != IdempotencyPolicy::Pure || !contract.effects.is_empty() {
+            return Err(InlinePureRecipeError::OperationNotEligible);
+        }
+        if matches!(layout, InlinePureLayout::SingleV1) && contract.outputs.len() != 1 {
             return Err(InlinePureRecipeError::OperationNotEligible);
         }
         if step.inputs.keys().collect::<BTreeSet<_>>()
@@ -163,12 +219,12 @@ pub fn compile_inline_pure_recipe(
                     if payload.is_empty()
                         || payload.first() != Some(&b'{')
                         || payload.last() != Some(&b'}')
-                        || payload.len() > MAX_LITERAL_BYTES
+                        || payload.len() > layout.literal_limit()
                         || total_bytes > MAX_TOTAL_LITERAL_BYTES
                     {
                         return Err(InlinePureRecipeError::InvalidLiteral);
                     }
-                    let id = source_artifact(&step.id, port);
+                    let id = layout.source_artifact(&step.id, port);
                     let schema = contract.inputs[port].clone();
                     external_artifacts.insert(
                         id.clone(),
@@ -204,7 +260,7 @@ pub fn compile_inline_pure_recipe(
                     ArtifactBinding::Produced {
                         producer: producer.clone(),
                         port: producer_port.clone(),
-                        artifact: result_artifact(producer, producer_port),
+                        artifact: layout.result_artifact(producer, producer_port),
                     }
                 }
             };
@@ -213,7 +269,7 @@ pub fn compile_inline_pure_recipe(
         let outputs = contract
             .outputs
             .keys()
-            .map(|port| (port.clone(), result_artifact(&step.id, port)))
+            .map(|port| (port.clone(), layout.result_artifact(&step.id, port)))
             .collect();
         nodes.push(OperationNode {
             instance: step.id.clone(),
@@ -271,8 +327,15 @@ pub fn compile_inline_pure_recipe(
             .map(|(id, artifact)| (id.clone(), owner_content_hash(&artifact.payload)))
             .collect(),
     };
-    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
-        .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    match layout {
+        InlinePureLayout::Recipe => {
+            preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
+        }
+        InlinePureLayout::SingleV1 => {
+            preflight_unadmitted_single_operation_v2_start(&run, installed, &expected)
+        }
+    }
+    .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
     Ok((run, expected))
 }
 
