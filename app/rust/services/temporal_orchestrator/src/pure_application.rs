@@ -17,8 +17,8 @@ use operation_protocol::{
 use serde::Serialize;
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
-    WorkflowGetResultOptions, WorkflowIdConflictPolicy, WorkflowIdReusePolicy,
-    WorkflowListOptions, WorkflowStartOptions,
+    WorkflowGetResultOptions, WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowListOptions,
+    WorkflowStartOptions,
 };
 use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use tokio::time::timeout;
@@ -110,10 +110,7 @@ impl PureApplication {
     pub(super) fn load(tenant: TenantId, path: &Path) -> Result<Self, PureApplicationError> {
         let catalog =
             load_trusted_owner_bundle(path).map_err(PureApplicationError::CatalogUnavailable)?;
-        Ok(Self {
-            tenant,
-            catalog,
-        })
+        Ok(Self { tenant, catalog })
     }
 
     pub(super) fn list_operations(&self) -> Result<PureCatalogSnapshot, PureApplicationError> {
@@ -434,38 +431,26 @@ impl PureApplicationError {
                     "operation_not_eligible",
                     "inspect_installed_catalog",
                 ),
-                InlinePureStepV1Error::InvalidInput => (
-                    "input",
-                    "invalid_inline_dto",
-                    "inspect_input_budget",
-                ),
-                InlinePureStepV1Error::InvalidScope => (
-                    "input",
-                    "invalid_run_scope",
-                    "inspect_request_and_tenant",
-                ),
-                InlinePureStepV1Error::ContractMismatch => (
-                    "compile",
-                    "contract_mismatch",
-                    "inspect_installed_contract",
-                ),
+                InlinePureStepV1Error::InvalidInput => {
+                    ("input", "invalid_inline_dto", "inspect_input_budget")
+                }
+                InlinePureStepV1Error::InvalidScope => {
+                    ("input", "invalid_run_scope", "inspect_request_and_tenant")
+                }
+                InlinePureStepV1Error::ContractMismatch => {
+                    ("compile", "contract_mismatch", "inspect_installed_contract")
+                }
             },
             Self::RecipeCompile(error) => match error {
-                InlinePureRecipeError::InvalidStepCount => (
-                    "input",
-                    "invalid_step_count",
-                    "inspect_recipe_node_budget",
-                ),
-                InlinePureRecipeError::InvalidStepIdentity => (
-                    "input",
-                    "invalid_step_identity",
-                    "inspect_recipe_step_ids",
-                ),
-                InlinePureRecipeError::InvalidScope => (
-                    "input",
-                    "invalid_run_scope",
-                    "inspect_request_and_tenant",
-                ),
+                InlinePureRecipeError::InvalidStepCount => {
+                    ("input", "invalid_step_count", "inspect_recipe_node_budget")
+                }
+                InlinePureRecipeError::InvalidStepIdentity => {
+                    ("input", "invalid_step_identity", "inspect_recipe_step_ids")
+                }
+                InlinePureRecipeError::InvalidScope => {
+                    ("input", "invalid_run_scope", "inspect_request_and_tenant")
+                }
                 InlinePureRecipeError::OperationNotEligible => (
                     "contract",
                     "operation_not_eligible",
@@ -476,16 +461,12 @@ impl PureApplicationError {
                     "invalid_binding",
                     "inspect_contract_and_input_ports",
                 ),
-                InlinePureRecipeError::InvalidLiteral => (
-                    "input",
-                    "invalid_inline_dto",
-                    "inspect_input_budget",
-                ),
-                InlinePureRecipeError::ContractMismatch => (
-                    "compile",
-                    "contract_mismatch",
-                    "inspect_installed_contract",
-                ),
+                InlinePureRecipeError::InvalidLiteral => {
+                    ("input", "invalid_inline_dto", "inspect_input_budget")
+                }
+                InlinePureRecipeError::ContractMismatch => {
+                    ("compile", "contract_mismatch", "inspect_installed_contract")
+                }
             },
             Self::InvalidTemporalConfig(_) => (
                 "configuration",
@@ -677,14 +658,16 @@ mod tests {
         ));
         assert!(matches!(report.owner_runtime, DiagnosticCheck::NotAssessed));
         assert!(matches!(report.owner_history, DiagnosticCheck::NotAssessed));
-        assert!(matches!(report.user_acceptance, DiagnosticCheck::NotAssessed));
+        assert!(matches!(
+            report.user_acceptance,
+            DiagnosticCheck::NotAssessed
+        ));
     }
 
     #[test]
     fn compiler_diagnostic_preserves_specific_binding_failure() {
         let diagnostic =
-            PureApplicationError::RecipeCompile(InlinePureRecipeError::InvalidBinding)
-                .diagnostic();
+            PureApplicationError::RecipeCompile(InlinePureRecipeError::InvalidBinding).diagnostic();
         assert_eq!(diagnostic.stage, "ports");
         assert_eq!(diagnostic.code, "invalid_binding");
         assert_eq!(diagnostic.next_action, "inspect_contract_and_input_ports");

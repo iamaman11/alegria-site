@@ -307,7 +307,10 @@ fn output_fingerprints(
                 .map(|(port, artifact)| {
                     (
                         port.clone(),
-                        (artifact.schema.clone(), owner_content_hash(&artifact.payload)),
+                        (
+                            artifact.schema.clone(),
+                            owner_content_hash(&artifact.payload),
+                        ),
                     )
                 })
                 .collect();
