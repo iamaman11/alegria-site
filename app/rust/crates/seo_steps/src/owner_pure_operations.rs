@@ -782,7 +782,11 @@ impl Operation for BuildInformationArchitecture {
     type Failure = PlanningFailureV1;
 
     fn contract() -> OperationContract {
-        pure_contract("planning.ia.build", "planning.ia_input", "planning.site_tree")
+        pure_contract(
+            "planning.ia.build",
+            "planning.ia_input",
+            "planning.site_tree",
+        )
     }
 }
 
@@ -827,27 +831,39 @@ impl OwnerPureOperation for BuildInformationArchitecture {
         )
         .map_err(|_| PlanningFailureV1::InvalidScope)?;
         Ok(IaBuildOutputV1 {
-            page_nodes: output.page_nodes.into_iter().map(PlannedPageV1::from).collect(),
-            page_blueprints: output.page_blueprints.into_iter().map(|b| PlannedBlueprintV1 {
-                blueprint_key: b.blueprint_key,
-                page_type_key: b.page_type_key,
-                dominant_intent: b.dominant_intent,
-                scope_class: b.scope_class,
-                blueprint_version: b.blueprint_version,
-                status: b.status,
-                required_sections: b.required_sections,
-                title_pattern: b.title_pattern,
-                canonical_url_family: b.canonical_url_family,
-            }).collect(),
-            cannibalization_conflicts: output.cannibalization_conflicts.into_iter().map(|c| PlanningConflictV1 {
-                conflict_key: c.conflict_key,
-                scope_signature: c.scope_signature,
-                page_key_a: c.page_key_a,
-                page_key_b: c.page_key_b,
-                conflict_reason: c.conflict_reason,
-                severity: c.severity,
-                status: c.status,
-            }).collect(),
+            page_nodes: output
+                .page_nodes
+                .into_iter()
+                .map(PlannedPageV1::from)
+                .collect(),
+            page_blueprints: output
+                .page_blueprints
+                .into_iter()
+                .map(|b| PlannedBlueprintV1 {
+                    blueprint_key: b.blueprint_key,
+                    page_type_key: b.page_type_key,
+                    dominant_intent: b.dominant_intent,
+                    scope_class: b.scope_class,
+                    blueprint_version: b.blueprint_version,
+                    status: b.status,
+                    required_sections: b.required_sections,
+                    title_pattern: b.title_pattern,
+                    canonical_url_family: b.canonical_url_family,
+                })
+                .collect(),
+            cannibalization_conflicts: output
+                .cannibalization_conflicts
+                .into_iter()
+                .map(|c| PlanningConflictV1 {
+                    conflict_key: c.conflict_key,
+                    scope_signature: c.scope_signature,
+                    page_key_a: c.page_key_a,
+                    page_key_b: c.page_key_b,
+                    conflict_reason: c.conflict_reason,
+                    severity: c.severity,
+                    status: c.status,
+                })
+                .collect(),
         })
     }
 }
@@ -892,7 +908,11 @@ impl Operation for RecommendInternalLinks {
     type Failure = PlanningFailureV1;
 
     fn contract() -> OperationContract {
-        pure_contract("planning.links.recommend", "planning.link_input", "planning.link_plan")
+        pure_contract(
+            "planning.links.recommend",
+            "planning.link_input",
+            "planning.link_plan",
+        )
     }
 }
 
@@ -914,7 +934,16 @@ impl OwnerPureOperation for RecommendInternalLinks {
                 || page.scope_signature.trim().is_empty()
                 || !page.canonical_url_path.starts_with('/')
                 || page.canonical_url_path.starts_with("//")
-                || !matches!(page.lifecycle_state.as_str(), "planned" | "blocked" | "published" | "active" | "deprecated" | "stale" | "needs_rebuild")
+                || !matches!(
+                    page.lifecycle_state.as_str(),
+                    "planned"
+                        | "blocked"
+                        | "published"
+                        | "active"
+                        | "deprecated"
+                        | "stale"
+                        | "needs_rebuild"
+                )
                 || !keys.insert(page.page_node_key.as_str())
                 || !paths.insert((&page.scope_signature, &page.canonical_url_path))
             {
@@ -933,23 +962,27 @@ impl OwnerPureOperation for RecommendInternalLinks {
             });
         }
         pages.sort_by(|a, b| a.key.cmp(&b.key));
-        let links = recommend_links(&pages, &input.topics_by_cluster, input.max_optional_per_page as usize)
-            .into_iter()
-            .map(|link| PlannedLinkV1 {
-                key: link.key,
-                scope_signature: link.scope,
-                source_key: link.source_key,
-                target_key: link.target_key,
-                role: link.role.into(),
-                anchor_strategy: link.anchor_strategy.into(),
-                required: link.required,
-                score: link.score,
-                status: link.status.into(),
-                reason: link.reason.into(),
-                shared_topics: link.shared_topics,
-                graph_confidence: link.graph_confidence,
-            })
-            .collect();
+        let links = recommend_links(
+            &pages,
+            &input.topics_by_cluster,
+            input.max_optional_per_page as usize,
+        )
+        .into_iter()
+        .map(|link| PlannedLinkV1 {
+            key: link.key,
+            scope_signature: link.scope,
+            source_key: link.source_key,
+            target_key: link.target_key,
+            role: link.role.into(),
+            anchor_strategy: link.anchor_strategy.into(),
+            required: link.required,
+            score: link.score,
+            status: link.status.into(),
+            reason: link.reason.into(),
+            shared_topics: link.shared_topics,
+            graph_confidence: link.graph_confidence,
+        })
+        .collect();
         Ok(LinkPlanOutputV1 { links })
     }
 }
@@ -1014,7 +1047,10 @@ mod tests {
         let tree = BuildInformationArchitecture::evaluate(&input).unwrap();
         assert_eq!(tree.page_nodes.len(), 2);
         assert!(tree.cannibalization_conflicts.is_empty());
-        assert_eq!(tree, BuildInformationArchitecture::evaluate(&input).unwrap());
+        assert_eq!(
+            tree,
+            BuildInformationArchitecture::evaluate(&input).unwrap()
+        );
         let mut link_input = LinkPlanInputV1 {
             tree,
             max_optional_per_page: 2,
@@ -1022,16 +1058,31 @@ mod tests {
         };
         let links = RecommendInternalLinks::evaluate(&link_input).unwrap();
         assert_eq!(links.links.len(), 2);
-        assert!(links.links.iter().all(|l| l.required && l.status == "candidate"));
+        assert!(links
+            .links
+            .iter()
+            .all(|l| l.required && l.status == "candidate"));
         link_input.tree.page_nodes.reverse();
-        assert_eq!(links, RecommendInternalLinks::evaluate(&link_input).unwrap());
+        assert_eq!(
+            links,
+            RecommendInternalLinks::evaluate(&link_input).unwrap()
+        );
         link_input.tree.page_nodes[0].scope_signature = "foreign".into();
-        assert!(RecommendInternalLinks::evaluate(&link_input).unwrap().links.is_empty());
+        assert!(RecommendInternalLinks::evaluate(&link_input)
+            .unwrap()
+            .links
+            .is_empty());
         link_input.max_optional_per_page = 0;
-        assert!(matches!(RecommendInternalLinks::evaluate(&link_input), Err(PlanningFailureV1::InvalidBudget)));
+        assert!(matches!(
+            RecommendInternalLinks::evaluate(&link_input),
+            Err(PlanningFailureV1::InvalidBudget)
+        ));
         let mut invalid = input;
         invalid.scope.scope_signature = Some("forged".into());
-        assert!(matches!(BuildInformationArchitecture::evaluate(&invalid), Err(PlanningFailureV1::InvalidScope)));
+        assert!(matches!(
+            BuildInformationArchitecture::evaluate(&invalid),
+            Err(PlanningFailureV1::InvalidScope)
+        ));
     }
 
     #[test]

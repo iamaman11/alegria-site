@@ -17,9 +17,9 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
-    OpportunityBuildFailureV1, PlanningFailureV1, RecommendInternalLinks,
-    OwnerPureOperation, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
+    BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules,
+    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
+    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
     SerpNormalizeFailureV1,
 };
 
@@ -217,11 +217,17 @@ pub fn seo_steps_owner_schemas(
             WireRole::SerializeFailure,
         )?)?,
         owner_schema::<BuildInformationArchitecture>(descriptor::<PlanningFailureV1>(
-            &ArtifactSchema { id: ArtifactTypeId::from("planning.failure"), revision: 1 },
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("planning.failure"),
+                revision: 1,
+            },
             WireRole::SerializeFailure,
         )?)?,
         owner_schema::<RecommendInternalLinks>(descriptor::<PlanningFailureV1>(
-            &ArtifactSchema { id: ArtifactTypeId::from("planning.failure"), revision: 1 },
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("planning.failure"),
+                revision: 1,
+            },
             WireRole::SerializeFailure,
         )?)?,
     ];

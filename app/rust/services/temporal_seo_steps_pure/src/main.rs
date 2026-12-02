@@ -23,8 +23,8 @@ use seo_steps::operation_owner_schema_json::{
     execute_seo_steps_pure, seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
-    owner_pure_contracts, BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules,
-    NormalizeSerpQueries, PrepareOpportunityInput, RecommendInternalLinks,
+    owner_pure_contracts, BuildInformationArchitecture, BuildSeoOpportunities,
+    ExtractProceduralRules, NormalizeSerpQueries, PrepareOpportunityInput, RecommendInternalLinks,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
