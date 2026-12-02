@@ -249,8 +249,14 @@ fn build_fact_assertions_preserves_generic_scope_and_exact_caller_evidence() {
     unknown.uncertainty_flags = vec!["applicability_unresolved".into()];
     input.facts = vec![hardware.clone(), unknown.clone(), furniture.clone()];
     let output = BuildFactAssertionsV1::evaluate(&input);
-    assert_eq!(output.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
-    assert_eq!(output.assertions, vec![furniture.clone(), hardware, unknown]);
+    assert_eq!(
+        output.evidence_basis,
+        CandidateEvidenceBasisV1::CallerSupplied
+    );
+    assert_eq!(
+        output.assertions,
+        vec![furniture.clone(), hardware, unknown]
+    );
     assert!(output.rejected.is_empty());
     input.facts.reverse();
     assert_eq!(output, BuildFactAssertionsV1::evaluate(&input));
@@ -285,7 +291,10 @@ fn build_fact_assertions_wire_rejects_duplicate_keys_and_forged_authority() {
     validate_truth_pure_input(&operation, valid.as_bytes()).unwrap();
     for invalid in [
         valid.replace(r#""amount":5"#, r#""amount":5,"amount":2"#),
-        valid.replace(r#""candidate_id":"furniture-1""#, r#""candidate_id":"furniture-1","verified":true"#),
+        valid.replace(
+            r#""candidate_id":"furniture-1""#,
+            r#""candidate_id":"furniture-1","verified":true"#,
+        ),
     ] {
         assert_ne!(valid, invalid);
         assert_eq!(

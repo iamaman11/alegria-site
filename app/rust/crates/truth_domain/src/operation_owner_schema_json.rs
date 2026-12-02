@@ -171,9 +171,9 @@ pub fn execute_truth_pure(
         return evaluate::<DetectContradictionsV1>(payload);
     }
     if operation == &ValidateTruthCandidateV1::contract().reference {
-        return encode_output(&ValidateTruthCandidateV1::evaluate(
-            &decode_unique_input(payload)?,
-        ));
+        return encode_output(&ValidateTruthCandidateV1::evaluate(&decode_unique_input(
+            payload,
+        )?));
     }
     if operation == &BuildFactAssertionsV1::contract().reference {
         return encode_output(&BuildFactAssertionsV1::evaluate(&decode_unique_input(
