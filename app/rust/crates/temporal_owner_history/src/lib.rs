@@ -1,4 +1,7 @@
-//! Independent Temporal server History attestation. Called only from an Activity.
+//! Independent, read-only Temporal server History attestation.
+//!
+//! Runtime adapters call this from an Activity, never from a Workflow body.
+//! This crate has no business owner, provider SDK, or deployment responsibility.
 use anyhow::{bail, ensure, Context, Result};
 use futures::StreamExt;
 use operation_protocol::{
@@ -355,7 +358,7 @@ fn verify_plan_invocation(
 /// Prove native V2 child identity and corroborate each Produced binding against
 /// actual prior sibling completion. The supplied route catalog is installed
 /// worker configuration, never a route snapshot supplied by the caller.
-pub async fn attest_semantic_invocation(
+pub async fn attest_owner_invocation(
     client: &temporalio_client::Client,
     namespace: &str,
     invocation: &OwnerInvocationV1,

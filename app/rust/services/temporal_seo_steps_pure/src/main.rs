@@ -1,22 +1,22 @@
 //! Independently deployable native Temporal pure SEO steps owner.
 //!
 //! Implements the frozen OwnerValidateV1 and OwnerOperationV1 child ABI on a
-//! distinct queue. No Activity, SQL, crawler, provider SDK or network effect
-//! is reachable from these Workflow bodies. The generic V2 DAG parent owns
-//! the business RunScope and owner route pin; this worker checks the exact
-//! compiled owner DTO and checked-dispatch bytes again. It does NOT attest
-//! parent/producer server History or external-source authenticity. Produced
-//! inputs are denied until an independent History-attestation path exists.
+//! distinct queue. No SQL, crawler, provider SDK or business network effect
+//! is reachable from these Workflow bodies. Produced inputs on the explicitly
+//! supported SEO bridge are checked by a read-only Temporal History Activity.
+//! External input remains unattested; no receipt authenticates a source.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    Operation, OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, PortId,
+    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
+    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
+    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::operation_owner_schema_json::{
@@ -24,19 +24,23 @@ use seo_steps::operation_owner_schema_json::{
 };
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
+    PrepareOpportunityInput,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
-use temporalio_macros::{workflow, workflow_methods};
+use temporalio_common::RetryPolicy;
+use temporalio_macros::{activities, workflow, workflow_methods};
+use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
-    ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext, WorkflowContextView,
-    WorkflowResult, WorkflowTermination,
+    ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
+    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use url::Url;
 
 const OWNER_QUEUE_V1: &str = "alegria-seo-steps-pure-owner-v1";
 const OWNER_LIVE_OPT_IN: &str = "ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1";
+const PRODUCED_HISTORY_PATCH: &str = "seo-steps-produced-history-v1";
 static TRUSTED_SEO_STEPS: OnceLock<TrustedRouteCatalog> = OnceLock::new();
 
 fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
@@ -52,10 +56,18 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
         .context("unregistered SEO steps pure operation")
 }
 
+fn supports_produced(operation: &OperationRef) -> bool {
+    operation == &PrepareOpportunityInput::contract().reference
+        || operation == &BuildSeoOpportunities::contract().reference
+}
+
 /// The command is deliberately *only* an empty owner-authored settings DTO;
 /// all actual operation input is the immutable typed artifact on port input.
 /// No untrusted run can choose another owner, effect, route, or provider URL.
-fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
+fn verify_owner_validation_with_produced(
+    request: &OwnerValidationRequestV1,
+    produced_enabled: bool,
+) -> Result<()> {
     request.validate_shape()?;
     let installed = contract(&request.operation)?;
     ensure!(
@@ -65,14 +77,26 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
             && request.command_bytes == b"{}",
         "SEO steps ValidateOnly rejects foreign contract or settings"
     );
-    // The operation Child deliberately refuses Produced inputs until an
-    // independent reader can attest the producer's actual Temporal History.
-    // ValidateOnly must report the same restriction before the parent starts
-    // any Child: accepting an impossible recipe is misleading and unsafe.
+    // ValidateOnly checks the binding shape. The actual Produced bytes and
+    // their reciprocal server History can only be verified at execution.
     ensure!(
-        request.produced_input_ports.is_empty(),
+        request.produced_input_ports.is_empty()
+            || (produced_enabled && supports_produced(&request.operation)),
         "SEO steps Produced input requires independently attested Temporal History"
     );
+    if !request.produced_input_ports.is_empty() {
+        let catalog = TRUSTED_SEO_STEPS
+            .get()
+            .context("SEO owner catalog missing")?;
+        let pinned = catalog.trusted_snapshot_for([&request.operation])?;
+        ensure!(
+            pinned.len() == 1
+                && pinned[0].task_queue == OWNER_QUEUE_V1
+                && request.parent.workflow_id
+                    == operation_dag_parent_workflow_id_v2(&request.scope.run_id),
+            "SEO Produced validation is outside the installed owner route or parent"
+        );
+    }
     for (port, external) in &request.external_inputs {
         ensure!(port == &PortId::from("input"), "foreign SEO steps port");
         validate_seo_steps_pure_input(&request.operation, &external.payload)
@@ -81,21 +105,30 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
     Ok(())
 }
 
-fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
+#[cfg(test)]
+fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
+    verify_owner_validation_with_produced(request, false)
+}
+
+fn checked_invocation(
+    invocation: &OwnerInvocationV1,
+    produced_enabled: bool,
+) -> Result<(
+    &'static TrustedRouteCatalog,
+    OperationContract,
+    &AdmittedArtifactV1,
+)> {
     let catalog = TRUSTED_SEO_STEPS
         .get()
         .context("SEO steps owner catalog is not installed")?;
     invocation.verify_integrity(catalog)?;
-    // The generic dispatch hash proves only self-consistency. A Produced
-    // artifact must be attested against the *actual* preceding child result
-    // and owner receipt observed in server History. No such separately
-    // credentialed History reader is installed for this pure owner yet.
-    // Fail closed rather than laundering a caller-provided producer proof.
+    // Hash consistency is not producer attestation. Only patched workflows
+    // on the reviewed operation path may proceed to the History Activity.
     ensure!(
-        invocation
-            .bound_inputs
-            .values()
-            .all(|bound| matches!(&bound.source, ArtifactBinding::External { .. })),
+        invocation.bound_inputs.values().all(|bound| {
+            matches!(&bound.source, ArtifactBinding::External { .. })
+                || (produced_enabled && supports_produced(&invocation.checked_dispatch.operation))
+        }),
         "SEO steps Produced input requires independently attested Temporal History"
     );
     let checked = &invocation.checked_dispatch;
@@ -115,7 +148,17 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
         .bound_inputs
         .get(&PortId::from("input"))
         .context("SEO steps owner requires one typed input artifact")?;
-    let output_bytes = execute_seo_steps_pure(&checked.operation, &source.artifact.payload)
+    Ok((catalog, installed, &source.artifact))
+}
+
+fn execute_checked(
+    invocation: &OwnerInvocationV1,
+    catalog: &TrustedRouteCatalog,
+    installed: &OperationContract,
+    source: &AdmittedArtifactV1,
+) -> Result<OwnerResultV1> {
+    let checked = &invocation.checked_dispatch;
+    let output_bytes = execute_seo_steps_pure(&checked.operation, &source.payload)
         .map_err(|error| anyhow::anyhow!("SEO steps pure execution rejected: {error:?}"))?;
     let output_hash = owner_content_hash(&output_bytes);
     // A deterministic *pure* receipt, not a durable provider receipt or
@@ -148,6 +191,12 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
     Ok(result)
 }
 
+#[cfg(test)]
+fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
+    let (catalog, installed, source) = checked_invocation(invocation, false)?;
+    execute_checked(invocation, catalog, &installed, source)
+}
+
 #[workflow]
 struct AlegriaOwnerValidateV1Workflow {
     request: OwnerValidationRequestV1,
@@ -163,7 +212,20 @@ impl AlegriaOwnerValidateV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
-        verify_owner_validation(&request).map_err(invalid_input)?;
+        let produced_enabled = !request.produced_input_ports.is_empty()
+            && supports_produced(&request.operation)
+            && ctx.patched(PRODUCED_HISTORY_PATCH);
+        if produced_enabled
+            && ctx.info().workflow_id()
+                != owner_validation_child_workflow_id_v1(
+                    &request.parent,
+                    &request.plan_hash,
+                    &request.instance,
+                )
+        {
+            return Err(invalid_input("unexpected SEO ValidateOnly identity"));
+        }
+        verify_owner_validation_with_produced(&request, produced_enabled).map_err(invalid_input)?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
     }
 }
@@ -185,7 +247,97 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
-        verify_owner_invocation(&invocation).map_err(invalid_input)
+        let produced_enabled = invocation
+            .bound_inputs
+            .values()
+            .any(|bound| matches!(&bound.source, ArtifactBinding::Produced { .. }))
+            && supports_produced(&invocation.checked_dispatch.operation)
+            && ctx.patched(PRODUCED_HISTORY_PATCH);
+        let (catalog, installed, source) =
+            checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
+        if produced_enabled {
+            if ctx.info().workflow_id()
+                != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
+            {
+                return Err(invalid_input("unexpected SEO operation Child identity"));
+            }
+            let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
+            options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: Duration::from_secs(45),
+                start_to_close: Duration::from_secs(15),
+            };
+            options.retry_policy = Some(RetryPolicy::builder().maximum_attempts(3).build());
+            ctx.execute_activity(
+                SeoStepsHistoryActivities::attest_seo_steps_owner_history_v1,
+                invocation.clone(),
+                options,
+            )
+            .await?;
+        }
+        execute_checked(&invocation, catalog, &installed, source).map_err(invalid_input)
+    }
+}
+
+struct SeoStepsHistoryActivities {
+    client: Client,
+    namespace: String,
+}
+
+#[activities]
+impl SeoStepsHistoryActivities {
+    #[activity(name = "attest_seo_steps_owner_history_v1")]
+    async fn attest_seo_steps_owner_history_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<(), ActivityError> {
+        self.verify_history(&ctx, &invocation).await.map_err(|_| {
+            ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+                "seo_steps_owner_history_unverified",
+            )))
+        })
+    }
+}
+
+impl SeoStepsHistoryActivities {
+    async fn verify_history(
+        &self,
+        ctx: &ActivityContext,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<()> {
+        let (catalog, _, _) = checked_invocation(invocation, true)?;
+        ensure!(
+            supports_produced(&invocation.checked_dispatch.operation)
+                && invocation
+                    .bound_inputs
+                    .values()
+                    .any(|bound| { matches!(&bound.source, ArtifactBinding::Produced { .. }) }),
+            "SEO History Activity is restricted to the Produced bridge"
+        );
+        let info = ctx.info();
+        ensure!(
+            info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
+                && info.task_queue == OWNER_QUEUE_V1,
+            "History attestation belongs to the SEO owner Child"
+        );
+        let execution = TemporalExecutionIdentityV4 {
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .context("Child Workflow ID missing")?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .context("Child Run ID missing")?,
+        };
+        temporal_owner_history::attest_owner_invocation(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            catalog,
+        )
+        .await
     }
 }
 
@@ -195,8 +347,8 @@ fn immutable_build_id(value: &str) -> bool {
         && value.bytes().any(|byte| byte != b'0')
 }
 
-/// No caller-authored route catalog is loaded. Only three compiled
-/// SEO steps contracts are routed to this worker's fixed Task Queue.
+/// Compile this owner's routes on its fixed Task Queue.
+/// A deployment-owned combined catalog is checked separately before use.
 fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     ensure!(
         immutable_build_id(build_id),
@@ -204,14 +356,15 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     );
     let schemas = seo_steps_owner_schemas()?;
     ensure!(
-        schemas.len() == 3,
-        "all three SEO steps owner schemas are required"
+        schemas.len() == 4,
+        "all SEO steps owner schemas are required"
     );
     let mut trusted = TrustedRouteCatalog::default();
     for operation in [
         ExtractProceduralRules::contract().reference,
         NormalizeSerpQueries::contract().reference,
         BuildSeoOpportunities::contract().reference,
+        PrepareOpportunityInput::contract().reference,
     ] {
         let installed = contract(&operation)?;
         schemas
@@ -239,11 +392,12 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
 fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
     let routes = trusted_owner_catalog(build_id)?;
     let schemas = seo_steps_owner_schemas()?;
-    let mut entries = Vec::with_capacity(3);
+    let mut entries = Vec::with_capacity(schemas.len());
     for operation in [
         ExtractProceduralRules::contract().reference,
         NormalizeSerpQueries::contract().reference,
         BuildSeoOpportunities::contract().reference,
+        PrepareOpportunityInput::contract().reference,
     ] {
         let installed = routes
             .catalog()
@@ -274,8 +428,16 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
 
 fn install_catalog() -> Result<()> {
     let build_id = std::env::var("WORKER_BUILD_ID")?;
+    let compiled = trusted_owner_catalog(&build_id)?;
+    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
+        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
+        bundle.verify_compiled_owner_routes(&compiled, &seo_steps_owner_schemas()?)?;
+        bundle.routes
+    } else {
+        compiled
+    };
     TRUSTED_SEO_STEPS
-        .set(trusted_owner_catalog(&build_id)?)
+        .set(catalog)
         .map_err(|_| anyhow::anyhow!("SEO steps owner catalog already installed"))
 }
 
@@ -309,7 +471,12 @@ async fn run_worker() -> Result<()> {
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
     let client = connect_client(&endpoint, &namespace).await?;
-    let mut options = WorkerOptions::new(OWNER_QUEUE_V1).build();
+    let mut options = WorkerOptions::new(OWNER_QUEUE_V1)
+        .register_activities(SeoStepsHistoryActivities {
+            client: client.clone(),
+            namespace,
+        })
+        .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
     options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
     let mut worker =
@@ -373,7 +540,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 3] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 4] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -386,6 +553,10 @@ mod tests {
             (
                 BuildSeoOpportunities::contract().reference,
                 br#"{"serp_patterns":[]}"#,
+            ),
+            (
+                PrepareOpportunityInput::contract().reference,
+                br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#,
             ),
         ]
     }
@@ -449,6 +620,22 @@ mod tests {
             produced.produced_input_ports.insert(PortId::from("input"));
             produced.validate_shape().unwrap();
             assert!(verify_owner_validation(&produced).is_err());
+        }
+    }
+
+    #[test]
+    fn produced_validation_is_restricted_to_reviewed_seo_bridge_operations() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        for (operation, payload) in sample_operations() {
+            let mut request = valid_owner_validation(&operation, payload);
+            request.external_inputs.clear();
+            request.produced_input_ports.insert(PortId::from("input"));
+            request.validate_shape().unwrap();
+            assert!(verify_owner_validation_with_produced(&request, false).is_err());
+            assert_eq!(
+                verify_owner_validation_with_produced(&request, true).is_ok(),
+                supports_produced(&operation)
+            );
         }
     }
 
@@ -523,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn three_independent_one_node_dispatches_produce_typed_receipts() {
+    fn independent_one_node_dispatches_produce_typed_receipts() {
         TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         for (operation, payload) in sample_operations() {
             let invocation = admitted_one_node_invocation(&operation, payload);
@@ -606,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn trusted_catalog_exactly_matches_three_real_owner_schemas() {
+    fn trusted_catalog_exactly_matches_real_owner_schemas() {
         assert!(trusted_owner_catalog("dev").is_err());
         assert!(trusted_owner_catalog(&"0".repeat(40)).is_err());
         let build_id = "a".repeat(40);
@@ -614,7 +801,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         for (operation, _) in sample_operations() {
             let contract = contract(&operation).unwrap();
             assert_eq!(

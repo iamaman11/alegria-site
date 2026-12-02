@@ -69,6 +69,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<ExtractProceduralRules>()?;
     catalog.register::<NormalizeSerpQueries>()?;
     catalog.register::<BuildSeoOpportunities>()?;
+    catalog.register::<PrepareOpportunityInput>()?;
     Ok(catalog)
 }
 
@@ -456,6 +457,77 @@ pub struct OpportunityBuildInputV1 {
     pub graph_context: Option<OpportunityGraphContextV1>,
 }
 
+/// Technical, explicitly typed bridge from PL-02 to PL-03. It does not
+/// invent graph evidence or reconstruct a planning scope from its signature.
+/// Each normalized pattern already carries the canonical scope signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PrepareOpportunityInputFailureV1 {
+    InvalidScope,
+    CountMismatch,
+    InvalidPattern,
+}
+
+impl fmt::Display for PrepareOpportunityInputFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidScope => write!(f, "normalized SERP scope signature is absent"),
+            Self::CountMismatch => write!(f, "normalized SERP pattern count differs"),
+            Self::InvalidPattern => write!(f, "normalized SERP pattern is inconsistent"),
+        }
+    }
+}
+
+impl Error for PrepareOpportunityInputFailureV1 {}
+
+pub struct PrepareOpportunityInput;
+
+impl Operation for PrepareOpportunityInput {
+    type Input = SerpQueryNormalizeOutputV1;
+    type Output = OpportunityBuildInputV1;
+    type Failure = PrepareOpportunityInputFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "seo_steps.prepare_opportunity_input",
+            "seo_steps.serp_query_normalize_output",
+            "seo_steps.opportunity_build_input",
+        )
+    }
+}
+
+impl OwnerPureOperation for PrepareOpportunityInput {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        if input.scope_signature.trim().is_empty() {
+            return Err(PrepareOpportunityInputFailureV1::InvalidScope);
+        }
+        if usize::try_from(input.normalized_query_count).ok() != Some(input.serp_patterns.len()) {
+            return Err(PrepareOpportunityInputFailureV1::CountMismatch);
+        }
+        let mut keys = BTreeSet::new();
+        let mut queries = BTreeSet::new();
+        for pattern in &input.serp_patterns {
+            if pattern.scope_signature != input.scope_signature
+                || pattern.serp_pattern_key.trim().is_empty()
+                || pattern.query_batch_key.trim().is_empty()
+                || pattern.query.trim().is_empty()
+                || pattern.query.trim() != pattern.query
+                || pattern.query.to_lowercase() != pattern.query
+                || !(0.0..=1.0).contains(&pattern.reliability_score)
+                || !keys.insert(pattern.serp_pattern_key.as_str())
+                || !queries.insert(pattern.query.as_str())
+            {
+                return Err(PrepareOpportunityInputFailureV1::InvalidPattern);
+            }
+        }
+        Ok(OpportunityBuildInputV1 {
+            scope: None,
+            serp_patterns: input.serp_patterns.clone(),
+            graph_context: None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OpportunityKeywordClusterV1 {
@@ -599,7 +671,7 @@ mod tests {
     fn typed_schema<T: JsonSchema>() {}
 
     #[test]
-    fn three_operations_have_real_strict_owner_dto_schema_bounds() {
+    fn pure_operations_have_real_strict_owner_dto_schema_bounds() {
         typed_schema::<ProceduralRulesInputV1>();
         typed_schema::<StrictEntityMentionV1>();
         typed_schema::<ProceduralRulesOutputV1>();
@@ -611,10 +683,12 @@ mod tests {
         typed_schema::<OpportunityGraphContextV1>();
         typed_schema::<OpportunityBuildOutputV1>();
         typed_schema::<OpportunityBuildFailureV1>();
+        typed_schema::<PrepareOpportunityInputFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
             BuildSeoOpportunities::contract(),
+            PrepareOpportunityInput::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -623,7 +697,7 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 3);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 4);
     }
 
     #[test]
@@ -688,6 +762,51 @@ mod tests {
             NormalizeSerpQueries::evaluate(&invalid),
             Err(SerpNormalizeFailureV1::InvalidScope)
         );
+    }
+
+    #[test]
+    fn normalized_serp_bridge_preserves_scope_and_rejects_forged_patterns() {
+        let normalized = NormalizeSerpQueries::evaluate(&SerpQueryNormalizeInputV1 {
+            run_id: "bridge-run".into(),
+            query_batch_key: None,
+            scope: None,
+            queries: vec!["visa fee".into(), "visa fee".into(), "visa".into()],
+        })
+        .unwrap();
+        let prepared = PrepareOpportunityInput::evaluate(&normalized).unwrap();
+        assert_eq!(prepared.serp_patterns, normalized.serp_patterns);
+        assert!(prepared.scope.is_none() && prepared.graph_context.is_none());
+        let opportunities = BuildSeoOpportunities::evaluate(&prepared).unwrap();
+        assert_eq!(opportunities.keyword_clusters.len(), 2);
+        assert!(opportunities.keyword_clusters.iter().all(|cluster| {
+            cluster.scope_signature == normalized.scope_signature
+                && cluster.triple_refs.is_empty()
+                && cluster.support_refs.is_empty()
+        }));
+        let mut wrong_count = normalized.clone();
+        wrong_count.normalized_query_count += 1;
+        assert!(matches!(
+            PrepareOpportunityInput::evaluate(&wrong_count),
+            Err(PrepareOpportunityInputFailureV1::CountMismatch)
+        ));
+        let mut wrong_scope = normalized.clone();
+        wrong_scope.serp_patterns[0].scope_signature = "other".into();
+        assert!(matches!(
+            PrepareOpportunityInput::evaluate(&wrong_scope),
+            Err(PrepareOpportunityInputFailureV1::InvalidPattern)
+        ));
+        let mut wrong_score = normalized.clone();
+        wrong_score.serp_patterns[0].reliability_score = f64::NAN;
+        assert!(matches!(
+            PrepareOpportunityInput::evaluate(&wrong_score),
+            Err(PrepareOpportunityInputFailureV1::InvalidPattern)
+        ));
+        let mut duplicate = normalized;
+        duplicate.serp_patterns[1] = duplicate.serp_patterns[0].clone();
+        assert!(matches!(
+            PrepareOpportunityInput::evaluate(&duplicate),
+            Err(PrepareOpportunityInputFailureV1::InvalidPattern)
+        ));
     }
 
     #[test]

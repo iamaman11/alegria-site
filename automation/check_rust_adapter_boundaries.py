@@ -68,7 +68,9 @@ ACQUISITION_PURE_OWNER_TEMPORAL_SDKS = frozenset({
 SEO_STEPS_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_seo_steps_pure" / "Cargo.toml").resolve()
 TRUTH_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_truth_pure" / "Cargo.toml").resolve()
 SEMANTIC_PURE_OWNER_MANIFEST = TEMPORAL_SEMANTIC_PURE_SRC.parent / "Cargo.toml"
-SEMANTIC_HISTORY_SOURCE = (TEMPORAL_SEMANTIC_PURE_SRC / "produced_history.rs").resolve()
+OWNER_HISTORY_MANIFEST = (RUST_ROOT / "crates" / "temporal_owner_history" / "Cargo.toml").resolve()
+OWNER_HISTORY_SOURCE = (OWNER_HISTORY_MANIFEST.parent / "src" / "lib.rs").resolve()
+OWNER_HISTORY_SDKS = frozenset({"temporalio-client", "temporalio-common"})
 WEB_FETCH_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_web_fetch" / "Cargo.toml").resolve()
 PURE_OWNER_RUNTIME_SOURCE_FILES = frozenset({
     (TEMPORAL_SEO_STEPS_PURE_SRC / "main.rs").resolve(),
@@ -210,6 +212,7 @@ MANIFEST_DEP_EXCEPTIONS = {
     SEO_STEPS_PURE_OWNER_MANIFEST: ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     TRUTH_PURE_OWNER_MANIFEST: ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     SEMANTIC_PURE_OWNER_MANIFEST.resolve(): ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
+    OWNER_HISTORY_MANIFEST: OWNER_HISTORY_SDKS,
     WEB_FETCH_OWNER_MANIFEST: frozenset({"reqwest"}),
     (INTEGRATION_HARNESS_DIR / "Cargo.toml").resolve(): {
         "neo4rs",
@@ -521,6 +524,18 @@ def generic_parent_default_local_edges_failures(
     return failures
 
 
+def owner_history_closure_failures(closure: set[str], direct: set[str]) -> list[str]:
+    """The shared History reader must not link any runtime or business owner."""
+    allowed = {"temporal_owner_history", "operation_protocol"}
+    failures = [
+        f"Temporal owner History links unrelated local owner `{owner}`"
+        for owner in sorted(closure - allowed)
+    ]
+    if direct != {"operation_protocol"} or closure != allowed:
+        failures.append("Temporal owner History must depend only on the neutral operation protocol")
+    return failures
+
+
 def generic_parent_neutral_transitive_closure_failures(closure: set[str]) -> list[str]:
     """Keep even indirect path dependencies out of the generic default DAG.
 
@@ -617,8 +632,8 @@ def new_site_architect_owner_sdk_allowed(file_path: Path, pattern: re.Pattern[st
         file_path, pattern, exact_files=PURE_OWNER_RUNTIME_SOURCE_FILES,
         sdk_set=ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     ) or exact_temporal_sdk_source_allowed(
-        file_path, pattern, exact_files=frozenset({SEMANTIC_HISTORY_SOURCE}),
-        sdk_set=frozenset({"temporalio-client", "temporalio-common"}),
+        file_path, pattern, exact_files=frozenset({OWNER_HISTORY_SOURCE}),
+        sdk_set=OWNER_HISTORY_SDKS,
     ) or exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES,
         sdk_set=frozenset({"reqwest"}),
@@ -767,6 +782,8 @@ def main() -> int:
             closure, _ = workspace_dependency_closure(manifest)
             generic_default_closure.update(closure)
         violations.extend(generic_parent_neutral_transitive_closure_failures(generic_default_closure))
+        history_closure, history_direct = workspace_dependency_closure(OWNER_HISTORY_MANIFEST)
+        violations.extend(owner_history_closure_failures(history_closure, history_direct))
         protocol_closure, _ = workspace_dependency_closure(OPERATION_PROTOCOL_MANIFEST)
         pg_owner_closure, _ = workspace_dependency_closure(PG_OWNER_MANIFEST)
         qdrant_owner_closure, _ = workspace_dependency_closure(QDRANT_OWNER_MANIFEST)

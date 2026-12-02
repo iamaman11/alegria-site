@@ -1,0 +1,15 @@
+[package]
+name = "temporal_owner_history"
+version.workspace = true
+edition = "2021"
+
+# Read-only Temporal History adapter. No Workflow/Activity SDK, business
+# owners, providers or deployment state.
+[dependencies]
+anyhow = { workspace = true }
+futures = { workspace = true }
+operation_protocol = { path = "../operation_protocol" }
+prost = { workspace = true }
+serde_json = { workspace = true }
+temporalio-client = { workspace = true }
+temporalio-common = { workspace = true }

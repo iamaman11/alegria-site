@@ -196,8 +196,8 @@ fn immutable_build_id(value: &str) -> bool {
         && value.bytes().any(|byte| byte != b'0')
 }
 
-/// No caller-authored route catalog is loaded. Only the two compiled
-/// pure Truth contracts are routed to this worker's fixed Task Queue.
+/// Compile this owner's routes on its fixed Task Queue.
+/// A deployment-owned combined catalog is checked separately before use.
 fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     ensure!(
         immutable_build_id(build_id),
@@ -270,8 +270,16 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
 
 fn install_catalog() -> Result<()> {
     let build_id = std::env::var("WORKER_BUILD_ID")?;
+    let compiled = trusted_owner_catalog(&build_id)?;
+    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
+        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
+        bundle.verify_compiled_owner_routes(&compiled, &truth_pure_operation_owner_schemas()?)?;
+        bundle.routes
+    } else {
+        compiled
+    };
     TRUSTED_TRUTH
-        .set(trusted_owner_catalog(&build_id)?)
+        .set(catalog)
         .map_err(|_| anyhow::anyhow!("Truth owner catalog already installed"))
 }
 

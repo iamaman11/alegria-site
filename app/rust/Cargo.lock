@@ -5548,6 +5548,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "temporal_owner_history"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "operation_protocol",
+ "prost",
+ "serde_json",
+ "temporalio-client",
+ "temporalio-common",
+]
+
+[[package]]
 name = "temporal_pg_effects"
 version = "0.1.0"
 dependencies = [
@@ -5610,10 +5623,10 @@ dependencies = [
  "anyhow",
  "futures",
  "operation_protocol",
- "prost",
  "seo_application",
  "serde",
  "serde_json",
+ "temporal_owner_history",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
@@ -5629,15 +5642,18 @@ name = "temporal_seo_steps_pure"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "operation_protocol",
  "seo_steps",
  "serde_json",
+ "temporal_owner_history",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
+ "trusted_owner_catalog",
  "url",
 ]
 
@@ -5655,6 +5671,7 @@ dependencies = [
  "temporalio-workflow",
  "tokio",
  "truth_domain",
+ "trusted_owner_catalog",
  "url",
 ]
 

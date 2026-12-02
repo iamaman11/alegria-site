@@ -18,11 +18,11 @@ use prost::Message;
 use serde::Serialize;
 use temporalio_client::{
     Client, UntypedWorkflow, WorkflowCancelOptions, WorkflowDescribeOptions, WorkflowExecutionInfo,
-    WorkflowFetchHistoryOptions, WorkflowGetResultOptions,
+    WorkflowFetchHistoryOptions,
 };
-use temporalio_common::data_converters::PayloadConverter;
-use temporalio_common::protos::temporal::api::history::v1::{
-    history_event::Attributes, HistoryEvent,
+use temporalio_common::protos::temporal::api::{
+    common::v1::Payloads,
+    history::v1::{history_event::Attributes, HistoryEvent},
 };
 use tokio::time::timeout;
 
@@ -51,6 +51,8 @@ pub(crate) struct PureRunObservation {
     parent_workflow_id: String,
     parent_workflow_run_id: String,
     history_event_count: usize,
+    validation_children_initiated: usize,
+    execution_children_initiated: usize,
     validation_children_started: usize,
     execution_children_started: usize,
     history_receipt_plan_consistency_verified: bool,
@@ -179,6 +181,81 @@ fn check_parent_receipt(
     )
 }
 
+#[derive(Clone, Copy, Default)]
+struct ChildHistoryCounts {
+    validation_initiated: usize,
+    execution_initiated: usize,
+    validation_started: usize,
+    execution_started: usize,
+}
+
+// An initiation is not a started child. Count only server start events
+// correlated to their own earlier initiation and exact workflow identity.
+fn count_child_history(events: &[HistoryEvent]) -> Result<ChildHistoryCounts> {
+    let mut counts = ChildHistoryCounts::default();
+    let mut initiated = BTreeMap::new();
+    let mut started = BTreeSet::new();
+    for event in events {
+        match event.attributes.as_ref() {
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
+                let validation = child.workflow_id.starts_with("alegria-owner-validate-v1-");
+                let execution = child.workflow_id.starts_with("alegria-owner-operation-v2-");
+                if validation || execution {
+                    ensure!(
+                        initiated
+                            .insert(event.event_id, (child.workflow_id.as_str(), validation))
+                            .is_none(),
+                        "duplicate child initiation event"
+                    );
+                    if validation {
+                        counts.validation_initiated += 1;
+                    } else {
+                        counts.execution_initiated += 1;
+                    }
+                }
+            }
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(child)) => {
+                if let Some((workflow_id, validation)) = initiated.get(&child.initiated_event_id) {
+                    ensure!(
+                        event.event_id > child.initiated_event_id
+                            && child.workflow_execution.as_ref().is_some_and(|id| {
+                                id.workflow_id == *workflow_id && !id.run_id.is_empty()
+                            })
+                            && started.insert(child.initiated_event_id),
+                        "child start differs from its server initiation"
+                    );
+                    if *validation {
+                        counts.validation_started += 1;
+                    } else {
+                        counts.execution_started += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(counts)
+}
+
+// Decode the actual completed event from the bounded History stream, not a
+// second get_result RPC. Enforce the wire budget before typed allocation.
+fn decode_completed_receipt(payloads: Option<&Payloads>) -> Result<OperationDagReceiptV1> {
+    let payloads = payloads.context("completed History result payload missing")?;
+    ensure!(
+        payloads.payloads.len() == 1
+            && !payloads.payloads[0].data.is_empty()
+            && payloads.payloads[0].data.len() <= MAX_NATIVE_RECEIPT_BYTES,
+        "completed History result is not one bounded receipt payload"
+    );
+    let receipt: OperationDagReceiptV1 = serde_json::from_slice(&payloads.payloads[0].data)
+        .context("completed History contains an invalid typed receipt")?;
+    ensure!(
+        serde_json::to_vec(&receipt)?.len() <= MAX_NATIVE_RECEIPT_BYTES,
+        "native receipt exceeds bounded readback reply budget"
+    );
+    Ok(receipt)
+}
+
 /// Observe the exact server run only; never retry or promote owner evidence.
 pub(crate) async fn observe(
     client: Client,
@@ -222,19 +299,13 @@ pub(crate) async fn observe(
         .first()
         .context("native parent Start History not observed")?;
     let run = decode_parent_start(started, request_id, tenant)?;
-    let mut validations = 0;
-    let mut executions = 0;
+    let children = count_child_history(&events)?;
     let mut state = PureRunStatus::TemporalRunning;
+    let mut completed_payload = None;
     for event in &events {
         match event.attributes.as_ref() {
-            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
-                if child.workflow_id.starts_with("alegria-owner-validate-v1-") {
-                    validations += 1;
-                } else if child.workflow_id.starts_with("alegria-owner-operation-v2-") {
-                    executions += 1;
-                }
-            }
-            Some(Attributes::WorkflowExecutionCompletedEventAttributes(_)) => {
+            Some(Attributes::WorkflowExecutionCompletedEventAttributes(completed)) => {
+                completed_payload = completed.result.as_ref();
                 state = PureRunStatus::CompletedHistoryObservedOwnerUnverified;
             }
             Some(Attributes::WorkflowExecutionFailedEventAttributes(_)) => {
@@ -257,20 +328,10 @@ pub(crate) async fn observe(
     }
     let receipt: Option<OperationDagReceiptV1> =
         if state == PureRunStatus::CompletedHistoryObservedOwnerUnverified {
-            let completed = timeout(
-                Duration::from_secs(10),
-                exact_handle.get_result(WorkflowGetResultOptions::default()),
-            )
-            .await
-            .context("History completed but result read is unavailable")??;
-            let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+            let result = decode_completed_receipt(completed_payload)?;
             ensure!(
                 !result.order.is_empty() && result.order.len() == result.owner_results.len(),
                 "completed History has an invalid native owner result count"
-            );
-            ensure!(
-                serde_json::to_vec(&result)?.len() <= MAX_NATIVE_RECEIPT_BYTES,
-                "native receipt exceeds bounded readback reply budget"
             );
             check_parent_receipt(&run, &result, request_id)?;
             Some(result)
@@ -283,8 +344,10 @@ pub(crate) async fn observe(
         parent_workflow_id: workflow_id,
         parent_workflow_run_id: server_run_id,
         history_event_count: events.len(),
-        validation_children_started: validations,
-        execution_children_started: executions,
+        validation_children_initiated: children.validation_initiated,
+        execution_children_initiated: children.execution_initiated,
+        validation_children_started: children.validation_started,
+        execution_children_started: children.execution_started,
         history_receipt_plan_consistency_verified: receipt.is_some(),
         owner_receipt_independently_verified: false,
         receipt,
@@ -420,6 +483,81 @@ mod tests {
             serde_json::to_string(&PureRunStatus::TemporalFailed).unwrap(),
             "\"temporal_failed\""
         );
+    }
+
+    #[test]
+    fn completion_receipt_is_bounded_before_decoding() {
+        use temporalio_common::protos::temporal::api::common::v1::Payload;
+
+        let receipt = OperationDagReceiptV1 {
+            plan_hash: PlanHash("plan".into()),
+            order: Vec::new(),
+            artifacts: BTreeMap::new(),
+            produced_evidence: BTreeMap::new(),
+            owner_results: BTreeMap::new(),
+        };
+        let mut payloads = Payloads {
+            payloads: vec![Payload {
+                data: serde_json::to_vec(&receipt).unwrap(),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            decode_completed_receipt(Some(&payloads)).unwrap().plan_hash,
+            receipt.plan_hash
+        );
+        assert!(decode_completed_receipt(None).is_err());
+        payloads.payloads[0].data = b"not-json".to_vec();
+        assert!(decode_completed_receipt(Some(&payloads)).is_err());
+        payloads.payloads[0].data = vec![b' '; MAX_NATIVE_RECEIPT_BYTES + 1];
+        assert!(decode_completed_receipt(Some(&payloads)).is_err());
+        payloads.payloads.push(Payload::default());
+        assert!(decode_completed_receipt(Some(&payloads)).is_err());
+    }
+
+    #[test]
+    fn initiated_child_is_not_counted_as_started() {
+        use temporalio_common::protos::temporal::api::{
+            common::v1::WorkflowExecution,
+            history::v1::{
+                ChildWorkflowExecutionStartedEventAttributes,
+                StartChildWorkflowExecutionInitiatedEventAttributes,
+            },
+        };
+
+        let workflow_id = "alegria-owner-operation-v2-fixture".to_owned();
+        let init = HistoryEvent {
+            event_id: 2,
+            attributes: Some(
+                Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
+                    StartChildWorkflowExecutionInitiatedEventAttributes {
+                        workflow_id: workflow_id.clone(),
+                        ..Default::default()
+                    },
+                ),
+            ),
+            ..Default::default()
+        };
+        let started = HistoryEvent {
+            event_id: 3,
+            attributes: Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(
+                ChildWorkflowExecutionStartedEventAttributes {
+                    initiated_event_id: 2,
+                    workflow_execution: Some(WorkflowExecution {
+                        workflow_id,
+                        run_id: "server-run".to_owned(),
+                    }),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        let counts = count_child_history(std::slice::from_ref(&init)).unwrap();
+        assert_eq!(counts.execution_initiated, 1);
+        assert_eq!(counts.execution_started, 0);
+        let counts = count_child_history(&[init.clone(), started.clone()]).unwrap();
+        assert_eq!(counts.execution_started, 1);
+        assert!(count_child_history(&[init, started.clone(), started]).is_err());
     }
 
     #[test]

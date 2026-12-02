@@ -62,7 +62,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/services/temporal_seo_steps_pure/src/main.rs",
             "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_truth_pure/src/main.rs",
-            "app/rust/services/temporal_semantic_pure/src/produced_history.rs",
+            "app/rust/crates/temporal_owner_history/src/lib.rs",
             "app/rust/crates/truth_domain/src/operations_json.rs",
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_temporal_acquisition_tests.rs",
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_temporal_truth_tests.rs",

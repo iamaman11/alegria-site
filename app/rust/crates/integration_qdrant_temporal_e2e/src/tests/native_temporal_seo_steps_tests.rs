@@ -1,4 +1,4 @@
-// Exact-source, opt-in physical Temporal proof for three independently
+// Exact-source, opt-in physical Temporal proof for independently
 // selectable pure SEO actions: independent ValidateOnly, owner Child,
 // immutable typed receipts, captured server History replay, and denial of a
 // malformed input before the executable Child. No SQL, HTTP or provider IO.
@@ -101,20 +101,22 @@ fn seo_steps_native_v2_case(
 #[serial]
 async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() {
     use operation_protocol::{
-        canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
-        owner_content_hash, Operation, OperationDagReceiptV1,
+        canonical_owner_result_hash, compile_inline_pure_recipe, operation_dag_parent_workflow_id_v2,
+        owner_content_hash, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource, Operation,
+        OperationDagReceiptV1,
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     };
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
     use seo_steps::owner_pure_operations::{
         BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
-        OpportunityBuildOutputV1, ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
+        OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
+        ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 3);
+    assert_eq!(schemas.len(), 4);
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -129,6 +131,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             BuildSeoOpportunities::contract(),
             br#"{"serp_patterns":[{"serp_pattern_key":"p1","query_batch_key":"q1","scope_signature":"","query":"spain visa fee","pattern_type":"query_intent","dominant_intent":"informational","reliability_score":0.75,"evidence_ref":"q1","status":"active"}]}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            PrepareOpportunityInput::contract(),
+            br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -148,7 +155,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 3);
+    assert_eq!(installed.routes.catalog().contracts().count(), 4);
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");
@@ -168,6 +175,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let _owner = ChildGuard(Some(
         Command::new(&seo_bin)
             .env("ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1", "true")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
             .env("WORKER_BUILD_ID", &build_id)
             .env("TEMPORAL_URL", &temporal.temporal_url)
             .env("TEMPORAL_NAMESPACE", &temporal.namespace)
@@ -238,6 +246,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                     .keyword_clusters.len(),
                 1,
             ),
+            3 => assert!(serde_json::from_slice::<OpportunityBuildInputV1>(payload).unwrap().serp_patterns.is_empty()),
             _ => unreachable!(),
         }
         let history = parent.fetch_history(
@@ -287,6 +296,131 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         }
     }
 
+    // A real native recipe uses the same contracts and owner binary. The
+    // bridge has two different schemas, no forged structural equivalence.
+    let recipe = InlinePureRecipe {
+        steps: vec![
+            InlinePureRecipeStep {
+                id: "normalize".into(),
+                operation: NormalizeSerpQueries::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Literal {
+                        payload: br#"{"run_id":"seo-chain","queries":["spain visa fee","visa"]}"#.to_vec(),
+                    },
+                )]),
+                after: Default::default(),
+            },
+            InlinePureRecipeStep {
+                id: "prepare".into(),
+                operation: PrepareOpportunityInput::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Produced { step: "normalize".into(), port: "output".into() },
+                )]),
+                after: Default::default(),
+            },
+            InlinePureRecipeStep {
+                id: "opportunities".into(),
+                operation: BuildSeoOpportunities::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Produced { step: "prepare".into(), port: "output".into() },
+                )]),
+                after: Default::default(),
+            },
+        ],
+    };
+    let run_id = Uuid::new_v4().to_string();
+    let (run, _) = compile_inline_pure_recipe(
+        &installed.routes, "ci-native-seo-steps-owner", &run_id, &recipe,
+    ).expect("three compatible exact owner DTO nodes");
+    let parent = client.start_workflow(
+        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&run, &PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+            operation_dag_parent_workflow_id_v2(&run_id)).build(),
+    ).await.expect("native SEO three-step recipe");
+    let completed = timeout(Duration::from_secs(90),
+        parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("SEO Produced recipe timed out")
+        .expect("SEO Produced receipt must be independently attested");
+    let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    assert_eq!(receipt.order, vec!["normalize".into(), "prepare".into(), "opportunities".into()]);
+    let normalized: SerpQueryNormalizeOutputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"normalize".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    let prepared: OpportunityBuildInputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"prepare".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    let opportunities: OpportunityBuildOutputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"opportunities".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    assert_eq!(prepared.serp_patterns, normalized.serp_patterns);
+    assert!(prepared.graph_context.is_none());
+    assert_eq!(opportunities.keyword_clusters.len(), 2);
+    assert!(opportunities.keyword_clusters.iter().all(|cluster|
+        cluster.scope_signature == normalized.scope_signature));
+    let parent_history = parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.expect("exact parent History for SEO recipe");
+    for step in ["prepare", "opportunities"] {
+        let artifact_id = operation_protocol::ArtifactId::from(
+            format!("produced:{step}:output").as_str(),
+        );
+        let proof = &receipt.produced_evidence[&artifact_id];
+        let starts: Vec<_> = parent_history.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))
+                if a.workflow_execution.as_ref().is_some_and(|id|
+                    id.workflow_id == proof.child_workflow_id) => a.workflow_execution.as_ref(),
+            _ => None,
+        }).collect();
+        assert_eq!(starts.len(), 1, "unique server Child start for {step}");
+        let execution = starts[0];
+        assert!(!execution.run_id.is_empty());
+        let child = temporalio_client::WorkflowExecutionInfo::builder()
+            .namespace(temporal.namespace.clone())
+            .workflow_id(execution.workflow_id.clone())
+            .run_id(execution.run_id.clone())
+            .build().bind_untyped(client.clone());
+        let history = child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.expect("actual Produced consumer History");
+        let scheduled: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ActivityTaskScheduledEventAttributes(a)) =>
+                Some((event.event_id, a.activity_type.as_ref().map(|ty| ty.name.as_str()))),
+            _ => None,
+        }).collect();
+        assert_eq!(scheduled.len(), 1, "expected one History Activity for {step}: {scheduled:?}");
+        assert_eq!(scheduled[0].1, Some("attest_seo_steps_owner_history_v1"),
+            "unexpected Activity type for {step}: {scheduled:?}");
+        let scheduled_id = scheduled[0].0;
+        let completed: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ActivityTaskCompletedEventAttributes(a))
+                if a.scheduled_event_id == scheduled_id => Some((event.event_id, a)),
+            _ => None,
+        }).collect();
+        assert_eq!(completed.len(), 1, "exact attestation Activity must complete for {step}");
+        assert!(completed[0].0 > scheduled_id);
+        assert!(history.iter().any(|event|
+            event.event_id == completed[0].1.started_event_id
+                && event.event_id > scheduled_id && event.event_id < completed[0].0
+                && matches!(&event.attributes,
+                    Some(Attributes::ActivityTaskStartedEventAttributes(a))
+                        if a.scheduled_event_id == scheduled_id)));
+        assert!(history.iter().any(|event| event.event_id > completed[0].0
+            && matches!(&event.attributes,
+                Some(Attributes::WorkflowExecutionCompletedEventAttributes(_)))));
+        let replay_file = secret(&format!("seo-produced-{step}-history"), "{}");
+        fs::write(&replay_file, child.fetch_history(
+            WorkflowFetchHistoryOptions::builder().build(),
+        ).to_json().await.unwrap()).unwrap();
+        let replay = Command::new(&seo_bin).arg("--replay-history").arg(&replay_file)
+            .env("WORKER_BUILD_ID", &build_id)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+            .env_remove("DATABASE_URL").output().expect("replay produced SEO child");
+        fs::remove_file(&replay_file).unwrap();
+        assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+    }
+
     // Every independently selectable SEO operation must be denied by its
     // *own* ValidateOnly Child on malformed nested DTO or semantic failure.
     // None may launch an executable Child after preflight refusal.
@@ -302,6 +436,10 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         (
             BuildSeoOpportunities::contract(),
             br#"{"serp_patterns":[],"untrusted_provider_command":true}"#.as_slice(),
+        ),
+        (
+            PrepareOpportunityInput::contract(),
+            br#"{"scope_signature":"fixture","normalized_query_count":1,"serp_patterns":[]}"#.as_slice(),
         ),
     ] {
         let (invalid, _) = seo_steps_native_v2_case(

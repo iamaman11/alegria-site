@@ -477,6 +477,83 @@ impl TrustedOwnerCatalog {
         self.schema_build_ids.get(operation).map(String::as_str)
     }
 
+    /// Verify the independently installed subset for one compiled owner.
+    /// Other owners may coexist in the same root-owned catalog; no caller
+    /// route can bind this owner's identity or queue to a foreign build.
+    pub fn verify_compiled_owner_routes(
+        &self,
+        compiled: &TrustedRouteCatalog,
+        schemas: &BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
+    ) -> Result<()> {
+        let contracts: Vec<_> = compiled.catalog().contracts().collect();
+        let first = contracts
+            .first()
+            .context("compiled owner catalog is empty")?;
+        let owner = first.owner.clone();
+        let first_route = compiled
+            .trusted_snapshot_for([&first.reference])?
+            .into_iter()
+            .next()
+            .context("compiled owner route is missing")?;
+        let queue = &first_route.task_queue;
+        anyhow::ensure!(
+            contracts.len() == schemas.len(),
+            "compiled owner route/schema inventory differs"
+        );
+        for contract in contracts {
+            let route = compiled
+                .trusted_snapshot_for([&contract.reference])?
+                .into_iter()
+                .next()
+                .context("compiled owner route is missing")?;
+            anyhow::ensure!(
+                contract.owner == owner && &route.task_queue == queue,
+                "compiled catalog must represent exactly one owner queue"
+            );
+            schemas
+                .get(&contract.reference)
+                .context("compiled owner schema is missing")?
+                .validate(contract)?;
+        }
+        let mut installed = 0usize;
+        for contract in self.routes.catalog().contracts() {
+            let route = self
+                .routes
+                .trusted_snapshot_for([&contract.reference])?
+                .into_iter()
+                .next()
+                .context("installed owner route is missing")?;
+            if contract.owner != owner && &route.task_queue != queue {
+                continue;
+            }
+            let local = compiled
+                .catalog()
+                .contract(&contract.reference)
+                .context("installed owner queue assigned an operation absent from this build")?;
+            let local_route = compiled
+                .trusted_snapshot_for([&contract.reference])?
+                .into_iter()
+                .next()
+                .context("compiled owner route is missing")?;
+            anyhow::ensure!(
+                local == contract && local_route == route,
+                "installed owner route differs from the compiled contract or build"
+            );
+            self.verify_caller_schema(
+                &contract.reference,
+                schemas
+                    .get(&contract.reference)
+                    .context("compiled owner schema is missing")?,
+            )?;
+            installed += 1;
+        }
+        anyhow::ensure!(
+            installed > 0,
+            "trusted catalog contains no route for this owner"
+        );
+        Ok(())
+    }
+
     /// Caller schema can only be checked against a separately installed
     /// owner schema. This method does not grant execution or validate an
     /// input payload: actual DTO payload validation remains owner-local.
@@ -741,6 +818,45 @@ mod tests {
             record["parameter_schema"] = schema;
         }
         serde_json::to_vec(&json!({"schema_revision":revision,"entries":[record]})).unwrap()
+    }
+
+    #[test]
+    fn compiled_owner_route_must_match_installed_build_and_schema() {
+        let entry = registered_test_owner();
+        let pin = pinned_schema(&entry.contract);
+        let schemas = BTreeMap::from([(entry.contract.reference.clone(), pin.clone())]);
+        let mut compiled = TrustedRouteCatalog::default();
+        compiled
+            .register(entry.contract.clone(), entry.route.clone())
+            .unwrap();
+        let manifest = |route: &PinnedOwnerRouteV1| {
+            serde_json::to_vec(&json!({
+                "schema_revision": 3,
+                "entries": [{
+                    "contract": entry.contract,
+                    "route": route,
+                    "parameter_schema": {"type":"object","additionalProperties":false},
+                    "owner_schema": pin,
+                }]
+            }))
+            .unwrap()
+        };
+        let matching = decode_trusted_catalog(&manifest(&entry.route)).unwrap();
+        matching
+            .verify_compiled_owner_routes(&compiled, &schemas)
+            .unwrap();
+        let mut wrong = entry.route.clone();
+        wrong.build_id = "a".repeat(40);
+        let different_build = decode_trusted_catalog(&manifest(&wrong)).unwrap();
+        assert!(different_build
+            .verify_compiled_owner_routes(&compiled, &schemas)
+            .is_err());
+        assert!(matching
+            .verify_compiled_owner_routes(&compiled, &BTreeMap::new())
+            .is_err());
+        assert!(matching
+            .verify_compiled_owner_routes(&TrustedRouteCatalog::default(), &schemas)
+            .is_err());
     }
 
     #[test]
