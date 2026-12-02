@@ -16,12 +16,14 @@ fn truth_operations_have_distinct_pure_versioned_contracts() {
     registry.register::<ValidateTruthCandidateV1>().unwrap();
     registry.register::<BuildFactAssertionsV1>().unwrap();
     registry.register::<ResolveFactConflictV1>().unwrap();
+    registry.register::<AdjudicateFactsV1>().unwrap();
     for contract in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
         BuildFactAssertionsV1::contract(),
         ResolveFactConflictV1::contract(),
+        AdjudicateFactsV1::contract(),
     ] {
         assert_eq!(contract.reference.revision, 1);
         assert_eq!(contract.owner.0, TRUTH_PURE_OWNER);
@@ -115,13 +117,14 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 5);
+    assert_eq!(trusted.len(), 6);
     for operation in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
         BuildFactAssertionsV1::contract(),
         ResolveFactConflictV1::contract(),
+        AdjudicateFactsV1::contract(),
     ] {
         let pin = trusted.get(&operation.reference).unwrap();
         pin.validate(&operation).unwrap();
@@ -421,6 +424,107 @@ fn conflict_resolution_wire_rejects_authority_and_duplicate_scope_keys() {
             r#""candidate_id":"furniture-1""#,
             r#""candidate_id":"furniture-1","verified":true"#,
         ),
+    ] {
+        assert_ne!(valid, invalid);
+        assert_eq!(
+            validate_truth_pure_input(&operation, invalid.as_bytes()),
+            Err(TruthPureWireError::InvalidInput)
+        );
+    }
+}
+
+fn adjudication_fixture() -> AdjudicateFactsInputV1 {
+    serde_json::from_str(
+        r#"{"candidates":[{"candidate":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"},{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn adjudication_never_promotes_caller_supplied_policy_to_verified_truth() {
+    use FactAdjudicationStatusV1 as Status;
+
+    let mut input = adjudication_fixture();
+    let result = AdjudicateFactsV1::evaluate(&input);
+    assert_eq!(result.status, Status::ConditionalSupport);
+    assert_eq!(
+        result.evidence_basis,
+        CandidateEvidenceBasisV1::CallerSupplied
+    );
+    assert_eq!(result.decisions.len(), 2);
+    assert!(result
+        .decisions
+        .iter()
+        .all(|decision| decision.status == Status::ConditionalSupport));
+    assert_eq!(
+        AdjudicateFactsV1::contract().outputs[&"output".into()].id.as_str(),
+        "truth.adjudication_preview"
+    );
+    let encoded = serde_json::to_string(&result).unwrap();
+    assert!(!encoded.contains("\"verified\""));
+    input.candidates.reverse();
+    assert_eq!(result, AdjudicateFactsV1::evaluate(&input));
+
+    input.source_policy.remove("installer");
+    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    input = adjudication_fixture();
+    input
+        .source_policy
+        .get_mut("installer")
+        .unwrap()
+        .independence_group_key = Some("group-a".into());
+    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    input = adjudication_fixture();
+    input.candidates.pop();
+    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+}
+
+#[test]
+fn adjudication_rechecks_evidence_identity_scope_and_exact_values() {
+    use FactAdjudicationIssueV1 as Issue;
+    use FactAdjudicationStatusV1 as Status;
+
+    let mut input = adjudication_fixture();
+    input.candidates[1].candidate.fact.object = TruthParamValue::Integer(3);
+    let result = AdjudicateFactsV1::evaluate(&input);
+    assert_eq!(result.status, Status::NeedsReview);
+    assert_eq!(result.contradiction_count, 1);
+    input.candidates[1].candidate.fact.applicability = FactApplicabilityV1::Global;
+    assert_eq!(
+        AdjudicateFactsV1::evaluate(&input).group_issue,
+        Some(Issue::MixedIdentityOrApplicability)
+    );
+    input = adjudication_fixture();
+    input.candidates[1].freshness = FactFreshnessV1::Stale;
+    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    input.candidates[1].candidate.fact.evidence_quote = "forged".into();
+    let result = AdjudicateFactsV1::evaluate(&input);
+    assert_eq!(result.status, Status::Rejected);
+    assert_eq!(result.group_issue, Some(Issue::InvalidEvidence));
+    assert_eq!(
+        result.decisions[1].rejection,
+        Some(FactBuildRejectionV1::InvalidEvidenceSpan)
+    );
+    input = adjudication_fixture();
+    input.candidates.push(input.candidates[0].clone());
+    assert_eq!(
+        AdjudicateFactsV1::evaluate(&input).group_issue,
+        Some(Issue::DuplicateCandidateIdentity)
+    );
+}
+
+#[test]
+fn adjudication_wire_rejects_caller_override_and_duplicate_registry_keys() {
+    use crate::operation_owner_schema_json::{validate_truth_pure_input, TruthPureWireError};
+    let operation = AdjudicateFactsV1::contract().reference;
+    let valid = serde_json::to_string(&adjudication_fixture()).unwrap();
+    validate_truth_pure_input(&operation, valid.as_bytes()).unwrap();
+    for invalid in [
+        valid.replace(
+            r#""trust_level":5"#,
+            r#""trust_level":5,"override_eligible":true"#,
+        ),
+        valid.replace(r#""trust_level":5"#, r#""trust_level":5,"trust_level":1"#),
     ] {
         assert_ne!(valid, invalid);
         assert_eq!(

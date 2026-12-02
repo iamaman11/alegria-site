@@ -17,8 +17,8 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::operations::{
-    BuildFactAssertionsV1, CandidateValidationInputV1, DetectContradictionsV1, JudgeCompletenessV1,
-    PureTruthOperation, ResolveFactConflictV1, ValidateTruthCandidateV1,
+    AdjudicateFactsV1, BuildFactAssertionsV1, CandidateValidationInputV1, DetectContradictionsV1,
+    JudgeCompletenessV1, PureTruthOperation, ResolveFactConflictV1, ValidateTruthCandidateV1,
 };
 
 fn descriptor<T: JsonSchema>(
@@ -96,6 +96,7 @@ pub fn truth_pure_operation_owner_schemas(
         pinned::<ValidateTruthCandidateV1>()?,
         pinned::<BuildFactAssertionsV1>()?,
         pinned::<ResolveFactConflictV1>()?,
+        pinned::<AdjudicateFactsV1>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -139,6 +140,9 @@ pub fn validate_truth_pure_input(
     if operation == &ResolveFactConflictV1::contract().reference {
         return decode_unique_input::<<ResolveFactConflictV1 as Operation>::Input>(payload)
             .map(|_| ());
+    }
+    if operation == &AdjudicateFactsV1::contract().reference {
+        return decode_unique_input::<<AdjudicateFactsV1 as Operation>::Input>(payload).map(|_| ());
     }
     Err(TruthPureWireError::UnknownOperation)
 }
@@ -189,6 +193,9 @@ pub fn execute_truth_pure(
         return encode_output(&ResolveFactConflictV1::evaluate(&decode_unique_input(
             payload,
         )?));
+    }
+    if operation == &AdjudicateFactsV1::contract().reference {
+        return encode_output(&AdjudicateFactsV1::evaluate(&decode_unique_input(payload)?));
     }
     Err(TruthPureWireError::UnknownOperation)
 }

@@ -31,8 +31,8 @@ use truth_domain::operation_owner_schema_json::{
     execute_truth_pure, truth_pure_operation_owner_schemas, validate_truth_pure_input,
 };
 use truth_domain::operations::{
-    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, ResolveFactConflictV1,
-    ValidateTruthCandidateV1,
+    AdjudicateFactsV1, BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1,
+    ResolveFactConflictV1, ValidateTruthCandidateV1,
 };
 use url::Url;
 
@@ -53,6 +53,7 @@ fn owner_contracts() -> Result<operation_protocol::ContractCatalog> {
     catalog.register::<ValidateTruthCandidateV1>()?;
     catalog.register::<BuildFactAssertionsV1>()?;
     catalog.register::<ResolveFactConflictV1>()?;
+    catalog.register::<AdjudicateFactsV1>()?;
     Ok(catalog)
 }
 
@@ -378,7 +379,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn truth_samples() -> [(OperationRef, &'static [u8]); 5] {
+    fn truth_samples() -> [(OperationRef, &'static [u8]); 6] {
         [
             (
                 JudgeCompletenessV1::contract().reference,
@@ -399,6 +400,10 @@ mod tests {
             (
                 ResolveFactConflictV1::contract().reference,
                 br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#,
+            ),
+            (
+                AdjudicateFactsV1::contract().reference,
+                br#"{"candidates":[{"candidate":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"},{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}"#,
             ),
         ]
     }

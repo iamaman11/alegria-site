@@ -110,6 +110,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         CandidateValidationOutputV1, CandidateValidationStatusV1, CandidateEvidenceBasisV1,
         BuildFactAssertionsV1, BuildFactAssertionsOutputV1, FactApplicabilityV1,
         ResolveFactConflictV1, ResolveFactConflictOutputV1, FactConflictDispositionV1,
+        AdjudicateFactsV1, AdjudicateFactsOutputV1, FactAdjudicationStatusV1,
     };
     use operation_protocol::{
         canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
@@ -177,6 +178,11 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         truth_native_v2_case(
             ResolveFactConflictV1::contract(),
             br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#.to_vec(),
+            &build_id,
+        ),
+        truth_native_v2_case(
+            AdjudicateFactsV1::contract(),
+            br#"{"candidates":[{"candidate":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"},{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -317,7 +323,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
                 FactApplicabilityV1::Scoped { .. }
             ));
             assert_eq!(assertions.assertions[0].evidence_quote, "Furniture warranty is 5 years.");
-        } else {
+        } else if index == 4 {
             let resolution: ResolveFactConflictOutputV1 = serde_json::from_slice(payload).unwrap();
             assert_eq!(
                 resolution.disposition,
@@ -325,6 +331,11 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             );
             assert_eq!(resolution.exclusive_dimension.as_deref(), Some("component"));
             assert_eq!(resolution.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+        } else {
+            let assessment: AdjudicateFactsOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(assessment.status, FactAdjudicationStatusV1::ConditionalSupport);
+            assert_eq!(assessment.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+            assert_eq!(assessment.decisions.len(), 2);
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())
@@ -406,6 +417,10 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         (
             ResolveFactConflictV1::contract(),
             br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[],"verified":true}},"single_value_dimensions":["component"]}"#.as_slice(),
+        ),
+        (
+            AdjudicateFactsV1::contract(),
+            br#"{"candidates":[{"candidate":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"},{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"override_eligible":true,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}"#.as_slice(),
         ),
     ] {
         let (invalid, _) = truth_native_v2_case(
