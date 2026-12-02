@@ -26,8 +26,8 @@ use url::Url;
 use uuid::Uuid;
 
 use trusted_owner_catalog::{
-    load_trusted_owner_bundle, TrustedOperationDeclarationV1, TrustedOperationReadinessV1,
-    TrustedDeclarationKindV1, TrustedOwnerCatalog,
+    load_trusted_owner_bundle, TrustedDeclarationKindV1, TrustedOperationDeclarationV1,
+    TrustedOperationReadinessV1, TrustedOwnerCatalog,
 };
 
 mod history;
@@ -610,6 +610,23 @@ mod tests {
         for value in ["", " tenant", "tenant/a", "a\nother"] {
             assert!(!valid_tenant(value));
         }
+    }
+
+    #[tokio::test]
+    async fn diagnostic_without_configuration_never_claims_runtime_readiness() {
+        let report = diagnostics(None, None).await;
+        assert!(matches!(report.catalog, DiagnosticCheck::Unavailable));
+        assert!(matches!(
+            report.temporal_configuration,
+            DiagnosticCheck::Unavailable
+        ));
+        assert!(matches!(
+            report.temporal_namespace_read,
+            DiagnosticCheck::NotAssessed
+        ));
+        assert!(matches!(report.owner_runtime, DiagnosticCheck::NotAssessed));
+        assert!(matches!(report.owner_history, DiagnosticCheck::NotAssessed));
+        assert!(matches!(report.user_acceptance, DiagnosticCheck::NotAssessed));
     }
 
     #[test]
