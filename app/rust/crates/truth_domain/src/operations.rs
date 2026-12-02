@@ -476,6 +476,7 @@ pub struct RejectedFactV1 {
 #[serde(deny_unknown_fields)]
 pub struct BuildFactAssertionsOutputV1 {
     pub source: FactSourceV1,
+    pub raw_text: String,
     pub source_identity_present: bool,
     pub evidence_basis: CandidateEvidenceBasisV1,
     /// Exact-evidence candidates only; not verified facts or semantic entailment.
@@ -530,6 +531,7 @@ impl PureTruthOperation for BuildFactAssertionsV1 {
         }
         BuildFactAssertionsOutputV1 {
             source: input.source.clone(),
+            raw_text: input.raw_text.clone(),
             source_identity_present,
             evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
             assertions,
@@ -841,6 +843,7 @@ pub enum FactAdjudicationIssueV1 {
     InconsistentSectionEvidence,
     MixedIdentityOrApplicability,
     InvalidSourcePolicy,
+    RejectedAssertionSet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -864,204 +867,291 @@ pub struct AdjudicateFactsOutputV1 {
     pub decisions: Vec<FactAdjudicationDecisionV1>,
 }
 
+/// Source policy and additional evidence remain external and explicitly
+/// conditional. They cannot grant authority or replace the produced set.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FactAdjudicationContextV1 {
+    pub assertion_freshness: FactFreshnessV1,
+    pub assertion_completeness: FactCompletenessV1,
+    pub additional_candidates: Vec<FactAdjudicationCandidateV1>,
+    pub source_policy: BTreeMap<String, FactSourcePolicyV1>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdjudicateFactsPortsV1 {
+    pub assertions: BuildFactAssertionsOutputV1,
+    pub context: FactAdjudicationContextV1,
+}
+
 pub struct AdjudicateFactsV1;
 
 impl Operation for AdjudicateFactsV1 {
-    type Input = AdjudicateFactsInputV1;
+    type Input = AdjudicateFactsPortsV1;
     type Output = AdjudicateFactsOutputV1;
     type Failure = Infallible;
 
     fn contract() -> OperationContract {
-        pure_contract(
+        let mut contract = pure_contract(
             "truth.adjudicate",
-            "truth.adjudication_input",
+            "truth.assertion_set",
             "truth.adjudication_preview",
-        )
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                PortId::from("assertions"),
+                ArtifactSchema {
+                    id: "truth.assertion_set".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                PortId::from("context"),
+                ArtifactSchema {
+                    id: "truth.adjudication_context".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
     }
 }
 
 impl PureTruthOperation for AdjudicateFactsV1 {
     fn evaluate(input: &Self::Input) -> Self::Output {
-        use crate::truth_candidates::TruthStructuredCandidate;
-        use crate::truth_governance::{
-            adjudicate_truth_candidates_with_governance, SourceGovernanceRecord,
-        };
-        use FactAdjudicationIssueV1 as Issue;
-        use FactAdjudicationStatusV1 as Status;
-
-        let mut candidates: Vec<_> = input.candidates.iter().collect();
-        candidates.sort_by(|a, b| {
-            a.candidate
-                .fact
-                .candidate_id
-                .cmp(&b.candidate.fact.candidate_id)
-        });
-        let mut sections = BTreeMap::new();
-        let mut ids = BTreeSet::new();
-        let mut duplicate = false;
-        let mut inconsistent = false;
-        let mut invalid_evidence = false;
-        let mut rejections = Vec::new();
-        for entry in &candidates {
-            let candidate = &entry.candidate;
-            duplicate |= !ids.insert(candidate.fact.candidate_id.as_str());
-            let identity = (
-                candidate.source.source_key.as_str(),
-                candidate.source.snapshot_ref.as_str(),
-                candidate.source.section_id.as_str(),
-            );
-            if let Some(text) = sections.insert(identity, candidate.raw_text.as_str()) {
-                inconsistent |= text != candidate.raw_text;
-            }
-            let rejection = fact_rejection(&candidate.source, &candidate.raw_text, &candidate.fact);
-            invalid_evidence |= rejection.is_some();
-            rejections.push(rejection);
-        }
-        let mixed_identity = candidates.first().is_some_and(|first| {
-            let first = &first.candidate.fact;
-            candidates.iter().any(|entry| {
-                let fact = &entry.candidate.fact;
-                fact.subject_key != first.subject_key
-                    || fact.predicate_key != first.predicate_key
-                    || fact.applicability != first.applicability
+        let assertions = &input.assertions;
+        let context = &input.context;
+        let mut candidates = assertions
+            .assertions
+            .iter()
+            .map(|fact| FactAdjudicationCandidateV1 {
+                candidate: FactConflictCandidateV1 {
+                    source: assertions.source.clone(),
+                    raw_text: assertions.raw_text.clone(),
+                    fact: fact.clone(),
+                },
+                freshness: context.assertion_freshness,
+                completeness: context.assertion_completeness,
             })
+            .collect::<Vec<_>>();
+        candidates.extend(context.additional_candidates.iter().cloned());
+        let mut result = evaluate_adjudication(&AdjudicateFactsInputV1 {
+            candidates,
+            source_policy: context.source_policy.clone(),
         });
-        let invalid_policy = input.source_policy.iter().any(|(key, policy)| {
-            !nonblank(key)
-                || policy.trust_level > 5
-                || policy
-                    .independence_group_key
-                    .as_deref()
-                    .is_some_and(|group| !nonblank(group))
-        });
-        let group_issue = if candidates.is_empty() {
-            Some(Issue::NoCandidates)
-        } else if duplicate {
-            Some(Issue::DuplicateCandidateIdentity)
-        } else if inconsistent {
-            Some(Issue::InconsistentSectionEvidence)
-        } else if invalid_evidence {
-            Some(Issue::InvalidEvidence)
-        } else if mixed_identity {
-            Some(Issue::MixedIdentityOrApplicability)
-        } else if invalid_policy {
-            Some(Issue::InvalidSourcePolicy)
-        } else {
-            None
-        };
-        if let Some(issue) = group_issue {
-            let status = match issue {
-                Issue::MixedIdentityOrApplicability => Status::NeedsReview,
-                _ => Status::Rejected,
-            };
-            let mut decisions = candidates
-                .iter()
-                .zip(rejections)
-                .map(|(entry, rejection)| FactAdjudicationDecisionV1 {
-                    candidate_id: entry.candidate.fact.candidate_id.clone(),
-                    status,
-                    rejection,
+        // Never allow omitted/rejected primary evidence to disappear when
+        // corroborating inputs happen to support another claim.
+        if !assertions.source_identity_present
+            || !fact_source_identity_present(&assertions.source)
+            || assertions.assertions.is_empty()
+            || !assertions.rejected.is_empty()
+        {
+            result.status = FactAdjudicationStatusV1::Rejected;
+            result.group_issue = Some(FactAdjudicationIssueV1::RejectedAssertionSet);
+            for decision in &mut result.decisions {
+                decision.status = FactAdjudicationStatusV1::Rejected;
+                decision.policy_reason = None;
+            }
+            result.decisions.extend(assertions.rejected.iter().map(|fact| {
+                FactAdjudicationDecisionV1 {
+                    candidate_id: fact.candidate_id.clone(),
+                    status: FactAdjudicationStatusV1::Rejected,
+                    rejection: Some(fact.reason),
                     policy_reason: None,
-                })
-                .collect::<Vec<_>>();
-            // Duplicate IDs are rejected as a group; order must not select a
-            // different rejection for otherwise equal identities.
-            decisions.sort_by_key(|decision| {
+                }
+            }));
+            result.decisions.sort_by_key(|decision| {
                 (
                     decision.candidate_id.clone(),
                     decision.rejection.map(|reason| reason as u8),
                 )
             });
-            return AdjudicateFactsOutputV1 {
-                status,
-                evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
-                group_issue: Some(issue),
-                contradiction_count: 0,
-                decisions,
-            };
         }
+        result
+    }
+}
 
-        let registry = input
-            .source_policy
-            .iter()
-            .map(|(key, policy)| {
-                (
-                    key.clone(),
-                    SourceGovernanceRecord {
-                        authority_class: policy.authority_class.as_str().to_string(),
-                        trust_level: i64::from(policy.trust_level),
-                        independence_group_key: policy
-                            .independence_group_key
-                            .clone()
-                            .unwrap_or_default(),
-                        // A preview never accepts an override grant from its caller.
-                        ..SourceGovernanceRecord::default()
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        // Adapt only the fields used by the existing deterministic policy.
-        // No made-up confidence, provider tier or verified source status.
-        let structured = candidates
-            .iter()
-            .map(|entry| {
-                let candidate = &entry.candidate;
-                let fact = &candidate.fact;
-                let unresolved = !fact.uncertainty_flags.is_empty()
-                    || matches!(&fact.applicability, FactApplicabilityV1::Unknown);
-                TruthStructuredCandidate {
-                    rule_candidate_id: fact.candidate_id.clone(),
-                    role: fact.subject_key.clone(),
-                    concept_canonical_key: fact.predicate_key.clone(),
-                    params: fact.object.clone(),
-                    source_key: candidate.source.source_key.clone(),
-                    evidence_quote: fact.evidence_quote.clone(),
-                    freshness_class: match entry.freshness {
-                        FactFreshnessV1::Fresh => "fresh",
-                        FactFreshnessV1::Stale => "stale",
-                        FactFreshnessV1::Unknown => "unknown",
-                    }
-                    .to_string(),
-                    completeness_class: match entry.completeness {
-                        FactCompletenessV1::Complete => "complete",
-                        FactCompletenessV1::Incomplete => "incomplete",
-                        FactCompletenessV1::Unknown => "unknown",
-                    }
-                    .to_string(),
-                    epistemic_status: if unresolved {
-                        "needs_hitl"
-                    } else {
-                        "structured"
-                    }
-                    .to_string(),
-                    ..TruthStructuredCandidate::default()
-                }
-            })
-            .collect::<Vec<_>>();
-        let result = adjudicate_truth_candidates_with_governance(&structured, &registry);
-        let conditional_status = |status: &str| match status {
-            "verified" => Status::ConditionalSupport,
-            "needs_hitl" => Status::NeedsReview,
+fn evaluate_adjudication(input: &AdjudicateFactsInputV1) -> AdjudicateFactsOutputV1 {
+    use crate::truth_candidates::TruthStructuredCandidate;
+    use crate::truth_governance::{
+        adjudicate_truth_candidates_with_governance, SourceGovernanceRecord,
+    };
+    use FactAdjudicationIssueV1 as Issue;
+    use FactAdjudicationStatusV1 as Status;
+
+    let mut candidates: Vec<_> = input.candidates.iter().collect();
+    candidates.sort_by(|a, b| {
+        a.candidate
+            .fact
+            .candidate_id
+            .cmp(&b.candidate.fact.candidate_id)
+    });
+    let mut sections = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    let mut duplicate = false;
+    let mut inconsistent = false;
+    let mut invalid_evidence = false;
+    let mut rejections = Vec::new();
+    for entry in &candidates {
+        let candidate = &entry.candidate;
+        duplicate |= !ids.insert(candidate.fact.candidate_id.as_str());
+        let identity = (
+            candidate.source.source_key.as_str(),
+            candidate.source.snapshot_ref.as_str(),
+            candidate.source.section_id.as_str(),
+        );
+        if let Some(text) = sections.insert(identity, candidate.raw_text.as_str()) {
+            inconsistent |= text != candidate.raw_text;
+        }
+        let rejection = fact_rejection(&candidate.source, &candidate.raw_text, &candidate.fact);
+        invalid_evidence |= rejection.is_some();
+        rejections.push(rejection);
+    }
+    let mixed_identity = candidates.first().is_some_and(|first| {
+        let first = &first.candidate.fact;
+        candidates.iter().any(|entry| {
+            let fact = &entry.candidate.fact;
+            fact.subject_key != first.subject_key
+                || fact.predicate_key != first.predicate_key
+                || fact.applicability != first.applicability
+        })
+    });
+    let invalid_policy = input.source_policy.iter().any(|(key, policy)| {
+        !nonblank(key)
+            || policy.trust_level > 5
+            || policy
+                .independence_group_key
+                .as_deref()
+                .is_some_and(|group| !nonblank(group))
+    });
+    let group_issue = if candidates.is_empty() {
+        Some(Issue::NoCandidates)
+    } else if duplicate {
+        Some(Issue::DuplicateCandidateIdentity)
+    } else if inconsistent {
+        Some(Issue::InconsistentSectionEvidence)
+    } else if invalid_evidence {
+        Some(Issue::InvalidEvidence)
+    } else if mixed_identity {
+        Some(Issue::MixedIdentityOrApplicability)
+    } else if invalid_policy {
+        Some(Issue::InvalidSourcePolicy)
+    } else {
+        None
+    };
+    if let Some(issue) = group_issue {
+        let status = match issue {
+            Issue::MixedIdentityOrApplicability => Status::NeedsReview,
             _ => Status::Rejected,
         };
-        let mut decisions = result
-            .decisions
-            .into_iter()
-            .map(|decision| FactAdjudicationDecisionV1 {
-                candidate_id: decision.rule_candidate_id,
-                status: conditional_status(&decision.decision),
-                rejection: None,
-                policy_reason: Some(decision.adjudication_reason),
+        let mut decisions = candidates
+            .iter()
+            .zip(rejections)
+            .map(|(entry, rejection)| FactAdjudicationDecisionV1 {
+                candidate_id: entry.candidate.fact.candidate_id.clone(),
+                status,
+                rejection,
+                policy_reason: None,
             })
             .collect::<Vec<_>>();
-        decisions.sort_by(|a, b| a.candidate_id.cmp(&b.candidate_id));
-        AdjudicateFactsOutputV1 {
-            status: conditional_status(&result.overall_status),
+        // Duplicate IDs are rejected as a group; order must not select a
+        // different rejection for otherwise equal identities.
+        decisions.sort_by_key(|decision| {
+            (
+                decision.candidate_id.clone(),
+                decision.rejection.map(|reason| reason as u8),
+            )
+        });
+        return AdjudicateFactsOutputV1 {
+            status,
             evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
-            group_issue: None,
-            contradiction_count: result.contradiction_count,
+            group_issue: Some(issue),
+            contradiction_count: 0,
             decisions,
-        }
+        };
+    }
+
+    let registry = input
+        .source_policy
+        .iter()
+        .map(|(key, policy)| {
+            (
+                key.clone(),
+                SourceGovernanceRecord {
+                    authority_class: policy.authority_class.as_str().to_string(),
+                    trust_level: i64::from(policy.trust_level),
+                    independence_group_key: policy
+                        .independence_group_key
+                        .clone()
+                        .unwrap_or_default(),
+                    // A preview never accepts an override grant from its caller.
+                    ..SourceGovernanceRecord::default()
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    // Adapt only the fields used by the existing deterministic policy.
+    // No made-up confidence, provider tier or verified source status.
+    let structured = candidates
+        .iter()
+        .map(|entry| {
+            let candidate = &entry.candidate;
+            let fact = &candidate.fact;
+            let unresolved = !fact.uncertainty_flags.is_empty()
+                || matches!(&fact.applicability, FactApplicabilityV1::Unknown);
+            TruthStructuredCandidate {
+                rule_candidate_id: fact.candidate_id.clone(),
+                role: fact.subject_key.clone(),
+                concept_canonical_key: fact.predicate_key.clone(),
+                params: fact.object.clone(),
+                source_key: candidate.source.source_key.clone(),
+                evidence_quote: fact.evidence_quote.clone(),
+                freshness_class: match entry.freshness {
+                    FactFreshnessV1::Fresh => "fresh",
+                    FactFreshnessV1::Stale => "stale",
+                    FactFreshnessV1::Unknown => "unknown",
+                }
+                .to_string(),
+                completeness_class: match entry.completeness {
+                    FactCompletenessV1::Complete => "complete",
+                    FactCompletenessV1::Incomplete => "incomplete",
+                    FactCompletenessV1::Unknown => "unknown",
+                }
+                .to_string(),
+                epistemic_status: if unresolved {
+                    "needs_hitl"
+                } else {
+                    "structured"
+                }
+                .to_string(),
+                ..TruthStructuredCandidate::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    let result = adjudicate_truth_candidates_with_governance(&structured, &registry);
+    let conditional_status = |status: &str| match status {
+        "verified" => Status::ConditionalSupport,
+        "needs_hitl" => Status::NeedsReview,
+        _ => Status::Rejected,
+    };
+    let mut decisions = result
+        .decisions
+        .into_iter()
+        .map(|decision| FactAdjudicationDecisionV1 {
+            candidate_id: decision.rule_candidate_id,
+            status: conditional_status(&decision.decision),
+            rejection: None,
+            policy_reason: Some(decision.adjudication_reason),
+        })
+        .collect::<Vec<_>>();
+    decisions.sort_by(|a, b| a.candidate_id.cmp(&b.candidate_id));
+    AdjudicateFactsOutputV1 {
+        status: conditional_status(&result.overall_status),
+        evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
+        group_issue: None,
+        contradiction_count: result.contradiction_count,
+        decisions,
     }
 }
 

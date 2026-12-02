@@ -8,6 +8,7 @@ edition = "2021"
 truth_domain = { path = "../../crates/truth_domain" }
 operation_protocol = { path = "../../crates/operation_protocol" }
 trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
+temporal_owner_history = { path = "../../crates/temporal_owner_history" }
 temporalio-sdk = { workspace = true }
 temporalio-client = { workspace = true }
 temporalio-macros = { workspace = true }

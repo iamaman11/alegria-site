@@ -5664,6 +5664,7 @@ dependencies = [
  "anyhow",
  "operation_protocol",
  "serde_json",
+ "temporal_owner_history",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
