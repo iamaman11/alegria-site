@@ -190,6 +190,9 @@ SITE_ARCHITECT_AUTHORING_JSON_BOUNDARIES = frozenset({
 # denied arbitrary JSON interpretation outside their reviewed adapters.
 DIRECT_PURE_OPERATION_JSON_BOUNDARIES = frozenset({
     "app/rust/services/temporal_orchestrator/src/direct_pure.rs",
+    # Exact server History adapter: decode only bounded native Start DTO,
+    # compare the canonical plan and receipt; never arbitrary provider JSON.
+    "app/rust/services/temporal_orchestrator/src/pure_application/history.rs",
 })
 
 # Exact Serde wire normalizer shared by siteArchitect parameter authoring and the
