@@ -42,6 +42,7 @@ members = [
   "crates/seo_steps",
   "crates/telemetry",
   "crates/temporal_gateway",
+  "crates/temporal_owner_history",
   "services/temporal",
   "services/temporal_acquisition_pure",
   "services/temporal_semantic_pure",

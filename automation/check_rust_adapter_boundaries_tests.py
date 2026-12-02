@@ -17,7 +17,10 @@ from check_rust_adapter_boundaries import (
     DELIVERY_FORBIDDEN_LOCAL_OWNERS,
     MANIFEST_DEP_EXCEPTIONS,
     PURE_OWNER_RUNTIME_SOURCE_FILES,
-    SEMANTIC_HISTORY_SOURCE,
+    OWNER_HISTORY_MANIFEST,
+    OWNER_HISTORY_SOURCE,
+    OWNER_HISTORY_SDKS,
+    owner_history_closure_failures,
     SEMANTIC_PURE_OWNER_MANIFEST,
     SEO_STEPS_PURE_OWNER_MANIFEST,
     TRUTH_PURE_OWNER_MANIFEST,
@@ -170,13 +173,25 @@ class SiteArchitectNewOwnerSdkBoundaryTests(unittest.TestCase):
             self.assertFalse(new_site_architect_owner_sdk_allowed(
                 path, re.compile(r"\btemporalio_sdk::")))
 
-    def test_semantic_history_reads_only_through_temporal_client_and_protos(self) -> None:
+    def test_owner_history_has_no_domain_or_runtime_dependency(self) -> None:
+        closure, direct = workspace_dependency_closure(OWNER_HISTORY_MANIFEST)
+        self.assertEqual(owner_history_closure_failures(closure, direct), [])
+        self.assertEqual(MANIFEST_DEP_EXCEPTIONS[OWNER_HISTORY_MANIFEST], OWNER_HISTORY_SDKS)
+        self.assertTrue(owner_history_closure_failures(
+            closure | {"seo_application"}, direct | {"seo_application"},
+        ))
+        self.assertTrue(owner_history_closure_failures(
+            closure | {"temporal_gateway"}, direct,
+        ))
+        self.assertTrue(owner_history_closure_failures({"temporal_owner_history"}, set()))
+
+    def test_owner_history_reads_only_through_temporal_client_and_protos(self) -> None:
         for sdk in ("temporalio_client", "temporalio_common"):
             self.assertTrue(new_site_architect_owner_sdk_allowed(
-                SEMANTIC_HISTORY_SOURCE, re.compile(rf"\b{sdk}::")))
+                OWNER_HISTORY_SOURCE, re.compile(rf"\b{sdk}::")))
         for sdk in ("temporalio_sdk", "temporalio_macros", "reqwest", "sqlx"):
             self.assertFalse(new_site_architect_owner_sdk_allowed(
-                SEMANTIC_HISTORY_SOURCE, re.compile(rf"\b{sdk}::")))
+                OWNER_HISTORY_SOURCE, re.compile(rf"\b{sdk}::")))
 
     def test_web_transport_and_paid_client_do_not_grant_sibling_sdk_access(self) -> None:
         self.assertEqual(MANIFEST_DEP_EXCEPTIONS[WEB_FETCH_OWNER_MANIFEST], {"reqwest"})

@@ -8,6 +8,7 @@ edition = "2021"
 operation_protocol = { path = "../../crates/operation_protocol" }
 seo_application = { path = "../../crates/seo_application" }
 trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
+temporal_owner_history = { path = "../../crates/temporal_owner_history" }
 temporalio-sdk = { workspace = true }
 temporalio-client = { workspace = true }
 temporalio-macros = { workspace = true }
@@ -15,8 +16,6 @@ temporalio-workflow = { workspace = true }
 temporalio-common = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
-futures = { workspace = true }
-prost = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }

@@ -37,8 +37,6 @@ use temporalio_sdk::{
 };
 use tokio::{net::TcpStream, time::timeout};
 
-mod produced_history;
-
 const SEMANTIC_QUEUE: &str = "alegria-semantic-pure-owner-v1";
 const ENTITY_SPANS_PRODUCED_PATCH: &str = "semantic-entity-spans-produced-v1";
 static OWNER_CATALOG: OnceLock<TrustedRouteCatalog> = OnceLock::new();
@@ -395,7 +393,7 @@ impl SemanticHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        produced_history::attest_semantic_invocation(
+        temporal_owner_history::attest_owner_invocation(
             &self.client,
             &self.namespace,
             invocation,
