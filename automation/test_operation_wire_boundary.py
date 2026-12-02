@@ -322,9 +322,25 @@ class OperationWireBoundaryTests(unittest.TestCase):
         )
         self.assertIn("new Temporal V4 pure workflow uses typed receipt ABI", failures)
 
-    def test_v4_queue_cannot_alias_existing_v3_replay_queue(self) -> None:
+    def test_launcher_must_use_isolated_worker_configuration(self) -> None:
         failures = self.mutated(
             "temporal_pure_launcher",
+            "mod worker_config;",
+            "mod other_config;",
+        )
+        self.assertIn("launcher uses isolated worker configuration module", failures)
+
+    def test_launcher_must_import_checked_worker_configuration(self) -> None:
+        failures = self.mutated(
+            "temporal_pure_launcher",
+            "build_worker_options, checked_live_config, OrchestratorMode",
+            "build_worker_options, unchecked_live_config, OrchestratorMode",
+        )
+        self.assertIn("launcher imports checked worker configuration", failures)
+
+    def test_v4_queue_cannot_alias_existing_v3_replay_queue(self) -> None:
+        failures = self.mutated(
+            "temporal_worker_config",
             'PURE_DAG_ORCHESTRATOR_V4_QUEUE: &str = "alegria-pure-dag-v4"',
             'PURE_DAG_ORCHESTRATOR_V4_QUEUE: &str = "alegria-pure-dag-v3"',
         )
@@ -332,7 +348,7 @@ class OperationWireBoundaryTests(unittest.TestCase):
 
     def test_v4_deployment_requires_separate_opt_in(self) -> None:
         failures = self.mutated(
-            "temporal_pure_launcher",
+            "temporal_worker_config",
             'PURE_V4_LIVE_OPT_IN: &str = "ALLOW_PURE_DAG_ORCHESTRATOR_V4"',
             'PURE_V4_LIVE_OPT_IN: &str = "ALLOW_PURE_DAG_ORCHESTRATOR"',
         )
@@ -364,7 +380,7 @@ class OperationWireBoundaryTests(unittest.TestCase):
 
     def test_v5_queue_cannot_reuse_v4_queue_and_history(self) -> None:
         failures = self.mutated(
-            "temporal_pure_launcher",
+            "temporal_worker_config",
             'PURE_DAG_ORCHESTRATOR_V5_QUEUE: &str = "alegria-pure-dag-v5"',
             'PURE_DAG_ORCHESTRATOR_V5_QUEUE: &str = "alegria-pure-dag-v4"',
         )
@@ -372,7 +388,7 @@ class OperationWireBoundaryTests(unittest.TestCase):
 
     def test_v5_deployment_requires_independent_opt_in(self) -> None:
         failures = self.mutated(
-            "temporal_pure_launcher",
+            "temporal_worker_config",
             'PURE_V5_LIVE_OPT_IN: &str = "ALLOW_PURE_DAG_ORCHESTRATOR_V5"',
             'PURE_V5_LIVE_OPT_IN: &str = "ALLOW_PURE_DAG_ORCHESTRATOR_V4"',
         )

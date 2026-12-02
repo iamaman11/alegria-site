@@ -43,6 +43,7 @@ SOURCES = {
     "typed_json_boundary": "app/rust/crates/seo_application/src/typed_json.rs",
     "temporal_pure_workflows": "app/rust/services/temporal_orchestrator/src/workflow.rs",
     "temporal_pure_launcher": "app/rust/services/temporal_orchestrator/src/main.rs",
+    "temporal_worker_config": "app/rust/services/temporal_orchestrator/src/worker_config.rs",
 }
 
 # These are *declaration* fingerprints of the existing V1 Protobuf IDL,
@@ -328,19 +329,24 @@ def check_sources(sources: dict[str, str]) -> list[str]:
             "V5 preserves typed output receipt ABI", failures)
 
     launcher = sources["temporal_pure_launcher"]
-    require(launcher, r'const\s+PURE_DAG_ORCHESTRATOR_QUEUE:\s*&str\s*=\s*"alegria-pure-dag-v3";',
+    require(launcher, r"(?m)^mod\s+worker_config\s*;",
+            "launcher uses isolated worker configuration module", failures)
+    require(launcher, r"(?m)^use\s+worker_config::\{[^}]*\bchecked_live_config\b[^}]*\}",
+            "launcher imports checked worker configuration", failures)
+    worker_config = sources["temporal_worker_config"]
+    require(worker_config, r'const\s+PURE_DAG_ORCHESTRATOR_QUEUE:\s*&str\s*=\s*"alegria-pure-dag-v3";',
             "historical Temporal V3 queue stays unchanged", failures)
-    require(launcher, r'const\s+PURE_DAG_ORCHESTRATOR_V4_QUEUE:\s*&str\s*=\s*"alegria-pure-dag-v4";',
+    require(worker_config, r'const\s+PURE_DAG_ORCHESTRATOR_V4_QUEUE:\s*&str\s*=\s*"alegria-pure-dag-v4";',
             "new Temporal V4 queue is independently versioned", failures)
-    require(launcher, r'const\s+PURE_V4_LIVE_OPT_IN:\s*&str\s*=\s*"ALLOW_PURE_DAG_ORCHESTRATOR_V4";',
+    require(worker_config, r'const\s+PURE_V4_LIVE_OPT_IN:\s*&str\s*=\s*"ALLOW_PURE_DAG_ORCHESTRATOR_V4";',
             "new Temporal V4 has independent opt-in", failures)
-    require(launcher, r"Self::PureV4\s*=>\s*PURE_DAG_ORCHESTRATOR_V4_QUEUE",
+    require(worker_config, r"Self::PureV4\s*=>\s*PURE_DAG_ORCHESTRATOR_V4_QUEUE",
             "new Temporal V4 mode binds its own queue", failures)
-    require(launcher, r'const\s+PURE_DAG_ORCHESTRATOR_V5_QUEUE:\s*&str\s*=\s*"alegria-pure-dag-v5";',
+    require(worker_config, r'const\s+PURE_DAG_ORCHESTRATOR_V5_QUEUE:\s*&str\s*=\s*"alegria-pure-dag-v5";',
             "V5 Temporal has separate Task Queue", failures)
-    require(launcher, r'const\s+PURE_V5_LIVE_OPT_IN:\s*&str\s*=\s*"ALLOW_PURE_DAG_ORCHESTRATOR_V5";',
+    require(worker_config, r'const\s+PURE_V5_LIVE_OPT_IN:\s*&str\s*=\s*"ALLOW_PURE_DAG_ORCHESTRATOR_V5";',
             "V5 Temporal requires independent opt-in", failures)
-    require(launcher, r"Self::PureV5SchemaPinned\s*=>\s*PURE_DAG_ORCHESTRATOR_V5_QUEUE",
+    require(worker_config, r"Self::PureV5SchemaPinned\s*=>\s*PURE_DAG_ORCHESTRATOR_V5_QUEUE",
             "V5 Temporal mode maps to schema-pinned queue", failures)
 
     return failures
