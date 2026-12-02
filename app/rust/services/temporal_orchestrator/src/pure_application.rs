@@ -201,18 +201,16 @@ pub(super) struct PureExecution {
 }
 
 /// Execute an already prepared plan on the same native Temporal DAG.
-/// The transport emits the correlation ID before calling this function.
-pub(super) async fn execute(
-    client: &Client,
-    run: &OperationDagRunV6,
-    workflow_id: &str,
-) -> Result<PureExecution> {
+/// The transport emits the correlation ID before calling this function;
+/// the actual Workflow ID is derived only from the prepared plan scope.
+pub(super) async fn execute(client: &Client, run: &OperationDagRunV6) -> Result<PureExecution> {
+    let workflow_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
     let handle = timeout(
         Duration::from_secs(20),
         client.start_workflow(
             UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(run, &PayloadConverter::serde_json()),
-            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, workflow_id.to_owned())
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, workflow_id)
                 .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
                 .id_conflict_policy(WorkflowIdConflictPolicy::Fail)
                 .build(),
