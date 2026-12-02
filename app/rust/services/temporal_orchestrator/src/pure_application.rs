@@ -30,12 +30,25 @@ pub(super) enum PureRequest {
     Recipe(InlinePureRecipe),
 }
 
+/// Only successful checked compilation can construct an executable pure plan.
+pub(super) struct PreparedPureRun(OperationDagRunV6);
+
+impl PreparedPureRun {
+    pub(super) fn workflow_id(&self) -> String {
+        operation_dag_parent_workflow_id_v2(&self.0.plan.scope.run_id)
+    }
+
+    pub(super) fn step_count(&self) -> usize {
+        self.0.plan.nodes.len()
+    }
+}
+
 pub(super) fn prepare(
     catalog: &TrustedRouteCatalog,
     tenant: &str,
     request_id: &str,
     request: &PureRequest,
-) -> Result<OperationDagRunV6> {
+) -> Result<PreparedPureRun> {
     let (run, _) = match request {
         PureRequest::Single { operation, input } => {
             compile_inline_pure_step_v1(catalog, tenant, request_id, operation, input)
@@ -46,7 +59,7 @@ pub(super) fn prepare(
                 .context("recipe contains an invalid or uninstalled pure operation")?
         }
     };
-    Ok(run)
+    Ok(PreparedPureRun(run))
 }
 
 pub(super) struct TemporalConfig {
@@ -203,8 +216,9 @@ pub(super) struct PureExecution {
 /// Execute an already prepared plan on the same native Temporal DAG.
 /// The transport emits the correlation ID before calling this function;
 /// the actual Workflow ID is derived only from the prepared plan scope.
-pub(super) async fn execute(client: &Client, run: &OperationDagRunV6) -> Result<PureExecution> {
-    let workflow_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
+pub(super) async fn execute(client: &Client, prepared: &PreparedPureRun) -> Result<PureExecution> {
+    let workflow_id = prepared.workflow_id();
+    let run = &prepared.0;
     let handle = timeout(
         Duration::from_secs(20),
         client.start_workflow(
