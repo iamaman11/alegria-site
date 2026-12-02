@@ -314,6 +314,21 @@ async fn main() -> Result<()> {
     // A replay-only invocation must not require provider secrets or database.
     let mut args = env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == std::ffi::OsStr::new("--list-pure-operations") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            direct_pure::list_from_env()?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--validate-pure-one") {
+            anyhow::ensure!(args.next().is_none(), "unexpected validation arguments");
+            direct_pure::validate_from_stdin(false)?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--validate-pure-recipe") {
+            anyhow::ensure!(args.next().is_none(), "unexpected validation arguments");
+            direct_pure::validate_from_stdin(true)?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--run-pure-one") {
             anyhow::ensure!(args.next().is_none(), "unexpected pure operation arguments");
             direct_pure::run_from_stdin(false, true).await?;
