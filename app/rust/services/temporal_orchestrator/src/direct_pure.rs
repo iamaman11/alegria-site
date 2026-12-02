@@ -234,6 +234,28 @@ pub(super) fn list_from_env() -> Result<()> {
     Ok(())
 }
 
+/// Read one exact operation revision from the same installed catalog.
+pub(super) fn get_operation_from_stdin() -> Result<()> {
+    ensure_enabled()?;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((MAX_COMMAND_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_COMMAND_BYTES,
+        "operation reference exceeds input limit"
+    );
+    let operation: OperationRef =
+        serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
+    let application = installed_application()?;
+    let declaration = application
+        .get_operation(&operation)
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&declaration)?);
+    Ok(())
+}
+
 /// Compile and inspect a plan, without owner validation or Temporal Start.
 pub(super) fn validate_from_stdin(recipe_mode: bool) -> Result<()> {
     ensure_enabled()?;
@@ -264,10 +286,29 @@ pub(super) async fn read_run_from_env() -> Result<()> {
     .map_err(report_application_error)?;
     let config = installed_temporal_config()?;
     let client = config.connect().await.map_err(report_application_error)?;
-    let observation = pure_application::observe(client, &config, &request_id)
+    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    let observation = pure_application::observe(client, &config, &request_id, &tenant)
         .await
         .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&observation)?);
+    Ok(())
+}
+
+/// Cancel only the exact independently observed pure run; acknowledgement
+/// is not proof of terminal cancellation.
+pub(super) async fn cancel_run_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let request_id = RequestId::parse(
+        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
+    )
+    .map_err(report_application_error)?;
+    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    let config = installed_temporal_config()?;
+    let client = config.connect().await.map_err(report_application_error)?;
+    let cancellation = pure_application::cancel(client, &config, &request_id, &tenant)
+        .await
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&cancellation)?);
     Ok(())
 }
 
