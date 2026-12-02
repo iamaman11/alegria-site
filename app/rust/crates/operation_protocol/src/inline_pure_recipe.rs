@@ -11,16 +11,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    owner_content_hash, preflight_unadmitted_single_operation_v2_start,
-    preflight_unadmitted_site_architect_v2_start, AdmittedArtifactV1, ArtifactBinding, ArtifactId,
-    ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
+    owner_content_hash, preflight_unadmitted_site_architect_v2_start, AdmittedArtifactV1,
+    ArtifactBinding, ArtifactId, ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
     OperationContract, OperationDagRunV6, OperationInstanceId, OperationNode, OperationRef,
     OwnerCommandWireV1, PlanHash, PortId, RunScope, SiteArchitectExpectedStartV1,
     TrustedRouteCatalog, DAG_MAX_NODES, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
 
-pub(crate) const MAX_LITERAL_BYTES: usize = 8 * 1024;
+const MAX_LITERAL_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
 const MAX_STEP_ID_BYTES: usize = 64;
 
@@ -327,15 +326,10 @@ pub(crate) fn compile_inline_pure_recipe_inner(
             .map(|(id, artifact)| (id.clone(), owner_content_hash(&artifact.payload)))
             .collect(),
     };
-    match layout {
-        InlinePureLayout::Recipe => {
-            preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
-        }
-        InlinePureLayout::SingleV1 => {
-            preflight_unadmitted_single_operation_v2_start(&run, installed, &expected)
-        }
-    }
-    .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    // SingleV1 has already checked its one-node shape above; all layouts
+    // use exactly the same native plan/route/payload preflight.
+    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
+        .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
     Ok((run, expected))
 }
 
