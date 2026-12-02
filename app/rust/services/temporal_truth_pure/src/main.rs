@@ -88,8 +88,10 @@ fn verify_owner_validation_with_produced(
         "Truth ValidateOnly rejects foreign contract or settings"
     );
     ensure!(
-        request.produced_input_ports.iter().all(|port|
-            produced_enabled && supports_produced(&request.operation, port)),
+        request
+            .produced_input_ports
+            .iter()
+            .all(|port| produced_enabled && supports_produced(&request.operation, port)),
         "Truth Produced input requires independently attested Temporal History"
     );
     if !request.produced_input_ports.is_empty() {
@@ -126,7 +128,8 @@ fn checked_invocation(
     ensure!(
         invocation.bound_inputs.iter().all(|(port, bound)| {
             matches!(&bound.source, ArtifactBinding::External { .. })
-                || (produced_enabled && supports_produced(&invocation.checked_dispatch.operation, port))
+                || (produced_enabled
+                    && supports_produced(&invocation.checked_dispatch.operation, port))
         }),
         "Truth Produced input requires independently attested Temporal History"
     );
@@ -212,8 +215,10 @@ impl AlegriaOwnerValidateV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
         let produced_enabled = !request.produced_input_ports.is_empty()
-            && request.produced_input_ports.iter().all(|port|
-                supports_produced(&request.operation, port))
+            && request
+                .produced_input_ports
+                .iter()
+                .all(|port| supports_produced(&request.operation, port))
             && ctx.patched(PRODUCED_HISTORY_PATCH);
         if produced_enabled
             && ctx.info().workflow_id()
@@ -247,14 +252,10 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
-        let produced_enabled = invocation
-            .bound_inputs
-            .iter()
-            .any(|(port, bound)| {
-                matches!(&bound.source, ArtifactBinding::Produced { .. })
-                    && supports_produced(&invocation.checked_dispatch.operation, port)
-            })
-            && ctx.patched(PRODUCED_HISTORY_PATCH);
+        let produced_enabled = invocation.bound_inputs.iter().any(|(port, bound)| {
+            matches!(&bound.source, ArtifactBinding::Produced { .. })
+                && supports_produced(&invocation.checked_dispatch.operation, port)
+        }) && ctx.patched(PRODUCED_HISTORY_PATCH);
         let (catalog, installed) =
             checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
         if produced_enabled {
@@ -322,8 +323,14 @@ impl TruthHistoryActivities {
             "History attestation belongs to the Truth owner Child"
         );
         let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info.workflow_id.clone().context("Child Workflow ID missing")?,
-            run_id: info.workflow_run_id.clone().context("Child Run ID missing")?,
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .context("Child Workflow ID missing")?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .context("Child Run ID missing")?,
         };
         temporal_owner_history::attest_owner_invocation(
             &self.client,
@@ -513,9 +520,9 @@ mod tests {
     use super::*;
     use operation_protocol::{
         canonical_owner_dispatch_input_bytes, checked_execution_key, ArtifactId, BoundArtifactV1,
-        CheckedDispatch, OperationInstanceId, OperationOwnerId, PlanHash, ProducedArtifactEvidenceV1,
-        RunScope,
-        OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        CheckedDispatch, OperationInstanceId, OperationOwnerId, PlanHash,
+        ProducedArtifactEvidenceV1, RunScope, OWNER_INVOCATION_SCHEMA_REVISION,
+        OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use std::collections::BTreeSet;
 
@@ -577,7 +584,8 @@ mod tests {
             .inputs
             .iter()
             .map(|(port, schema)| {
-                let artifact_id = ArtifactId::from(format!("truth-external-{}", port.as_str()).as_str());
+                let artifact_id =
+                    ArtifactId::from(format!("truth-external-{}", port.as_str()).as_str());
                 let payload = if let Some(fields) = &fields {
                     serde_json::to_vec(&fields[port.as_str()]).unwrap()
                 } else {
@@ -587,7 +595,9 @@ mod tests {
                     port.clone(),
                     BoundArtifactV1 {
                         artifact_id: artifact_id.clone(),
-                        source: ArtifactBinding::External { artifact: artifact_id },
+                        source: ArtifactBinding::External {
+                            artifact: artifact_id,
+                        },
                         artifact: AdmittedArtifactV1 {
                             schema: schema.clone(),
                             scope: scope.clone(),
@@ -826,7 +836,9 @@ mod tests {
             .map(|(port, bound)| (port.clone(), bound.artifact.clone()))
             .collect();
         request.external_inputs.remove(&PortId::from("assertions"));
-        request.produced_input_ports.insert(PortId::from("assertions"));
+        request
+            .produced_input_ports
+            .insert(PortId::from("assertions"));
         assert!(verify_owner_validation_with_produced(&request, false).is_err());
         verify_owner_validation_with_produced(&request, true).unwrap();
 

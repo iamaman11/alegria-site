@@ -953,14 +953,19 @@ impl PureTruthOperation for AdjudicateFactsV1 {
                 decision.status = FactAdjudicationStatusV1::Rejected;
                 decision.policy_reason = None;
             }
-            result.decisions.extend(assertions.rejected.iter().map(|fact| {
-                FactAdjudicationDecisionV1 {
-                    candidate_id: fact.candidate_id.clone(),
-                    status: FactAdjudicationStatusV1::Rejected,
-                    rejection: Some(fact.reason),
-                    policy_reason: None,
-                }
-            }));
+            result
+                .decisions
+                .extend(
+                    assertions
+                        .rejected
+                        .iter()
+                        .map(|fact| FactAdjudicationDecisionV1 {
+                            candidate_id: fact.candidate_id.clone(),
+                            status: FactAdjudicationStatusV1::Rejected,
+                            rejection: Some(fact.reason),
+                            policy_reason: None,
+                        }),
+                );
             result.decisions.sort_by_key(|decision| {
                 (
                     decision.candidate_id.clone(),

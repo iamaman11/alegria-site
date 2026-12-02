@@ -27,7 +27,14 @@ fn truth_operations_have_distinct_pure_versioned_contracts() {
     ] {
         assert_eq!(contract.reference.revision, 1);
         assert_eq!(contract.owner.0, TRUTH_PURE_OWNER);
-        assert_eq!(contract.inputs.len(), if contract.reference == AdjudicateFactsV1::contract().reference { 2 } else { 1 });
+        assert_eq!(
+            contract.inputs.len(),
+            if contract.reference == AdjudicateFactsV1::contract().reference {
+                2
+            } else {
+                1
+            }
+        );
         assert_eq!(contract.outputs.len(), 1);
         assert!(contract.invalidates.is_empty());
         assert!(contract.effects.is_empty());
@@ -469,26 +476,17 @@ fn adjudication_never_promotes_caller_supplied_policy_to_verified_truth() {
     assert_eq!(result, evaluate_adjudication(&input));
 
     input.source_policy.remove("installer");
-    assert_eq!(
-        evaluate_adjudication(&input).status,
-        Status::NeedsReview
-    );
+    assert_eq!(evaluate_adjudication(&input).status, Status::NeedsReview);
     input = adjudication_fixture();
     input
         .source_policy
         .get_mut("installer")
         .unwrap()
         .independence_group_key = Some("group-a".into());
-    assert_eq!(
-        evaluate_adjudication(&input).status,
-        Status::NeedsReview
-    );
+    assert_eq!(evaluate_adjudication(&input).status, Status::NeedsReview);
     input = adjudication_fixture();
     input.candidates.pop();
-    assert_eq!(
-        evaluate_adjudication(&input).status,
-        Status::NeedsReview
-    );
+    assert_eq!(evaluate_adjudication(&input).status, Status::NeedsReview);
 }
 
 #[test]
@@ -508,10 +506,7 @@ fn adjudication_rechecks_evidence_identity_scope_and_exact_values() {
     );
     input = adjudication_fixture();
     input.candidates[1].freshness = FactFreshnessV1::Stale;
-    assert_eq!(
-        evaluate_adjudication(&input).status,
-        Status::NeedsReview
-    );
+    assert_eq!(evaluate_adjudication(&input).status, Status::NeedsReview);
     input.candidates[1].candidate.fact.evidence_quote = "forged".into();
     let result = evaluate_adjudication(&input);
     assert_eq!(result.status, Status::Rejected);
@@ -602,6 +597,8 @@ fn adjudication_ports_reuse_exact_assertion_set_and_preserve_rejections() {
         Some(FactAdjudicationIssueV1::RejectedAssertionSet)
     );
     assert_eq!(result.decisions.len(), 3);
-    assert!(result.decisions.iter().all(|decision|
-        decision.status == FactAdjudicationStatusV1::Rejected));
+    assert!(result
+        .decisions
+        .iter()
+        .all(|decision| decision.status == FactAdjudicationStatusV1::Rejected));
 }
