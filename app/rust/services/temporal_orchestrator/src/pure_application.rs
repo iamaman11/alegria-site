@@ -4,13 +4,13 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
-use serde::Serialize;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
     InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
     OperationDagRunV6, OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2,
     OPERATION_DAG_PARENT_TYPE_V2,
 };
+use serde::Serialize;
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
     WorkflowGetResultOptions, WorkflowIdConflictPolicy, WorkflowIdReusePolicy,
@@ -73,6 +73,13 @@ pub(super) struct PureCatalogSnapshot {
 }
 
 #[derive(Serialize)]
+pub(super) struct PureCatalogOperation {
+    operation: TrustedOperationDeclarationV1,
+    operation_readiness: TrustedOperationReadinessV1,
+    readiness: &'static str,
+}
+
+#[derive(Serialize)]
 pub(super) struct PureValidation {
     validation_level: &'static str,
     step_count: usize,
@@ -108,6 +115,27 @@ impl PureApplication {
         })
     }
 
+    pub(super) fn get_operation(
+        &self,
+        operation: &OperationRef,
+    ) -> Result<PureCatalogOperation, PureApplicationError> {
+        let declaration = self
+            .catalog
+            .operation_declaration(operation)
+            .map_err(PureApplicationError::CatalogUnavailable)?
+            .ok_or(PureApplicationError::OperationNotInstalled)?;
+        let readiness = self
+            .catalog
+            .operation_readiness(operation)
+            .map_err(PureApplicationError::CatalogUnavailable)?
+            .ok_or(PureApplicationError::OperationNotInstalled)?;
+        Ok(PureCatalogOperation {
+            operation: declaration,
+            operation_readiness: readiness,
+            readiness: "declaration_only; runtime_not_attested",
+        })
+    }
+
     pub(super) fn prepare(
         &self,
         request_id: &RequestId,
@@ -136,10 +164,24 @@ pub(super) async fn observe(
     client: Client,
     config: &TemporalConfig,
     request_id: &RequestId,
+    tenant: &str,
 ) -> Result<history::PureRunObservation, PureApplicationError> {
-    history::observe(client, config, request_id.as_str())
+    if !valid_tenant(tenant) {
+        return Err(PureApplicationError::InvalidTenant);
+    }
+    history::observe(client, config, request_id.as_str(), tenant)
         .await
         .map_err(PureApplicationError::HistoryUnavailable)
+}
+
+pub(super) async fn cancel(
+    client: Client,
+    config: &TemporalConfig,
+    request_id: &RequestId,
+    tenant: &str,
+) -> Result<history::PureCancelRequested, PureApplicationError> {
+    let observation = observe(client.clone(), config, request_id, tenant).await?;
+    history::cancel_observed(client, config, request_id.as_str(), observation).await
 }
 
 /// The application receives a typed command with bounded, opaque owner DTO bytes.
@@ -248,6 +290,12 @@ pub(super) enum PureApplicationError {
     TemporalConnection(#[source] anyhow::Error),
     #[error("native parent History unavailable or inconsistent")]
     HistoryUnavailable(#[source] anyhow::Error),
+    #[error("run is not cancellable in its observed state")]
+    RunNotCancellable,
+    #[error("Temporal cancellation outcome unknown; inspect original History")]
+    CancelOutcomeUnknown(#[source] anyhow::Error),
+    #[error("operation is absent from the installed catalog")]
+    OperationNotInstalled,
     #[error("Temporal Start outcome unknown; inspect the original History before retrying")]
     StartOutcomeUnknown(#[source] anyhow::Error),
     #[error("missing server-issued Run ID after Start; inspect the original History")]
@@ -285,6 +333,15 @@ impl PureApplicationError {
             }
             Self::HistoryUnavailable(_) => {
                 ("history", "history_unavailable", "inspect_original_run_history")
+            }
+            Self::RunNotCancellable => {
+                ("cancel", "run_not_cancellable", "inspect_original_run_history")
+            }
+            Self::CancelOutcomeUnknown(_) => {
+                ("cancel", "cancel_outcome_unknown", "inspect_original_run_history")
+            }
+            Self::OperationNotInstalled => {
+                ("catalog", "operation_not_installed", "inspect_installed_catalog")
             }
             Self::StartOutcomeUnknown(_) | Self::MissingServerRunId => {
                 ("start", "start_outcome_unknown", "inspect_original_run_before_retry")
