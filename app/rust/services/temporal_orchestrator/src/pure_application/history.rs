@@ -1,13 +1,17 @@
 //! Bounded native Temporal History adapter. Only server wire data is decoded
 //! here; an observed parent receipt is never an independent owner attestation.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, ExecutionPlan, OperationDagReceiptV1, OperationDagRunV6,
-    OperationInstanceId, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    operation_dag_parent_workflow_id_v2, owner_content_hash, ArtifactSchema, ExecutionPlan,
+    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, PlanHash, PortId,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
 };
 use prost::Message;
@@ -282,6 +286,74 @@ pub(crate) async fn observe(
     })
 }
 
+/// Compare the observed output DTO bytes and schemas by step and port only.
+/// Execution keys, run-scoped provenance and receipt bytes are not business
+/// outputs. Equal bytes do not prove semantic equivalence or owner attestation.
+fn output_fingerprints(
+    receipt: &OperationDagReceiptV1,
+) -> BTreeMap<OperationInstanceId, BTreeMap<PortId, (ArtifactSchema, String)>> {
+    receipt
+        .owner_results
+        .iter()
+        .map(|(step, result)| {
+            let ports = result
+                .outputs
+                .iter()
+                .map(|(port, artifact)| {
+                    (
+                        port.clone(),
+                        (artifact.schema.clone(), owner_content_hash(&artifact.payload)),
+                    )
+                })
+                .collect();
+            (step.clone(), ports)
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+pub(crate) struct PureRunComparison {
+    first_request_id: String,
+    second_request_id: String,
+    first_parent_workflow_run_id: String,
+    second_parent_workflow_run_id: String,
+    first_plan_hash: PlanHash,
+    second_plan_hash: PlanHash,
+    same_exact_plan_hash: bool,
+    same_observed_output_bytes_and_schemas: bool,
+    comparison_level: &'static str,
+    owner_receipt_independently_verified: bool,
+}
+
+pub(super) fn compare_observed(
+    first: PureRunObservation,
+    second: PureRunObservation,
+) -> std::result::Result<PureRunComparison, PureApplicationError> {
+    let (Some(first_receipt), Some(second_receipt)) = (&first.receipt, &second.receipt) else {
+        return Err(PureApplicationError::RunsNotBothCompleted);
+    };
+    if first.status != PureRunStatus::CompletedHistoryObservedOwnerUnverified
+        || second.status != PureRunStatus::CompletedHistoryObservedOwnerUnverified
+        || !first.history_receipt_plan_consistency_verified
+        || !second.history_receipt_plan_consistency_verified
+    {
+        return Err(PureApplicationError::RunsNotBothCompleted);
+    }
+    Ok(PureRunComparison {
+        first_request_id: first.request_id,
+        second_request_id: second.request_id,
+        first_parent_workflow_run_id: first.parent_workflow_run_id,
+        second_parent_workflow_run_id: second.parent_workflow_run_id,
+        first_plan_hash: first_receipt.plan_hash.clone(),
+        second_plan_hash: second_receipt.plan_hash.clone(),
+        same_exact_plan_hash: first_receipt.plan_hash == second_receipt.plan_hash,
+        same_observed_output_bytes_and_schemas: output_fingerprints(first_receipt)
+            == output_fingerprints(second_receipt),
+        comparison_level: "temporal_history_and_unverified_owner_receipts",
+        owner_receipt_independently_verified: false,
+    })
+}
+
 #[derive(Serialize)]
 pub(crate) struct PureCancelRequested {
     status: &'static str,
@@ -329,7 +401,6 @@ pub(super) async fn cancel_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     #[test]
     fn history_status_keeps_existing_wire_and_never_promotes_owner_proof() {
