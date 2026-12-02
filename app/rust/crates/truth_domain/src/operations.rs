@@ -686,7 +686,10 @@ impl PureTruthOperation for ResolveFactConflictV1 {
         {
             (Disposition::InvalidInput, Reason::InvalidScopePolicy)
         } else if left.source == right.source && left.raw_text != right.raw_text {
-            (Disposition::InvalidInput, Reason::InconsistentSectionEvidence)
+            (
+                Disposition::InvalidInput,
+                Reason::InconsistentSectionEvidence,
+            )
         } else if left.source == right.source && a.candidate_id == b.candidate_id {
             (Disposition::NeedsReview, Reason::DuplicateCandidateIdentity)
         } else if a.subject_key != b.subject_key || a.predicate_key != b.predicate_key {
