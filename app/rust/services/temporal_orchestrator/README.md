@@ -135,14 +135,22 @@ Native discovery and structural validation need no Temporal connection:
 
 - `--list-pure-operations`: typed contract and readiness declarations;
   pinned schemas/routes never imply that the owner is running or verified.
+- `--get-pure-operation`: read one operation revision using a bounded JSON
+  OperationRef on stdin (for example `{"id":"semantic.entity_spans","revision":1}`).
 - `--validate-pure-one` / `--validate-pure-recipe`: same bounded stdin and
   compiler as the corresponding execution commands. Returns plan hash,
   step count, `owner_dto_validated: false`, `execution_started: false`.
 
 Use the existing enable, tenant and installed catalog environment variables.
-History readback deliberately needs only the validated Temporal endpoint
-and request ID, so a missing catalog cannot prevent reconciliation of a
-previous Start. Application errors expose a safe stage/code/next_action
+History readback needs the validated Temporal endpoint, installed tenant and
+request ID, but not the catalog file, so a missing catalog cannot prevent
+reconciliation of a previous Start. Every observed Start must match the
+request and tenant, native pure parent type/queue, canonical plan hash and
+zero-effect scope. `--cancel-pure-run` uses that same observation, then
+requests cancellation of the exact server Run ID only when it was observed
+running. The response is `cancel_requested`, not terminal proof; observe
+the original run again to verify its final status. Never retry an uncertain
+cancel automatically. Application errors expose a safe stage/code/next_action
 diagnostic on stderr; ambiguous Start requires original History, not retry.
 These diagnostics do not include provider input or credentials.
 
