@@ -53,19 +53,33 @@ impl RequestId {
     }
 }
 
-fn valid_tenant(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.trim() == value
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+/// Tenant scope belongs to the installed configuration, never the request.
+#[derive(Clone)]
+pub(super) struct TenantId(String);
+
+impl TenantId {
+    pub(super) fn parse(value: &str) -> Result<Self, PureApplicationError> {
+        if value.is_empty()
+            || value.len() > 128
+            || value.trim() != value
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            return Err(PureApplicationError::InvalidTenant);
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// One immutable installation-owned catalog snapshot for discovery, structural
 /// validation and authoring. No request can replace this trust root.
 pub(super) struct PureApplication {
-    tenant: String,
+    tenant: TenantId,
     catalog: TrustedOwnerCatalog,
 }
 
@@ -93,14 +107,11 @@ pub(super) struct PureValidation {
 }
 
 impl PureApplication {
-    pub(super) fn load(tenant: &str, path: &Path) -> Result<Self, PureApplicationError> {
-        if !valid_tenant(tenant) {
-            return Err(PureApplicationError::InvalidTenant);
-        }
-        let catalog = load_trusted_owner_bundle(path)
-            .map_err(PureApplicationError::CatalogUnavailable)?;
+    pub(super) fn load(tenant: TenantId, path: &Path) -> Result<Self, PureApplicationError> {
+        let catalog =
+            load_trusted_owner_bundle(path).map_err(PureApplicationError::CatalogUnavailable)?;
         Ok(Self {
-            tenant: tenant.to_owned(),
+            tenant,
             catalog,
         })
     }
@@ -148,14 +159,14 @@ impl PureApplication {
         let (run, _) = match request {
             PureRequest::Single { operation, input } => compile_inline_pure_step_v1(
                 &self.catalog.routes,
-                &self.tenant,
+                self.tenant.as_str(),
                 request_id.as_str(),
                 operation,
                 input,
             )?,
             PureRequest::Recipe(recipe) => compile_inline_pure_recipe(
                 &self.catalog.routes,
-                &self.tenant,
+                self.tenant.as_str(),
                 request_id.as_str(),
                 recipe,
             )?,
@@ -242,12 +253,9 @@ pub(super) async fn observe(
     client: Client,
     config: &TemporalConfig,
     request_id: &RequestId,
-    tenant: &str,
+    tenant: &TenantId,
 ) -> Result<history::PureRunObservation, PureApplicationError> {
-    if !valid_tenant(tenant) {
-        return Err(PureApplicationError::InvalidTenant);
-    }
-    history::observe(client, config, request_id.as_str(), tenant)
+    history::observe(client, config, request_id.as_str(), tenant.as_str())
         .await
         .map_err(PureApplicationError::HistoryUnavailable)
 }
@@ -256,7 +264,7 @@ pub(super) async fn cancel(
     client: Client,
     config: &TemporalConfig,
     request_id: &RequestId,
-    tenant: &str,
+    tenant: &TenantId,
 ) -> Result<history::PureCancelRequested, PureApplicationError> {
     let observation = observe(client.clone(), config, request_id, tenant).await?;
     history::cancel_observed(client, config, observation).await
@@ -267,7 +275,7 @@ pub(super) async fn compare(
     config: &TemporalConfig,
     first: &RequestId,
     second: &RequestId,
-    tenant: &str,
+    tenant: &TenantId,
 ) -> Result<history::PureRunComparison, PureApplicationError> {
     if first.as_str() == second.as_str() {
         return Err(PureApplicationError::InvalidRunComparison);
@@ -606,9 +614,9 @@ mod tests {
         ] {
             assert!(RequestId::parse(value).is_err());
         }
-        assert!(valid_tenant("tenant-a"));
+        assert_eq!(TenantId::parse("tenant-a").unwrap().as_str(), "tenant-a");
         for value in ["", " tenant", "tenant/a", "a\nother"] {
-            assert!(!valid_tenant(value));
+            assert!(TenantId::parse(value).is_err());
         }
     }
 
