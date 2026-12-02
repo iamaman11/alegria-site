@@ -260,7 +260,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
         })?
     );
     // The operator does not retry an uncertain Start. Read the original History.
-    let execution = pure_application::execute(&client, &run, &workflow_id).await?;
+    let execution = pure_application::execute(&client, &run).await?;
     let result = if let PureRequest::Single { operation, .. } = &request {
         serde_json::to_string(&PureOperationResult {
             status: "completed_temporal_result_owner_receipt_unverified",
