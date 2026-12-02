@@ -365,6 +365,11 @@ async fn main() -> Result<()> {
             direct_pure::read_run_from_env().await?;
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--diagnose-pure-runtime") {
+            anyhow::ensure!(args.next().is_none(), "unexpected diagnostic arguments");
+            direct_pure::diagnostics_from_env().await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--compare-pure-runs") {
             anyhow::ensure!(args.next().is_none(), "unexpected comparison arguments");
             direct_pure::compare_runs_from_stdin().await?;
