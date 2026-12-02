@@ -19,6 +19,7 @@ use operation_protocol::{
     OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
+
 use crate::pure_application::{
     self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
     TemporalConfig,
@@ -309,6 +310,38 @@ pub(super) async fn cancel_run_from_env() -> Result<()> {
         .await
         .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&cancellation)?);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PureCompareCommand {
+    first_request_id: String,
+    second_request_id: String,
+}
+
+pub(super) async fn compare_runs_from_stdin() -> Result<()> {
+    ensure_enabled()?;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((MAX_COMMAND_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_COMMAND_BYTES,
+        "run comparison exceeds input limit"
+    );
+    let command: PureCompareCommand =
+        serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
+    let first = RequestId::parse(&command.first_request_id).map_err(report_application_error)?;
+    let second = RequestId::parse(&command.second_request_id).map_err(report_application_error)?;
+    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    let config = installed_temporal_config()?;
+    let client = config.connect().await.map_err(report_application_error)?;
+    let comparison = pure_application::compare(client, &config, &first, &second, &tenant)
+        .await
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&comparison)?);
     Ok(())
 }
 
