@@ -154,6 +154,19 @@ cancel automatically. Application errors expose a safe stage/code/next_action
 diagnostic on stderr; ambiguous Start requires original History, not retry.
 These diagnostics do not include provider input or credentials.
 
+- `--compare-pure-runs` reads a bounded JSON object on stdin with
+  `first_request_id` and `second_request_id` (distinct canonical UUIDv4).
+  Both completed runs must pass tenant-bound History and plan/receipt
+  consistency checks. Exact plan hashes are reported separately because the
+  hash includes run scope; output equality compares step/port/schema and
+  payload hashes, not dispatch keys, provenance or receipt bytes. It is not
+  semantic equivalence or independent owner attestation.
+- `--diagnose-pure-runtime` independently checks the installed catalog and
+  Temporal configuration, then performs a read-only namespace visibility
+  probe bounded to three seconds. A successful read does not prove a running
+  owner, verified owner History, or user acceptance. Missing evidence stays
+  `not_assessed`. No operation is started or canceled by diagnostics.
+
 Both authoring entry points use the same provider-free recipe compiler and
 native plan/route/payload preflight. The single-step API is a one-node recipe
 adapter. Its historical `one_step`, `source` and `result` identities and
