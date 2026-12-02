@@ -217,8 +217,11 @@ failed or ambiguous Start returns a typed error; never retry automatically.
 The readback binds the exact server Run ID, streams at most 10,000 events
 and 16 MiB within 15 seconds, and checks completed receipt plan identity
 against the canonical server Start and exact step set. Parent Start input
-is bounded to 1 MiB and readback receipt to 192 KiB. It reports whether
-parent plan/receipt consistency was checked, not independent child proof.
+is bounded to 1 MiB and the completed History event receipt to 192 KiB
+before decoding. Readback uses that event directly, with no second result RPC.
+The initiated and actually started validation/execution children are reported
+separately; starts require matching server initiation and execution identity.
+These are parent History observations, not independent child proof.
 The readback does **not** retry Start and deliberately labels the returned
 owner receipt **unverified**, pending independent child History/owner proof.
 Only the dedicated `pure_application/history.rs` adapter decodes bounded
