@@ -70,6 +70,8 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<NormalizeSerpQueries>()?;
     catalog.register::<BuildSeoOpportunities>()?;
     catalog.register::<PrepareOpportunityInput>()?;
+    catalog.register::<BuildInformationArchitecture>()?;
+    catalog.register::<RecommendInternalLinks>()?;
     Ok(catalog)
 }
 
@@ -664,6 +666,294 @@ impl OwnerPureOperation for BuildSeoOpportunities {
     }
 }
 
+// PL-04 and PL-05 expose the actual existing planning algorithms. These
+// are candidate decisions, not verified support, publication, or graph writes.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IaBuildInputV1 {
+    pub scope: PlanningScopeV1,
+    pub keyword_clusters: Vec<OpportunityKeywordClusterV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedPageV1 {
+    pub page_node_key: String,
+    pub scope_signature: String,
+    pub keyword_cluster_key: String,
+    pub blueprint_key: String,
+    pub page_type_key: String,
+    pub dominant_intent: String,
+    pub canonical_slug: String,
+    pub canonical_url_path: String,
+    pub lifecycle_state: String,
+    pub parent_page_node_key: String,
+    pub hierarchy_depth: u32,
+    pub menu_group: String,
+    pub breadcrumb_policy: String,
+    pub canonical_url_family: String,
+}
+
+impl From<PageNodeState> for PlannedPageV1 {
+    fn from(page: PageNodeState) -> Self {
+        Self {
+            page_node_key: page.page_node_key,
+            scope_signature: page.scope_signature,
+            keyword_cluster_key: page.keyword_cluster_key,
+            blueprint_key: page.blueprint_key,
+            page_type_key: page.page_type_key,
+            dominant_intent: page.dominant_intent,
+            canonical_slug: page.canonical_slug,
+            canonical_url_path: page.canonical_url_path,
+            lifecycle_state: page.lifecycle_state,
+            parent_page_node_key: page.parent_page_node_key,
+            hierarchy_depth: page.hierarchy_depth,
+            menu_group: page.menu_group,
+            breadcrumb_policy: page.breadcrumb_policy,
+            canonical_url_family: page.canonical_url_family,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedBlueprintV1 {
+    pub blueprint_key: String,
+    pub page_type_key: String,
+    pub dominant_intent: String,
+    pub scope_class: String,
+    pub blueprint_version: u32,
+    pub status: String,
+    pub required_sections: Vec<String>,
+    pub title_pattern: String,
+    pub canonical_url_family: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningConflictV1 {
+    pub conflict_key: String,
+    pub scope_signature: String,
+    pub page_key_a: String,
+    pub page_key_b: String,
+    pub conflict_reason: String,
+    pub severity: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IaBuildOutputV1 {
+    pub page_nodes: Vec<PlannedPageV1>,
+    pub page_blueprints: Vec<PlannedBlueprintV1>,
+    pub cannibalization_conflicts: Vec<PlanningConflictV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlanningFailureV1 {
+    InvalidScope,
+    InvalidCluster,
+    InvalidPage,
+    InvalidBudget,
+}
+
+impl fmt::Display for PlanningFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidScope => write!(f, "invalid or inconsistent planning scope"),
+            Self::InvalidCluster => write!(f, "invalid or duplicate keyword cluster"),
+            Self::InvalidPage => write!(f, "invalid or duplicate candidate page"),
+            Self::InvalidBudget => write!(f, "planning input exceeds bounded page or link budget"),
+        }
+    }
+}
+
+impl Error for PlanningFailureV1 {}
+
+const MAX_PLANNING_PAGES: usize = 64;
+const MAX_OPTIONAL_LINKS: u32 = 16;
+
+pub struct BuildInformationArchitecture;
+
+impl Operation for BuildInformationArchitecture {
+    type Input = IaBuildInputV1;
+    type Output = IaBuildOutputV1;
+    type Failure = PlanningFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract("planning.ia.build", "planning.ia_input", "planning.site_tree")
+    }
+}
+
+impl OwnerPureOperation for BuildInformationArchitecture {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        let scope = SeoScopePayload::from(&input.scope);
+        let signature = crate::seo_step_support::scope_signature(Some(&scope))
+            .map_err(|_| PlanningFailureV1::InvalidScope)?;
+        if input.keyword_clusters.len() > MAX_PLANNING_PAGES - 2 {
+            return Err(PlanningFailureV1::InvalidBudget);
+        }
+        let mut keys = BTreeSet::new();
+        let mut clusters = Vec::new();
+        for cluster in &input.keyword_clusters {
+            if cluster.scope_signature != signature {
+                return Err(PlanningFailureV1::InvalidScope);
+            }
+            if cluster.cluster_key.trim().is_empty()
+                || cluster.seed_keyword.trim().is_empty()
+                || !(0.0..=1.0).contains(&cluster.graph_confidence)
+                || !keys.insert(cluster.cluster_key.as_str())
+            {
+                return Err(PlanningFailureV1::InvalidCluster);
+            }
+            clusters.push(KeywordClusterState {
+                cluster_key: cluster.cluster_key.clone(),
+                scope_signature: signature.clone(),
+                seed_keyword: cluster.seed_keyword.clone(),
+                dominant_intent: cluster.dominant_intent.clone(),
+                topic_keys: cluster.topic_keys.clone(),
+                graph_confidence: cluster.graph_confidence,
+                ..Default::default()
+            });
+        }
+        let output = crate::ia_build_step::execute(
+            &contracts::generated::alegria::temporal::v1::IaBuildInputPayload {
+                scope: Some(scope),
+                keyword_clusters: clusters,
+                verified_support: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| PlanningFailureV1::InvalidScope)?;
+        Ok(IaBuildOutputV1 {
+            page_nodes: output.page_nodes.into_iter().map(PlannedPageV1::from).collect(),
+            page_blueprints: output.page_blueprints.into_iter().map(|b| PlannedBlueprintV1 {
+                blueprint_key: b.blueprint_key,
+                page_type_key: b.page_type_key,
+                dominant_intent: b.dominant_intent,
+                scope_class: b.scope_class,
+                blueprint_version: b.blueprint_version,
+                status: b.status,
+                required_sections: b.required_sections,
+                title_pattern: b.title_pattern,
+                canonical_url_family: b.canonical_url_family,
+            }).collect(),
+            cannibalization_conflicts: output.cannibalization_conflicts.into_iter().map(|c| PlanningConflictV1 {
+                conflict_key: c.conflict_key,
+                scope_signature: c.scope_signature,
+                page_key_a: c.page_key_a,
+                page_key_b: c.page_key_b,
+                conflict_reason: c.conflict_reason,
+                severity: c.severity,
+                status: c.status,
+            }).collect(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPlanInputV1 {
+    pub tree: IaBuildOutputV1,
+    pub max_optional_per_page: u32,
+    #[serde(default)]
+    pub topics_by_cluster: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedLinkV1 {
+    pub key: String,
+    pub scope_signature: String,
+    pub source_key: String,
+    pub target_key: String,
+    pub role: String,
+    pub anchor_strategy: String,
+    pub required: bool,
+    pub score: f64,
+    pub status: String,
+    pub reason: String,
+    pub shared_topics: Vec<String>,
+    pub graph_confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPlanOutputV1 {
+    pub links: Vec<PlannedLinkV1>,
+}
+
+pub struct RecommendInternalLinks;
+
+impl Operation for RecommendInternalLinks {
+    type Input = LinkPlanInputV1;
+    type Output = LinkPlanOutputV1;
+    type Failure = PlanningFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract("planning.links.recommend", "planning.link_input", "planning.link_plan")
+    }
+}
+
+impl OwnerPureOperation for RecommendInternalLinks {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::link_recommendation::{recommend_links, LinkPage};
+
+        if input.tree.page_nodes.len() > MAX_PLANNING_PAGES
+            || input.max_optional_per_page == 0
+            || input.max_optional_per_page > MAX_OPTIONAL_LINKS
+        {
+            return Err(PlanningFailureV1::InvalidBudget);
+        }
+        let mut keys = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        let mut pages = Vec::new();
+        for page in &input.tree.page_nodes {
+            if page.page_node_key.trim().is_empty()
+                || page.scope_signature.trim().is_empty()
+                || !page.canonical_url_path.starts_with('/')
+                || page.canonical_url_path.starts_with("//")
+                || !matches!(page.lifecycle_state.as_str(), "planned" | "blocked" | "published" | "active" | "deprecated" | "stale" | "needs_rebuild")
+                || !keys.insert(page.page_node_key.as_str())
+                || !paths.insert((&page.scope_signature, &page.canonical_url_path))
+            {
+                return Err(PlanningFailureV1::InvalidPage);
+            }
+            pages.push(LinkPage {
+                key: page.page_node_key.clone(),
+                scope: page.scope_signature.clone(),
+                page_type: page.page_type_key.clone(),
+                lifecycle_state: page.lifecycle_state.clone(),
+                canonical_slug: page.canonical_slug.clone(),
+                url_path: page.canonical_url_path.clone(),
+                url_family: page.canonical_url_family.clone(),
+                parent_key: page.parent_page_node_key.clone(),
+                cluster_key: page.keyword_cluster_key.clone(),
+            });
+        }
+        pages.sort_by(|a, b| a.key.cmp(&b.key));
+        let links = recommend_links(&pages, &input.topics_by_cluster, input.max_optional_per_page as usize)
+            .into_iter()
+            .map(|link| PlannedLinkV1 {
+                key: link.key,
+                scope_signature: link.scope,
+                source_key: link.source_key,
+                target_key: link.target_key,
+                role: link.role.into(),
+                anchor_strategy: link.anchor_strategy.into(),
+                required: link.required,
+                score: link.score,
+                status: link.status.into(),
+                reason: link.reason.into(),
+                shared_topics: link.shared_topics,
+                graph_confidence: link.graph_confidence,
+            })
+            .collect();
+        Ok(LinkPlanOutputV1 { links })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,11 +974,18 @@ mod tests {
         typed_schema::<OpportunityBuildOutputV1>();
         typed_schema::<OpportunityBuildFailureV1>();
         typed_schema::<PrepareOpportunityInputFailureV1>();
+        typed_schema::<IaBuildInputV1>();
+        typed_schema::<IaBuildOutputV1>();
+        typed_schema::<LinkPlanInputV1>();
+        typed_schema::<LinkPlanOutputV1>();
+        typed_schema::<PlanningFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
             BuildSeoOpportunities::contract(),
             PrepareOpportunityInput::contract(),
+            BuildInformationArchitecture::contract(),
+            RecommendInternalLinks::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -697,7 +994,44 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 4);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 6);
+    }
+
+    #[test]
+    fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
+        let input = IaBuildInputV1 {
+            scope: PlanningScopeV1 {
+                market: "alegria-site".into(),
+                locale: "ru-RU".into(),
+                country_code: "ES".into(),
+                visa_type: "tourist".into(),
+                applicant_profile: "standard".into(),
+                raw_scope_tuple: None,
+                scope_signature: None,
+            },
+            keyword_clusters: Vec::new(),
+        };
+        let tree = BuildInformationArchitecture::evaluate(&input).unwrap();
+        assert_eq!(tree.page_nodes.len(), 2);
+        assert!(tree.cannibalization_conflicts.is_empty());
+        assert_eq!(tree, BuildInformationArchitecture::evaluate(&input).unwrap());
+        let mut link_input = LinkPlanInputV1 {
+            tree,
+            max_optional_per_page: 2,
+            topics_by_cluster: BTreeMap::new(),
+        };
+        let links = RecommendInternalLinks::evaluate(&link_input).unwrap();
+        assert_eq!(links.links.len(), 2);
+        assert!(links.links.iter().all(|l| l.required && l.status == "candidate"));
+        link_input.tree.page_nodes.reverse();
+        assert_eq!(links, RecommendInternalLinks::evaluate(&link_input).unwrap());
+        link_input.tree.page_nodes[0].scope_signature = "foreign".into();
+        assert!(RecommendInternalLinks::evaluate(&link_input).unwrap().links.is_empty());
+        link_input.max_optional_per_page = 0;
+        assert!(matches!(RecommendInternalLinks::evaluate(&link_input), Err(PlanningFailureV1::InvalidBudget)));
+        let mut invalid = input;
+        invalid.scope.scope_signature = Some("forged".into());
+        assert!(matches!(BuildInformationArchitecture::evaluate(&invalid), Err(PlanningFailureV1::InvalidScope)));
     }
 
     #[test]

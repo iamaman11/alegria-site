@@ -23,8 +23,8 @@ use seo_steps::operation_owner_schema_json::{
     execute_seo_steps_pure, seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
-    owner_pure_contracts, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
-    PrepareOpportunityInput,
+    owner_pure_contracts, BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules,
+    NormalizeSerpQueries, PrepareOpportunityInput, RecommendInternalLinks,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
@@ -356,7 +356,7 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     );
     let schemas = seo_steps_owner_schemas()?;
     ensure!(
-        schemas.len() == 4,
+        schemas.len() == 6,
         "all SEO steps owner schemas are required"
     );
     let mut trusted = TrustedRouteCatalog::default();
@@ -365,6 +365,8 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
         NormalizeSerpQueries::contract().reference,
         BuildSeoOpportunities::contract().reference,
         PrepareOpportunityInput::contract().reference,
+        BuildInformationArchitecture::contract().reference,
+        RecommendInternalLinks::contract().reference,
     ] {
         let installed = contract(&operation)?;
         schemas
@@ -398,6 +400,8 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
         NormalizeSerpQueries::contract().reference,
         BuildSeoOpportunities::contract().reference,
         PrepareOpportunityInput::contract().reference,
+        BuildInformationArchitecture::contract().reference,
+        RecommendInternalLinks::contract().reference,
     ] {
         let installed = routes
             .catalog()
@@ -540,7 +544,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 4] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 6] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -558,6 +562,8 @@ mod tests {
                 PrepareOpportunityInput::contract().reference,
                 br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#,
             ),
+            (BuildInformationArchitecture::contract().reference, br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#),
+            (RecommendInternalLinks::contract().reference, br#"{"tree":{"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},"max_optional_per_page":2}"#),
         ]
     }
 
@@ -801,7 +807,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), 6);
         for (operation, _) in sample_operations() {
             let contract = contract(&operation).unwrap();
             assert_eq!(

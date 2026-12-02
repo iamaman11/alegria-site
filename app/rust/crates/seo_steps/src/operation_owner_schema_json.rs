@@ -17,7 +17,8 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1,
+    BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
+    OpportunityBuildFailureV1, PlanningFailureV1, RecommendInternalLinks,
     OwnerPureOperation, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
     SerpNormalizeFailureV1,
 };
@@ -65,6 +66,12 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &PrepareOpportunityInput::contract().reference {
         return evaluate::<PrepareOpportunityInput>(payload);
+    }
+    if operation == &BuildInformationArchitecture::contract().reference {
+        return evaluate::<BuildInformationArchitecture>(payload);
+    }
+    if operation == &RecommendInternalLinks::contract().reference {
+        return evaluate::<RecommendInternalLinks>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -209,6 +216,14 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<BuildInformationArchitecture>(descriptor::<PlanningFailureV1>(
+            &ArtifactSchema { id: ArtifactTypeId::from("planning.failure"), revision: 1 },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<RecommendInternalLinks>(descriptor::<PlanningFailureV1>(
+            &ArtifactSchema { id: ArtifactTypeId::from("planning.failure"), revision: 1 },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -224,13 +239,15 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 4);
+        assert_eq!(schemas.len(), 6);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
                 NormalizeSerpQueries::contract(),
                 BuildSeoOpportunities::contract(),
                 PrepareOpportunityInput::contract(),
+                BuildInformationArchitecture::contract(),
+                RecommendInternalLinks::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -261,6 +278,8 @@ mod tests {
             NormalizeSerpQueries::contract().reference,
             BuildSeoOpportunities::contract().reference,
             PrepareOpportunityInput::contract().reference,
+            BuildInformationArchitecture::contract().reference,
+            RecommendInternalLinks::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)

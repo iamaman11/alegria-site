@@ -108,7 +108,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     };
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
     use seo_steps::owner_pure_operations::{
-        BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
+        BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
+        IaBuildOutputV1, LinkPlanOutputV1, RecommendInternalLinks,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -116,7 +117,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 4);
+    assert_eq!(schemas.len(), 6);
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -138,6 +139,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#.to_vec(),
             &build_id,
         ),
+        seo_steps_native_v2_case(BuildInformationArchitecture::contract(), br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#.to_vec(), &build_id),
+        seo_steps_native_v2_case(RecommendInternalLinks::contract(), br#"{"tree":{"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},"max_optional_per_page":2}"#.to_vec(), &build_id),
     ];
     let entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
@@ -155,7 +158,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 4);
+    assert_eq!(installed.routes.catalog().contracts().count(), 6);
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");
@@ -247,6 +250,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 1,
             ),
             3 => assert!(serde_json::from_slice::<OpportunityBuildInputV1>(payload).unwrap().serp_patterns.is_empty()),
+            4 => assert_eq!(serde_json::from_slice::<IaBuildOutputV1>(payload).unwrap().page_nodes.len(), 2),
+            5 => assert!(serde_json::from_slice::<LinkPlanOutputV1>(payload).unwrap().links.is_empty()),
             _ => unreachable!(),
         }
         let history = parent.fetch_history(
