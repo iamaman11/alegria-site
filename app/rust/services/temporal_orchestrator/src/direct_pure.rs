@@ -19,11 +19,10 @@ use operation_protocol::{
     OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-
-use trusted_owner_catalog::load_trusted_owner_catalog;
-
-use crate::pure_application::{self, PureExecution, PureRequest, TemporalConfig};
+use crate::pure_application::{
+    self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
+    TemporalConfig,
+};
 
 const MAX_COMMAND_BYTES: usize = 16_384;
 const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
@@ -172,59 +171,37 @@ fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
     Ok(InlinePureRecipe { steps })
 }
 
-fn installed_tenant(value: &str) -> Result<()> {
-    ensure!(
-        !value.is_empty()
-            && value.len() <= 128
-            && value.trim() == value
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
-        "invalid independently installed tenant"
-    );
-    Ok(())
+fn report_application_error(error: PureApplicationError) -> anyhow::Error {
+    // Diagnostic output contains only stable stage/code/action, not payloads.
+    if let Ok(diagnostic) = serde_json::to_string(&error.diagnostic()) {
+        eprintln!("{diagnostic}");
+    }
+    error.into()
 }
 
-fn parse_local_request_id(value: &str) -> Result<String> {
-    let id = Uuid::parse_str(value).context("invalid local Temporal correlation id")?;
-    ensure!(
-        id.get_version() == Some(uuid::Version::Random) && id.to_string() == value,
-        "local Temporal correlation id must be canonical UUIDv4"
-    );
-    Ok(id.to_string())
-}
-
-fn installed_temporal_config() -> Result<TemporalConfig> {
-    let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
-    let namespace =
-        env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;
-    TemporalConfig::parse(&temporal_url, &namespace)
-}
-
-/// Closed native readback after an unknown Start. It never schedules a second
-/// Workflow, requests a grant, or classifies the owner receipt as verified.
-pub(super) async fn read_run_from_env() -> Result<()> {
+fn ensure_enabled() -> Result<()> {
     ensure!(
         env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
         "local pure operations are not enabled"
     );
-    let request_id = parse_local_request_id(
-        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
-    )?;
-    let config = installed_temporal_config()?;
-    let client = config.connect().await?;
-    let observation = pure_application::observe(client, &config, &request_id).await?;
-    println!("{}", serde_json::to_string(&observation)?);
     Ok(())
 }
 
-pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Result<()> {
-    ensure!(
-        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
-        "local pure operations are not enabled"
-    );
-    // Bounded stdin supplies an operation or recipe, never caller-controlled
-    // routing, tenant, policy, budget or executable command.
+fn installed_application() -> Result<PureApplication> {
+    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    let path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
+    PureApplication::load(&tenant, Path::new(&path)).map_err(report_application_error)
+}
+
+fn request_id_from_env() -> Result<RequestId> {
+    match env::var(REQUEST_ID_ENV) {
+        Ok(value) => RequestId::parse(&value).map_err(report_application_error),
+        Err(env::VarError::NotPresent) => Ok(RequestId::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_request(recipe_mode: bool) -> Result<PureRequest> {
     let max_command = if recipe_mode {
         MAX_RECIPE_COMMAND_BYTES
     } else {
@@ -235,28 +212,78 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
         .lock()
         .take((max_command + 1) as u64)
         .read_to_end(&mut bytes)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    installed_tenant(&tenant)?;
-    let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
-    let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
-    // A native transport can print this identifier BEFORE an uncertain Docker
-    // exec/Temporal Start. A missing env retains the interactive CLI default.
-    let request_id = match env::var(REQUEST_ID_ENV) {
-        Ok(value) => parse_local_request_id(&value)?,
-        Err(env::VarError::NotPresent) => Uuid::new_v4().to_string(),
-        Err(error) => return Err(error.into()),
-    };
-    let request = if recipe_mode {
-        PureRequest::Recipe(decode_recipe(&bytes)?)
+    if recipe_mode {
+        Ok(PureRequest::Recipe(decode_recipe(&bytes)?))
     } else {
         let command = decode_command(&bytes)?;
-        PureRequest::Single {
+        Ok(PureRequest::Single {
             operation: command.operation,
             input: serde_json::to_vec(&command.input)?,
-        }
-    };
-    let run = pure_application::prepare(&catalog, &tenant, &request_id, &request)?;
-    let client = installed_temporal_config()?.connect().await?;
+        })
+    }
+}
+
+/// Read-only catalog inspection, without creating a Temporal client.
+pub(super) fn list_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let application = installed_application()?;
+    let catalog = application
+        .list_operations()
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&catalog)?);
+    Ok(())
+}
+
+/// Compile and inspect a plan, without owner validation or Temporal Start.
+pub(super) fn validate_from_stdin(recipe_mode: bool) -> Result<()> {
+    ensure_enabled()?;
+    let request = read_request(recipe_mode)?;
+    let application = installed_application()?;
+    let request_id = request_id_from_env()?;
+    let prepared = application
+        .prepare(&request_id, &request)
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&prepared.validation())?);
+    Ok(())
+}
+
+fn installed_temporal_config() -> Result<TemporalConfig> {
+    let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
+    let namespace =
+        env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;
+    TemporalConfig::parse(&temporal_url, &namespace).map_err(report_application_error)
+}
+
+/// Closed native readback after an unknown Start. It never schedules a second
+/// Workflow, requests a grant, or classifies the owner receipt as verified.
+pub(super) async fn read_run_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let request_id = RequestId::parse(
+        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
+    )
+    .map_err(report_application_error)?;
+    let config = installed_temporal_config()?;
+    let client = config.connect().await.map_err(report_application_error)?;
+    let observation = pure_application::observe(client, &config, &request_id)
+        .await
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&observation)?);
+    Ok(())
+}
+
+pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Result<()> {
+    ensure_enabled()?;
+    let request = read_request(recipe_mode)?;
+    let application = installed_application()?;
+    // Correlation is immutable and printed before any uncertain Start.
+    let request_id = request_id_from_env()?;
+    let run = application
+        .prepare(&request_id, &request)
+        .map_err(report_application_error)?;
+    let client = installed_temporal_config()?
+        .connect()
+        .await
+        .map_err(report_application_error)?;
     let workflow_id = run.workflow_id();
     // Print the exact immutable lookup ID before any uncertain network Start.
     // This is stderr diagnostics, not a second result or an authorization.
@@ -264,15 +291,18 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
         "{}",
         serde_json::to_string(&PureOperationStartAttempt {
             status: "start_outcome_not_yet_verified",
-            request_id: &request_id,
+            request_id: request_id.as_str(),
             parent_workflow_id: &workflow_id,
         })?
     );
     // The operator does not retry an uncertain Start. Read the original History.
-    let result = match pure_application::execute(&client, &run, await_result).await? {
+    let result = match pure_application::execute(&client, &run, await_result)
+        .await
+        .map_err(report_application_error)?
+    {
         PureExecution::Accepted { server_run_id } => serde_json::to_string(&PureRunAccepted {
             status: "accepted",
-            request_id: &request_id,
+            request_id: request_id.as_str(),
             step_count: run.step_count(),
             parent_workflow_id: &workflow_id,
             parent_workflow_run_id: &server_run_id,
@@ -284,7 +314,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
             if let PureRequest::Single { operation, .. } = &request {
                 serde_json::to_string(&PureOperationResult {
                     status: "completed_temporal_result_owner_receipt_unverified",
-                    request_id: &request_id,
+                    request_id: request_id.as_str(),
                     operation,
                     parent_workflow_id: &workflow_id,
                     parent_workflow_run_id: &server_run_id,
@@ -293,7 +323,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
             } else {
                 serde_json::to_string(&PureRecipeResult {
                     status: "completed_temporal_result_owner_receipt_unverified",
-                    request_id: &request_id,
+                    request_id: request_id.as_str(),
                     step_count: run.step_count(),
                     parent_workflow_id: &workflow_id,
                     parent_workflow_run_id: &server_run_id,
@@ -332,21 +362,6 @@ mod tests {
             assert!(decode_command(invalid).is_err());
         }
         assert!(decode_command(&vec![b'x'; MAX_COMMAND_BYTES + 1]).is_err());
-        assert!(installed_tenant("tenant-a").is_ok());
-        for bad in ["", " tenant", "tenant/a", "a\nother"] {
-            assert!(installed_tenant(bad).is_err());
-        }
-        let id = Uuid::new_v4().to_string();
-        assert_eq!(parse_local_request_id(&id).unwrap(), id);
-        for invalid in [
-            "",
-            "00000000-0000-0000-0000-000000000000",
-            "550e8400-e29b-41d4-a716-446655440000X",
-            "550E8400-E29B-41D4-A716-446655440000",
-            "550e8400-e29b-11d4-a716-446655440000",
-        ] {
-            assert!(parse_local_request_id(invalid).is_err());
-        }
     }
 
     #[test]
