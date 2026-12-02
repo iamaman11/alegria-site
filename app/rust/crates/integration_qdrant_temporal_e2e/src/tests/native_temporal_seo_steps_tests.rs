@@ -101,8 +101,9 @@ fn seo_steps_native_v2_case(
 #[serial]
 async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() {
     use operation_protocol::{
-        canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
-        owner_content_hash, Operation, OperationDagReceiptV1,
+        canonical_owner_result_hash, compile_inline_pure_recipe, operation_dag_parent_workflow_id_v2,
+        owner_content_hash, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource, Operation,
+        OperationDagReceiptV1,
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     };
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
@@ -174,6 +175,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let _owner = ChildGuard(Some(
         Command::new(&seo_bin)
             .env("ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1", "true")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
             .env("WORKER_BUILD_ID", &build_id)
             .env("TEMPORAL_URL", &temporal.temporal_url)
             .env("TEMPORAL_NAMESPACE", &temporal.namespace)
@@ -292,6 +294,97 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             assert!(String::from_utf8_lossy(&replay.stdout)
                 .contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
         }
+    }
+
+    // A real native recipe uses the same contracts and owner binary. The
+    // bridge has two different schemas, no forged structural equivalence.
+    let recipe = InlinePureRecipe {
+        steps: vec![
+            InlinePureRecipeStep {
+                id: "normalize".into(),
+                operation: NormalizeSerpQueries::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Literal {
+                        payload: br#"{"run_id":"seo-chain","queries":["spain visa fee","visa"]}"#.to_vec(),
+                    },
+                )]),
+                after: Default::default(),
+            },
+            InlinePureRecipeStep {
+                id: "prepare".into(),
+                operation: PrepareOpportunityInput::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Produced { step: "normalize".into(), port: "output".into() },
+                )]),
+                after: Default::default(),
+            },
+            InlinePureRecipeStep {
+                id: "opportunities".into(),
+                operation: BuildSeoOpportunities::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Produced { step: "prepare".into(), port: "output".into() },
+                )]),
+                after: Default::default(),
+            },
+        ],
+    };
+    let run_id = Uuid::new_v4().to_string();
+    let run = compile_inline_pure_recipe(
+        &installed.routes, "ci-native-seo-steps-owner", &run_id, &recipe,
+    ).expect("three compatible exact owner DTO nodes");
+    let parent = client.start_workflow(
+        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&run, &PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+            operation_dag_parent_workflow_id_v2(&run_id)).build(),
+    ).await.expect("native SEO three-step recipe");
+    let completed = timeout(Duration::from_secs(90),
+        parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("SEO Produced recipe timed out")
+        .expect("SEO Produced receipt must be independently attested");
+    let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    assert_eq!(receipt.order, vec!["normalize".into(), "prepare".into(), "opportunities".into()]);
+    let normalized: SerpQueryNormalizeOutputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"normalize".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    let prepared: OpportunityBuildInputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"prepare".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    let opportunities: OpportunityBuildOutputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"opportunities".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    assert_eq!(prepared.serp_patterns, normalized.serp_patterns);
+    assert!(prepared.graph_context.is_none());
+    assert_eq!(opportunities.keyword_clusters.len(), 2);
+    assert!(opportunities.keyword_clusters.iter().all(|cluster|
+        cluster.scope_signature == normalized.scope_signature));
+    for step in ["prepare", "opportunities"] {
+        let artifact_id = operation_protocol::ArtifactId::from(
+            format!("produced:{step}:output").as_str(),
+        );
+        let proof = &receipt.produced_evidence[&artifact_id];
+        let child = client.get_workflow_handle::<UntypedWorkflow>(proof.child_workflow_id.clone());
+        let history = child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.expect("actual Produced consumer History");
+        assert!(history.iter().any(|event| matches!(&event.attributes,
+            Some(Attributes::ActivityTaskScheduledEventAttributes(a))
+            if a.activity_type.as_ref().is_some_and(|ty|
+                ty.name == "attest_seo_steps_owner_history_v1"))));
+        assert!(history.iter().any(|event| matches!(&event.attributes,
+            Some(Attributes::ActivityTaskCompletedEventAttributes(_)))));
+        let replay_file = secret(&format!("seo-produced-{step}-history"), "{}");
+        fs::write(&replay_file, child.fetch_history(
+            WorkflowFetchHistoryOptions::builder().build(),
+        ).to_json().await.unwrap()).unwrap();
+        let replay = Command::new(&seo_bin).arg("--replay-history").arg(&replay_file)
+            .env("WORKER_BUILD_ID", &build_id)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+            .env_remove("DATABASE_URL").output().expect("replay produced SEO child");
+        fs::remove_file(&replay_file).unwrap();
+        assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
     }
 
     // Every independently selectable SEO operation must be denied by its
