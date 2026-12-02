@@ -117,6 +117,16 @@ completes. This is a Temporal result, not an independently attested History or
 an automatically trusted external source. A connection error or lost Start
 acknowledgement never causes an automatic retry.
 
+The `pure_application` module owns typed pure commands, checked preparation,
+native Temporal connection configuration, execution and read-only History
+observation. `direct_pure` is the stdin/stdout adapter: it reads trusted
+environment configuration, decodes bounded JSON (rejecting duplicate keys),
+and serializes the existing reply shape. Only a private-field
+`PreparedPureRun` can enter the application executor; the Workflow ID
+comes from its checked plan scope. Transport adapters do not choose a route
+or directly Start Temporal. The application preserves owner-unverified
+status; this refactor does not claim independent owner receipt attestation.
+
 Both authoring entry points use the same provider-free recipe compiler and
 native plan/route/payload preflight. The single-step API is a one-node recipe
 adapter. Its historical `one_step`, `source` and `result` identities and
