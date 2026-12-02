@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use trusted_owner_catalog::load_trusted_owner_catalog;
 
-use crate::pure_application::{self, PureRequest, TemporalConfig};
+use crate::pure_application::{self, PureExecution, PureRequest, TemporalConfig};
 
 const MAX_COMMAND_BYTES: usize = 16_384;
 const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
@@ -93,6 +93,15 @@ struct PureRecipeResult<'a> {
     parent_workflow_id: &'a str,
     parent_workflow_run_id: &'a str,
     receipt: &'a OperationDagReceiptV1,
+}
+
+#[derive(Serialize)]
+struct PureRunAccepted<'a> {
+    status: &'static str,
+    request_id: &'a str,
+    step_count: usize,
+    parent_workflow_id: &'a str,
+    parent_workflow_run_id: &'a str,
 }
 
 #[derive(Serialize)]
@@ -202,13 +211,14 @@ pub(super) async fn read_run_from_env() -> Result<()> {
     let request_id = parse_local_request_id(
         &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
     )?;
-    let client = installed_temporal_config()?.connect().await?;
-    let observation = pure_application::observe(&client, &request_id).await?;
+    let config = installed_temporal_config()?;
+    let client = config.connect().await?;
+    let observation = pure_application::observe(client, &config, &request_id).await?;
     println!("{}", serde_json::to_string(&observation)?);
     Ok(())
 }
 
-pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
+pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Result<()> {
     ensure!(
         env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
         "local pure operations are not enabled"
@@ -259,25 +269,38 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
         })?
     );
     // The operator does not retry an uncertain Start. Read the original History.
-    let execution = pure_application::execute(&client, &run).await?;
-    let result = if let PureRequest::Single { operation, .. } = &request {
-        serde_json::to_string(&PureOperationResult {
-            status: "completed_temporal_result_owner_receipt_unverified",
-            request_id: &request_id,
-            operation,
-            parent_workflow_id: &workflow_id,
-            parent_workflow_run_id: &execution.server_run_id,
-            receipt: &execution.receipt,
-        })?
-    } else {
-        serde_json::to_string(&PureRecipeResult {
-            status: "completed_temporal_result_owner_receipt_unverified",
+    let result = match pure_application::execute(&client, &run, await_result).await? {
+        PureExecution::Accepted { server_run_id } => serde_json::to_string(&PureRunAccepted {
+            status: "accepted",
             request_id: &request_id,
             step_count: run.step_count(),
             parent_workflow_id: &workflow_id,
-            parent_workflow_run_id: &execution.server_run_id,
-            receipt: &execution.receipt,
-        })?
+            parent_workflow_run_id: &server_run_id,
+        })?,
+        PureExecution::Completed {
+            server_run_id,
+            receipt,
+        } => {
+            if let PureRequest::Single { operation, .. } = &request {
+                serde_json::to_string(&PureOperationResult {
+                    status: "completed_temporal_result_owner_receipt_unverified",
+                    request_id: &request_id,
+                    operation,
+                    parent_workflow_id: &workflow_id,
+                    parent_workflow_run_id: &server_run_id,
+                    receipt: &receipt,
+                })?
+            } else {
+                serde_json::to_string(&PureRecipeResult {
+                    status: "completed_temporal_result_owner_receipt_unverified",
+                    request_id: &request_id,
+                    step_count: run.step_count(),
+                    parent_workflow_id: &workflow_id,
+                    parent_workflow_run_id: &server_run_id,
+                    receipt: &receipt,
+                })?
+            }
+        }
     };
     println!("{result}");
     Ok(())
