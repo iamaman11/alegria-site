@@ -14,10 +14,12 @@ fn truth_operations_have_distinct_pure_versioned_contracts() {
     registry.register::<JudgeCompletenessV1>().unwrap();
     registry.register::<DetectContradictionsV1>().unwrap();
     registry.register::<ValidateTruthCandidateV1>().unwrap();
+    registry.register::<BuildFactAssertionsV1>().unwrap();
     for contract in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
+        BuildFactAssertionsV1::contract(),
     ] {
         assert_eq!(contract.reference.revision, 1);
         assert_eq!(contract.owner.0, TRUTH_PURE_OWNER);
@@ -111,11 +113,12 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 3);
+    assert_eq!(trusted.len(), 4);
     for operation in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
+        BuildFactAssertionsV1::contract(),
     ] {
         let pin = trusted.get(&operation.reference).unwrap();
         pin.validate(&operation).unwrap();
@@ -215,4 +218,79 @@ fn candidate_validation_reports_evidence_without_verifying_the_source() {
         validate_truth_pure_input(&operation, br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[],"verified":true},"raw_text":"The applicant must submit a valid passport."}"#),
         Err(TruthPureWireError::InvalidInput)
     );
+}
+
+#[test]
+fn build_fact_assertions_preserves_generic_scope_and_exact_caller_evidence() {
+    let source = "Мебель: 5 лет. Фурнитура: 2 года.";
+    let mut input: BuildFactAssertionsInputV1 = serde_json::from_str(
+        r#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#,
+    )
+    .unwrap();
+    input.raw_text = source.into();
+    let mut furniture = input.facts[0].clone();
+    furniture.evidence_quote = "Мебель: 5 лет.".into();
+    furniture.span_end = furniture.evidence_quote.len();
+    let mut hardware = furniture.clone();
+    hardware.candidate_id = "hardware-1".into();
+    hardware.object = TruthParamValue::object([
+        ("amount", TruthParamValue::Integer(2)),
+        ("unit", TruthParamValue::Text("year".into())),
+    ]);
+    hardware.applicability = FactApplicabilityV1::Scoped {
+        dimensions: BTreeMap::from([("component".into(), "hardware".into())]),
+    };
+    hardware.evidence_quote = "Фурнитура: 2 года.".into();
+    hardware.span_start = source.find(&hardware.evidence_quote).unwrap();
+    hardware.span_end = hardware.span_start + hardware.evidence_quote.len();
+    let mut unknown = hardware.clone();
+    unknown.candidate_id = "unknown-scope".into();
+    unknown.applicability = FactApplicabilityV1::Unknown;
+    unknown.uncertainty_flags = vec!["applicability_unresolved".into()];
+    input.facts = vec![hardware.clone(), unknown.clone(), furniture.clone()];
+    let output = BuildFactAssertionsV1::evaluate(&input);
+    assert_eq!(output.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+    assert_eq!(output.assertions, vec![furniture.clone(), hardware, unknown]);
+    assert!(output.rejected.is_empty());
+    input.facts.reverse();
+    assert_eq!(output, BuildFactAssertionsV1::evaluate(&input));
+
+    let mut forged = furniture.clone();
+    forged.candidate_id = "forged".into();
+    forged.span_start = 1; // not a UTF-8 character boundary
+    let mut scope = furniture.clone();
+    scope.candidate_id = "empty-scope".into();
+    scope.applicability = FactApplicabilityV1::Scoped {
+        dimensions: BTreeMap::new(),
+    };
+    let mut nonfinite = furniture.clone();
+    nonfinite.candidate_id = "nonfinite".into();
+    nonfinite.object = TruthParamValue::Decimal(f64::NAN);
+    input.facts = vec![furniture.clone(), forged, scope, furniture, nonfinite];
+    let rejected = BuildFactAssertionsV1::evaluate(&input);
+    assert!(rejected.assertions.is_empty());
+    assert_eq!(rejected.rejected.len(), 4);
+    let reasons: Vec<_> = rejected.rejected.iter().map(|item| item.reason).collect();
+    assert!(reasons.contains(&FactBuildRejectionV1::InvalidEvidenceSpan));
+    assert!(reasons.contains(&FactBuildRejectionV1::InvalidApplicability));
+    assert!(reasons.contains(&FactBuildRejectionV1::InvalidObject));
+    assert!(reasons.contains(&FactBuildRejectionV1::DuplicateCandidateId));
+}
+
+#[test]
+fn build_fact_assertions_wire_rejects_duplicate_keys_and_forged_authority() {
+    use crate::operation_owner_schema_json::{validate_truth_pure_input, TruthPureWireError};
+    let operation = BuildFactAssertionsV1::contract().reference;
+    let valid = r#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#;
+    validate_truth_pure_input(&operation, valid.as_bytes()).unwrap();
+    for invalid in [
+        valid.replace(r#""amount":5"#, r#""amount":5,"amount":2"#),
+        valid.replace(r#""candidate_id":"furniture-1""#, r#""candidate_id":"furniture-1","verified":true"#),
+    ] {
+        assert_ne!(valid, invalid);
+        assert_eq!(
+            validate_truth_pure_input(&operation, invalid.as_bytes()),
+            Err(TruthPureWireError::InvalidInput)
+        );
+    }
 }

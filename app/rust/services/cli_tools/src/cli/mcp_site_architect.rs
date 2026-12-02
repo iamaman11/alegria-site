@@ -1715,7 +1715,15 @@ mod site_architect_mcp_tests {
             assert_eq!(result["group_execution_verified"], false);
             assert_eq!(result["execution"], "not_started");
         }
-        assert_eq!(counts, [38, 12, 5]);
+        // Source coverage changes as owners are implemented; the five local
+        // inspection routes and all negative readiness assertions stay pinned.
+        let manifest: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
+        )))
+        .unwrap();
+        let declared = manifest["declared_rust_contracts"].as_object().unwrap().len();
+        assert_eq!(counts, [55 - declared, declared - 5, 5]);
 
         for id in ["web.public_page.fetch", "acquisition.pdf.parse"] {
             let invalid = tool_call("site_architect_operation", json!({

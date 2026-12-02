@@ -31,7 +31,7 @@ use truth_domain::operation_owner_schema_json::{
     execute_truth_pure, truth_pure_operation_owner_schemas, validate_truth_pure_input,
 };
 use truth_domain::operations::{
-    DetectContradictionsV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
+    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
 };
 use url::Url;
 
@@ -50,6 +50,7 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
     catalog.register::<JudgeCompletenessV1>()?;
     catalog.register::<DetectContradictionsV1>()?;
     catalog.register::<ValidateTruthCandidateV1>()?;
+    catalog.register::<BuildFactAssertionsV1>()?;
     catalog
         .contract(operation)
         .cloned()
@@ -207,12 +208,13 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
         "WORKER_BUILD_ID must be 40-hex Git SHA"
     );
     let schemas = truth_pure_operation_owner_schemas()?;
-    ensure!(schemas.len() == 3, "all Truth owner schemas are required");
+    ensure!(schemas.len() == 4, "all Truth owner schemas are required");
     let mut trusted = TrustedRouteCatalog::default();
     for operation in [
         JudgeCompletenessV1::contract().reference,
         DetectContradictionsV1::contract().reference,
         ValidateTruthCandidateV1::contract().reference,
+        BuildFactAssertionsV1::contract().reference,
     ] {
         let installed = contract(&operation)?;
         schemas
@@ -245,6 +247,7 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
         JudgeCompletenessV1::contract().reference,
         DetectContradictionsV1::contract().reference,
         ValidateTruthCandidateV1::contract().reference,
+        BuildFactAssertionsV1::contract().reference,
     ] {
         let installed = routes
             .catalog()
@@ -376,7 +379,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn truth_samples() -> [(OperationRef, &'static [u8]); 3] {
+    fn truth_samples() -> [(OperationRef, &'static [u8]); 4] {
         [
             (
                 JudgeCompletenessV1::contract().reference,
@@ -389,6 +392,10 @@ mod tests {
             (
                 ValidateTruthCandidateV1::contract().reference,
                 br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#,
+            ),
+            (
+                BuildFactAssertionsV1::contract().reference,
+                br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#,
             ),
         ]
     }
@@ -677,11 +684,12 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         for operation in [
             JudgeCompletenessV1::contract().reference,
             DetectContradictionsV1::contract().reference,
             ValidateTruthCandidateV1::contract().reference,
+            BuildFactAssertionsV1::contract().reference,
         ] {
             let contract = contract(&operation).unwrap();
             let entry = entries

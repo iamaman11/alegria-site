@@ -17,8 +17,8 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::operations::{
-    CandidateValidationInputV1, DetectContradictionsV1, JudgeCompletenessV1, PureTruthOperation,
-    ValidateTruthCandidateV1,
+    BuildFactAssertionsV1, CandidateValidationInputV1, DetectContradictionsV1, JudgeCompletenessV1,
+    PureTruthOperation, ValidateTruthCandidateV1,
 };
 
 fn descriptor<T: JsonSchema>(
@@ -94,6 +94,7 @@ pub fn truth_pure_operation_owner_schemas(
         pinned::<JudgeCompletenessV1>()?,
         pinned::<DetectContradictionsV1>()?,
         pinned::<ValidateTruthCandidateV1>()?,
+        pinned::<BuildFactAssertionsV1>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -128,7 +129,11 @@ pub fn validate_truth_pure_input(
         return decode_input::<DetectContradictionsV1>(payload);
     }
     if operation == &ValidateTruthCandidateV1::contract().reference {
-        return decode_candidate_input(payload).map(|_| ());
+        return decode_unique_input::<CandidateValidationInputV1>(payload).map(|_| ());
+    }
+    if operation == &BuildFactAssertionsV1::contract().reference {
+        return decode_unique_input::<<BuildFactAssertionsV1 as Operation>::Input>(payload)
+            .map(|_| ());
     }
     Err(TruthPureWireError::UnknownOperation)
 }
@@ -144,9 +149,7 @@ where
 }
 
 // Reject duplicate keys recursively before decoding domain parameter maps.
-fn decode_candidate_input(
-    payload: &[u8],
-) -> Result<CandidateValidationInputV1, TruthPureWireError> {
+fn decode_unique_input<T: DeserializeOwned>(payload: &[u8]) -> Result<T, TruthPureWireError> {
     let unique = operation_protocol::decode_unique_schema_json(payload)
         .map_err(|_| TruthPureWireError::InvalidInput)?;
     serde_json::from_value(unique).map_err(|_| TruthPureWireError::InvalidInput)
@@ -169,8 +172,13 @@ pub fn execute_truth_pure(
     }
     if operation == &ValidateTruthCandidateV1::contract().reference {
         return encode_output(&ValidateTruthCandidateV1::evaluate(
-            &decode_candidate_input(payload)?,
+            &decode_unique_input(payload)?,
         ));
+    }
+    if operation == &BuildFactAssertionsV1::contract().reference {
+        return encode_output(&BuildFactAssertionsV1::evaluate(&decode_unique_input(
+            payload,
+        )?));
     }
     Err(TruthPureWireError::UnknownOperation)
 }

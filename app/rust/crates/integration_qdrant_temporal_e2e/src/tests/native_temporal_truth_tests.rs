@@ -108,6 +108,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         CompletenessInputV1, CompletenessOutputV1, ContradictionInputV1, ContradictionOutputV1,
         DetectContradictionsV1, FactAssertionV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
         CandidateValidationOutputV1, CandidateValidationStatusV1, CandidateEvidenceBasisV1,
+        BuildFactAssertionsV1, BuildFactAssertionsOutputV1, FactApplicabilityV1,
     };
     use operation_protocol::{
         canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
@@ -125,7 +126,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 3);
+    assert_eq!(schemas.len(), 4);
     let cases = [
         truth_native_v2_case(
             JudgeCompletenessV1::contract(),
@@ -166,6 +167,11 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         truth_native_v2_case(
             ValidateTruthCandidateV1::contract(),
             br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#.to_vec(),
+            &build_id,
+        ),
+        truth_native_v2_case(
+            BuildFactAssertionsV1::contract(),
+            br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -291,10 +297,20 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             assert!(assessment.is_blocked);
             assert!(assessment.needs_hitl);
             assert_eq!(assessment.conflict_count, 1);
-        } else {
+        } else if index == 2 {
             let assessment: CandidateValidationOutputV1 = serde_json::from_slice(payload).unwrap();
             assert_eq!(assessment.status, CandidateValidationStatusV1::Structured);
             assert_eq!(assessment.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+        } else {
+            let assertions: BuildFactAssertionsOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(assertions.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+            assert!(assertions.rejected.is_empty());
+            assert_eq!(assertions.assertions.len(), 1);
+            assert!(matches!(
+                &assertions.assertions[0].applicability,
+                FactApplicabilityV1::Scoped { .. }
+            ));
+            assert_eq!(assertions.assertions[0].evidence_quote, "Furniture warranty is 5 years.");
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())
@@ -368,6 +384,10 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         (
             ValidateTruthCandidateV1::contract(),
             br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[],"verified":true},"raw_text":"The applicant must submit a valid passport."}"#.as_slice(),
+        ),
+        (
+            BuildFactAssertionsV1::contract(),
+            br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[],"verified":true}]}"#.as_slice(),
         ),
     ] {
         let (invalid, _) = truth_native_v2_case(

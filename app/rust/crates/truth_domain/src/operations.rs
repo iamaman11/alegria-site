@@ -1,4 +1,4 @@
-//! Strict, independently composable **pure** Truth decisions (TR-02/TR-03/TR-05).
+//! Strict, independently composable **pure** Truth decisions (TR-01/02/03/05).
 //!
 //! Existing permissive V1 DTOs remain untouched for historical replay. This
 //! owner-issued v1 boundary rejects unknown fields at every nesting level;
@@ -408,6 +408,166 @@ impl PureTruthOperation for ValidateTruthCandidateV1 {
             status,
             evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
             issues,
+        }
+    }
+}
+
+/// TR-01 converts already extracted semantic proposals into candidate triples.
+/// Neither an exact quote nor a supplied snapshot reference attests authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FactApplicabilityV1 {
+    Global,
+    Scoped {
+        dimensions: BTreeMap<String, String>,
+    },
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FactSourceV1 {
+    pub source_key: String,
+    pub snapshot_ref: String,
+    pub section_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractedFactV1 {
+    pub candidate_id: String,
+    pub subject_key: String,
+    pub predicate_key: String,
+    pub object: TruthParamValue,
+    pub applicability: FactApplicabilityV1,
+    pub evidence_quote: String,
+    pub span_start: usize,
+    pub span_end: usize,
+    pub uncertainty_flags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildFactAssertionsInputV1 {
+    pub source: FactSourceV1,
+    pub raw_text: String,
+    pub facts: Vec<ExtractedFactV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FactBuildRejectionV1 {
+    InvalidSourceIdentity,
+    InvalidFactIdentity,
+    DuplicateCandidateId,
+    InvalidObject,
+    InvalidApplicability,
+    InvalidEvidenceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RejectedFactV1 {
+    pub candidate_id: String,
+    pub reason: FactBuildRejectionV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildFactAssertionsOutputV1 {
+    pub source: FactSourceV1,
+    pub source_identity_present: bool,
+    pub evidence_basis: CandidateEvidenceBasisV1,
+    /// Exact-evidence candidates only; not verified facts or semantic entailment.
+    pub assertions: Vec<ExtractedFactV1>,
+    pub rejected: Vec<RejectedFactV1>,
+}
+
+pub struct BuildFactAssertionsV1;
+
+impl Operation for BuildFactAssertionsV1 {
+    type Input = BuildFactAssertionsInputV1;
+    type Output = BuildFactAssertionsOutputV1;
+    type Failure = Infallible;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "truth.triples.build",
+            "truth.extraction_evidence",
+            "truth.assertion_set",
+        )
+    }
+}
+
+impl PureTruthOperation for BuildFactAssertionsV1 {
+    fn evaluate(input: &Self::Input) -> Self::Output {
+        let nonblank = |value: &str| !value.trim().is_empty();
+        let source_identity_present = nonblank(&input.source.source_key)
+            && nonblank(&input.source.snapshot_ref)
+            && nonblank(&input.source.section_id);
+        let mut by_id = BTreeMap::<&str, Vec<&ExtractedFactV1>>::new();
+        for fact in &input.facts {
+            by_id.entry(&fact.candidate_id).or_default().push(fact);
+        }
+        let mut assertions = Vec::new();
+        let mut rejected = Vec::new();
+        // Ordered by candidate identity; duplicated IDs are never arbitrarily
+        // resolved by input order. Unknown applicability is retained, not globalized.
+        for (candidate_id, facts) in by_id {
+            let fact = facts[0];
+            let invalid_scope = match &fact.applicability {
+                FactApplicabilityV1::Scoped { dimensions } => {
+                    dimensions.is_empty()
+                        || dimensions
+                            .iter()
+                            .any(|(key, value)| !nonblank(key) || !nonblank(value))
+                }
+                _ => false,
+            };
+            let invalid_object = !fact.object.decimals_are_finite()
+                || match &fact.object {
+                    TruthParamValue::Null => true,
+                    TruthParamValue::Text(value) => !nonblank(value),
+                    TruthParamValue::List(values) => values.is_empty(),
+                    TruthParamValue::Object(values) => values.is_empty(),
+                    _ => false,
+                };
+            let reason = if !source_identity_present {
+                Some(FactBuildRejectionV1::InvalidSourceIdentity)
+            } else if facts.len() != 1 {
+                Some(FactBuildRejectionV1::DuplicateCandidateId)
+            } else if !nonblank(candidate_id)
+                || !nonblank(&fact.subject_key)
+                || !nonblank(&fact.predicate_key)
+            {
+                Some(FactBuildRejectionV1::InvalidFactIdentity)
+            } else if invalid_object {
+                Some(FactBuildRejectionV1::InvalidObject)
+            } else if invalid_scope {
+                Some(FactBuildRejectionV1::InvalidApplicability)
+            } else if !nonblank(&fact.evidence_quote)
+                || input.raw_text.get(fact.span_start..fact.span_end)
+                    != Some(fact.evidence_quote.as_str())
+            {
+                Some(FactBuildRejectionV1::InvalidEvidenceSpan)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                rejected.push(RejectedFactV1 {
+                    candidate_id: candidate_id.to_owned(),
+                    reason,
+                });
+            } else {
+                assertions.push(fact.clone());
+            }
+        }
+        BuildFactAssertionsOutputV1 {
+            source: input.source.clone(),
+            source_identity_present,
+            evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
+            assertions,
+            rejected,
         }
     }
 }
