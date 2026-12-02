@@ -31,7 +31,8 @@ use truth_domain::operation_owner_schema_json::{
     execute_truth_pure, truth_pure_operation_owner_schemas, validate_truth_pure_input,
 };
 use truth_domain::operations::{
-    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
+    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, ResolveFactConflictV1,
+    ValidateTruthCandidateV1,
 };
 use url::Url;
 
@@ -45,13 +46,18 @@ fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
     ))
 }
 
-fn contract(operation: &OperationRef) -> Result<OperationContract> {
+fn owner_contracts() -> Result<operation_protocol::ContractCatalog> {
     let mut catalog = operation_protocol::ContractCatalog::default();
     catalog.register::<JudgeCompletenessV1>()?;
     catalog.register::<DetectContradictionsV1>()?;
     catalog.register::<ValidateTruthCandidateV1>()?;
     catalog.register::<BuildFactAssertionsV1>()?;
-    catalog
+    catalog.register::<ResolveFactConflictV1>()?;
+    Ok(catalog)
+}
+
+fn contract(operation: &OperationRef) -> Result<OperationContract> {
+    owner_contracts()?
         .contract(operation)
         .cloned()
         .context("unregistered Truth pure operation")
@@ -208,14 +214,12 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
         "WORKER_BUILD_ID must be 40-hex Git SHA"
     );
     let schemas = truth_pure_operation_owner_schemas()?;
-    ensure!(schemas.len() == 4, "all Truth owner schemas are required");
+    ensure!(
+        schemas.len() == owner_contracts()?.contracts().count(),
+        "all Truth owner schemas are required"
+    );
     let mut trusted = TrustedRouteCatalog::default();
-    for operation in [
-        JudgeCompletenessV1::contract().reference,
-        DetectContradictionsV1::contract().reference,
-        ValidateTruthCandidateV1::contract().reference,
-        BuildFactAssertionsV1::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = contract(&operation)?;
         schemas
             .get(&operation)
@@ -243,12 +247,7 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
     let routes = trusted_owner_catalog(build_id)?;
     let schemas = truth_pure_operation_owner_schemas()?;
     let mut entries = Vec::with_capacity(schemas.len());
-    for operation in [
-        JudgeCompletenessV1::contract().reference,
-        DetectContradictionsV1::contract().reference,
-        ValidateTruthCandidateV1::contract().reference,
-        BuildFactAssertionsV1::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = routes
             .catalog()
             .contract(&operation)
@@ -379,7 +378,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn truth_samples() -> [(OperationRef, &'static [u8]); 4] {
+    fn truth_samples() -> [(OperationRef, &'static [u8]); 5] {
         [
             (
                 JudgeCompletenessV1::contract().reference,
@@ -396,6 +395,10 @@ mod tests {
             (
                 BuildFactAssertionsV1::contract().reference,
                 br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#,
+            ),
+            (
+                ResolveFactConflictV1::contract().reference,
+                br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#,
             ),
         ]
     }
@@ -684,13 +687,11 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 4);
-        for operation in [
-            JudgeCompletenessV1::contract().reference,
-            DetectContradictionsV1::contract().reference,
-            ValidateTruthCandidateV1::contract().reference,
-            BuildFactAssertionsV1::contract().reference,
-        ] {
+        let samples = truth_samples();
+        assert_eq!(entries.len(), samples.len());
+        let schema_count = truth_pure_operation_owner_schemas().unwrap().len();
+        assert_eq!(schema_count, samples.len());
+        for (operation, _) in samples {
             let contract = contract(&operation).unwrap();
             let entry = entries
                 .iter()

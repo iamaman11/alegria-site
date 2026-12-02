@@ -1,4 +1,4 @@
-//! Strict, independently composable **pure** Truth decisions (TR-01/02/03/05).
+//! Strict, independently composable **pure** Truth decisions (TR-01/02/03/04b/05).
 //!
 //! Existing permissive V1 DTOs remain untouched for historical replay. This
 //! owner-issued v1 boundary rejects unknown fields at every nesting level;
@@ -501,10 +501,7 @@ impl Operation for BuildFactAssertionsV1 {
 
 impl PureTruthOperation for BuildFactAssertionsV1 {
     fn evaluate(input: &Self::Input) -> Self::Output {
-        let nonblank = |value: &str| !value.trim().is_empty();
-        let source_identity_present = nonblank(&input.source.source_key)
-            && nonblank(&input.source.snapshot_ref)
-            && nonblank(&input.source.section_id);
+        let source_identity_present = fact_source_identity_present(&input.source);
         let mut by_id = BTreeMap::<&str, Vec<&ExtractedFactV1>>::new();
         for fact in &input.facts {
             by_id.entry(&fact.candidate_id).or_default().push(fact);
@@ -515,43 +512,12 @@ impl PureTruthOperation for BuildFactAssertionsV1 {
         // resolved by input order. Unknown applicability is retained, not globalized.
         for (candidate_id, facts) in by_id {
             let fact = facts[0];
-            let invalid_scope = match &fact.applicability {
-                FactApplicabilityV1::Scoped { dimensions } => {
-                    dimensions.is_empty()
-                        || dimensions
-                            .iter()
-                            .any(|(key, value)| !nonblank(key) || !nonblank(value))
-                }
-                _ => false,
-            };
-            let invalid_object = !fact.object.decimals_are_finite()
-                || match &fact.object {
-                    TruthParamValue::Null => true,
-                    TruthParamValue::Text(value) => !nonblank(value),
-                    TruthParamValue::List(values) => values.is_empty(),
-                    TruthParamValue::Object(values) => values.is_empty(),
-                    _ => false,
-                };
             let reason = if !source_identity_present {
                 Some(FactBuildRejectionV1::InvalidSourceIdentity)
             } else if facts.len() != 1 {
                 Some(FactBuildRejectionV1::DuplicateCandidateId)
-            } else if !nonblank(candidate_id)
-                || !nonblank(&fact.subject_key)
-                || !nonblank(&fact.predicate_key)
-            {
-                Some(FactBuildRejectionV1::InvalidFactIdentity)
-            } else if invalid_object {
-                Some(FactBuildRejectionV1::InvalidObject)
-            } else if invalid_scope {
-                Some(FactBuildRejectionV1::InvalidApplicability)
-            } else if !nonblank(&fact.evidence_quote)
-                || input.raw_text.get(fact.span_start..fact.span_end)
-                    != Some(fact.evidence_quote.as_str())
-            {
-                Some(FactBuildRejectionV1::InvalidEvidenceSpan)
             } else {
-                None
+                fact_rejection(&input.source, &input.raw_text, fact)
             };
             if let Some(reason) = reason {
                 rejected.push(RejectedFactV1 {
@@ -568,6 +534,211 @@ impl PureTruthOperation for BuildFactAssertionsV1 {
             evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
             assertions,
             rejected,
+        }
+    }
+}
+
+fn nonblank(value: &str) -> bool {
+    !value.trim().is_empty()
+}
+
+fn fact_source_identity_present(source: &FactSourceV1) -> bool {
+    nonblank(&source.source_key)
+        && nonblank(&source.snapshot_ref)
+        && nonblank(&source.section_id)
+}
+
+fn fact_rejection(
+    source: &FactSourceV1,
+    raw_text: &str,
+    fact: &ExtractedFactV1,
+) -> Option<FactBuildRejectionV1> {
+    let invalid_scope = match &fact.applicability {
+        FactApplicabilityV1::Scoped { dimensions } => {
+            dimensions.is_empty()
+                || dimensions
+                    .iter()
+                    .any(|(key, value)| !nonblank(key) || !nonblank(value))
+        }
+        _ => false,
+    };
+    let invalid_object = !fact.object.decimals_are_finite()
+        || match &fact.object {
+            TruthParamValue::Null => true,
+            TruthParamValue::Text(value) => !nonblank(value),
+            TruthParamValue::List(values) => values.is_empty(),
+            TruthParamValue::Object(values) => values.is_empty(),
+            _ => false,
+        };
+    if !fact_source_identity_present(source) {
+        Some(FactBuildRejectionV1::InvalidSourceIdentity)
+    } else if !nonblank(&fact.candidate_id)
+        || !nonblank(&fact.subject_key)
+        || !nonblank(&fact.predicate_key)
+    {
+        Some(FactBuildRejectionV1::InvalidFactIdentity)
+    } else if invalid_object {
+        Some(FactBuildRejectionV1::InvalidObject)
+    } else if invalid_scope {
+        Some(FactBuildRejectionV1::InvalidApplicability)
+    } else if !nonblank(&fact.evidence_quote)
+        || raw_text.get(fact.span_start..fact.span_end) != Some(fact.evidence_quote.as_str())
+    {
+        Some(FactBuildRejectionV1::InvalidEvidenceSpan)
+    } else {
+        None
+    }
+}
+
+/// TR-04b handles a pair of explicit candidate assertions, not a trusted
+/// registry-backed adjudication. Recheck the evidence rather than trusting
+/// a caller-supplied "validated" or "verified" flag.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FactConflictCandidateV1 {
+    pub source: FactSourceV1,
+    pub raw_text: String,
+    pub fact: ExtractedFactV1,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveFactConflictInputV1 {
+    pub left: FactConflictCandidateV1,
+    pub right: FactConflictCandidateV1,
+    /// Caller-supplied policy: dimensions whose distinct values are mutually
+    /// exclusive. Different labels alone do not prove disjoint applicability.
+    pub single_value_dimensions: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FactConflictDispositionV1 {
+    InvalidInput,
+    DifferentIdentity,
+    SameTypedValue,
+    DistinctApplicabilityUnderSuppliedPolicy,
+    NeedsReview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FactConflictReasonV1 {
+    InvalidCandidate,
+    InvalidScopePolicy,
+    DifferentSubjectOrPredicate,
+    DuplicateCandidateIdentity,
+    UncertainEvidenceOrApplicability,
+    MutuallyExclusiveDimension,
+    ExactTypedValueMatch,
+    DifferentValues,
+    ScopeDisjointnessNotEstablished,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveFactConflictOutputV1 {
+    pub left_candidate_id: String,
+    pub right_candidate_id: String,
+    pub left_source: FactSourceV1,
+    pub right_source: FactSourceV1,
+    pub evidence_basis: CandidateEvidenceBasisV1,
+    pub disposition: FactConflictDispositionV1,
+    pub reason: FactConflictReasonV1,
+    pub left_rejection: Option<FactBuildRejectionV1>,
+    pub right_rejection: Option<FactBuildRejectionV1>,
+    pub exclusive_dimension: Option<String>,
+}
+
+pub struct ResolveFactConflictV1;
+
+impl Operation for ResolveFactConflictV1 {
+    type Input = ResolveFactConflictInputV1;
+    type Output = ResolveFactConflictOutputV1;
+    type Failure = Infallible;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "truth.conflicts.resolve",
+            "truth.conflict_resolution_input",
+            "truth.conflict_resolution",
+        )
+    }
+}
+
+impl PureTruthOperation for ResolveFactConflictV1 {
+    fn evaluate(input: &Self::Input) -> Self::Output {
+        use FactConflictDispositionV1 as Disposition;
+        use FactConflictReasonV1 as Reason;
+
+        let left = &input.left;
+        let right = &input.right;
+        let left_rejection = fact_rejection(&left.source, &left.raw_text, &left.fact);
+        let right_rejection = fact_rejection(&right.source, &right.raw_text, &right.fact);
+        let a = &left.fact;
+        let b = &right.fact;
+        let mut exclusive_dimension = None;
+        let (disposition, reason) = if left_rejection.is_some() || right_rejection.is_some() {
+            (Disposition::InvalidInput, Reason::InvalidCandidate)
+        } else if input
+            .single_value_dimensions
+            .iter()
+            .any(|dimension| !nonblank(dimension))
+        {
+            (Disposition::InvalidInput, Reason::InvalidScopePolicy)
+        } else if left.source == right.source && a.candidate_id == b.candidate_id {
+            (Disposition::NeedsReview, Reason::DuplicateCandidateIdentity)
+        } else if a.subject_key != b.subject_key || a.predicate_key != b.predicate_key {
+            (Disposition::DifferentIdentity, Reason::DifferentSubjectOrPredicate)
+        } else if !a.uncertainty_flags.is_empty()
+            || !b.uncertainty_flags.is_empty()
+            || matches!(&a.applicability, FactApplicabilityV1::Unknown)
+            || matches!(&b.applicability, FactApplicabilityV1::Unknown)
+        {
+            (Disposition::NeedsReview, Reason::UncertainEvidenceOrApplicability)
+        } else {
+            if let (
+                FactApplicabilityV1::Scoped { dimensions: a },
+                FactApplicabilityV1::Scoped { dimensions: b },
+            ) = (&a.applicability, &b.applicability)
+            {
+                exclusive_dimension = input
+                    .single_value_dimensions
+                    .iter()
+                    .find(|key| match (a.get(*key), b.get(*key)) {
+                        (Some(a), Some(b)) => a != b,
+                        _ => false,
+                    })
+                    .cloned();
+            }
+            if exclusive_dimension.is_some() {
+                (
+                    Disposition::DistinctApplicabilityUnderSuppliedPolicy,
+                    Reason::MutuallyExclusiveDimension,
+                )
+            } else if a.object.exact_conflict_signature() == b.object.exact_conflict_signature() {
+                // Equality is not independent corroboration or source authority.
+                (Disposition::SameTypedValue, Reason::ExactTypedValueMatch)
+            } else if a.applicability == b.applicability
+                || matches!(&a.applicability, FactApplicabilityV1::Global)
+                || matches!(&b.applicability, FactApplicabilityV1::Global)
+            {
+                (Disposition::NeedsReview, Reason::DifferentValues)
+            } else {
+                (Disposition::NeedsReview, Reason::ScopeDisjointnessNotEstablished)
+            }
+        };
+        ResolveFactConflictOutputV1 {
+            left_candidate_id: a.candidate_id.clone(),
+            right_candidate_id: b.candidate_id.clone(),
+            left_source: left.source.clone(),
+            right_source: right.source.clone(),
+            evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
+            disposition,
+            reason,
+            left_rejection,
+            right_rejection,
+            exclusive_dimension,
         }
     }
 }

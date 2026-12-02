@@ -15,11 +15,13 @@ fn truth_operations_have_distinct_pure_versioned_contracts() {
     registry.register::<DetectContradictionsV1>().unwrap();
     registry.register::<ValidateTruthCandidateV1>().unwrap();
     registry.register::<BuildFactAssertionsV1>().unwrap();
+    registry.register::<ResolveFactConflictV1>().unwrap();
     for contract in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
         BuildFactAssertionsV1::contract(),
+        ResolveFactConflictV1::contract(),
     ] {
         assert_eq!(contract.reference.revision, 1);
         assert_eq!(contract.owner.0, TRUTH_PURE_OWNER);
@@ -113,12 +115,13 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 4);
+    assert_eq!(trusted.len(), 5);
     for operation in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
         BuildFactAssertionsV1::contract(),
+        ResolveFactConflictV1::contract(),
     ] {
         let pin = trusted.get(&operation.reference).unwrap();
         pin.validate(&operation).unwrap();
@@ -295,6 +298,111 @@ fn build_fact_assertions_wire_rejects_duplicate_keys_and_forged_authority() {
             r#""candidate_id":"furniture-1""#,
             r#""candidate_id":"furniture-1","verified":true"#,
         ),
+    ] {
+        assert_ne!(valid, invalid);
+        assert_eq!(
+            validate_truth_pure_input(&operation, invalid.as_bytes()),
+            Err(TruthPureWireError::InvalidInput)
+        );
+    }
+}
+
+#[test]
+fn conflict_resolution_requires_explicit_disjointness_and_never_chooses_a_winner() {
+    use FactConflictDispositionV1 as Disposition;
+    use FactConflictReasonV1 as Reason;
+
+    let mut input: ResolveFactConflictInputV1 = serde_json::from_str(
+        r#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#,
+    )
+    .unwrap();
+    let result = ResolveFactConflictV1::evaluate(&input);
+    assert_eq!(
+        result.disposition,
+        Disposition::DistinctApplicabilityUnderSuppliedPolicy
+    );
+    assert_eq!(result.reason, Reason::MutuallyExclusiveDimension);
+    assert_eq!(result.exclusive_dimension.as_deref(), Some("component"));
+    assert_eq!(
+        result.evidence_basis,
+        CandidateEvidenceBasisV1::CallerSupplied
+    );
+    std::mem::swap(&mut input.left, &mut input.right);
+    let reversed = ResolveFactConflictV1::evaluate(&input);
+    assert_eq!(reversed.disposition, result.disposition);
+    assert_eq!(reversed.exclusive_dimension, result.exclusive_dimension);
+
+    input.single_value_dimensions.clear();
+    let unresolved = ResolveFactConflictV1::evaluate(&input);
+    assert_eq!(unresolved.disposition, Disposition::NeedsReview);
+    assert_eq!(unresolved.reason, Reason::ScopeDisjointnessNotEstablished);
+
+    input.right.fact.applicability = input.left.fact.applicability.clone();
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).reason,
+        Reason::DifferentValues
+    );
+    input.right.fact.object = input.left.fact.object.clone();
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).disposition,
+        Disposition::SameTypedValue
+    );
+    input.right.fact.object = TruthParamValue::Decimal(35.000000001);
+    input.left.fact.object = TruthParamValue::Decimal(35.000000002);
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).reason,
+        Reason::DifferentValues
+    );
+    input.right.fact.applicability = FactApplicabilityV1::Unknown;
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).reason,
+        Reason::UncertainEvidenceOrApplicability
+    );
+
+    input.right.fact.evidence_quote = "invented quote".into();
+    let rejected = ResolveFactConflictV1::evaluate(&input);
+    assert_eq!(rejected.disposition, Disposition::InvalidInput);
+    assert_eq!(
+        rejected.right_rejection,
+        Some(FactBuildRejectionV1::InvalidEvidenceSpan)
+    );
+}
+
+#[test]
+fn conflict_resolution_does_not_treat_duplicate_evidence_as_corroboration() {
+    use FactConflictReasonV1 as Reason;
+
+    let mut input: ResolveFactConflictInputV1 = serde_json::from_str(
+        r#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#,
+    )
+    .unwrap();
+    input.right = input.left.clone();
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).reason,
+        Reason::DuplicateCandidateIdentity
+    );
+    input.right.fact.candidate_id = "other-id".into();
+    input.right.fact.predicate_key = "delivery_time".into();
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).reason,
+        Reason::DifferentSubjectOrPredicate
+    );
+    input.single_value_dimensions.insert(" ".into());
+    assert_eq!(
+        ResolveFactConflictV1::evaluate(&input).reason,
+        Reason::InvalidScopePolicy
+    );
+}
+
+#[test]
+fn conflict_resolution_wire_rejects_authority_and_duplicate_scope_keys() {
+    use crate::operation_owner_schema_json::{validate_truth_pure_input, TruthPureWireError};
+    let operation = ResolveFactConflictV1::contract().reference;
+    let valid = r#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#;
+    validate_truth_pure_input(&operation, valid.as_bytes()).unwrap();
+    for invalid in [
+        valid.replace(r#""component":"furniture""#, r#""component":"furniture","component":"hardware""#),
+        valid.replace(r#""candidate_id":"furniture-1""#, r#""candidate_id":"furniture-1","verified":true"#),
     ] {
         assert_ne!(valid, invalid);
         assert_eq!(

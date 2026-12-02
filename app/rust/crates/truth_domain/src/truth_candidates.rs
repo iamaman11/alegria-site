@@ -96,7 +96,7 @@ impl TruthParamValue {
     /// Contradiction decisions must distinguish every representable numeric
     /// value. `stable_signature` intentionally rounds decimals for historical
     /// identity use, so it is unsafe for comparing disputed facts.
-    fn exact_conflict_signature(&self) -> String {
+    pub(crate) fn exact_conflict_signature(&self) -> String {
         match self {
             Self::Null => "n".to_string(),
             Self::Bool(value) => format!("b{}", u8::from(*value)),
