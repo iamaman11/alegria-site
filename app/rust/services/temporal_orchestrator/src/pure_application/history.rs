@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, OperationDagReceiptV1, OperationDagRunV6,
+    operation_dag_parent_workflow_id_v2, ExecutionPlan, OperationDagReceiptV1, OperationDagRunV6,
     OperationInstanceId, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
 };
@@ -138,22 +138,18 @@ fn decode_parent_start(
         "server Start plan hash is not its independently calculated canonical hash"
     );
     ensure!(
-        matches_pure_scope(&run, request_id, tenant),
+        matches_pure_scope(&run.plan, request_id, tenant),
         "native parent Start does not match the installed pure tenant/run scope"
     );
     Ok(run)
 }
 
-fn matches_pure_scope(run: &OperationDagRunV6, request_id: &str, tenant: &str) -> bool {
-    run.plan.scope.run_id == request_id
-        && run.plan.scope.tenant_id == tenant
-        && !run.plan.nodes.is_empty()
-        && run.plan.allowed_effects.is_empty()
-        && run
-            .plan
-            .nodes
-            .iter()
-            .all(|node| node.permitted_effects.is_empty())
+fn matches_pure_scope(plan: &ExecutionPlan, request_id: &str, tenant: &str) -> bool {
+    plan.scope.run_id == request_id
+        && plan.scope.tenant_id == tenant
+        && !plan.nodes.is_empty()
+        && plan.allowed_effects.is_empty()
+        && plan.nodes.iter().all(|node| node.permitted_effects.is_empty())
 }
 
 fn check_parent_receipt(
@@ -357,6 +353,44 @@ mod tests {
         assert!(accumulate_history_bytes(0, 0, MAX_HISTORY_BYTES + 1).is_err());
         assert!(accumulate_history_bytes(MAX_HISTORY_EVENTS, 0, 1).is_err());
         assert!(accumulate_history_bytes(0, usize::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn read_and_cancel_require_exact_tenant_request_and_zero_effect_plan() {
+        use operation_protocol::{OperationNode, OperationRef, RunScope, PLAN_SCHEMA_REVISION};
+
+        let mut plan = ExecutionPlan {
+            schema_revision: PLAN_SCHEMA_REVISION,
+            scope: RunScope {
+                tenant_id: "pilot".into(),
+                run_id: "request".into(),
+            },
+            allowed_effects: BTreeSet::new(),
+            external_artifacts: BTreeMap::new(),
+            pinned_contracts: Vec::new(),
+            nodes: vec![OperationNode {
+                instance: "one_step".into(),
+                operation: OperationRef {
+                    id: "semantic.entity_spans".into(),
+                    revision: 1,
+                },
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                after: BTreeSet::new(),
+                permitted_effects: BTreeSet::new(),
+            }],
+            hash: PlanHash("fixture".into()),
+        };
+        assert!(matches_pure_scope(&plan, "request", "pilot"));
+        assert!(!matches_pure_scope(&plan, "request", "other"));
+        assert!(!matches_pure_scope(&plan, "other", "pilot"));
+        plan.allowed_effects.insert("test.effect".into());
+        assert!(!matches_pure_scope(&plan, "request", "pilot"));
+        plan.allowed_effects.clear();
+        plan.nodes[0].permitted_effects.insert("test.effect".into());
+        assert!(!matches_pure_scope(&plan, "request", "pilot"));
+        plan.nodes.clear();
+        assert!(!matches_pure_scope(&plan, "request", "pilot"));
     }
 
     #[test]
