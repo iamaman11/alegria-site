@@ -181,7 +181,7 @@ pub(super) async fn cancel(
     tenant: &str,
 ) -> Result<history::PureCancelRequested, PureApplicationError> {
     let observation = observe(client.clone(), config, request_id, tenant).await?;
-    history::cancel_observed(client, config, request_id.as_str(), observation).await
+    history::cancel_observed(client, config, observation).await
 }
 
 /// The application receives a typed command with bounded, opaque owner DTO bytes.
