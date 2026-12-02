@@ -107,8 +107,7 @@ mod tests {
     use super::*;
     use crate::{
         owner_content_hash, ArtifactSchema, OperationContract, OperationId, OperationOwnerId,
-        PinnedOwnerRouteV1,
-        PortId, OWNER_OPERATION_CHILD_TYPE_V1,
+        PinnedOwnerRouteV1, PortId, OWNER_OPERATION_CHILD_TYPE_V1,
     };
 
     fn catalog(effects: bool) -> (TrustedRouteCatalog, OperationRef) {
