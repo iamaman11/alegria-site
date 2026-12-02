@@ -24,6 +24,7 @@ use seo_steps::operation_owner_schema_json::{
 };
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
+    PrepareOpportunityInput,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_macros::{workflow, workflow_methods};
@@ -195,8 +196,7 @@ fn immutable_build_id(value: &str) -> bool {
         && value.bytes().any(|byte| byte != b'0')
 }
 
-/// No caller-authored route catalog is loaded. Only three compiled
-/// SEO steps contracts are routed to this worker's fixed Task Queue.
+/// Compile this owner's routes on its fixed Task Queue.
 fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     ensure!(
         immutable_build_id(build_id),
@@ -204,14 +204,15 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     );
     let schemas = seo_steps_owner_schemas()?;
     ensure!(
-        schemas.len() == 3,
-        "all three SEO steps owner schemas are required"
+        schemas.len() == 4,
+        "all SEO steps owner schemas are required"
     );
     let mut trusted = TrustedRouteCatalog::default();
     for operation in [
         ExtractProceduralRules::contract().reference,
         NormalizeSerpQueries::contract().reference,
         BuildSeoOpportunities::contract().reference,
+        PrepareOpportunityInput::contract().reference,
     ] {
         let installed = contract(&operation)?;
         schemas
@@ -239,11 +240,12 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
 fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
     let routes = trusted_owner_catalog(build_id)?;
     let schemas = seo_steps_owner_schemas()?;
-    let mut entries = Vec::with_capacity(3);
+    let mut entries = Vec::with_capacity(schemas.len());
     for operation in [
         ExtractProceduralRules::contract().reference,
         NormalizeSerpQueries::contract().reference,
         BuildSeoOpportunities::contract().reference,
+        PrepareOpportunityInput::contract().reference,
     ] {
         let installed = routes
             .catalog()
@@ -373,7 +375,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 3] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 4] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -386,6 +388,10 @@ mod tests {
             (
                 BuildSeoOpportunities::contract().reference,
                 br#"{"serp_patterns":[]}"#,
+            ),
+            (
+                PrepareOpportunityInput::contract().reference,
+                br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#,
             ),
         ]
     }
@@ -523,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn three_independent_one_node_dispatches_produce_typed_receipts() {
+    fn independent_one_node_dispatches_produce_typed_receipts() {
         TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         for (operation, payload) in sample_operations() {
             let invocation = admitted_one_node_invocation(&operation, payload);
@@ -606,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn trusted_catalog_exactly_matches_three_real_owner_schemas() {
+    fn trusted_catalog_exactly_matches_real_owner_schemas() {
         assert!(trusted_owner_catalog("dev").is_err());
         assert!(trusted_owner_catalog(&"0".repeat(40)).is_err());
         let build_id = "a".repeat(40);
@@ -614,7 +620,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         for (operation, _) in sample_operations() {
             let contract = contract(&operation).unwrap();
             assert_eq!(

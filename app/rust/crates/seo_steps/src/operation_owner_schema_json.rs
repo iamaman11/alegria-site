@@ -1,4 +1,4 @@
-//! Strict owner-local DTO codec and structural attestations for three pure SEO operations.
+//! Strict owner-local DTO codec and structural attestations for pure SEO operations.
 //!
 //! The module does not authorize a provider effect, open a database, or install
 //! a Temporal route. The separately deployed owner must validate scope and
@@ -18,7 +18,8 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
     BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1,
-    OwnerPureOperation, SerpNormalizeFailureV1,
+    OwnerPureOperation, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
+    SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &BuildSeoOpportunities::contract().reference {
         return evaluate::<BuildSeoOpportunities>(payload);
+    }
+    if operation == &PrepareOpportunityInput::contract().reference {
+        return evaluate::<PrepareOpportunityInput>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -198,6 +202,13 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<PrepareOpportunityInput>(descriptor::<PrepareOpportunityInputFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("seo_steps.prepare_opportunity_input_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -211,14 +222,15 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn all_three_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
+    fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 3);
+        assert_eq!(schemas.len(), 4);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
                 NormalizeSerpQueries::contract(),
                 BuildSeoOpportunities::contract(),
+                PrepareOpportunityInput::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -248,6 +260,7 @@ mod tests {
         for operation in [
             NormalizeSerpQueries::contract().reference,
             BuildSeoOpportunities::contract().reference,
+            PrepareOpportunityInput::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)

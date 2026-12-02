@@ -1,4 +1,4 @@
-// Exact-source, opt-in physical Temporal proof for three independently
+// Exact-source, opt-in physical Temporal proof for independently
 // selectable pure SEO actions: independent ValidateOnly, owner Child,
 // immutable typed receipts, captured server History replay, and denial of a
 // malformed input before the executable Child. No SQL, HTTP or provider IO.
@@ -108,13 +108,14 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
     use seo_steps::owner_pure_operations::{
         BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
-        OpportunityBuildOutputV1, ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
+        OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
+        ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 3);
+    assert_eq!(schemas.len(), 4);
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -129,6 +130,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             BuildSeoOpportunities::contract(),
             br#"{"serp_patterns":[{"serp_pattern_key":"p1","query_batch_key":"q1","scope_signature":"","query":"spain visa fee","pattern_type":"query_intent","dominant_intent":"informational","reliability_score":0.75,"evidence_ref":"q1","status":"active"}]}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            PrepareOpportunityInput::contract(),
+            br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -148,7 +154,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 3);
+    assert_eq!(installed.routes.catalog().contracts().count(), 4);
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");
@@ -238,6 +244,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                     .keyword_clusters.len(),
                 1,
             ),
+            3 => assert!(serde_json::from_slice::<OpportunityBuildInputV1>(payload).unwrap().serp_patterns.is_empty()),
             _ => unreachable!(),
         }
         let history = parent.fetch_history(
@@ -302,6 +309,10 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         (
             BuildSeoOpportunities::contract(),
             br#"{"serp_patterns":[],"untrusted_provider_command":true}"#.as_slice(),
+        ),
+        (
+            PrepareOpportunityInput::contract(),
+            br#"{"scope_signature":"fixture","normalized_query_count":1,"serp_patterns":[]}"#.as_slice(),
         ),
     ] {
         let (invalid, _) = seo_steps_native_v2_case(
