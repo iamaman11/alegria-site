@@ -5621,6 +5621,7 @@ name = "temporal_semantic_pure"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "operation_protocol",
  "seo_application",
  "serde",
@@ -5641,6 +5642,7 @@ name = "temporal_seo_steps_pure"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "operation_protocol",
  "seo_steps",
  "serde_json",

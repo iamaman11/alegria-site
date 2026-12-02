@@ -486,7 +486,9 @@ impl TrustedOwnerCatalog {
         schemas: &BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
     ) -> Result<()> {
         let contracts: Vec<_> = compiled.catalog().contracts().collect();
-        let first = contracts.first().context("compiled owner catalog is empty")?;
+        let first = contracts
+            .first()
+            .context("compiled owner catalog is empty")?;
         let owner = first.owner.clone();
         let first_route = compiled
             .trusted_snapshot_for([&first.reference])?

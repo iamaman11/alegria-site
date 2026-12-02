@@ -14,10 +14,10 @@ use std::time::Duration;
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
-    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding,
-    Operation, OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
+    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
+    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
+    TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::operation_owner_schema_json::{
     execute_seo_steps_pure, seo_steps_owner_schemas, validate_seo_steps_pure_input,
@@ -85,7 +85,9 @@ fn verify_owner_validation_with_produced(
         "SEO steps Produced input requires independently attested Temporal History"
     );
     if !request.produced_input_ports.is_empty() {
-        let catalog = TRUSTED_SEO_STEPS.get().context("SEO owner catalog missing")?;
+        let catalog = TRUSTED_SEO_STEPS
+            .get()
+            .context("SEO owner catalog missing")?;
         let pinned = catalog.trusted_snapshot_for([&request.operation])?;
         ensure!(
             pinned.len() == 1
@@ -111,7 +113,11 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
 fn checked_invocation(
     invocation: &OwnerInvocationV1,
     produced_enabled: bool,
-) -> Result<(&'static TrustedRouteCatalog, OperationContract, &AdmittedArtifactV1)> {
+) -> Result<(
+    &'static TrustedRouteCatalog,
+    OperationContract,
+    &AdmittedArtifactV1,
+)> {
     let catalog = TRUSTED_SEO_STEPS
         .get()
         .context("SEO steps owner catalog is not installed")?;
@@ -302,9 +308,10 @@ impl SeoStepsHistoryActivities {
         let (catalog, _, _) = checked_invocation(invocation, true)?;
         ensure!(
             supports_produced(&invocation.checked_dispatch.operation)
-                && invocation.bound_inputs.values().any(|bound| {
-                    matches!(&bound.source, ArtifactBinding::Produced { .. })
-                }),
+                && invocation
+                    .bound_inputs
+                    .values()
+                    .any(|bound| { matches!(&bound.source, ArtifactBinding::Produced { .. }) }),
             "SEO History Activity is restricted to the Produced bridge"
         );
         let info = ctx.info();
