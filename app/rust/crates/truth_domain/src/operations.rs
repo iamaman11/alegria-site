@@ -377,15 +377,19 @@ impl PureTruthOperation for ValidateTruthCandidateV1 {
             "needs_hitl" => CandidateValidationStatusV1::NeedsHitl,
             _ => CandidateValidationStatusV1::Rejected,
         };
-        let mut issues: Vec<_> = result.issues.into_iter().map(|issue| CandidateValidationIssueV1 {
-            code: issue.code,
-            severity: if issue.severity == "warning" {
-                CandidateIssueSeverityV1::Warning
-            } else {
-                CandidateIssueSeverityV1::Error
-            },
-            message: issue.message,
-        }).collect();
+        let mut issues: Vec<_> = result
+            .issues
+            .into_iter()
+            .map(|issue| CandidateValidationIssueV1 {
+                code: issue.code,
+                severity: if issue.severity == "warning" {
+                    CandidateIssueSeverityV1::Warning
+                } else {
+                    CandidateIssueSeverityV1::Error
+                },
+                message: issue.message,
+            })
+            .collect();
         if c.rule_candidate_id.trim().is_empty()
             || c.source_key.trim().is_empty()
             || c.context_key.trim().is_empty()

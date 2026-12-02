@@ -30,7 +30,9 @@ use temporalio_sdk::{
 use truth_domain::operation_owner_schema_json::{
     execute_truth_pure, truth_pure_operation_owner_schemas, validate_truth_pure_input,
 };
-use truth_domain::operations::{DetectContradictionsV1, JudgeCompletenessV1, ValidateTruthCandidateV1};
+use truth_domain::operations::{
+    DetectContradictionsV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
+};
 use url::Url;
 
 const OWNER_QUEUE_V1: &str = "alegria-truth-pure-owner-v1";

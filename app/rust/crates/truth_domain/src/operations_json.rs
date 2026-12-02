@@ -180,13 +180,19 @@ fn candidate_validation_reports_evidence_without_verifying_the_source() {
     let input: CandidateValidationInputV1 = serde_json::from_str(valid).unwrap();
     let result = ValidateTruthCandidateV1::evaluate(&input);
     assert_eq!(result.status, CandidateValidationStatusV1::Structured);
-    assert_eq!(result.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+    assert_eq!(
+        result.evidence_basis,
+        CandidateEvidenceBasisV1::CallerSupplied
+    );
     assert_eq!(result, ValidateTruthCandidateV1::evaluate(&input));
     let mut wrong = input.clone();
     wrong.candidate.evidence_quote = "invented quote".into();
     let rejected = ValidateTruthCandidateV1::evaluate(&wrong);
     assert_eq!(rejected.status, CandidateValidationStatusV1::Rejected);
-    assert!(rejected.issues.iter().any(|issue| issue.code == "evidence_quote_mismatch"));
+    assert!(rejected
+        .issues
+        .iter()
+        .any(|issue| issue.code == "evidence_quote_mismatch"));
     let mut unresolved = input;
     unresolved.candidate.unresolved_applicability = true;
     assert_eq!(

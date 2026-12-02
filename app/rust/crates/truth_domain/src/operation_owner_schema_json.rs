@@ -144,7 +144,9 @@ where
 }
 
 // Reject duplicate keys recursively before decoding domain parameter maps.
-fn decode_candidate_input(payload: &[u8]) -> Result<CandidateValidationInputV1, TruthPureWireError> {
+fn decode_candidate_input(
+    payload: &[u8],
+) -> Result<CandidateValidationInputV1, TruthPureWireError> {
     let unique = operation_protocol::decode_unique_schema_json(payload)
         .map_err(|_| TruthPureWireError::InvalidInput)?;
     serde_json::from_value(unique).map_err(|_| TruthPureWireError::InvalidInput)
@@ -166,7 +168,9 @@ pub fn execute_truth_pure(
         return evaluate::<DetectContradictionsV1>(payload);
     }
     if operation == &ValidateTruthCandidateV1::contract().reference {
-        return encode_output(&ValidateTruthCandidateV1::evaluate(&decode_candidate_input(payload)?));
+        return encode_output(&ValidateTruthCandidateV1::evaluate(
+            &decode_candidate_input(payload)?,
+        ));
     }
     Err(TruthPureWireError::UnknownOperation)
 }
