@@ -127,6 +127,18 @@ comes from its checked plan scope. Transport adapters do not choose a route
 or directly Start Temporal. The application preserves owner-unverified
 status; this refactor does not claim independent owner receipt attestation.
 
+Worker-only configuration, exclusive mode selection, frozen historical queues,
+and Workflow registration are isolated in `src/worker_config.rs`. Its
+existing regression tests move with the implementation; live mode flags,
+queue names, worker versioning and replay compatibility are unchanged.
+`main.rs` is the process entrypoint and command dispatch.
+
+The native application validates its installed tenant into `TenantId`
+before compiling or reading History. Read, compare and cancellation share
+one installed runtime context (tenant and Temporal endpoint), independent
+of the catalog file. All stdin commands share one bounded reader; the
+existing single/recipe-specific JSON limits and schemas remain unchanged.
+
 The installed `PureApplication` holds a single immutable trusted owner
 catalog snapshot and validated tenant. The same snapshot provides
 discovery and compiles execution plans; it never creates routes from
