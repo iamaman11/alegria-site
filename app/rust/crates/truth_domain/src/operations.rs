@@ -543,9 +543,7 @@ fn nonblank(value: &str) -> bool {
 }
 
 fn fact_source_identity_present(source: &FactSourceV1) -> bool {
-    nonblank(&source.source_key)
-        && nonblank(&source.snapshot_ref)
-        && nonblank(&source.section_id)
+    nonblank(&source.source_key) && nonblank(&source.snapshot_ref) && nonblank(&source.section_id)
 }
 
 fn fact_rejection(
@@ -626,6 +624,7 @@ pub enum FactConflictDispositionV1 {
 pub enum FactConflictReasonV1 {
     InvalidCandidate,
     InvalidScopePolicy,
+    InconsistentSectionEvidence,
     DifferentSubjectOrPredicate,
     DuplicateCandidateIdentity,
     UncertainEvidenceOrApplicability,
@@ -686,16 +685,24 @@ impl PureTruthOperation for ResolveFactConflictV1 {
             .any(|dimension| !nonblank(dimension))
         {
             (Disposition::InvalidInput, Reason::InvalidScopePolicy)
+        } else if left.source == right.source && left.raw_text != right.raw_text {
+            (Disposition::InvalidInput, Reason::InconsistentSectionEvidence)
         } else if left.source == right.source && a.candidate_id == b.candidate_id {
             (Disposition::NeedsReview, Reason::DuplicateCandidateIdentity)
         } else if a.subject_key != b.subject_key || a.predicate_key != b.predicate_key {
-            (Disposition::DifferentIdentity, Reason::DifferentSubjectOrPredicate)
+            (
+                Disposition::DifferentIdentity,
+                Reason::DifferentSubjectOrPredicate,
+            )
         } else if !a.uncertainty_flags.is_empty()
             || !b.uncertainty_flags.is_empty()
             || matches!(&a.applicability, FactApplicabilityV1::Unknown)
             || matches!(&b.applicability, FactApplicabilityV1::Unknown)
         {
-            (Disposition::NeedsReview, Reason::UncertainEvidenceOrApplicability)
+            (
+                Disposition::NeedsReview,
+                Reason::UncertainEvidenceOrApplicability,
+            )
         } else {
             if let (
                 FactApplicabilityV1::Scoped { dimensions: a },
@@ -725,7 +732,10 @@ impl PureTruthOperation for ResolveFactConflictV1 {
             {
                 (Disposition::NeedsReview, Reason::DifferentValues)
             } else {
-                (Disposition::NeedsReview, Reason::ScopeDisjointnessNotEstablished)
+                (
+                    Disposition::NeedsReview,
+                    Reason::ScopeDisjointnessNotEstablished,
+                )
             }
         };
         ResolveFactConflictOutputV1 {
