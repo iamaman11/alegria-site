@@ -312,8 +312,10 @@ fn independently_confirmed_weak_duplicate(
                 || decided.contains(candidate.rule_candidate_id.as_str())
                 || candidate.role != weak.role
                 || candidate.concept_canonical_key != weak.concept_canonical_key
-                || candidate.params.exact_conflict_signature() != weak.params.exact_conflict_signature()
-                || candidate.scope.exact_conflict_signature() != weak.scope.exact_conflict_signature()
+                || candidate.params.exact_conflict_signature()
+                    != weak.params.exact_conflict_signature()
+                || candidate.scope.exact_conflict_signature()
+                    != weak.scope.exact_conflict_signature()
             {
                 continue;
             }

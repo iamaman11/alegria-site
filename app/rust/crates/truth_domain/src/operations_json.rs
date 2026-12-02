@@ -457,7 +457,9 @@ fn adjudication_never_promotes_caller_supplied_policy_to_verified_truth() {
         .iter()
         .all(|decision| decision.status == Status::ConditionalSupport));
     assert_eq!(
-        AdjudicateFactsV1::contract().outputs[&"output".into()].id.as_str(),
+        AdjudicateFactsV1::contract().outputs[&"output".into()]
+            .id
+            .as_str(),
         "truth.adjudication_preview"
     );
     let encoded = serde_json::to_string(&result).unwrap();
@@ -466,17 +468,26 @@ fn adjudication_never_promotes_caller_supplied_policy_to_verified_truth() {
     assert_eq!(result, AdjudicateFactsV1::evaluate(&input));
 
     input.source_policy.remove("installer");
-    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    assert_eq!(
+        AdjudicateFactsV1::evaluate(&input).status,
+        Status::NeedsReview
+    );
     input = adjudication_fixture();
     input
         .source_policy
         .get_mut("installer")
         .unwrap()
         .independence_group_key = Some("group-a".into());
-    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    assert_eq!(
+        AdjudicateFactsV1::evaluate(&input).status,
+        Status::NeedsReview
+    );
     input = adjudication_fixture();
     input.candidates.pop();
-    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    assert_eq!(
+        AdjudicateFactsV1::evaluate(&input).status,
+        Status::NeedsReview
+    );
 }
 
 #[test]
@@ -496,7 +507,10 @@ fn adjudication_rechecks_evidence_identity_scope_and_exact_values() {
     );
     input = adjudication_fixture();
     input.candidates[1].freshness = FactFreshnessV1::Stale;
-    assert_eq!(AdjudicateFactsV1::evaluate(&input).status, Status::NeedsReview);
+    assert_eq!(
+        AdjudicateFactsV1::evaluate(&input).status,
+        Status::NeedsReview
+    );
     input.candidates[1].candidate.fact.evidence_quote = "forged".into();
     let result = AdjudicateFactsV1::evaluate(&input);
     assert_eq!(result.status, Status::Rejected);

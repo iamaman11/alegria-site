@@ -96,8 +96,10 @@ pub fn semantic_truth_write_outcome<'a>(
             .first()
             .map(|first| {
                 verified.iter().all(|candidate| {
-                    candidate.params.exact_conflict_signature() == first.params.exact_conflict_signature()
-                        && candidate.scope.exact_conflict_signature() == first.scope.exact_conflict_signature()
+                    candidate.params.exact_conflict_signature()
+                        == first.params.exact_conflict_signature()
+                        && candidate.scope.exact_conflict_signature()
+                            == first.scope.exact_conflict_signature()
                 })
             })
             .unwrap_or(false);
@@ -129,8 +131,10 @@ pub fn semantic_truth_write_outcome<'a>(
                     candidate.decision == "needs_hitl"
                         && candidate.publish_admissibility == "needs_hitl"
                         && candidate.adjudication_reason == "candidate_validation_requires_hitl"
-                        && candidate.params.exact_conflict_signature() == first.params.exact_conflict_signature()
-                        && candidate.scope.exact_conflict_signature() == first.scope.exact_conflict_signature()
+                        && candidate.params.exact_conflict_signature()
+                            == first.params.exact_conflict_signature()
+                        && candidate.scope.exact_conflict_signature()
+                            == first.scope.exact_conflict_signature()
                         && source_registry
                             .get(&candidate.source_key)
                             .is_some_and(|source| {

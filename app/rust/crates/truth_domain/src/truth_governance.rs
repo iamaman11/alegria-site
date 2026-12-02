@@ -727,24 +727,17 @@ mod tests {
         let b = candidate("b", "b", 80);
         let mut held = candidate("held", "c", 120);
         held.freshness_class = "stale".to_string();
-        let result = adjudicate_truth_candidates_with_governance(
-            &[a.clone(), b, held],
-            &registry,
-        );
+        let result = adjudicate_truth_candidates_with_governance(&[a.clone(), b, held], &registry);
         assert_eq!(result.verified_count, 0);
         assert_eq!(result.needs_hitl_count, 3);
         assert_eq!(result.decisions.len(), 3);
 
         let mut rejected = candidate("rejected", "c", 120);
         rejected.epistemic_status = "rejected".to_string();
-        let result = adjudicate_truth_candidates_with_governance(
-            &[a, rejected],
-            &registry,
-        );
+        let result = adjudicate_truth_candidates_with_governance(&[a, rejected], &registry);
         assert_eq!(result.overall_status, "verified");
         assert_eq!(result.verified_count, 1);
         assert_eq!(result.rejected_count, 1);
         assert_eq!(result.decisions.len(), 2);
     }
-
 }

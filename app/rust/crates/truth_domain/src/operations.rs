@@ -756,7 +756,6 @@ impl PureTruthOperation for ResolveFactConflictV1 {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FactAuthorityClassV1 {
@@ -914,8 +913,7 @@ impl PureTruthOperation for AdjudicateFactsV1 {
             if let Some(text) = sections.insert(identity, candidate.raw_text.as_str()) {
                 inconsistent |= text != candidate.raw_text;
             }
-            let rejection =
-                fact_rejection(&candidate.source, &candidate.raw_text, &candidate.fact);
+            let rejection = fact_rejection(&candidate.source, &candidate.raw_text, &candidate.fact);
             invalid_evidence |= rejection.is_some();
             rejections.push(rejection);
         }
