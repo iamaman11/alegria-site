@@ -15,7 +15,8 @@ IMAGE = ROOT / "infra/temporal/Dockerfile.v3"
 PURE_CARGO = ROOT / "app/rust/services/temporal_orchestrator/Cargo.toml"
 PG_CARGO = ROOT / "app/rust/services/temporal_pg_effects/Cargo.toml"
 GATEWAY_RUNTIME = ROOT / "app/rust/crates/temporal_gateway/src/lib.rs"
-PARENT_RUNTIME = ROOT / "app/rust/services/temporal_orchestrator/src/main.rs"
+PARENT_LAUNCHER = ROOT / "app/rust/services/temporal_orchestrator/src/main.rs"
+PARENT_RUNTIME = ROOT / "app/rust/services/temporal_orchestrator/src/worker_config.rs"
 PARENT_WORKFLOWS = ROOT / "app/rust/services/temporal_orchestrator/src/workflow.rs"
 PG_RUNTIME = ROOT / "app/rust/services/temporal_pg_effects/src/main.rs"
 PG_OPERATOR_V4 = ROOT / "app/rust/services/temporal_pg_effects/src/operator_v4.rs"
@@ -155,7 +156,7 @@ def check(compose: str, dockerfile: str, pure_cargo: str, pg_cargo: str) -> list
 
 
 def check_v4_cross_owner_queue_contract(
-    gateway: str, parent: str, workflow: str, pg: str, operator: str,
+    gateway: str, parent: str, workflow: str, pg: str, operator: str, launcher: str,
 ) -> list[str]:
     """Prevent an apparently valid Compose route that no real worker polls.
 
@@ -164,6 +165,8 @@ def check_v4_cross_owner_queue_contract(
     both source owners caught a prior integration mismatch at the boundary.
     """
     expected = [
+        (launcher, "mod worker_config;", "parent worker configuration module"),
+        (launcher, "let worker_options = build_worker_options(&config)?;", "parent uses checked worker registration"),
         (gateway, 'pub const PURE_DAG_ORCHESTRATOR_QUEUE: &str = "alegria-pure-dag-v3";', "pure gateway queue"),
         (gateway, 'pub const EFFECT_DAG_ORCHESTRATOR_V4_QUEUE: &str = "alegria-effect-dag-v4";', "V4 gateway queue"),
         (parent, "Self::PureV3 => PURE_DAG_ORCHESTRATOR_QUEUE", "exclusive V3 mode"),
@@ -187,6 +190,7 @@ def main() -> int:
     failures = check(compose, image, pure_cargo, pg_cargo)
     runtime_sources = tuple(path.read_text(encoding="utf-8") for path in [
         GATEWAY_RUNTIME, PARENT_RUNTIME, PARENT_WORKFLOWS, PG_RUNTIME, PG_OPERATOR_V4,
+        PARENT_LAUNCHER,
     ])
     failures.extend(check_v4_cross_owner_queue_contract(*runtime_sources))
     if not failures:
@@ -211,12 +215,19 @@ def main() -> int:
             failures.append("negative provider dependency contract self-test failed")
         for index, old in [
             (0, '"alegria-effect-dag-v4"'),
+            (1, "Self::PureV3 => PURE_DAG_ORCHESTRATOR_QUEUE"),
             (1, "Self::AdmittedEffectV4 => EFFECT_DAG_ORCHESTRATOR_V4_QUEUE"),
+            (1, "OrchestratorMode::AdmittedEffectV4 => workflow::register_v4(&mut options)?"),
             (2, '"alegria-pg-command-v3"'),
             (3, "command_options.register_workflow::<PgTruthReviewReconcileV4Workflow>()?;"),
             (4, 'const PARENT_QUEUE: &str = "alegria-effect-dag-v4";'),
+            (5, "mod worker_config;"),
+            (5, "let worker_options = build_worker_options(&config)?;"),
         ]:
             broken = list(runtime_sources)
+            if old not in broken[index]:
+                failures.append(f"negative V4 queue fixture drift: {old}")
+                continue
             broken[index] = broken[index].replace(old, "BROKEN_QUEUE_CONTRACT", 1)
             if not check_v4_cross_owner_queue_contract(*broken):
                 failures.append("negative V4 cross-owner queue contract self-test failed")

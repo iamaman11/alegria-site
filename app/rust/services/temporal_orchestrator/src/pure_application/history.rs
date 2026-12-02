@@ -1,19 +1,23 @@
 //! Bounded native Temporal History adapter. Only server wire data is decoded
 //! here; an observed parent receipt is never an independent owner attestation.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, OperationDagReceiptV1, OperationDagRunV6,
-    OperationInstanceId, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    operation_dag_parent_workflow_id_v2, owner_content_hash, ArtifactSchema, ExecutionPlan,
+    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, PlanHash, PortId,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
 };
 use prost::Message;
 use serde::Serialize;
 use temporalio_client::{
-    Client, UntypedWorkflow, WorkflowDescribeOptions, WorkflowExecutionInfo,
+    Client, UntypedWorkflow, WorkflowCancelOptions, WorkflowDescribeOptions, WorkflowExecutionInfo,
     WorkflowFetchHistoryOptions, WorkflowGetResultOptions,
 };
 use temporalio_common::data_converters::PayloadConverter;
@@ -22,7 +26,7 @@ use temporalio_common::protos::temporal::api::history::v1::{
 };
 use tokio::time::timeout;
 
-use super::TemporalConfig;
+use super::{PureApplicationError, TemporalConfig};
 
 const MAX_HISTORY_EVENTS: usize = 10_000;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -94,14 +98,13 @@ pub(super) fn check_receipt_plan_identity(
     Ok(())
 }
 
-/// Verify only facts that are present in independently fetched server Start
-/// History and the completed parent result. This never grants owner/effect
-/// attestation, even when every hash and step identity agrees.
-fn check_parent_start_receipt(
+/// Verify independently fetched server Start History before classifying
+/// any state or permitting cancellation; never grant owner/effect attestation.
+fn decode_parent_start(
     started: &HistoryEvent,
-    receipt: &OperationDagReceiptV1,
     request_id: &str,
-) -> Result<()> {
+    tenant: &str,
+) -> Result<OperationDagRunV6> {
     let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = &started.attributes
     else {
         anyhow::bail!("native parent Start History not observed")
@@ -138,6 +141,29 @@ fn check_parent_start_receipt(
         run.plan.canonical_hash()? == run.plan.hash,
         "server Start plan hash is not its independently calculated canonical hash"
     );
+    ensure!(
+        matches_pure_scope(&run.plan, request_id, tenant),
+        "native parent Start does not match the installed pure tenant/run scope"
+    );
+    Ok(run)
+}
+
+fn matches_pure_scope(plan: &ExecutionPlan, request_id: &str, tenant: &str) -> bool {
+    plan.scope.run_id == request_id
+        && plan.scope.tenant_id == tenant
+        && !plan.nodes.is_empty()
+        && plan.allowed_effects.is_empty()
+        && plan
+            .nodes
+            .iter()
+            .all(|node| node.permitted_effects.is_empty())
+}
+
+fn check_parent_receipt(
+    run: &OperationDagRunV6,
+    receipt: &OperationDagReceiptV1,
+    request_id: &str,
+) -> Result<()> {
     let step_ids = run
         .plan
         .nodes
@@ -158,6 +184,7 @@ pub(crate) async fn observe(
     client: Client,
     config: &TemporalConfig,
     request_id: &str,
+    tenant: &str,
 ) -> Result<PureRunObservation> {
     let workflow_id = operation_dag_parent_workflow_id_v2(request_id);
     let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
@@ -191,13 +218,10 @@ pub(crate) async fn observe(
     })
     .await
     .context("Temporal History read outcome unknown")??;
-    ensure!(
-        events.first().is_some_and(|event| matches!(
-            event.attributes.as_ref(),
-            Some(Attributes::WorkflowExecutionStartedEventAttributes(_))
-        )),
-        "native parent Start History not observed"
-    );
+    let started = events
+        .first()
+        .context("native parent Start History not observed")?;
+    let run = decode_parent_start(started, request_id, tenant)?;
     let mut validations = 0;
     let mut executions = 0;
     let mut state = PureRunStatus::TemporalRunning;
@@ -225,6 +249,9 @@ pub(crate) async fn observe(
             Some(Attributes::WorkflowExecutionTimedOutEventAttributes(_)) => {
                 state = PureRunStatus::TemporalTimedOut;
             }
+            Some(Attributes::WorkflowExecutionContinuedAsNewEventAttributes(_)) => {
+                anyhow::bail!("unexpected native pure parent continuation")
+            }
             _ => {}
         }
     }
@@ -245,7 +272,7 @@ pub(crate) async fn observe(
                 serde_json::to_vec(&result)?.len() <= MAX_NATIVE_RECEIPT_BYTES,
                 "native receipt exceeds bounded readback reply budget"
             );
-            check_parent_start_receipt(&events[0], &result, request_id)?;
+            check_parent_receipt(&run, &result, request_id)?;
             Some(result)
         } else {
             None
@@ -264,10 +291,124 @@ pub(crate) async fn observe(
     })
 }
 
+/// Compare the observed output DTO bytes and schemas by step and port only.
+/// Execution keys, run-scoped provenance and receipt bytes are not business
+/// outputs. Equal bytes do not prove semantic equivalence or owner attestation.
+fn output_fingerprints(
+    receipt: &OperationDagReceiptV1,
+) -> BTreeMap<OperationInstanceId, BTreeMap<PortId, (ArtifactSchema, String)>> {
+    receipt
+        .owner_results
+        .iter()
+        .map(|(step, result)| {
+            let ports = result
+                .outputs
+                .iter()
+                .map(|(port, artifact)| {
+                    (
+                        port.clone(),
+                        (
+                            artifact.schema.clone(),
+                            owner_content_hash(&artifact.payload),
+                        ),
+                    )
+                })
+                .collect();
+            (step.clone(), ports)
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+pub(crate) struct PureRunComparison {
+    first_request_id: String,
+    second_request_id: String,
+    first_parent_workflow_run_id: String,
+    second_parent_workflow_run_id: String,
+    first_plan_hash: PlanHash,
+    second_plan_hash: PlanHash,
+    same_exact_plan_hash: bool,
+    same_observed_output_bytes_and_schemas: bool,
+    comparison_level: &'static str,
+    owner_receipt_independently_verified: bool,
+}
+
+pub(super) fn compare_observed(
+    first: PureRunObservation,
+    second: PureRunObservation,
+) -> std::result::Result<PureRunComparison, PureApplicationError> {
+    let (Some(first_receipt), Some(second_receipt)) = (&first.receipt, &second.receipt) else {
+        return Err(PureApplicationError::RunsNotBothCompleted);
+    };
+    if first.status != PureRunStatus::CompletedHistoryObservedOwnerUnverified
+        || second.status != PureRunStatus::CompletedHistoryObservedOwnerUnverified
+        || !first.history_receipt_plan_consistency_verified
+        || !second.history_receipt_plan_consistency_verified
+    {
+        return Err(PureApplicationError::RunsNotBothCompleted);
+    }
+    Ok(PureRunComparison {
+        first_request_id: first.request_id,
+        second_request_id: second.request_id,
+        first_parent_workflow_run_id: first.parent_workflow_run_id,
+        second_parent_workflow_run_id: second.parent_workflow_run_id,
+        first_plan_hash: first_receipt.plan_hash.clone(),
+        second_plan_hash: second_receipt.plan_hash.clone(),
+        same_exact_plan_hash: first_receipt.plan_hash == second_receipt.plan_hash,
+        same_observed_output_bytes_and_schemas: output_fingerprints(first_receipt)
+            == output_fingerprints(second_receipt),
+        comparison_level: "temporal_history_and_unverified_owner_receipts",
+        owner_receipt_independently_verified: false,
+    })
+}
+
+#[derive(Serialize)]
+pub(crate) struct PureCancelRequested {
+    status: &'static str,
+    request_id: String,
+    parent_workflow_id: String,
+    parent_workflow_run_id: String,
+    cancellation_observed: bool,
+}
+
+/// An exact observed server Run ID, never a new Start or a latest-run alias.
+pub(super) async fn cancel_observed(
+    client: Client,
+    config: &TemporalConfig,
+    observation: PureRunObservation,
+) -> std::result::Result<PureCancelRequested, PureApplicationError> {
+    if observation.status != PureRunStatus::TemporalRunning {
+        return Err(PureApplicationError::RunNotCancellable);
+    }
+    let handle = WorkflowExecutionInfo::builder()
+        .namespace(config.namespace.clone())
+        .workflow_id(observation.parent_workflow_id.clone())
+        .run_id(observation.parent_workflow_run_id.clone())
+        .build()
+        .bind_untyped(client);
+    timeout(
+        Duration::from_secs(15),
+        handle.cancel(
+            WorkflowCancelOptions::builder()
+                .reason("site architect requested cancellation")
+                .build(),
+        ),
+    )
+    .await
+    .map_err(|error| PureApplicationError::CancelOutcomeUnknown(error.into()))?
+    .map_err(|error| PureApplicationError::CancelOutcomeUnknown(error.into()))?;
+    Ok(PureCancelRequested {
+        status: "cancel_requested",
+        request_id: observation.request_id,
+        parent_workflow_id: observation.parent_workflow_id,
+        parent_workflow_run_id: observation.parent_workflow_run_id,
+        cancellation_observed: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     #[test]
     fn history_status_keeps_existing_wire_and_never_promotes_owner_proof() {
@@ -290,6 +431,98 @@ mod tests {
         assert!(accumulate_history_bytes(0, 0, MAX_HISTORY_BYTES + 1).is_err());
         assert!(accumulate_history_bytes(MAX_HISTORY_EVENTS, 0, 1).is_err());
         assert!(accumulate_history_bytes(0, usize::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn read_and_cancel_require_exact_tenant_request_and_zero_effect_plan() {
+        use operation_protocol::{OperationNode, OperationRef, RunScope, PLAN_SCHEMA_REVISION};
+
+        let mut plan = ExecutionPlan {
+            schema_revision: PLAN_SCHEMA_REVISION,
+            scope: RunScope {
+                tenant_id: "pilot".into(),
+                run_id: "request".into(),
+            },
+            allowed_effects: BTreeSet::new(),
+            external_artifacts: BTreeMap::new(),
+            pinned_contracts: Vec::new(),
+            nodes: vec![OperationNode {
+                instance: "one_step".into(),
+                operation: OperationRef {
+                    id: "semantic.entity_spans".into(),
+                    revision: 1,
+                },
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                after: BTreeSet::new(),
+                permitted_effects: BTreeSet::new(),
+            }],
+            hash: PlanHash("fixture".into()),
+        };
+        assert!(matches_pure_scope(&plan, "request", "pilot"));
+        assert!(!matches_pure_scope(&plan, "request", "other"));
+        assert!(!matches_pure_scope(&plan, "other", "pilot"));
+        plan.allowed_effects.insert("test.effect".into());
+        assert!(!matches_pure_scope(&plan, "request", "pilot"));
+        plan.allowed_effects.clear();
+        plan.nodes[0].permitted_effects.insert("test.effect".into());
+        assert!(!matches_pure_scope(&plan, "request", "pilot"));
+        plan.nodes.clear();
+        assert!(!matches_pure_scope(&plan, "request", "pilot"));
+    }
+
+    #[test]
+    fn output_comparison_excludes_run_provenance_but_not_payload_or_schema() {
+        use operation_protocol::{AdmittedArtifactV1, OwnerResultV1, RunScope};
+
+        let mut first = OperationDagReceiptV1 {
+            plan_hash: PlanHash("first-plan".into()),
+            order: vec!["step".into()],
+            artifacts: BTreeMap::new(),
+            produced_evidence: BTreeMap::new(),
+            owner_results: BTreeMap::from([(
+                "step".into(),
+                OwnerResultV1 {
+                    dispatch_execution_key: "first-key".into(),
+                    outputs: BTreeMap::from([(
+                        "output".into(),
+                        AdmittedArtifactV1 {
+                            schema: ArtifactSchema {
+                                id: "test.output".into(),
+                                revision: 1,
+                            },
+                            scope: RunScope {
+                                tenant_id: "pilot".into(),
+                                run_id: "first".into(),
+                            },
+                            provenance: "first-receipt".into(),
+                            payload: b"one".to_vec(),
+                        },
+                    )]),
+                    receipt_bytes: b"first".to_vec(),
+                },
+            )]),
+        };
+        let mut second = first.clone();
+        let step = OperationInstanceId("step".into());
+        let port = PortId("output".into());
+        second.plan_hash = PlanHash("second-plan".into());
+        let result = second.owner_results.get_mut(&step).unwrap();
+        result.dispatch_execution_key = "second-key".into();
+        result.receipt_bytes = b"second".to_vec();
+        let artifact = result.outputs.get_mut(&port).unwrap();
+        artifact.scope.run_id = "second".into();
+        artifact.provenance = "second-receipt".into();
+        assert_eq!(output_fingerprints(&first), output_fingerprints(&second));
+        first
+            .owner_results
+            .get_mut(&step)
+            .unwrap()
+            .outputs
+            .get_mut(&port)
+            .unwrap()
+            .payload = b"two".to_vec();
+        assert_ne!(output_fingerprints(&first), output_fingerprints(&second));
     }
 
     #[test]
@@ -346,7 +579,7 @@ mod tests {
         receipt.order.pop();
         receipt.owner_results.remove(&second);
         assert!(check_receipt_plan_identity(run_id, run_id, &hash, &nodes, &receipt).is_err());
-        assert!(check_parent_start_receipt(&HistoryEvent::default(), &receipt, run_id).is_err());
+        assert!(decode_parent_start(&HistoryEvent::default(), run_id, "pilot").is_err());
         let incomplete_start = HistoryEvent {
             event_id: 1,
             attributes: Some(Attributes::WorkflowExecutionStartedEventAttributes(
@@ -354,6 +587,6 @@ mod tests {
             )),
             ..Default::default()
         };
-        assert!(check_parent_start_receipt(&incomplete_start, &receipt, run_id).is_err());
+        assert!(decode_parent_start(&incomplete_start, run_id, "pilot").is_err());
     }
 }

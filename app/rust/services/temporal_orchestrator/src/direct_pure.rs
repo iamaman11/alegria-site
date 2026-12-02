@@ -13,17 +13,17 @@ use std::{
     path::Path,
 };
 
+use crate::pure_application::{
+    self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
+    TemporalConfig, TenantId,
+};
+
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     decode_unique_schema_json, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
     OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-
-use trusted_owner_catalog::load_trusted_owner_catalog;
-
-use crate::pure_application::{self, PureExecution, PureRequest, TemporalConfig};
 
 const MAX_COMMAND_BYTES: usize = 16_384;
 const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
@@ -172,91 +172,224 @@ fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
     Ok(InlinePureRecipe { steps })
 }
 
-fn installed_tenant(value: &str) -> Result<()> {
+fn report_application_error(error: PureApplicationError) -> anyhow::Error {
+    // Diagnostic output contains only stable stage/code/action, not payloads.
+    if let Ok(diagnostic) = serde_json::to_string(&error.diagnostic()) {
+        eprintln!("{diagnostic}");
+    }
+    error.into()
+}
+
+fn ensure_enabled() -> Result<()> {
     ensure!(
-        !value.is_empty()
-            && value.len() <= 128
-            && value.trim() == value
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
-        "invalid independently installed tenant"
+        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
+        "local pure operations are not enabled"
     );
     Ok(())
 }
 
-fn parse_local_request_id(value: &str) -> Result<String> {
-    let id = Uuid::parse_str(value).context("invalid local Temporal correlation id")?;
+fn installed_tenant() -> Result<TenantId> {
+    let value = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    TenantId::parse(&value).map_err(report_application_error)
+}
+
+fn installed_application() -> Result<PureApplication> {
+    let tenant = installed_tenant()?;
+    let path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
+    PureApplication::load(tenant, Path::new(&path)).map_err(report_application_error)
+}
+
+fn request_id_from_env() -> Result<RequestId> {
+    match env::var(REQUEST_ID_ENV) {
+        Ok(value) => RequestId::parse(&value).map_err(report_application_error),
+        Err(env::VarError::NotPresent) => Ok(RequestId::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_bounded_stdin(max_command: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((max_command + 1) as u64)
+        .read_to_end(&mut bytes)?;
     ensure!(
-        id.get_version() == Some(uuid::Version::Random) && id.to_string() == value,
-        "local Temporal correlation id must be canonical UUIDv4"
+        !bytes.is_empty() && bytes.len() <= max_command,
+        "native command exceeds input limit"
     );
-    Ok(id.to_string())
+    Ok(bytes)
+}
+
+fn read_request(recipe_mode: bool) -> Result<PureRequest> {
+    let max_command = if recipe_mode {
+        MAX_RECIPE_COMMAND_BYTES
+    } else {
+        MAX_COMMAND_BYTES
+    };
+    let bytes = read_bounded_stdin(max_command)?;
+    if recipe_mode {
+        Ok(PureRequest::Recipe(decode_recipe(&bytes)?))
+    } else {
+        let command = decode_command(&bytes)?;
+        Ok(PureRequest::Single {
+            operation: command.operation,
+            input: serde_json::to_vec(&command.input)?,
+        })
+    }
+}
+
+/// Report the catalog and Temporal visibility separately. Failure of one
+/// dependency must not suppress the observation of the other.
+pub(super) async fn diagnostics_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let application = installed_application().ok();
+    let config = installed_temporal_config().ok();
+    let report = pure_application::diagnostics(application.as_ref(), config.as_ref()).await;
+    println!("{}", serde_json::to_string(&report)?);
+    Ok(())
+}
+
+/// Read-only catalog inspection, without creating a Temporal client.
+pub(super) fn list_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let application = installed_application()?;
+    let catalog = application
+        .list_operations()
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&catalog)?);
+    Ok(())
+}
+
+/// Read one exact operation revision from the same installed catalog.
+pub(super) fn get_operation_from_stdin() -> Result<()> {
+    ensure_enabled()?;
+    let bytes = read_bounded_stdin(MAX_COMMAND_BYTES)?;
+    let operation: OperationRef = serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
+    let application = installed_application()?;
+    let declaration = application
+        .get_operation(&operation)
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&declaration)?);
+    Ok(())
+}
+
+/// Compile and inspect a plan, without owner validation or Temporal Start.
+pub(super) fn validate_from_stdin(recipe_mode: bool) -> Result<()> {
+    ensure_enabled()?;
+    let request = read_request(recipe_mode)?;
+    let application = installed_application()?;
+    let request_id = request_id_from_env()?;
+    let prepared = application
+        .prepare(&request_id, &request)
+        .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&prepared.validation())?);
+    Ok(())
+}
+
+fn required_request_id() -> Result<RequestId> {
+    let value = env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?;
+    RequestId::parse(&value).map_err(report_application_error)
+}
+
+struct InstalledRunContext {
+    tenant: TenantId,
+    temporal: TemporalConfig,
+}
+
+impl InstalledRunContext {
+    fn load() -> Result<Self> {
+        Ok(Self {
+            tenant: installed_tenant()?,
+            temporal: installed_temporal_config()?,
+        })
+    }
 }
 
 fn installed_temporal_config() -> Result<TemporalConfig> {
     let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
     let namespace =
         env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;
-    TemporalConfig::parse(&temporal_url, &namespace)
+    TemporalConfig::parse(&temporal_url, &namespace).map_err(report_application_error)
 }
 
 /// Closed native readback after an unknown Start. It never schedules a second
 /// Workflow, requests a grant, or classifies the owner receipt as verified.
 pub(super) async fn read_run_from_env() -> Result<()> {
-    ensure!(
-        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
-        "local pure operations are not enabled"
-    );
-    let request_id = parse_local_request_id(
-        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
-    )?;
-    let config = installed_temporal_config()?;
-    let client = config.connect().await?;
-    let observation = pure_application::observe(client, &config, &request_id).await?;
+    ensure_enabled()?;
+    let request_id = required_request_id()?;
+    let context = InstalledRunContext::load()?;
+    let client = context
+        .temporal
+        .connect()
+        .await
+        .map_err(report_application_error)?;
+    let observation =
+        pure_application::observe(client, &context.temporal, &request_id, &context.tenant)
+            .await
+            .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&observation)?);
     Ok(())
 }
 
+/// Cancel only the exact independently observed pure run; acknowledgement
+/// is not proof of terminal cancellation.
+pub(super) async fn cancel_run_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let request_id = required_request_id()?;
+    let context = InstalledRunContext::load()?;
+    let client = context
+        .temporal
+        .connect()
+        .await
+        .map_err(report_application_error)?;
+    let cancellation =
+        pure_application::cancel(client, &context.temporal, &request_id, &context.tenant)
+            .await
+            .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&cancellation)?);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PureCompareCommand {
+    first_request_id: String,
+    second_request_id: String,
+}
+
+pub(super) async fn compare_runs_from_stdin() -> Result<()> {
+    ensure_enabled()?;
+    let bytes = read_bounded_stdin(MAX_COMMAND_BYTES)?;
+    let command: PureCompareCommand = serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
+    let first = RequestId::parse(&command.first_request_id).map_err(report_application_error)?;
+    let second = RequestId::parse(&command.second_request_id).map_err(report_application_error)?;
+    let context = InstalledRunContext::load()?;
+    let client = context
+        .temporal
+        .connect()
+        .await
+        .map_err(report_application_error)?;
+    let comparison =
+        pure_application::compare(client, &context.temporal, &first, &second, &context.tenant)
+            .await
+            .map_err(report_application_error)?;
+    println!("{}", serde_json::to_string(&comparison)?);
+    Ok(())
+}
+
 pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Result<()> {
-    ensure!(
-        env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
-        "local pure operations are not enabled"
-    );
-    // Bounded stdin supplies an operation or recipe, never caller-controlled
-    // routing, tenant, policy, budget or executable command.
-    let max_command = if recipe_mode {
-        MAX_RECIPE_COMMAND_BYTES
-    } else {
-        MAX_COMMAND_BYTES
-    };
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((max_command + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    installed_tenant(&tenant)?;
-    let catalog_path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
-    let catalog = load_trusted_owner_catalog(Path::new(&catalog_path))?;
-    // A native transport can print this identifier BEFORE an uncertain Docker
-    // exec/Temporal Start. A missing env retains the interactive CLI default.
-    let request_id = match env::var(REQUEST_ID_ENV) {
-        Ok(value) => parse_local_request_id(&value)?,
-        Err(env::VarError::NotPresent) => Uuid::new_v4().to_string(),
-        Err(error) => return Err(error.into()),
-    };
-    let request = if recipe_mode {
-        PureRequest::Recipe(decode_recipe(&bytes)?)
-    } else {
-        let command = decode_command(&bytes)?;
-        PureRequest::Single {
-            operation: command.operation,
-            input: serde_json::to_vec(&command.input)?,
-        }
-    };
-    let run = pure_application::prepare(&catalog, &tenant, &request_id, &request)?;
-    let client = installed_temporal_config()?.connect().await?;
+    ensure_enabled()?;
+    let request = read_request(recipe_mode)?;
+    let application = installed_application()?;
+    // Correlation is immutable and printed before any uncertain Start.
+    let request_id = request_id_from_env()?;
+    let run = application
+        .prepare(&request_id, &request)
+        .map_err(report_application_error)?;
+    let client = installed_temporal_config()?
+        .connect()
+        .await
+        .map_err(report_application_error)?;
     let workflow_id = run.workflow_id();
     // Print the exact immutable lookup ID before any uncertain network Start.
     // This is stderr diagnostics, not a second result or an authorization.
@@ -264,15 +397,18 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
         "{}",
         serde_json::to_string(&PureOperationStartAttempt {
             status: "start_outcome_not_yet_verified",
-            request_id: &request_id,
+            request_id: request_id.as_str(),
             parent_workflow_id: &workflow_id,
         })?
     );
     // The operator does not retry an uncertain Start. Read the original History.
-    let result = match pure_application::execute(&client, &run, await_result).await? {
+    let result = match pure_application::execute(&client, &run, await_result)
+        .await
+        .map_err(report_application_error)?
+    {
         PureExecution::Accepted { server_run_id } => serde_json::to_string(&PureRunAccepted {
             status: "accepted",
-            request_id: &request_id,
+            request_id: request_id.as_str(),
             step_count: run.step_count(),
             parent_workflow_id: &workflow_id,
             parent_workflow_run_id: &server_run_id,
@@ -284,7 +420,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
             if let PureRequest::Single { operation, .. } = &request {
                 serde_json::to_string(&PureOperationResult {
                     status: "completed_temporal_result_owner_receipt_unverified",
-                    request_id: &request_id,
+                    request_id: request_id.as_str(),
                     operation,
                     parent_workflow_id: &workflow_id,
                     parent_workflow_run_id: &server_run_id,
@@ -293,7 +429,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
             } else {
                 serde_json::to_string(&PureRecipeResult {
                     status: "completed_temporal_result_owner_receipt_unverified",
-                    request_id: &request_id,
+                    request_id: request_id.as_str(),
                     step_count: run.step_count(),
                     parent_workflow_id: &workflow_id,
                     parent_workflow_run_id: &server_run_id,
@@ -332,21 +468,6 @@ mod tests {
             assert!(decode_command(invalid).is_err());
         }
         assert!(decode_command(&vec![b'x'; MAX_COMMAND_BYTES + 1]).is_err());
-        assert!(installed_tenant("tenant-a").is_ok());
-        for bad in ["", " tenant", "tenant/a", "a\nother"] {
-            assert!(installed_tenant(bad).is_err());
-        }
-        let id = Uuid::new_v4().to_string();
-        assert_eq!(parse_local_request_id(&id).unwrap(), id);
-        for invalid in [
-            "",
-            "00000000-0000-0000-0000-000000000000",
-            "550e8400-e29b-41d4-a716-446655440000X",
-            "550E8400-E29B-41D4-A716-446655440000",
-            "550e8400-e29b-11d4-a716-446655440000",
-        ] {
-            assert!(parse_local_request_id(invalid).is_err());
-        }
     }
 
     #[test]

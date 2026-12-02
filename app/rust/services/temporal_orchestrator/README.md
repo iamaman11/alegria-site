@@ -127,6 +127,58 @@ comes from its checked plan scope. Transport adapters do not choose a route
 or directly Start Temporal. The application preserves owner-unverified
 status; this refactor does not claim independent owner receipt attestation.
 
+Worker-only configuration, exclusive mode selection, frozen historical queues,
+and Workflow registration are isolated in `src/worker_config.rs`. Its
+existing regression tests move with the implementation; live mode flags,
+queue names, worker versioning and replay compatibility are unchanged.
+`main.rs` is the process entrypoint and command dispatch.
+
+The native application validates its installed tenant into `TenantId`
+before compiling or reading History. Read, compare and cancellation share
+one installed runtime context (tenant and Temporal endpoint), independent
+of the catalog file. All stdin commands share one bounded reader; the
+existing single/recipe-specific JSON limits and schemas remain unchanged.
+
+The installed `PureApplication` holds a single immutable trusted owner
+catalog snapshot and validated tenant. The same snapshot provides
+discovery and compiles execution plans; it never creates routes from
+schema-only declarations. `RequestId` validates canonical UUIDv4 once.
+Native discovery and structural validation need no Temporal connection:
+
+- `--list-pure-operations`: typed contract and readiness declarations;
+  pinned schemas/routes never imply that the owner is running or verified.
+- `--get-pure-operation`: read one operation revision using a bounded JSON
+  OperationRef on stdin (for example `{"id":"semantic.entity_spans","revision":1}`).
+- `--validate-pure-one` / `--validate-pure-recipe`: same bounded stdin and
+  compiler as the corresponding execution commands. Returns plan hash,
+  step count, `owner_dto_validated: false`, `execution_started: false`.
+
+Use the existing enable, tenant and installed catalog environment variables.
+History readback needs the validated Temporal endpoint, installed tenant and
+request ID, but not the catalog file, so a missing catalog cannot prevent
+reconciliation of a previous Start. Every observed Start must match the
+request and tenant, native pure parent type/queue, canonical plan hash and
+zero-effect scope. `--cancel-pure-run` uses that same observation, then
+requests cancellation of the exact server Run ID only when it was observed
+running. The response is `cancel_requested`, not terminal proof; observe
+the original run again to verify its final status. Never retry an uncertain
+cancel automatically. Application errors expose a safe stage/code/next_action
+diagnostic on stderr; ambiguous Start requires original History, not retry.
+These diagnostics do not include provider input or credentials.
+
+- `--compare-pure-runs` reads a bounded JSON object on stdin with
+  `first_request_id` and `second_request_id` (distinct canonical UUIDv4).
+  Both completed runs must pass tenant-bound History and plan/receipt
+  consistency checks. Exact plan hashes are reported separately because the
+  hash includes run scope; output equality compares step/port/schema and
+  payload hashes, not dispatch keys, provenance or receipt bytes. It is not
+  semantic equivalence or independent owner attestation.
+- `--diagnose-pure-runtime` independently checks the installed catalog and
+  Temporal configuration, then performs a read-only namespace visibility
+  probe bounded to three seconds. A successful read does not prove a running
+  owner, verified owner History, or user acceptance. Missing evidence stays
+  `not_assessed`. No operation is started or canceled by diagnostics.
+
 Both authoring entry points use the same provider-free recipe compiler and
 native plan/route/payload preflight. The single-step API is a one-node recipe
 adapter. Its historical `one_step`, `source` and `result` identities and
