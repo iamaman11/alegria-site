@@ -319,6 +319,11 @@ async fn main() -> Result<()> {
             direct_pure::list_from_env()?;
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--get-pure-operation") {
+            anyhow::ensure!(args.next().is_none(), "unexpected operation arguments");
+            direct_pure::get_operation_from_stdin()?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--validate-pure-one") {
             anyhow::ensure!(args.next().is_none(), "unexpected validation arguments");
             direct_pure::validate_from_stdin(false)?;
@@ -358,6 +363,11 @@ async fn main() -> Result<()> {
                 "unexpected pure run reader arguments"
             );
             direct_pure::read_run_from_env().await?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--cancel-pure-run") {
+            anyhow::ensure!(args.next().is_none(), "unexpected cancellation arguments");
+            direct_pure::cancel_run_from_env().await?;
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--healthcheck") {
