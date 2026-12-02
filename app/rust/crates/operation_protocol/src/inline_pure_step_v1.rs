@@ -2,22 +2,22 @@
 //!
 //! The caller supplies an operation reference and its input, not a route,
 //! command, SQL grant or DAG. The *installed owner catalog* supplies those
-//! contracts. This is authoring only: owner ValidateOnly, SQL admission and
-//! the native Temporal Start remain independent mandatory boundaries.
+//! contracts. The shared recipe compiler builds the plan; this adapter retains
+//! the historical single-step artifact identities and byte budget. It does
+//! not start Temporal or confer any authority for external effects.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
 use crate::{
-    owner_content_hash, preflight_unadmitted_single_operation_v2_start, AdmittedArtifactV1,
-    ArtifactBinding, ExecutionPlan, ExternalArtifact, IdempotencyPolicy, OperationDagRunV6,
-    OperationInstanceId, OperationNode, OperationRef, OwnerCommandWireV1, PlanHash, RunScope,
-    SiteArchitectExpectedStartV1, TrustedRouteCatalog, OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
-    PLAN_SCHEMA_REVISION, SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+    inline_pure_recipe::{
+        compile_inline_pure_recipe_inner, valid_scope, InlinePureLayout, InlinePureRecipe,
+        InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, MAX_TOTAL_LITERAL_BYTES,
+    },
+    IdempotencyPolicy, OperationDagRunV6, OperationRef, SiteArchitectExpectedStartV1,
+    TrustedRouteCatalog,
 };
-
-const MAX_INLINE_INPUT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum InlinePureStepV1Error {
@@ -42,23 +42,14 @@ pub fn compile_inline_pure_step_v1(
     operation: &OperationRef,
     input_bytes: &[u8],
 ) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureStepV1Error> {
-    if tenant_id.is_empty()
-        || tenant_id.len() > 128
-        || tenant_id.trim() != tenant_id
-        || !tenant_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        || uuid::Uuid::parse_str(run_id)
-            .ok()
-            .is_none_or(|id| id.is_nil() || id.to_string() != run_id)
-    {
+    if !valid_scope(tenant_id, run_id) {
         return Err(InlinePureStepV1Error::InvalidScope);
     }
     // The provider-neutral protocol may check only size and envelope shape.
     // Parsing the concrete JSON DTO belongs to the native owner's typed
     // ValidateOnly adapter, not to an unrestricted protocol JSON boundary.
     if input_bytes.is_empty()
-        || input_bytes.len() > MAX_INLINE_INPUT_BYTES
+        || input_bytes.len() > MAX_TOTAL_LITERAL_BYTES
         || input_bytes.first() != Some(&b'{')
         || input_bytes.last() != Some(&b'}')
     {
@@ -78,104 +69,45 @@ pub fn compile_inline_pure_step_v1(
     {
         return Err(InlinePureStepV1Error::OperationNotEligible);
     }
-    let (input_port, schema) = contract
+    let input_port = contract
         .inputs
-        .iter()
-        .next()
-        .ok_or(InlinePureStepV1Error::OperationNotEligible)?;
-    let output_port = contract
-        .outputs
         .keys()
         .next()
         .ok_or(InlinePureStepV1Error::OperationNotEligible)?;
-    let scope = RunScope {
-        tenant_id: tenant_id.into(),
-        run_id: run_id.into(),
-    };
-    let provenance = "inline-user-input-unverified".to_owned();
-    let schema = schema.clone();
-    let plan = ExecutionPlan {
-        schema_revision: PLAN_SCHEMA_REVISION,
-        scope: scope.clone(),
-        allowed_effects: BTreeSet::new(),
-        external_artifacts: BTreeMap::from([(
-            "source".into(),
-            ExternalArtifact {
-                schema: schema.clone(),
-                scope: scope.clone(),
-                provenance: provenance.clone(),
-            },
-        )]),
-        pinned_contracts: Vec::new(),
-        nodes: vec![OperationNode {
-            instance: "one_step".into(),
+    let recipe = InlinePureRecipe {
+        steps: vec![InlinePureRecipeStep {
+            id: "one_step".into(),
             operation: operation.clone(),
             inputs: BTreeMap::from([(
                 input_port.clone(),
-                ArtifactBinding::External {
-                    artifact: "source".into(),
+                InlinePureSource::Literal {
+                    payload: input_bytes.to_vec(),
                 },
             )]),
-            outputs: BTreeMap::from([(output_port.clone(), "result".into())]),
             after: BTreeSet::new(),
-            permitted_effects: BTreeSet::new(),
         }],
-        hash: PlanHash(String::new()),
-    }
-    .seal(installed.catalog())
-    .map_err(|_| InlinePureStepV1Error::ContractMismatch)?;
-    let routes = installed
-        .trusted_snapshot_for([operation])
-        .map_err(|_| InlinePureStepV1Error::ContractMismatch)?;
-    let run = OperationDagRunV6 {
-        schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
-        admitted: BTreeMap::from([(
-            "source".into(),
-            AdmittedArtifactV1 {
-                schema,
-                scope,
-                provenance,
-                payload: input_bytes.to_vec(),
-            },
-        )]),
-        owner_commands: BTreeMap::from([(
-            "one_step".into(),
-            OwnerCommandWireV1 {
-                operation: operation.clone(),
-                owner: contract.owner.clone(),
-                contract_hash: contract
-                    .fingerprint()
-                    .map_err(|_| InlinePureStepV1Error::ContractMismatch)?,
-                command_bytes: b"{}".to_vec(),
-            },
-        )]),
-        pinned_routes: routes,
-        plan,
     };
-    let expected = SiteArchitectExpectedStartV1 {
-        schema_revision: SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
-        plan_hash: run.plan.hash.clone(),
-        command_hashes: run
-            .owner_commands
-            .iter()
-            .map(|(id, command)| (id.clone(), owner_content_hash(&command.command_bytes)))
-            .collect::<BTreeMap<OperationInstanceId, String>>(),
-        source_payload_hashes: run
-            .admitted
-            .iter()
-            .map(|(id, artifact)| (id.clone(), owner_content_hash(&artifact.payload)))
-            .collect(),
-    };
-    preflight_unadmitted_single_operation_v2_start(&run, installed, &expected)
-        .map_err(|_| InlinePureStepV1Error::ContractMismatch)?;
-    Ok((run, expected))
+    compile_inline_pure_recipe_inner(
+        installed,
+        tenant_id,
+        run_id,
+        &recipe,
+        InlinePureLayout::SingleV1,
+    )
+    .map_err(|error| match error {
+        InlinePureRecipeError::InvalidScope => InlinePureStepV1Error::InvalidScope,
+        InlinePureRecipeError::InvalidLiteral => InlinePureStepV1Error::InvalidInput,
+        InlinePureRecipeError::OperationNotEligible => InlinePureStepV1Error::OperationNotEligible,
+        _ => InlinePureStepV1Error::ContractMismatch,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        ArtifactSchema, OperationContract, OperationId, OperationOwnerId, PinnedOwnerRouteV1,
+        owner_content_hash, ArtifactSchema, OperationContract, OperationId, OperationOwnerId,
+        PinnedOwnerRouteV1,
         PortId, OWNER_OPERATION_CHILD_TYPE_V1,
     };
 
@@ -240,6 +172,11 @@ mod tests {
         assert_eq!(run.plan.nodes.len(), 1);
         assert!(run.plan.allowed_effects.is_empty());
         assert_eq!(run.admitted[&"source".into()].payload, input);
+        assert_eq!(run.plan.nodes[0].instance.as_str(), "one_step");
+        assert_eq!(
+            run.plan.nodes[0].outputs[&"output".into()].as_str(),
+            "result"
+        );
         assert_eq!(expected.plan_hash, run.plan.hash);
         assert_eq!(
             expected.source_payload_hashes[&"source".into()],
@@ -252,6 +189,43 @@ mod tests {
         let (again, _) =
             compile_inline_pure_step_v1(&catalog, "pilot", id, &operation, input).unwrap();
         assert_eq!(run.plan.hash, again.plan.hash);
+    }
+
+    #[test]
+    fn single_and_recipe_share_semantics_without_changing_legacy_artifact_names() {
+        let (installed, operation) = catalog(false);
+        let id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        let input = br#"{"raw_text":"one EUR"}"#;
+        let (single, _) =
+            compile_inline_pure_step_v1(&installed, "pilot", id, &operation, input).unwrap();
+        let recipe = InlinePureRecipe {
+            steps: vec![InlinePureRecipeStep {
+                id: "one_step".into(),
+                operation,
+                inputs: BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Literal {
+                        payload: input.to_vec(),
+                    },
+                )]),
+                after: BTreeSet::new(),
+            }],
+        };
+        let (dag, _) = crate::compile_inline_pure_recipe(&installed, "pilot", id, &recipe).unwrap();
+        assert_eq!(single.plan.nodes[0].operation, dag.plan.nodes[0].operation);
+        assert_eq!(single.plan.allowed_effects, dag.plan.allowed_effects);
+        assert_eq!(
+            single.admitted[&"source".into()].payload,
+            dag.admitted[&"source:one_step:input".into()].payload
+        );
+        assert_eq!(
+            dag.plan.nodes[0].outputs[&"output".into()].as_str(),
+            "produced:one_step:output"
+        );
+        assert_eq!(
+            single.owner_commands[&"one_step".into()].command_bytes,
+            dag.owner_commands[&"one_step".into()].command_bytes
+        );
     }
 
     #[test]
