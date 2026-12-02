@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pure_application::{
     self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
-    TemporalConfig,
+    TemporalConfig, TenantId,
 };
 
 const MAX_COMMAND_BYTES: usize = 16_384;
@@ -188,10 +188,15 @@ fn ensure_enabled() -> Result<()> {
     Ok(())
 }
 
+fn installed_tenant() -> Result<TenantId> {
+    let value = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    TenantId::parse(&value).map_err(report_application_error)
+}
+
 fn installed_application() -> Result<PureApplication> {
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
+    let tenant = installed_tenant()?;
     let path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
-    PureApplication::load(&tenant, Path::new(&path)).map_err(report_application_error)
+    PureApplication::load(tenant, Path::new(&path)).map_err(report_application_error)
 }
 
 fn request_id_from_env() -> Result<RequestId> {
@@ -202,17 +207,26 @@ fn request_id_from_env() -> Result<RequestId> {
     }
 }
 
+fn read_bounded_stdin(max_command: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((max_command + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= max_command,
+        "native command exceeds input limit"
+    );
+    Ok(bytes)
+}
+
 fn read_request(recipe_mode: bool) -> Result<PureRequest> {
     let max_command = if recipe_mode {
         MAX_RECIPE_COMMAND_BYTES
     } else {
         MAX_COMMAND_BYTES
     };
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((max_command + 1) as u64)
-        .read_to_end(&mut bytes)?;
+    let bytes = read_bounded_stdin(max_command)?;
     if recipe_mode {
         Ok(PureRequest::Recipe(decode_recipe(&bytes)?))
     } else {
@@ -249,15 +263,7 @@ pub(super) fn list_from_env() -> Result<()> {
 /// Read one exact operation revision from the same installed catalog.
 pub(super) fn get_operation_from_stdin() -> Result<()> {
     ensure_enabled()?;
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((MAX_COMMAND_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= MAX_COMMAND_BYTES,
-        "operation reference exceeds input limit"
-    );
+    let bytes = read_bounded_stdin(MAX_COMMAND_BYTES)?;
     let operation: OperationRef =
         serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
     let application = installed_application()?;
@@ -281,6 +287,25 @@ pub(super) fn validate_from_stdin(recipe_mode: bool) -> Result<()> {
     Ok(())
 }
 
+fn required_request_id() -> Result<RequestId> {
+    let value = env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?;
+    RequestId::parse(&value).map_err(report_application_error)
+}
+
+struct InstalledRunContext {
+    tenant: TenantId,
+    temporal: TemporalConfig,
+}
+
+impl InstalledRunContext {
+    fn load() -> Result<Self> {
+        Ok(Self {
+            tenant: installed_tenant()?,
+            temporal: installed_temporal_config()?,
+        })
+    }
+}
+
 fn installed_temporal_config() -> Result<TemporalConfig> {
     let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
     let namespace =
@@ -292,14 +317,12 @@ fn installed_temporal_config() -> Result<TemporalConfig> {
 /// Workflow, requests a grant, or classifies the owner receipt as verified.
 pub(super) async fn read_run_from_env() -> Result<()> {
     ensure_enabled()?;
-    let request_id = RequestId::parse(
-        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
+    let request_id = required_request_id()?;
+    let context = InstalledRunContext::load()?;
+    let client = context.temporal.connect().await.map_err(report_application_error)?;
+    let observation = pure_application::observe(
+        client, &context.temporal, &request_id, &context.tenant,
     )
-    .map_err(report_application_error)?;
-    let config = installed_temporal_config()?;
-    let client = config.connect().await.map_err(report_application_error)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    let observation = pure_application::observe(client, &config, &request_id, &tenant)
         .await
         .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&observation)?);
@@ -310,14 +333,12 @@ pub(super) async fn read_run_from_env() -> Result<()> {
 /// is not proof of terminal cancellation.
 pub(super) async fn cancel_run_from_env() -> Result<()> {
     ensure_enabled()?;
-    let request_id = RequestId::parse(
-        &env::var(REQUEST_ID_ENV).context("missing pure run correlation identifier")?,
+    let request_id = required_request_id()?;
+    let context = InstalledRunContext::load()?;
+    let client = context.temporal.connect().await.map_err(report_application_error)?;
+    let cancellation = pure_application::cancel(
+        client, &context.temporal, &request_id, &context.tenant,
     )
-    .map_err(report_application_error)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    let config = installed_temporal_config()?;
-    let client = config.connect().await.map_err(report_application_error)?;
-    let cancellation = pure_application::cancel(client, &config, &request_id, &tenant)
         .await
         .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&cancellation)?);
@@ -333,23 +354,16 @@ struct PureCompareCommand {
 
 pub(super) async fn compare_runs_from_stdin() -> Result<()> {
     ensure_enabled()?;
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((MAX_COMMAND_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= MAX_COMMAND_BYTES,
-        "run comparison exceeds input limit"
-    );
+    let bytes = read_bounded_stdin(MAX_COMMAND_BYTES)?;
     let command: PureCompareCommand =
         serde_json::from_value(decode_unique_schema_json(&bytes)?)?;
     let first = RequestId::parse(&command.first_request_id).map_err(report_application_error)?;
     let second = RequestId::parse(&command.second_request_id).map_err(report_application_error)?;
-    let tenant = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
-    let config = installed_temporal_config()?;
-    let client = config.connect().await.map_err(report_application_error)?;
-    let comparison = pure_application::compare(client, &config, &first, &second, &tenant)
+    let context = InstalledRunContext::load()?;
+    let client = context.temporal.connect().await.map_err(report_application_error)?;
+    let comparison = pure_application::compare(
+        client, &context.temporal, &first, &second, &context.tenant,
+    )
         .await
         .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&comparison)?);
