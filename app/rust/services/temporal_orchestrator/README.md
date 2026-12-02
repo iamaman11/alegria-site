@@ -117,6 +117,14 @@ completes. This is a Temporal result, not an independently attested History or
 an automatically trusted external source. A connection error or lost Start
 acknowledgement never causes an automatic retry.
 
+Both authoring entry points use the same provider-free recipe compiler and
+native plan/route/payload preflight. The single-step API is a one-node recipe
+adapter. Its historical `one_step`, `source` and `result` identities and
+64 KiB protocol-level input ceiling are preserved; the direct CLI still
+enforces its 8 KiB DTO limit. New recipes retain their per-port artifact
+identities and existing limits. No Workflow Type, stored History, owner
+dispatch or grant protocol is changed by this refactor.
+
 For a typed chain, use the same installed binary with `--run-pure-recipe`.
 Every step references an installed operation; each input port binds to either
 one inline JSON-object DTO or an exact upstream step/output port. The compiler
