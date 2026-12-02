@@ -528,12 +528,14 @@ mod tests {
         let workflow_id = "alegria-owner-operation-v2-fixture".to_owned();
         let init = HistoryEvent {
             event_id: 2,
-            attributes: Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
-                StartChildWorkflowExecutionInitiatedEventAttributes {
-                    workflow_id: workflow_id.clone(),
-                    ..Default::default()
-                },
-            )),
+            attributes: Some(
+                Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
+                    StartChildWorkflowExecutionInitiatedEventAttributes {
+                        workflow_id: workflow_id.clone(),
+                        ..Default::default()
+                    },
+                ),
+            ),
             ..Default::default()
         };
         let started = HistoryEvent {
