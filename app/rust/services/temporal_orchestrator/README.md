@@ -117,6 +117,24 @@ completes. This is a Temporal result, not an independently attested History or
 an automatically trusted external source. A connection error or lost Start
 acknowledgement never causes an automatic retry.
 
+The `pure_application` module owns typed pure commands, checked preparation,
+native Temporal connection configuration, execution and read-only History
+observation. `direct_pure` is the stdin/stdout adapter: it reads trusted
+environment configuration, decodes bounded JSON (rejecting duplicate keys),
+and serializes the existing reply shape. Only a private-field
+`PreparedPureRun` can enter the application executor; the Workflow ID
+comes from its checked plan scope. Transport adapters do not choose a route
+or directly Start Temporal. The application preserves owner-unverified
+status; this refactor does not claim independent owner receipt attestation.
+
+Both authoring entry points use the same provider-free recipe compiler and
+native plan/route/payload preflight. The single-step API is a one-node recipe
+adapter. Its historical `one_step`, `source` and `result` identities and
+64 KiB protocol-level input ceiling are preserved; the direct CLI still
+enforces its 8 KiB DTO limit. New recipes retain their per-port artifact
+identities and existing limits. No Workflow Type, stored History, owner
+dispatch or grant protocol is changed by this refactor.
+
 For a typed chain, use the same installed binary with `--run-pure-recipe`.
 Every step references an installed operation; each input port binds to either
 one inline JSON-object DTO or an exact upstream step/output port. The compiler
@@ -139,8 +157,20 @@ qualify. Owner ValidateOnly checks the concrete DTO before running any child.
 For an unknown Start or a still-running recipe, set the exact request UUID in
 `SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID` and run
 `temporal_orchestrator --read-pure-run` to observe the parent Temporal History.
+Use `--start-pure-one` or `--start-pure-recipe` with the same JSON input
+to return an accepted handle without waiting for completion. These flags and
+the blocking commands share the exact same SDK Start and sealed plan. A
+failed or ambiguous Start returns a typed error; never retry automatically.
+
+The readback binds the exact server Run ID, streams at most 10,000 events
+and 16 MiB within 15 seconds, and checks completed receipt plan identity
+against the canonical server Start and exact step set. Parent Start input
+is bounded to 1 MiB and readback receipt to 192 KiB. It reports whether
+parent plan/receipt consistency was checked, not independent child proof.
 The readback does **not** retry Start and deliberately labels the returned
 owner receipt **unverified**, pending independent child History/owner proof.
+Only the dedicated `pure_application/history.rs` adapter decodes bounded
+native server History JSON; the application and other domain code do not.
 
 This CLI is a local native capability, not a registered ChatGPT MCP `execute`
 tool. Publishing a closed, authenticated ChatGPT transport and proving Windows B

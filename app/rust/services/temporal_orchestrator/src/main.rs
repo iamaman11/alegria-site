@@ -27,6 +27,7 @@ use temporalio_common as _;
 
 use trusted_owner_catalog as owner_catalog;
 mod direct_pure;
+mod pure_application;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
 mod replay;
@@ -315,12 +316,25 @@ async fn main() -> Result<()> {
     if let Some(argument) = args.next() {
         if argument == std::ffi::OsStr::new("--run-pure-one") {
             anyhow::ensure!(args.next().is_none(), "unexpected pure operation arguments");
-            direct_pure::run_from_stdin(false).await?;
+            direct_pure::run_from_stdin(false, true).await?;
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--run-pure-recipe") {
             anyhow::ensure!(args.next().is_none(), "unexpected pure recipe arguments");
-            direct_pure::run_from_stdin(true).await?;
+            direct_pure::run_from_stdin(true, true).await?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--start-pure-one") {
+            anyhow::ensure!(args.next().is_none(), "unexpected pure Start arguments");
+            direct_pure::run_from_stdin(false, false).await?;
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--start-pure-recipe") {
+            anyhow::ensure!(
+                args.next().is_none(),
+                "unexpected pure recipe Start arguments"
+            );
+            direct_pure::run_from_stdin(true, false).await?;
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--read-pure-run") {
