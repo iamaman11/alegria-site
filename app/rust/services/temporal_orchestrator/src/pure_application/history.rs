@@ -13,8 +13,8 @@ use operation_protocol::{
 use prost::Message;
 use serde::Serialize;
 use temporalio_client::{
-    Client, UntypedWorkflow, WorkflowDescribeOptions, WorkflowExecutionInfo,
-    WorkflowCancelOptions, WorkflowFetchHistoryOptions, WorkflowGetResultOptions,
+    Client, UntypedWorkflow, WorkflowCancelOptions, WorkflowDescribeOptions, WorkflowExecutionInfo,
+    WorkflowFetchHistoryOptions, WorkflowGetResultOptions,
 };
 use temporalio_common::data_converters::PayloadConverter;
 use temporalio_common::protos::temporal::api::history::v1::{
@@ -42,10 +42,10 @@ pub(super) enum PureRunStatus {
 
 #[derive(Serialize)]
 pub(crate) struct PureRunObservation {
-    pub(super) status: PureRunStatus,
+    status: PureRunStatus,
     request_id: String,
-    pub(super) parent_workflow_id: String,
-    pub(super) parent_workflow_run_id: String,
+    parent_workflow_id: String,
+    parent_workflow_run_id: String,
     history_event_count: usize,
     validation_children_started: usize,
     execution_children_started: usize,
@@ -295,7 +295,6 @@ pub(crate) struct PureCancelRequested {
 pub(super) async fn cancel_observed(
     client: Client,
     config: &TemporalConfig,
-    request_id: &str,
     observation: PureRunObservation,
 ) -> std::result::Result<PureCancelRequested, PureApplicationError> {
     if observation.status != PureRunStatus::TemporalRunning {
@@ -320,7 +319,7 @@ pub(super) async fn cancel_observed(
     .map_err(|error| PureApplicationError::CancelOutcomeUnknown(error.into()))?;
     Ok(PureCancelRequested {
         status: "cancel_requested",
-        request_id: request_id.to_owned(),
+        request_id: observation.request_id,
         parent_workflow_id: observation.parent_workflow_id,
         parent_workflow_run_id: observation.parent_workflow_run_id,
         cancellation_observed: false,
