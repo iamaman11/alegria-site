@@ -15,9 +15,8 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    decode_unique_schema_json, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
-    InlinePureRecipeStep, InlinePureSource, OperationDagReceiptV1, OperationInstanceId, OperationRef,
-    PortId,
+    decode_unique_schema_json, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
+    OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -248,7 +247,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
     };
     let run = pure_application::prepare(&catalog, &tenant, &request_id, &request)?;
     let client = installed_temporal_config()?.connect().await?;
-    let workflow_id = operation_dag_parent_workflow_id_v2(&request_id);
+    let workflow_id = run.workflow_id();
     // Print the exact immutable lookup ID before any uncertain network Start.
     // This is stderr diagnostics, not a second result or an authorization.
     eprintln!(
@@ -274,7 +273,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool) -> Result<()> {
         serde_json::to_string(&PureRecipeResult {
             status: "completed_temporal_result_owner_receipt_unverified",
             request_id: &request_id,
-            step_count: run.plan.nodes.len(),
+            step_count: run.step_count(),
             parent_workflow_id: &workflow_id,
             parent_workflow_run_id: &execution.server_run_id,
             receipt: &execution.receipt,
