@@ -361,20 +361,54 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(opportunities.keyword_clusters.len(), 2);
     assert!(opportunities.keyword_clusters.iter().all(|cluster|
         cluster.scope_signature == normalized.scope_signature));
+    let parent_history = parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.expect("exact parent History for SEO recipe");
     for step in ["prepare", "opportunities"] {
         let artifact_id = operation_protocol::ArtifactId::from(
             format!("produced:{step}:output").as_str(),
         );
         let proof = &receipt.produced_evidence[&artifact_id];
-        let child = client.get_workflow_handle::<UntypedWorkflow>(proof.child_workflow_id.clone());
+        let starts: Vec<_> = parent_history.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))
+                if a.workflow_execution.as_ref().is_some_and(|id|
+                    id.workflow_id == proof.child_workflow_id) => a.workflow_execution.as_ref(),
+            _ => None,
+        }).collect();
+        assert_eq!(starts.len(), 1, "unique server Child start for {step}");
+        let execution = starts[0];
+        assert!(!execution.run_id.is_empty());
+        let child = temporalio_client::WorkflowExecutionInfo::builder()
+            .namespace(temporal.namespace.clone())
+            .workflow_id(execution.workflow_id.clone())
+            .run_id(execution.run_id.clone())
+            .build().bind_untyped(client.clone());
         let history = child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
             .into_events().await.expect("actual Produced consumer History");
-        assert!(history.iter().any(|event| matches!(&event.attributes,
-            Some(Attributes::ActivityTaskScheduledEventAttributes(a))
-            if a.activity_type.as_ref().is_some_and(|ty|
-                ty.name == "attest_seo_steps_owner_history_v1"))));
-        assert!(history.iter().any(|event| matches!(&event.attributes,
-            Some(Attributes::ActivityTaskCompletedEventAttributes(_)))));
+        let scheduled: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ActivityTaskScheduledEventAttributes(a)) =>
+                Some((event.event_id, a.activity_type.as_ref().map(|ty| ty.name.as_str()))),
+            _ => None,
+        }).collect();
+        assert_eq!(scheduled.len(), 1, "expected one History Activity for {step}: {scheduled:?}");
+        assert_eq!(scheduled[0].1, Some("attest_seo_steps_owner_history_v1"),
+            "unexpected Activity type for {step}: {scheduled:?}");
+        let scheduled_id = scheduled[0].0;
+        let completed: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ActivityTaskCompletedEventAttributes(a))
+                if a.scheduled_event_id == scheduled_id => Some((event.event_id, a)),
+            _ => None,
+        }).collect();
+        assert_eq!(completed.len(), 1, "exact attestation Activity must complete for {step}");
+        assert!(completed[0].0 > scheduled_id);
+        assert!(history.iter().any(|event|
+            event.event_id == completed[0].1.started_event_id
+                && event.event_id > scheduled_id && event.event_id < completed[0].0
+                && matches!(&event.attributes,
+                    Some(Attributes::ActivityTaskStartedEventAttributes(a))
+                        if a.scheduled_event_id == scheduled_id)));
+        assert!(history.iter().any(|event| event.event_id > completed[0].0
+            && matches!(&event.attributes,
+                Some(Attributes::WorkflowExecutionCompletedEventAttributes(_)))));
         let replay_file = secret(&format!("seo-produced-{step}-history"), "{}");
         fs::write(&replay_file, child.fetch_history(
             WorkflowFetchHistoryOptions::builder().build(),

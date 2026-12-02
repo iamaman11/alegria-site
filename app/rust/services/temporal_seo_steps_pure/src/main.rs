@@ -285,7 +285,7 @@ struct SeoStepsHistoryActivities {
 
 #[activities]
 impl SeoStepsHistoryActivities {
-    #[activity]
+    #[activity(name = "attest_seo_steps_owner_history_v1")]
     async fn attest_seo_steps_owner_history_v1(
         self: Arc<Self>,
         ctx: ActivityContext,
