@@ -16,7 +16,10 @@ use operation_protocol::{
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::operations::{DetectContradictionsV1, JudgeCompletenessV1, PureTruthOperation};
+use crate::operations::{
+    CandidateValidationInputV1, DetectContradictionsV1, JudgeCompletenessV1, PureTruthOperation,
+    ValidateTruthCandidateV1,
+};
 
 fn descriptor<T: JsonSchema>(
     artifact: &ArtifactSchema,
@@ -83,13 +86,14 @@ where
     .seal(&contract)
 }
 
-/// Exact source-of-truth descriptors for TR-02 and TR-03 pure DTOs.
+/// Exact source-of-truth descriptors for pure Truth DTOs.
 /// No effect owner route is created, and no future Truth write is admitted.
 pub fn truth_pure_operation_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let schemas = [
         pinned::<JudgeCompletenessV1>()?,
         pinned::<DetectContradictionsV1>()?,
+        pinned::<ValidateTruthCandidateV1>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -123,6 +127,9 @@ pub fn validate_truth_pure_input(
     if operation == &DetectContradictionsV1::contract().reference {
         return decode_input::<DetectContradictionsV1>(payload);
     }
+    if operation == &ValidateTruthCandidateV1::contract().reference {
+        return decode_candidate_input(payload).map(|_| ());
+    }
     Err(TruthPureWireError::UnknownOperation)
 }
 
@@ -136,7 +143,14 @@ where
         .map_err(|_| TruthPureWireError::InvalidInput)
 }
 
-/// Fixed two-operation leaf dispatch, with no caller-selected type names,
+// Reject duplicate keys recursively before decoding domain parameter maps.
+fn decode_candidate_input(payload: &[u8]) -> Result<CandidateValidationInputV1, TruthPureWireError> {
+    let unique = operation_protocol::decode_unique_schema_json(payload)
+        .map_err(|_| TruthPureWireError::InvalidInput)?;
+    serde_json::from_value(unique).map_err(|_| TruthPureWireError::InvalidInput)
+}
+
+/// Fixed owner leaf dispatch, with no caller-selected type names,
 /// arbitrary SQL, Truth write, HITL mutation or provider client.
 pub fn execute_truth_pure(
     operation: &OperationRef,
@@ -151,6 +165,9 @@ pub fn execute_truth_pure(
     if operation == &DetectContradictionsV1::contract().reference {
         return evaluate::<DetectContradictionsV1>(payload);
     }
+    if operation == &ValidateTruthCandidateV1::contract().reference {
+        return encode_output(&ValidateTruthCandidateV1::evaluate(&decode_candidate_input(payload)?));
+    }
     Err(TruthPureWireError::UnknownOperation)
 }
 
@@ -162,8 +179,11 @@ where
 {
     let input: O::Input =
         serde_json::from_slice(payload).map_err(|_| TruthPureWireError::InvalidInput)?;
-    let output = O::evaluate(&input);
-    let bytes = serde_json::to_vec(&output).map_err(|_| TruthPureWireError::InvalidOutput)?;
+    encode_output(&O::evaluate(&input))
+}
+
+fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError> {
+    let bytes = serde_json::to_vec(output).map_err(|_| TruthPureWireError::InvalidOutput)?;
     if bytes.len() > DAG_MAX_RESULT_BYTES {
         return Err(TruthPureWireError::OutputTooLarge);
     }

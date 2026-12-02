@@ -106,7 +106,8 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     use truth_domain::operation_owner_schema_json::truth_pure_operation_owner_schemas;
     use truth_domain::operations::{
         CompletenessInputV1, CompletenessOutputV1, ContradictionInputV1, ContradictionOutputV1,
-        DetectContradictionsV1, FactAssertionV1, JudgeCompletenessV1,
+        DetectContradictionsV1, FactAssertionV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
+        CandidateValidationOutputV1, CandidateValidationStatusV1, CandidateEvidenceBasisV1,
     };
     use operation_protocol::{
         canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
@@ -124,7 +125,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 2);
+    assert_eq!(schemas.len(), 3);
     let cases = [
         truth_native_v2_case(
             JudgeCompletenessV1::contract(),
@@ -162,6 +163,11 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             .unwrap(),
             &build_id,
         ),
+        truth_native_v2_case(
+            ValidateTruthCandidateV1::contract(),
+            br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#.to_vec(),
+            &build_id,
+        ),
     ];
     // This production catalog format binds exact owner-issued structural
     // Input/Output/Failure DTO descriptors, not author-supplied JSON schemas.
@@ -183,7 +189,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 2);
+    assert_eq!(installed.routes.catalog().contracts().count(), 3);
     for (run, _) in &cases {
         let contract = &run.pinned_routes[0].operation;
         installed.verify_caller_schema(contract, &schemas[contract]).unwrap();
@@ -280,11 +286,15 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
                 .missing_elements
                 .iter()
                 .any(|missing| missing.loss_type == "number"));
-        } else {
+        } else if index == 1 {
             let assessment: ContradictionOutputV1 = serde_json::from_slice(payload).unwrap();
             assert!(assessment.is_blocked);
             assert!(assessment.needs_hitl);
             assert_eq!(assessment.conflict_count, 1);
+        } else {
+            let assessment: CandidateValidationOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(assessment.status, CandidateValidationStatusV1::Structured);
+            assert_eq!(assessment.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())
@@ -343,7 +353,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         }
     }
 
-    // Both Truth operations must reject unknown fields at their *own*
+    // Every Truth operation must reject unknown fields at its *own*
     // independently executed ValidateOnly boundary. In particular, a nested
     // forged source field cannot reach contradiction classification.
     for (contract, invalid_payload) in [
@@ -354,6 +364,10 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         (
             DetectContradictionsV1::contract(),
             br#"{"run_id":"r","facts":[{"subject_key":"fee","predicate_key":"amount","value_normalized":"80 EUR","source_key":"official","confidence":0.9,"owner_override":true}]}"#.as_slice(),
+        ),
+        (
+            ValidateTruthCandidateV1::contract(),
+            br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[],"verified":true},"raw_text":"The applicant must submit a valid passport."}"#.as_slice(),
         ),
     ] {
         let (invalid, _) = truth_native_v2_case(

@@ -1,4 +1,4 @@
-//! Strict, independently composable **pure** Truth decisions (TR-02/TR-03).
+//! Strict, independently composable **pure** Truth decisions (TR-02/TR-03/TR-05).
 //!
 //! Existing permissive V1 DTOs remain untouched for historical replay. This
 //! owner-issued v1 boundary rejects unknown fields at every nesting level;
@@ -15,6 +15,7 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::truth_candidates::{validate_truth_candidate, TruthCandidateRuntime, TruthParamValue};
 use crate::{completeness, contradictions};
 
 pub const TRUTH_PURE_OWNER: &str = "truth_domain";
@@ -222,6 +223,187 @@ impl PureTruthOperation for DetectContradictionsV1 {
             needs_hitl: assessed.needs_hitl,
             hitl_reason: assessed.hitl_reason,
             decision: assessed.decision,
+        }
+    }
+}
+
+/// TR-05 checks a candidate against caller-supplied text, not source authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CandidateRoleV1 {
+    DocumentRequired,
+    EligibilityRule,
+    FeeItem,
+    TimelineItem,
+    WhereToApply,
+    AppointmentRule,
+    FormRequired,
+    Step,
+}
+
+impl CandidateRoleV1 {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::DocumentRequired => "DOCUMENT_REQUIRED",
+            Self::EligibilityRule => "ELIGIBILITY_RULE",
+            Self::FeeItem => "FEE_ITEM",
+            Self::TimelineItem => "TIMELINE_ITEM",
+            Self::WhereToApply => "WHERE_TO_APPLY",
+            Self::AppointmentRule => "APPOINTMENT_RULE",
+            Self::FormRequired => "FORM_REQUIRED",
+            Self::Step => "STEP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthCandidateV1 {
+    pub rule_candidate_id: String,
+    pub context_key: String,
+    pub role: CandidateRoleV1,
+    pub concept_canonical_key: String,
+    pub raw_mention: String,
+    pub params: BTreeMap<String, TruthParamValue>,
+    pub scope: BTreeMap<String, TruthParamValue>,
+    pub unresolved_applicability: bool,
+    pub severity: String,
+    pub derivation_type: String,
+    pub confidence: f64,
+    pub evidence_section_id: i64,
+    pub evidence_quote: String,
+    pub span_start: usize,
+    pub span_end: usize,
+    pub source_key: String,
+    pub source_tier: String,
+    pub source_snapshot_hash: String,
+    pub is_numeric: bool,
+    pub is_range: bool,
+    pub is_incomplete: bool,
+    pub uncertainty_flags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateValidationInputV1 {
+    pub candidate: TruthCandidateV1,
+    pub raw_text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateValidationStatusV1 {
+    Structured,
+    NeedsHitl,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateEvidenceBasisV1 {
+    CallerSupplied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateIssueSeverityV1 {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateValidationIssueV1 {
+    pub code: String,
+    pub severity: CandidateIssueSeverityV1,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateValidationOutputV1 {
+    pub rule_candidate_id: String,
+    pub status: CandidateValidationStatusV1,
+    pub evidence_basis: CandidateEvidenceBasisV1,
+    pub issues: Vec<CandidateValidationIssueV1>,
+}
+
+pub struct ValidateTruthCandidateV1;
+
+impl Operation for ValidateTruthCandidateV1 {
+    type Input = CandidateValidationInputV1;
+    type Output = CandidateValidationOutputV1;
+    type Failure = Infallible;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "truth.candidate.validate",
+            "truth.candidate_validation_input",
+            "truth.candidate_validation_output",
+        )
+    }
+}
+
+impl PureTruthOperation for ValidateTruthCandidateV1 {
+    fn evaluate(input: &Self::Input) -> Self::Output {
+        let c = &input.candidate;
+        let runtime = TruthCandidateRuntime {
+            rule_candidate_id: c.rule_candidate_id.clone(),
+            context_key: c.context_key.clone(),
+            role: c.role.as_str().to_owned(),
+            concept_canonical_key: c.concept_canonical_key.clone(),
+            raw_mention: c.raw_mention.clone(),
+            params: TruthParamValue::Object(c.params.clone()),
+            scope: TruthParamValue::Object(c.scope.clone()),
+            unresolved_applicability: c.unresolved_applicability,
+            severity: c.severity.clone(),
+            derivation_type: c.derivation_type.clone(),
+            confidence: c.confidence,
+            evidence_section_id: c.evidence_section_id,
+            evidence_quote: c.evidence_quote.clone(),
+            span_start: c.span_start,
+            span_end: c.span_end,
+            source_key: c.source_key.clone(),
+            source_tier: c.source_tier.clone(),
+            source_snapshot_hash: c.source_snapshot_hash.clone(),
+            is_numeric: c.is_numeric,
+            is_range: c.is_range,
+            is_incomplete: c.is_incomplete,
+            uncertainty_flags: c.uncertainty_flags.clone(),
+        };
+        let result = validate_truth_candidate(&runtime, &input.raw_text);
+        let mut status = match result.epistemic_status.as_str() {
+            "structured" => CandidateValidationStatusV1::Structured,
+            "needs_hitl" => CandidateValidationStatusV1::NeedsHitl,
+            _ => CandidateValidationStatusV1::Rejected,
+        };
+        let mut issues: Vec<_> = result.issues.into_iter().map(|issue| CandidateValidationIssueV1 {
+            code: issue.code,
+            severity: if issue.severity == "warning" {
+                CandidateIssueSeverityV1::Warning
+            } else {
+                CandidateIssueSeverityV1::Error
+            },
+            message: issue.message,
+        }).collect();
+        if c.rule_candidate_id.trim().is_empty()
+            || c.source_key.trim().is_empty()
+            || c.context_key.trim().is_empty()
+            || !runtime.params.decimals_are_finite()
+            || !runtime.scope.decimals_are_finite()
+        {
+            status = CandidateValidationStatusV1::Rejected;
+            issues.push(CandidateValidationIssueV1 {
+                code: "invalid_candidate_identity_or_numeric_value".into(),
+                severity: CandidateIssueSeverityV1::Error,
+                message: "candidate requires explicit identity and finite typed parameters".into(),
+            });
+        }
+        CandidateValidationOutputV1 {
+            rule_candidate_id: c.rule_candidate_id.clone(),
+            status,
+            evidence_basis: CandidateEvidenceBasisV1::CallerSupplied,
+            issues,
         }
     }
 }

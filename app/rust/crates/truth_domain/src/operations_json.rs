@@ -13,9 +13,11 @@ fn truth_operations_have_distinct_pure_versioned_contracts() {
     let mut registry = ContractCatalog::default();
     registry.register::<JudgeCompletenessV1>().unwrap();
     registry.register::<DetectContradictionsV1>().unwrap();
+    registry.register::<ValidateTruthCandidateV1>().unwrap();
     for contract in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
+        ValidateTruthCandidateV1::contract(),
     ] {
         assert_eq!(contract.reference.revision, 1);
         assert_eq!(contract.owner.0, TRUTH_PURE_OWNER);
@@ -109,10 +111,11 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 2);
+    assert_eq!(trusted.len(), 3);
     for operation in [
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
+        ValidateTruthCandidateV1::contract(),
     ] {
         let pin = trusted.get(&operation.reference).unwrap();
         pin.validate(&operation).unwrap();
@@ -168,5 +171,42 @@ fn contradiction_owner_adapter_preserves_deterministic_verdict() {
     assert_eq!(
         first.conflicts[0].value_left,
         second.conflicts[0].value_left
+    );
+}
+
+#[test]
+fn candidate_validation_reports_evidence_without_verifying_the_source() {
+    let valid = r#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#;
+    let input: CandidateValidationInputV1 = serde_json::from_str(valid).unwrap();
+    let result = ValidateTruthCandidateV1::evaluate(&input);
+    assert_eq!(result.status, CandidateValidationStatusV1::Structured);
+    assert_eq!(result.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+    assert_eq!(result, ValidateTruthCandidateV1::evaluate(&input));
+    let mut wrong = input.clone();
+    wrong.candidate.evidence_quote = "invented quote".into();
+    let rejected = ValidateTruthCandidateV1::evaluate(&wrong);
+    assert_eq!(rejected.status, CandidateValidationStatusV1::Rejected);
+    assert!(rejected.issues.iter().any(|issue| issue.code == "evidence_quote_mismatch"));
+    let mut unresolved = input;
+    unresolved.candidate.unresolved_applicability = true;
+    assert_eq!(
+        ValidateTruthCandidateV1::evaluate(&unresolved).status,
+        CandidateValidationStatusV1::NeedsHitl
+    );
+    use crate::operation_owner_schema_json::{validate_truth_pure_input, TruthPureWireError};
+    let operation = ValidateTruthCandidateV1::contract().reference;
+    validate_truth_pure_input(&operation, valid.as_bytes()).unwrap();
+    let duplicate = valid.replace(
+        r#""document":"passport""#,
+        r#""document":"passport","document":"other""#,
+    );
+    assert_ne!(valid, duplicate);
+    assert_eq!(
+        validate_truth_pure_input(&operation, duplicate.as_bytes()),
+        Err(TruthPureWireError::InvalidInput)
+    );
+    assert_eq!(
+        validate_truth_pure_input(&operation, br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[],"verified":true},"raw_text":"The applicant must submit a valid passport."}"#),
+        Err(TruthPureWireError::InvalidInput)
     );
 }
