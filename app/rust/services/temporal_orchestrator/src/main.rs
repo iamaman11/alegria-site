@@ -365,6 +365,11 @@ async fn main() -> Result<()> {
             direct_pure::read_run_from_env().await?;
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--compare-pure-runs") {
+            anyhow::ensure!(args.next().is_none(), "unexpected comparison arguments");
+            direct_pure::compare_runs_from_stdin().await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--cancel-pure-run") {
             anyhow::ensure!(args.next().is_none(), "unexpected cancellation arguments");
             direct_pure::cancel_run_from_env().await?;
