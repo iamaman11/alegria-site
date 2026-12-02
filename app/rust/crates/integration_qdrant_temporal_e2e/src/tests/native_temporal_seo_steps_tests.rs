@@ -109,7 +109,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     use seo_steps::operation_owner_schema_json::seo_steps_owner_schemas;
     use seo_steps::owner_pure_operations::{
         BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
-        IaBuildOutputV1, LinkPlanOutputV1, RecommendInternalLinks,
+        IaBuildInputV1, IaBuildOutputV1, LinkPlanInputV1, LinkPlanOutputV1,
+        OwnerPureOperation, RecommendInternalLinks,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -118,6 +119,15 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
     assert_eq!(schemas.len(), 6);
+    let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
+    let tree = BuildInformationArchitecture::evaluate(
+        &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
+    ).unwrap();
+    let link_input = serde_json::to_vec(&LinkPlanInputV1 {
+        tree,
+        max_optional_per_page: 2,
+        topics_by_cluster: Default::default(),
+    }).unwrap();
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -139,8 +149,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#.to_vec(),
             &build_id,
         ),
-        seo_steps_native_v2_case(BuildInformationArchitecture::contract(), br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#.to_vec(), &build_id),
-        seo_steps_native_v2_case(RecommendInternalLinks::contract(), br#"{"tree":{"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},"max_optional_per_page":2}"#.to_vec(), &build_id),
+        seo_steps_native_v2_case(BuildInformationArchitecture::contract(), ia_input.to_vec(), &build_id),
+        seo_steps_native_v2_case(RecommendInternalLinks::contract(), link_input, &build_id),
     ];
     let entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
@@ -251,7 +261,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             ),
             3 => assert!(serde_json::from_slice::<OpportunityBuildInputV1>(payload).unwrap().serp_patterns.is_empty()),
             4 => assert_eq!(serde_json::from_slice::<IaBuildOutputV1>(payload).unwrap().page_nodes.len(), 2),
-            5 => assert!(serde_json::from_slice::<LinkPlanOutputV1>(payload).unwrap().links.is_empty()),
+            5 => {
+                let links: LinkPlanOutputV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(links.links.len(), 2);
+                assert!(links.links.iter().all(|l| l.required && l.status == "candidate"));
+            },
             _ => unreachable!(),
         }
         let history = parent.fetch_history(
