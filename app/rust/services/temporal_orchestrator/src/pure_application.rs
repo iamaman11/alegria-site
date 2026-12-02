@@ -1,9 +1,13 @@
 //! Provider-free application operations shared by native transport adapters.
 //! No stdin/stdout, environment reads, HTTP, or provider selection belongs here.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
+use futures_util::StreamExt;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
     InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
@@ -14,7 +18,7 @@ use serde::Serialize;
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
     WorkflowGetResultOptions, WorkflowIdConflictPolicy, WorkflowIdReusePolicy,
-    WorkflowStartOptions,
+    WorkflowListOptions, WorkflowStartOptions,
 };
 use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use tokio::time::timeout;
@@ -23,7 +27,7 @@ use uuid::Uuid;
 
 use trusted_owner_catalog::{
     load_trusted_owner_bundle, TrustedOperationDeclarationV1, TrustedOperationReadinessV1,
-    TrustedOwnerCatalog,
+    TrustedDeclarationKindV1, TrustedOwnerCatalog,
 };
 
 mod history;
@@ -158,6 +162,80 @@ impl PureApplication {
         };
         Ok(PreparedPureRun(run))
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DiagnosticCheck {
+    Verified,
+    Unavailable,
+    TimedOut,
+    NotAssessed,
+}
+
+#[derive(Serialize)]
+pub(super) struct PureRuntimeDiagnostic {
+    catalog: DiagnosticCheck,
+    declared_operations: Option<usize>,
+    pinned_routes: Option<usize>,
+    temporal_configuration: DiagnosticCheck,
+    temporal_namespace_read: DiagnosticCheck,
+    temporal_probe_elapsed_ms: Option<u64>,
+    owner_runtime: DiagnosticCheck,
+    owner_history: DiagnosticCheck,
+    user_acceptance: DiagnosticCheck,
+}
+
+/// Independent read-only checks. Visibility access is not owner readiness.
+pub(super) async fn diagnostics(
+    application: Option<&PureApplication>,
+    config: Option<&TemporalConfig>,
+) -> PureRuntimeDiagnostic {
+    let declarations = application.and_then(|app| app.catalog.operation_declarations().ok());
+    let mut report = PureRuntimeDiagnostic {
+        catalog: if declarations.is_some() {
+            DiagnosticCheck::Verified
+        } else {
+            DiagnosticCheck::Unavailable
+        },
+        declared_operations: declarations.as_ref().map(Vec::len),
+        pinned_routes: declarations.as_ref().map(|rows| {
+            rows.iter()
+                .filter(|row| row.declaration == TrustedDeclarationKindV1::PinnedRoute)
+                .count()
+        }),
+        temporal_configuration: if config.is_some() {
+            DiagnosticCheck::Verified
+        } else {
+            DiagnosticCheck::Unavailable
+        },
+        temporal_namespace_read: DiagnosticCheck::NotAssessed,
+        temporal_probe_elapsed_ms: None,
+        owner_runtime: DiagnosticCheck::NotAssessed,
+        owner_history: DiagnosticCheck::NotAssessed,
+        user_acceptance: DiagnosticCheck::NotAssessed,
+    };
+    if let Some(config) = config {
+        let start = Instant::now();
+        let observed = timeout(Duration::from_secs(3), async {
+            let client = config.connect().await?;
+            let mut rows =
+                client.list_workflows("", WorkflowListOptions::builder().limit(1).build());
+            if let Some(row) = rows.next().await {
+                row.context("Temporal namespace visibility read failed")?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await;
+        report.temporal_namespace_read = match observed {
+            Ok(Ok(())) => DiagnosticCheck::Verified,
+            Ok(Err(_)) => DiagnosticCheck::Unavailable,
+            Err(_) => DiagnosticCheck::TimedOut,
+        };
+        report.temporal_probe_elapsed_ms =
+            Some(start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+    }
+    report
 }
 
 pub(super) async fn observe(
