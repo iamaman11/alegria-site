@@ -224,6 +224,17 @@ fn read_request(recipe_mode: bool) -> Result<PureRequest> {
     }
 }
 
+/// Report the catalog and Temporal visibility separately. Failure of one
+/// dependency must not suppress the observation of the other.
+pub(super) async fn diagnostics_from_env() -> Result<()> {
+    ensure_enabled()?;
+    let application = installed_application().ok();
+    let config = installed_temporal_config().ok();
+    let report = pure_application::diagnostics(application.as_ref(), config.as_ref()).await;
+    println!("{}", serde_json::to_string(&report)?);
+    Ok(())
+}
+
 /// Read-only catalog inspection, without creating a Temporal client.
 pub(super) fn list_from_env() -> Result<()> {
     ensure_enabled()?;
