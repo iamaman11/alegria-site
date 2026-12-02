@@ -332,7 +332,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ],
     };
     let run_id = Uuid::new_v4().to_string();
-    let run = compile_inline_pure_recipe(
+    let (run, _) = compile_inline_pure_recipe(
         &installed.routes, "ci-native-seo-steps-owner", &run_id, &recipe,
     ).expect("three compatible exact owner DTO nodes");
     let parent = client.start_workflow(

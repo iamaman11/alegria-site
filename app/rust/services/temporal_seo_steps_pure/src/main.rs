@@ -624,6 +624,22 @@ mod tests {
     }
 
     #[test]
+    fn produced_validation_is_restricted_to_reviewed_seo_bridge_operations() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        for (operation, payload) in sample_operations() {
+            let mut request = valid_owner_validation(&operation, payload);
+            request.external_inputs.clear();
+            request.produced_input_ports.insert(PortId::from("input"));
+            request.validate_shape().unwrap();
+            assert!(verify_owner_validation_with_produced(&request, false).is_err());
+            assert_eq!(
+                verify_owner_validation_with_produced(&request, true).is_ok(),
+                supports_produced(&operation)
+            );
+        }
+    }
+
+    #[test]
     fn validate_only_denies_semantically_invalid_domain_input_before_child() {
         let op = NormalizeSerpQueries::contract().reference;
         let request = valid_owner_validation(&op, br#"{"run_id":"  ","queries":[]}"#);
