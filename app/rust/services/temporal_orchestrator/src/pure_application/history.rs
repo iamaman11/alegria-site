@@ -14,7 +14,7 @@ use prost::Message;
 use serde::Serialize;
 use temporalio_client::{
     Client, UntypedWorkflow, WorkflowDescribeOptions, WorkflowExecutionInfo,
-    WorkflowFetchHistoryOptions, WorkflowGetResultOptions,
+    WorkflowCancelOptions, WorkflowFetchHistoryOptions, WorkflowGetResultOptions,
 };
 use temporalio_common::data_converters::PayloadConverter;
 use temporalio_common::protos::temporal::api::history::v1::{
@@ -22,7 +22,7 @@ use temporalio_common::protos::temporal::api::history::v1::{
 };
 use tokio::time::timeout;
 
-use super::TemporalConfig;
+use super::{PureApplicationError, TemporalConfig};
 
 const MAX_HISTORY_EVENTS: usize = 10_000;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -42,10 +42,10 @@ pub(super) enum PureRunStatus {
 
 #[derive(Serialize)]
 pub(crate) struct PureRunObservation {
-    status: PureRunStatus,
+    pub(super) status: PureRunStatus,
     request_id: String,
-    parent_workflow_id: String,
-    parent_workflow_run_id: String,
+    pub(super) parent_workflow_id: String,
+    pub(super) parent_workflow_run_id: String,
     history_event_count: usize,
     validation_children_started: usize,
     execution_children_started: usize,
@@ -97,11 +97,11 @@ pub(super) fn check_receipt_plan_identity(
 /// Verify only facts that are present in independently fetched server Start
 /// History and the completed parent result. This never grants owner/effect
 /// attestation, even when every hash and step identity agrees.
-fn check_parent_start_receipt(
+fn decode_parent_start(
     started: &HistoryEvent,
-    receipt: &OperationDagReceiptV1,
     request_id: &str,
-) -> Result<()> {
+    tenant: &str,
+) -> Result<OperationDagRunV6> {
     let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = &started.attributes
     else {
         anyhow::bail!("native parent Start History not observed")
@@ -138,6 +138,22 @@ fn check_parent_start_receipt(
         run.plan.canonical_hash()? == run.plan.hash,
         "server Start plan hash is not its independently calculated canonical hash"
     );
+    ensure!(
+        run.plan.scope.run_id == request_id
+            && run.plan.scope.tenant_id == tenant
+            && !run.plan.nodes.is_empty()
+            && run.plan.allowed_effects.is_empty()
+            && run.plan.nodes.iter().all(|node| node.permitted_effects.is_empty()),
+        "native parent Start does not match the installed pure tenant/run scope"
+    );
+    Ok(run)
+}
+
+fn check_parent_receipt(
+    run: &OperationDagRunV6,
+    receipt: &OperationDagReceiptV1,
+    request_id: &str,
+) -> Result<()> {
     let step_ids = run
         .plan
         .nodes
@@ -158,6 +174,7 @@ pub(crate) async fn observe(
     client: Client,
     config: &TemporalConfig,
     request_id: &str,
+    tenant: &str,
 ) -> Result<PureRunObservation> {
     let workflow_id = operation_dag_parent_workflow_id_v2(request_id);
     let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
@@ -191,13 +208,8 @@ pub(crate) async fn observe(
     })
     .await
     .context("Temporal History read outcome unknown")??;
-    ensure!(
-        events.first().is_some_and(|event| matches!(
-            event.attributes.as_ref(),
-            Some(Attributes::WorkflowExecutionStartedEventAttributes(_))
-        )),
-        "native parent Start History not observed"
-    );
+    let started = events.first().context("native parent Start History not observed")?;
+    let run = decode_parent_start(started, request_id, tenant)?;
     let mut validations = 0;
     let mut executions = 0;
     let mut state = PureRunStatus::TemporalRunning;
@@ -245,7 +257,7 @@ pub(crate) async fn observe(
                 serde_json::to_vec(&result)?.len() <= MAX_NATIVE_RECEIPT_BYTES,
                 "native receipt exceeds bounded readback reply budget"
             );
-            check_parent_start_receipt(&events[0], &result, request_id)?;
+            check_parent_receipt(&run, &result, request_id)?;
             Some(result)
         } else {
             None
@@ -261,6 +273,51 @@ pub(crate) async fn observe(
         history_receipt_plan_consistency_verified: receipt.is_some(),
         owner_receipt_independently_verified: false,
         receipt,
+    })
+}
+
+#[derive(Serialize)]
+pub(crate) struct PureCancelRequested {
+    status: &'static str,
+    request_id: String,
+    parent_workflow_id: String,
+    parent_workflow_run_id: String,
+    cancellation_observed: bool,
+}
+
+/// An exact observed server Run ID, never a new Start or a latest-run alias.
+pub(super) async fn cancel_observed(
+    client: Client,
+    config: &TemporalConfig,
+    request_id: &str,
+    observation: PureRunObservation,
+) -> std::result::Result<PureCancelRequested, PureApplicationError> {
+    if observation.status != PureRunStatus::TemporalRunning {
+        return Err(PureApplicationError::RunNotCancellable);
+    }
+    let handle = WorkflowExecutionInfo::builder()
+        .namespace(config.namespace.clone())
+        .workflow_id(observation.parent_workflow_id.clone())
+        .run_id(observation.parent_workflow_run_id.clone())
+        .build()
+        .bind_untyped(client);
+    timeout(
+        Duration::from_secs(15),
+        handle.cancel(
+            WorkflowCancelOptions::builder()
+                .reason("site architect requested cancellation")
+                .build(),
+        ),
+    )
+    .await
+    .map_err(|error| PureApplicationError::CancelOutcomeUnknown(error.into()))?
+    .map_err(|error| PureApplicationError::CancelOutcomeUnknown(error.into()))?;
+    Ok(PureCancelRequested {
+        status: "cancel_requested",
+        request_id: request_id.to_owned(),
+        parent_workflow_id: observation.parent_workflow_id,
+        parent_workflow_run_id: observation.parent_workflow_run_id,
+        cancellation_observed: false,
     })
 }
 
@@ -346,7 +403,7 @@ mod tests {
         receipt.order.pop();
         receipt.owner_results.remove(&second);
         assert!(check_receipt_plan_identity(run_id, run_id, &hash, &nodes, &receipt).is_err());
-        assert!(check_parent_start_receipt(&HistoryEvent::default(), &receipt, run_id).is_err());
+        assert!(decode_parent_start(&HistoryEvent::default(), run_id, "pilot").is_err());
         let incomplete_start = HistoryEvent {
             event_id: 1,
             attributes: Some(Attributes::WorkflowExecutionStartedEventAttributes(
@@ -354,6 +411,6 @@ mod tests {
             )),
             ..Default::default()
         };
-        assert!(check_parent_start_receipt(&incomplete_start, &receipt, run_id).is_err());
+        assert!(decode_parent_start(&incomplete_start, run_id, "pilot").is_err());
     }
 }
