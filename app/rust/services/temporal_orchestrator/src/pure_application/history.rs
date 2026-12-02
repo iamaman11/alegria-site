@@ -464,6 +464,54 @@ mod tests {
     }
 
     #[test]
+    fn output_comparison_excludes_run_provenance_but_not_payload_or_schema() {
+        use operation_protocol::{AdmittedArtifactV1, OwnerResultV1, RunScope};
+
+        let mut first = OperationDagReceiptV1 {
+            plan_hash: PlanHash("first-plan".into()),
+            order: vec!["step".into()],
+            artifacts: BTreeMap::new(),
+            produced_evidence: BTreeMap::new(),
+            owner_results: BTreeMap::from([(
+                "step".into(),
+                OwnerResultV1 {
+                    dispatch_execution_key: "first-key".into(),
+                    outputs: BTreeMap::from([(
+                        "output".into(),
+                        AdmittedArtifactV1 {
+                            schema: ArtifactSchema {
+                                id: "test.output".into(),
+                                revision: 1,
+                            },
+                            scope: RunScope {
+                                tenant_id: "pilot".into(),
+                                run_id: "first".into(),
+                            },
+                            provenance: "first-receipt".into(),
+                            payload: b"one".to_vec(),
+                        },
+                    )]),
+                    receipt_bytes: b"first".to_vec(),
+                },
+            )]),
+        };
+        let mut second = first.clone();
+        let step = OperationInstanceId("step".into());
+        let port = PortId("output".into());
+        second.plan_hash = PlanHash("second-plan".into());
+        let result = second.owner_results.get_mut(&step).unwrap();
+        result.dispatch_execution_key = "second-key".into();
+        result.receipt_bytes = b"second".to_vec();
+        let artifact = result.outputs.get_mut(&port).unwrap();
+        artifact.scope.run_id = "second".into();
+        artifact.provenance = "second-receipt".into();
+        assert_eq!(output_fingerprints(&first), output_fingerprints(&second));
+        first.owner_results.get_mut(&step).unwrap().outputs.get_mut(&port).unwrap().payload =
+            b"two".to_vec();
+        assert_ne!(output_fingerprints(&first), output_fingerprints(&second));
+    }
+
+    #[test]
     fn native_receipt_must_match_exact_server_start_plan_and_step_set() {
         let run_id = "2b65f0b4-1e4d-40c3-8ef4-e8fe1a94d8cc";
         let hash = PlanHash("verified-plan-hash".into());
