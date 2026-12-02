@@ -94,9 +94,8 @@ pub(super) fn check_receipt_plan_identity(
     Ok(())
 }
 
-/// Verify only facts that are present in independently fetched server Start
-/// History and the completed parent result. This never grants owner/effect
-/// attestation, even when every hash and step identity agrees.
+/// Verify independently fetched server Start History before classifying
+/// any state or permitting cancellation; never grant owner/effect attestation.
 fn decode_parent_start(
     started: &HistoryEvent,
     request_id: &str,
@@ -139,14 +138,22 @@ fn decode_parent_start(
         "server Start plan hash is not its independently calculated canonical hash"
     );
     ensure!(
-        run.plan.scope.run_id == request_id
-            && run.plan.scope.tenant_id == tenant
-            && !run.plan.nodes.is_empty()
-            && run.plan.allowed_effects.is_empty()
-            && run.plan.nodes.iter().all(|node| node.permitted_effects.is_empty()),
+        matches_pure_scope(&run, request_id, tenant),
         "native parent Start does not match the installed pure tenant/run scope"
     );
     Ok(run)
+}
+
+fn matches_pure_scope(run: &OperationDagRunV6, request_id: &str, tenant: &str) -> bool {
+    run.plan.scope.run_id == request_id
+        && run.plan.scope.tenant_id == tenant
+        && !run.plan.nodes.is_empty()
+        && run.plan.allowed_effects.is_empty()
+        && run
+            .plan
+            .nodes
+            .iter()
+            .all(|node| node.permitted_effects.is_empty())
 }
 
 fn check_parent_receipt(
@@ -236,6 +243,9 @@ pub(crate) async fn observe(
             }
             Some(Attributes::WorkflowExecutionTimedOutEventAttributes(_)) => {
                 state = PureRunStatus::TemporalTimedOut;
+            }
+            Some(Attributes::WorkflowExecutionContinuedAsNewEventAttributes(_)) => {
+                anyhow::bail!("unexpected native pure parent continuation")
             }
             _ => {}
         }
