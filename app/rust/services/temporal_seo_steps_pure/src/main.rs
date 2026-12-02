@@ -276,8 +276,16 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
 
 fn install_catalog() -> Result<()> {
     let build_id = std::env::var("WORKER_BUILD_ID")?;
+    let compiled = trusted_owner_catalog(&build_id)?;
+    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
+        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
+        bundle.verify_compiled_owner_routes(&compiled, &seo_steps_owner_schemas()?)?;
+        bundle.routes
+    } else {
+        compiled
+    };
     TRUSTED_SEO_STEPS
-        .set(trusted_owner_catalog(&build_id)?)
+        .set(catalog)
         .map_err(|_| anyhow::anyhow!("SEO steps owner catalog already installed"))
 }
 

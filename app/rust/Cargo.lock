@@ -5650,6 +5650,7 @@ dependencies = [
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
+ "trusted_owner_catalog",
  "url",
 ]
 
@@ -5667,6 +5668,7 @@ dependencies = [
  "temporalio-workflow",
  "tokio",
  "truth_domain",
+ "trusted_owner_catalog",
  "url",
 ]
 

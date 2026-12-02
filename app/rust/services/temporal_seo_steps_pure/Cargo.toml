@@ -7,6 +7,7 @@ edition = "2021"
 [dependencies]
 seo_steps = { path = "../../crates/seo_steps" }
 operation_protocol = { path = "../../crates/operation_protocol" }
+trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 temporalio-sdk = { workspace = true }
 temporalio-client = { workspace = true }
 temporalio-macros = { workspace = true }

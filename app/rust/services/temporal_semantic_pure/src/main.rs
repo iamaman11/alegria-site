@@ -555,7 +555,6 @@ async fn check_owner_dependency_health(kind: WorkerKind) -> Result<()> {
 }
 
 fn runtime_catalog(
-    kind: WorkerKind,
     compiled: TrustedRouteCatalog,
     document: &CatalogDocument,
 ) -> Result<TrustedRouteCatalog> {
@@ -563,33 +562,12 @@ fn runtime_catalog(
         return Ok(compiled);
     };
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
-    let mut installed = 0;
-    for contract in bundle.routes.catalog().contracts() {
-        let route = bundle
-            .routes
-            .trusted_snapshot_for([&contract.reference])?
-            .into_iter()
-            .next()
-            .context("installed route missing")?;
-        if route.task_queue != kind.queue() && contract.owner.as_str() != kind.owner() {
-            continue;
-        }
-        let local = document
-            .entries
-            .iter()
-            .find(|entry| entry.contract.reference == contract.reference)
-            .context("semantic queue assigned an operation absent from this build")?;
-        ensure!(
-            local.contract == *contract && local.route == route,
-            "semantic owner route differs from its compiled contract or build"
-        );
-        bundle.verify_caller_schema(&contract.reference, &local.owner_schema)?;
-        installed += 1;
-    }
-    ensure!(
-        installed > 0,
-        "trusted catalog contains no route for this semantic owner"
-    );
+    let schemas = document
+        .entries
+        .iter()
+        .map(|entry| (entry.contract.reference.clone(), entry.owner_schema.clone()))
+        .collect();
+    bundle.verify_compiled_owner_routes(&compiled, &schemas)?;
     Ok(bundle.routes)
 }
 
@@ -630,7 +608,7 @@ async fn main() -> Result<()> {
         .set(kind)
         .map_err(|_| anyhow::anyhow!("semantic owner kind already initialized"))?;
     OWNER_CATALOG
-        .set(runtime_catalog(kind, catalog, &document)?)
+        .set(runtime_catalog(catalog, &document)?)
         .map_err(|_| anyhow::anyhow!("semantic catalog already initialized"))?;
     if flag.as_deref() == Some(std::ffi::OsStr::new("--healthcheck")) {
         ensure!(args.next().is_none(), "unexpected healthcheck argument");
