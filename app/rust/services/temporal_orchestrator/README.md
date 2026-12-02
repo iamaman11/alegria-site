@@ -127,6 +127,25 @@ comes from its checked plan scope. Transport adapters do not choose a route
 or directly Start Temporal. The application preserves owner-unverified
 status; this refactor does not claim independent owner receipt attestation.
 
+The installed `PureApplication` holds a single immutable trusted owner
+catalog snapshot and validated tenant. The same snapshot provides
+discovery and compiles execution plans; it never creates routes from
+schema-only declarations. `RequestId` validates canonical UUIDv4 once.
+Native discovery and structural validation need no Temporal connection:
+
+- `--list-pure-operations`: typed contract and readiness declarations;
+  pinned schemas/routes never imply that the owner is running or verified.
+- `--validate-pure-one` / `--validate-pure-recipe`: same bounded stdin and
+  compiler as the corresponding execution commands. Returns plan hash,
+  step count, `owner_dto_validated: false`, `execution_started: false`.
+
+Use the existing enable, tenant and installed catalog environment variables.
+History readback deliberately needs only the validated Temporal endpoint
+and request ID, so a missing catalog cannot prevent reconciliation of a
+previous Start. Application errors expose a safe stage/code/next_action
+diagnostic on stderr; ambiguous Start requires original History, not retry.
+These diagnostics do not include provider input or credentials.
+
 Both authoring entry points use the same provider-free recipe compiler and
 native plan/route/payload preflight. The single-step API is a one-node recipe
 adapter. Its historical `one_step`, `source` and `result` identities and
