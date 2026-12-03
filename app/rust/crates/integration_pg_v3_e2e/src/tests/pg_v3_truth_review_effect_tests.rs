@@ -473,31 +473,7 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     .execute(&postgres.pool)
     .await
     .expect("install canonical review vote transaction");
-    sqlx::raw_sql(include_str!(
-        "../../../../../db/migrations/20261203_0013_native_truth_review_request_receipt.sql"
-    ))
-    .execute(&postgres.pool)
-    .await
-    .expect("install immutable review receipt guard");
-    sqlx::raw_sql(include_str!(
-        "../../../../../db/migrations/20261204_0002_native_truth_review_submit_receipt.sql"
-    ))
-    .execute(&postgres.pool)
-    .await
-    .expect("install native review submission transaction");
     let effect_pool = pg_v3_unprivileged_effect_pool(&postgres).await;
-    let submit_execute: bool = sqlx::query_scalar(
-        "SELECT has_function_privilege(current_user,
-          'pipeline.execute_truth_review_submit_v1(uuid,text,text,text,bytea,bytea,bytea)',
-          'EXECUTE')",
-    )
-    .fetch_one(&effect_pool)
-    .await
-    .unwrap();
-    assert!(
-        !submit_execute,
-        "existing PG effect role must not acquire reviewer authority"
-    );
 
     // A stolen Worker DB credential is not an HITL adjudicator and cannot
     // manufacture a receipt. Only the independently validating owner SQL
@@ -1382,9 +1358,23 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
         include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
         include_str!("../../../../../db/migrations/20261203_0013_native_truth_review_request_receipt.sql"),
+        include_str!("../../../../../db/migrations/20261204_0002_native_truth_review_submit_receipt.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
+    let (existing_effect_pool, _) = pg_v3_unprivileged_effect_identity(pg).await;
+    let submit_execute: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege(current_user,
+          'pipeline.execute_truth_review_submit_v1(uuid,text,text,text,bytea,bytea,bytea)',
+          'EXECUTE')",
+    )
+    .fetch_one(&existing_effect_pool)
+    .await
+    .unwrap();
+    assert!(
+        !submit_execute,
+        "existing PG effect role must not acquire reviewer authority"
+    );
     let fixture=pg_v3_seed_review_fixture(&pg.pool).await;
     let tenant=&fixture.command.scope.tenant_id;
     let context=&fixture.command.context_key;
