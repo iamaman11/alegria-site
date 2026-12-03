@@ -966,6 +966,80 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     assert_eq!(observed["support"],serde_json::json!([]));
     assert_eq!(observed["required_links"][0]["target_page_key"],target);
     assert_eq!(observed["required_links"][0]["provenance_hash"].as_str().unwrap().len(),64);
+
+    // Explicit persisted Truth fixture, not a claim that semantic
+    // adjudication or provider execution has occurred in this test.
+    let curator=format!("editorial_curator_{nonce}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {curator} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {curator};
+         GRANT EXECUTE ON FUNCTION pipeline.confirm_truth_source_policy_v1(text,text,text,text),
+             pipeline.revoke_truth_source_policy_v1(text,text,uuid) TO {curator};"
+    ))).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+        .bind(&curator).bind(&tenant).execute(&pg.pool).await.unwrap();
+    let curator_pool=sqlx::PgPool::connect(&as_role(&curator)).await.unwrap();
+    let url=format!("https://example.test/{nonce}/fees");
+    let quote="Consular fee is 35 EUR";
+    let html=format!("<html><p>{quote}</p></html>");
+    let html_hash=operation_protocol::owner_content_hash(html.as_bytes());
+    let section_hash=operation_protocol::owner_content_hash(quote.as_bytes());
+    let candidate=format!("editorial-candidate-{nonce}");
+    let rule=format!("editorial-rule-{nonce}");
+    sqlx::query("INSERT INTO kb.sources(source_key,source_type,source_label,authority_class,
+        trust_level,independence_group_key,freshness_ttl_days)
+        VALUES($1,'government','Disposable source','primary_authority',5,'fixture-authority',14)")
+        .bind(&url).execute(&pg.pool).await.unwrap();
+    let raw_id:i64=sqlx::query_scalar("INSERT INTO raw.pages(url,domain,dtype,status_code,raw_html,
+        raw_html_bytes,content_hash,tenant_id,final_url,content_type)
+        VALUES($1,'example.test','html',200,$2,$3,$4,$5,$1,'text/html') RETURNING id")
+        .bind(&url).bind(&html).bind(html.len() as i32).bind(&html_hash).bind(&tenant)
+        .fetch_one(&pg.pool).await.unwrap();
+    let section:i64=sqlx::query_scalar("INSERT INTO raw.sections(page_id,content_md,content_hash,tenant_id,
+        section_order,heading_path,heading_level,section_type)
+        VALUES($1,$2,$3,$4,0,'fees',1,'paragraph') RETURNING id")
+        .bind(raw_id).bind(quote).bind(&section_hash).bind(&tenant)
+        .fetch_one(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO extracted.rule_candidates(rule_candidate_id,context_key,raw_section_id,
+        role,concept_canonical_key,raw_mention,params,confidence,evidence_section_id,evidence_quote,
+        span_start,span_end,source_key,source_snapshot_hash,llm_provider,llm_model,prompt_version,epistemic_status)
+        VALUES($1,$2,$3,'FEE_ITEM','consular_fee',$4,'{\"amount\":35,\"currency\":\"EUR\"}'::jsonb,
+        0.99,$3,$4,0,$5,$6,$7,'fixture','fixture','fixture','verified')")
+        .bind(&candidate).bind(&context).bind(section).bind(quote).bind(quote.len() as i32)
+        .bind(&url).bind(&section_hash).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO verified.rule_instances(rule_instance_id,context_key,rule_type_key,
+        concept_key,role_type,params,status,source_key,rule_candidate_id,evidence_section_id,
+        evidence_quote,span_start,span_end,source_snapshot_hash,verification_method,
+        publish_admissibility,freshness_class,completeness_class)
+        VALUES($1,$2,'fee_item','consular_fee','fee_item','{\"amount\":35,\"currency\":\"EUR\"}'::jsonb,
+        'verified',$3,$4,$5,$6,0,$7,$8,'fixture-verified','admissible','fresh','complete')")
+        .bind(&rule).bind(&context).bind(&url).bind(&candidate).bind(section).bind(quote)
+        .bind(quote.len() as i32).bind(&section_hash).execute(&pg.pool).await.unwrap();
+    let read=||sqlx::query_scalar::<_,serde_json::Value>(observe)
+        .bind(&tenant).bind(&context).bind(&page).bind("Applicants").fetch_one(&evidence_pool);
+    assert_eq!(read().await.unwrap()["support"],serde_json::json!([]),
+        "verified flag alone must not replace independent source confirmation");
+    let policy:String=sqlx::query_scalar("SELECT pipeline.truth_source_policy_hash_v1(s)
+        FROM kb.sources s WHERE s.source_key=$1").bind(&url).fetch_one(&pg.pool).await.unwrap();
+    let confirmation:Uuid=sqlx::query_scalar("SELECT pipeline.confirm_truth_source_policy_v1($1,$2,$3,$4)")
+        .bind(&tenant).bind(&context).bind(&url).bind(&policy).fetch_one(&curator_pool).await.unwrap();
+    let current=read().await.unwrap();
+    assert_eq!(current["support"].as_array().unwrap().len(),1);
+    assert_eq!(current["support"][0]["support"]["support_ref"],rule);
+    assert_eq!(current["support"][0]["support"]["fragment_text"],quote);
+    assert_eq!(current["support"][0]["support"]["source_url"],url);
+    assert_eq!(current["support"][0]["provenance_hash"].as_str().unwrap().len(),64);
+    sqlx::query("UPDATE verified.rule_instances SET evidence_quote='forged quote' WHERE rule_instance_id=$1")
+        .bind(&rule).execute(&pg.pool).await.unwrap();
+    assert_eq!(read().await.unwrap()["support"],serde_json::json!([]));
+    sqlx::query("UPDATE verified.rule_instances SET evidence_quote=$2 WHERE rule_instance_id=$1")
+        .bind(&rule).bind(quote).execute(&pg.pool).await.unwrap();
+    assert_eq!(read().await.unwrap()["support"],current["support"]);
+    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.revoke_truth_source_policy_v1($1,$2,$3)")
+        .bind(&tenant).bind(&context).bind(confirmation).fetch_one(&curator_pool).await.unwrap());
+    assert_eq!(read().await.unwrap()["support"],serde_json::json!([]));
+    curator_pool.close().await;
+    eprintln!("CI_PG_EDITORIAL_EVIDENCE_VERIFIED_QUOTE=PASS");
     for denied in [&foreign_pool,&gen_pool,&quote_pool] {
         assert!(sqlx::query_scalar::<_,serde_json::Value>(observe)
             .bind(&tenant).bind(&context).bind(&page).bind("Applicants")

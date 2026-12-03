@@ -65,7 +65,8 @@ BEGIN
            AND c.context_key=r.context_key AND c.tenant_id=p_tenant AND c.epistemic_status='verified'
            AND c.source_key=r.source_key AND c.evidence_section_id=r.evidence_section_id
            AND c.evidence_quote=r.evidence_quote AND c.span_start=r.span_start AND c.span_end=r.span_end
-           AND c.source_snapshot_hash=r.source_snapshot_hash AND r.source_snapshot_hash=p.content_hash
+           AND c.source_snapshot_hash=r.source_snapshot_hash AND r.source_snapshot_hash=s.content_hash
+           AND c.raw_section_id=s.id AND lower(c.role)=r.role_type AND c.derivation_type='direct'
            AND c.concept_canonical_key=r.concept_key
            AND c.applies_to_profiles='[]'::jsonb AND c.scope='{}'::jsonb
            AND COALESCE(c.params->>'conditions_key','')='' AND btrim(c.conditions_raw)=''
