@@ -23,6 +23,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("manual completion", include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql")),
         ("manual completion input", include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql")),
         ("generation one-send ledger", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
+        ("generation restricted read", include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -741,7 +742,9 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
          GRANT USAGE ON SCHEMA pipeline TO {quote_issuer},{generator};
          GRANT INSERT ON pipeline.editorial_generation_admissions_v1 TO {quote_issuer};
          GRANT EXECUTE ON FUNCTION pipeline.begin_editorial_generation_v1(uuid,text,text,text,bytea,bytea,bytea,text,text,text),
-           pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint)
+           pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint),
+           pipeline.read_editorial_generation_admission_v1(uuid,text,bytea,bytea),
+           pipeline.read_editorial_generation_receipt_v1(uuid,text,text,text)
            TO {generator},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
     for role in [&quote_issuer,&generator] {
@@ -841,6 +844,23 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
             .bind(request).bind(claim).bind(&parent_run).bind(&parent_sha)
             .fetch_one(&operator_pool).await.unwrap());
+        let read_admission = "SELECT * FROM pipeline.read_editorial_generation_admission_v1($1,$2,$3,$4)";
+        let loaded: (Uuid,String,String,String,Vec<u8>,String,String,i64,i32,i64,i64,i64,i64) =
+            sqlx::query_as(read_admission).bind(run).bind(&parent_run)
+            .bind(&parent).bind(&source).fetch_one(&gen_pool).await.unwrap();
+        assert_eq!(loaded.0,request);
+        assert_eq!(loaded.1,source_hash);
+        assert_eq!(loaded.2,command_hash);
+        assert_eq!(loaded.3,prompt_hash);
+        assert_eq!(loaded.4,body);
+        assert_eq!((loaded.5.as_str(),loaded.6.as_str()),("openai","test-model"));
+        assert_eq!((loaded.7,loaded.8,loaded.9,loaded.10,loaded.11,loaded.12),
+            (2000,1000,1000000,2000000,1,4001));
+        for (pool, bytes) in [(&foreign_pool,source.as_slice()),(&gen_pool,b"changed".as_slice())] {
+            assert!(sqlx::query(read_admission).bind(run).bind(&parent_run)
+                .bind(&parent).bind(bytes).fetch_one(pool).await.is_err());
+        }
+        let read_receipt="SELECT * FROM pipeline.read_editorial_generation_receipt_v1($1,$2,$3,$4)";
         let acquire=|pool: &sqlx::PgPool,request_body: &[u8]| {
             let pool=pool.clone();
             let request_body=request_body.to_vec();
@@ -889,12 +909,22 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             assert_eq!(commit(permit,1036,output).await.unwrap(),sha);
             assert!(commit(permit,1036,b"other").await.is_err());
             let replay=acquire(&gen_pool,body).await.unwrap();
-            assert_eq!(replay,("confirmed".into(),None,Some(output.to_vec()),Some(sha)));
+            assert_eq!(replay,("confirmed".into(),None,Some(output.to_vec()),Some(sha.clone())));
+            let stored: (Vec<u8>,Vec<u8>,String,i64,i32,i64) = sqlx::query_as(read_receipt)
+                .bind(request).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                .fetch_one(&gen_pool).await.unwrap();
+            assert_eq!(stored,(response.to_vec(),output.to_vec(),sha,123,456,1036));
+            assert!(sqlx::query(read_receipt).bind(request).bind(&parent_run)
+                .bind("wrong-child").bind(&dispatch).fetch_one(&gen_pool).await.is_err());
+            assert!(sqlx::query(read_receipt).bind(request).bind(&parent_run)
+                .bind(&child_run).bind(&dispatch).fetch_one(&foreign_pool).await.is_err());
         } else {
             // New DB connection simulates loss of the original send permit.
             let restarted=sqlx::PgPool::connect(&as_role(&generator)).await.unwrap();
             let replay=acquire(&restarted,body).await.unwrap();
             assert_eq!(replay,("uncertain".into(),None,None,None));
+            assert!(sqlx::query(read_receipt).bind(request).bind(&parent_run)
+                .bind(&child_run).bind(&dispatch).fetch_optional(&restarted).await.unwrap().is_none());
             restarted.close().await;
         }
     }
