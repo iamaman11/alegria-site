@@ -170,6 +170,57 @@ pub fn preflight_issued_one_step_request_for_reservation_v1(
     independently_authenticated_policy: &IndependentlyAuthenticatedOneStepPolicyV1,
     now_unix_seconds: i64,
 ) -> Result<OneStepRequestReservationPreflightV1, OneStepRequestGrantErrorV1> {
+    check_one_step_request(
+        locator,
+        record,
+        run,
+        installed_routes,
+        independently_authenticated_policy,
+        now_unix_seconds,
+        OneStepRequestIssuanceStateV1::Unclaimed,
+    )?;
+    Ok(OneStepRequestReservationPreflightV1 {
+        request_id: record.request_id.clone(),
+    })
+}
+
+/// Check an already-confirmed Start against the SAME immutable identity,
+/// policy, budget and exact source/command hashes used before reservation.
+/// The owner must independently obtain these records and the actual parent
+/// Start from PostgreSQL and Temporal History. This pure check cannot claim
+/// or confirm a grant, authenticate a remote user, or authorize SQL mutation.
+/// The first effect must require current authority; receipt replay must not
+/// use this function to recreate an effect after expiry.
+pub fn verify_confirmed_one_step_request_for_effect_v1(
+    record: &TrustedOneStepRequestGrantV1,
+    run: &OperationDagRunV6,
+    installed_routes: &TrustedRouteCatalog,
+    independently_authenticated_policy: &IndependentlyAuthenticatedOneStepPolicyV1,
+    now_unix_seconds: i64,
+) -> Result<(), OneStepRequestGrantErrorV1> {
+    let locator = OpaqueOneStepRequestLocatorV1 {
+        request_id: record.request_id.clone(),
+    };
+    check_one_step_request(
+        &locator,
+        record,
+        run,
+        installed_routes,
+        independently_authenticated_policy,
+        now_unix_seconds,
+        OneStepRequestIssuanceStateV1::StartConfirmed,
+    )
+}
+
+fn check_one_step_request(
+    locator: &OpaqueOneStepRequestLocatorV1,
+    record: &TrustedOneStepRequestGrantV1,
+    run: &OperationDagRunV6,
+    installed_routes: &TrustedRouteCatalog,
+    independently_authenticated_policy: &IndependentlyAuthenticatedOneStepPolicyV1,
+    now_unix_seconds: i64,
+    required_state: OneStepRequestIssuanceStateV1,
+) -> Result<(), OneStepRequestGrantErrorV1> {
     if record.schema_revision != ONE_STEP_REQUEST_GRANT_SCHEMA_REVISION_V1
         || !canonical_non_nil_uuid(&locator.request_id)
         || !canonical_non_nil_uuid(&record.request_id)
@@ -195,7 +246,7 @@ pub fn preflight_issued_one_step_request_for_reservation_v1(
     if record.revoked_at_unix_seconds.is_some() {
         return Err(OneStepRequestGrantErrorV1::Revoked);
     }
-    if record.state != OneStepRequestIssuanceStateV1::Unclaimed {
+    if record.state != required_state {
         return Err(OneStepRequestGrantErrorV1::AlreadyClaimedOrUnknown);
     }
     if now_unix_seconds < record.issued_at_unix_seconds {
@@ -259,9 +310,7 @@ pub fn preflight_issued_one_step_request_for_reservation_v1(
     }
     preflight_unadmitted_single_operation_v2_start(run, installed_routes, &record.expected)
         .map_err(OneStepRequestGrantErrorV1::SealedPlanMismatch)?;
-    Ok(OneStepRequestReservationPreflightV1 {
-        request_id: record.request_id.clone(),
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -475,6 +524,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(proof.request_id(), REQUEST_ID);
+    }
+
+    #[test]
+    fn confirmed_effect_uses_same_sealed_authority_without_reopening_reservation() {
+        let (locator, mut grant, run, routes, policy) = fixture();
+        for state in [
+            OneStepRequestIssuanceStateV1::Unclaimed,
+            OneStepRequestIssuanceStateV1::Reserved,
+            OneStepRequestIssuanceStateV1::StartSubmitted,
+            OneStepRequestIssuanceStateV1::StartOutcomeUnknown,
+        ] {
+            grant.state = state;
+            assert!(matches!(
+                verify_confirmed_one_step_request_for_effect_v1(
+                    &grant, &run, &routes, &policy, NOW
+                ),
+                Err(OneStepRequestGrantErrorV1::AlreadyClaimedOrUnknown)
+            ));
+        }
+        grant.state = OneStepRequestIssuanceStateV1::StartConfirmed;
+        verify_confirmed_one_step_request_for_effect_v1(&grant, &run, &routes, &policy, NOW)
+            .unwrap();
+        assert!(preflight_issued_one_step_request_for_reservation_v1(
+            &locator, &grant, &run, &routes, &policy, NOW
+        )
+        .is_err());
+
+        let mut changed = run.clone();
+        changed.admitted.values_mut().next().unwrap().payload.push(32);
+        assert!(verify_confirmed_one_step_request_for_effect_v1(
+            &grant, &changed, &routes, &policy, NOW
+        )
+        .is_err());
+        let mut wrong_policy = policy.clone();
+        wrong_policy.principal_id = "another-user".into();
+        assert!(matches!(
+            verify_confirmed_one_step_request_for_effect_v1(
+                &grant, &run, &routes, &wrong_policy, NOW
+            ),
+            Err(OneStepRequestGrantErrorV1::UnauthorizedPrincipal)
+        ));
+        assert!(matches!(
+            verify_confirmed_one_step_request_for_effect_v1(
+                &grant,
+                &run,
+                &routes,
+                &policy,
+                grant.expires_at_unix_seconds
+            ),
+            Err(OneStepRequestGrantErrorV1::Expired)
+        ));
+        grant.revoked_at_unix_seconds = Some(NOW);
+        assert!(matches!(
+            verify_confirmed_one_step_request_for_effect_v1(
+                &grant, &run, &routes, &policy, NOW
+            ),
+            Err(OneStepRequestGrantErrorV1::Revoked)
+        ));
     }
 
     #[test]

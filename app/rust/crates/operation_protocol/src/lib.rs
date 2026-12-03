@@ -63,7 +63,8 @@ pub use json_budget::{
 pub use one_step_request_grant_json::decode_opaque_one_step_request_locator_v1;
 pub use one_step_request_grant_v1::{
     preflight_issued_one_step_request_for_reservation_v1,
-    IndependentlyAuthenticatedOneStepPolicyV1, OneStepRequestGrantErrorV1,
+    verify_confirmed_one_step_request_for_effect_v1, IndependentlyAuthenticatedOneStepPolicyV1,
+    OneStepRequestGrantErrorV1,
     OneStepRequestIssuanceStateV1, OneStepRequestReservationPreflightV1, OneStepResourceLimitsV1,
     OpaqueOneStepRequestLocatorV1, TrustedOneStepRequestGrantV1,
     ONE_STEP_REQUEST_GRANT_MAX_LIFETIME_SECONDS_V1, ONE_STEP_REQUEST_GRANT_SCHEMA_REVISION_V1,
