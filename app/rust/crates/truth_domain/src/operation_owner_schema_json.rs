@@ -263,22 +263,27 @@ pub fn decode_pg_truth_review_write(
         return Err(Failure::InvalidInput);
     }
     if operation == &RequestTruthReviewV1::contract().reference && inputs.len() == 1 {
+        let bytes = inputs
+            .get(&PortId::from("case"))
+            .ok_or(Failure::InvalidInput)?;
         let input: TruthReviewRequestInputV1 =
-            decode_unique_input(inputs.get(&PortId::from("case")).ok_or(Failure::InvalidInput)?)
-                .map_err(|_| Failure::InvalidInput)?;
+            decode_unique_input(bytes).map_err(|_| Failure::InvalidInput)?;
         if !input.is_well_formed() {
             return Err(Failure::InvalidInput);
         }
         return Ok(PreparedTruthReviewWriteV1::Request(input));
     }
     if operation == &SubmitTruthReviewV1::contract().reference && inputs.len() == 2 {
+        let task_bytes = inputs
+            .get(&PortId::from("task"))
+            .ok_or(Failure::InvalidInput)?;
+        let decision_bytes = inputs
+            .get(&PortId::from("decision"))
+            .ok_or(Failure::InvalidInput)?;
         let task: TruthReviewTaskIdentityV1 =
-            decode_unique_input(inputs.get(&PortId::from("task")).ok_or(Failure::InvalidInput)?)
-                .map_err(|_| Failure::InvalidInput)?;
-        let decision: TruthReviewerDecisionInputV1 = decode_unique_input(
-            inputs.get(&PortId::from("decision")).ok_or(Failure::InvalidInput)?,
-        )
-        .map_err(|_| Failure::InvalidInput)?;
+            decode_unique_input(task_bytes).map_err(|_| Failure::InvalidInput)?;
+        let decision: TruthReviewerDecisionInputV1 =
+            decode_unique_input(decision_bytes).map_err(|_| Failure::InvalidInput)?;
         if !task.is_well_formed() || !decision.is_well_formed() {
             return Err(Failure::InvalidInput);
         }
@@ -301,13 +306,18 @@ pub fn validate_pg_truth_review_write_request(
     use crate::review_write_contract::{
         RequestTruthReviewV1, SubmitTruthReviewV1, TruthReviewWriteFailureV1 as Failure,
     };
-    request.validate_shape().map_err(|_| Failure::InvalidEnvelope)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidEnvelope)?;
     let contract = [RequestTruthReviewV1::contract(), SubmitTruthReviewV1::contract()]
         .into_iter()
         .find(|contract| contract.reference == request.operation)
         .ok_or(Failure::InvalidEnvelope)?;
     if request.owner != contract.owner
-        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidEnvelope)?
+        || request.contract_hash
+            != contract
+                .fingerprint()
+                .map_err(|_| Failure::InvalidEnvelope)?
         || request.input_schemas != contract.inputs
         || request.command_bytes != b"{}"
         || !request.produced_input_ports.is_empty()
