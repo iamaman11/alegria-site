@@ -194,6 +194,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manual_editorial_exports_only_its_exact_effect_contract() {
+        let build_id = "a".repeat(40);
+        let document = manual_editorial_catalog_document(&build_id).unwrap();
+        let entries = document["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let contract = seo_steps::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
+        let schemas = seo_steps::operation_owner_schema_json::editorial_effect_owner_schemas()
+            .unwrap();
+        assert_eq!(
+            entries[0]["contract"],
+            serde_json::to_value(&contract).unwrap()
+        );
+        assert_eq!(
+            entries[0]["owner_schema"],
+            serde_json::to_value(&schemas[&contract.reference]).unwrap()
+        );
+        assert_eq!(
+            entries[0]["route"],
+            serde_json::to_value(super::super::manual_editorial_owner::compiled_route(&build_id).unwrap()).unwrap()
+        );
+        assert!(manual_editorial_catalog_document("development").is_err());
+    }
+
+    #[test]
     fn source_observer_exports_exact_nonpure_contract_and_schema() {
         let build_id = "a".repeat(40);
         let document = catalog_document(&build_id).unwrap();

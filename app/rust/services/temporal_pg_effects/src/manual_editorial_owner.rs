@@ -314,3 +314,77 @@ fn write_error(error: sqlx::Error) -> ActivityError {
         super::activity_terminal("editorial.manual.admission_or_persistence_denied")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, OperationInstanceId, PlanHash, RunScope,
+        OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    };
+    use std::collections::BTreeSet;
+
+    fn request() -> OwnerValidationRequestV1 {
+        let run_id = Uuid::from_u128(0xabc).to_string();
+        let scope = RunScope {
+            tenant_id: "tenant-a".into(),
+            run_id: run_id.clone(),
+        };
+        let contract = SubmitManualEditorialDraft::contract();
+        let fingerprint = contract.fingerprint().unwrap();
+        let port = PortId::from("input");
+        let payload = br#"{"scope":{"tenant_id":"tenant-a","run_id":"00000000-0000-0000-0000-000000000abc"},"task_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","input_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","model":"manual-model","response":{"title":"Kitchen warranty","description":"Coverage","claims":{"overview":[{"support_ref":"source-1","text":"Five years","question":"","evidence_spans":[]}]}}}"#.to_vec();
+        OwnerValidationRequestV1 {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&run_id),
+                run_id: Uuid::from_u128(0x999).to_string(),
+            },
+            plan_hash: PlanHash("a".repeat(64)),
+            scope: scope.clone(),
+            instance: OperationInstanceId::from("manual-editorial"),
+            operation: contract.reference,
+            owner: contract.owner,
+            contract_hash: fingerprint,
+            command_bytes: b"{}".to_vec(),
+            input_schemas: contract.inputs.clone(),
+            external_inputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.inputs[&port].clone(),
+                    scope,
+                    provenance: "operator-admitted-response".into(),
+                    payload,
+                },
+            )]),
+            produced_input_ports: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn preflight_checks_manual_submission_without_sql_or_provider() {
+        let request = request();
+        validate_preflight(&request)
+            .unwrap()
+            .verify_success(&request)
+            .unwrap();
+        let mut malformed = request.clone();
+        malformed.command_bytes = b"{\"extra\":true}".to_vec();
+        assert!(validate_preflight(&malformed).is_err());
+        let mut foreign_scope = request.clone();
+        foreign_scope.scope.tenant_id = "another-tenant".into();
+        assert!(validate_preflight(&foreign_scope).is_err());
+        let mut forged = request.clone();
+        forged
+            .external_inputs
+            .get_mut(&PortId::from("input"))
+            .unwrap()
+            .payload = b"{}".to_vec();
+        assert!(validate_preflight(&forged).is_err());
+        let mut produced = request;
+        let port = PortId::from("input");
+        produced.external_inputs.remove(&port);
+        produced.produced_input_ports.insert(port);
+        assert!(validate_preflight(&produced).is_err());
+    }
+}
