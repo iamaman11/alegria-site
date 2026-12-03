@@ -359,17 +359,16 @@ pub async fn request_truth_candidate_review_exact_in_tx(
     {
         return Err(contract_violation("invalid exact truth review request"));
     }
-    let row = sqlx::query(
-        "SELECT * FROM site.request_truth_candidate_review_exact_v1($1,$2,$3,$4,$5)",
-    )
-    .bind(tenant_id)
-    .bind(run_id)
-    .bind(&request.context_key)
-    .bind(&request.candidate_id)
-    .bind(&request.source_snapshot_hash)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::sqlx_error::classify_sqlx)?;
+    let row =
+        sqlx::query("SELECT * FROM site.request_truth_candidate_review_exact_v1($1,$2,$3,$4,$5)")
+            .bind(tenant_id)
+            .bind(run_id)
+            .bind(&request.context_key)
+            .bind(&request.candidate_id)
+            .bind(&request.source_snapshot_hash)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::sqlx_error::classify_sqlx)?;
     let task = TruthReviewTaskIdentityV1 {
         task_key: row
             .try_get("task_key")

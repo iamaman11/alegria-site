@@ -18,8 +18,9 @@ use temporalio_client::Client;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 use truth_domain::operation_owner_schema_json::{
-    decode_pg_truth_review_write, encode_pg_truth_review_write_output, pg_truth_review_write_schemas,
-    validate_pg_truth_review_write_request, PreparedTruthReviewWriteV1, TruthReviewWriteOutputV1,
+    decode_pg_truth_review_write, encode_pg_truth_review_write_output,
+    pg_truth_review_write_schemas, validate_pg_truth_review_write_request,
+    PreparedTruthReviewWriteV1, TruthReviewWriteOutputV1,
 };
 use truth_domain::review_decisions::TruthReviewTaskIdentityV1;
 use truth_domain::review_write_contract::{RequestTruthReviewV1, TruthReviewWriteFailureV1};
@@ -142,7 +143,10 @@ impl ReviewRequestOwner {
         let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
             .fetch_one(effect_pool)
             .await?;
-        ensure!(login != effect_login, "Truth review request needs separate LOGIN");
+        ensure!(
+            login != effect_login,
+            "Truth review request needs separate LOGIN"
+        );
         let rights: bool = sqlx::query_scalar(
             "SELECT has_function_privilege(current_user,
                  'pipeline.execute_truth_review_request_v1(uuid,text,text,text,text,text,bytea,bytea)','EXECUTE')
@@ -209,21 +213,27 @@ impl ReviewRequestOwner {
         let run = Uuid::parse_str(&checked.scope.run_id)
             .map_err(|_| terminal(Failure::InvalidEnvelope))?;
         let mut tx = self.pool.begin().await.map_err(sql_error)?;
-        let (receipt, task_key, context_key, candidate_id, source_snapshot_hash, claim_digest):
-            (Uuid, String, String, String, String, String) = sqlx::query_as(
-                "SELECT * FROM pipeline.execute_truth_review_request_v1($1,$2,$3,$4,$5,$6,$7,$8)",
-            )
-            .bind(run)
-            .bind(checked.instance.as_str())
-            .bind(&checked.scope.tenant_id)
-            .bind(&invocation.parent.run_id)
-            .bind(&execution.run_id)
-            .bind(&checked.execution_key)
-            .bind(proof.parent_start_bytes())
-            .bind(source)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(sql_error)?;
+        let (receipt, task_key, context_key, candidate_id, source_snapshot_hash, claim_digest): (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = sqlx::query_as(
+            "SELECT * FROM pipeline.execute_truth_review_request_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(run)
+        .bind(checked.instance.as_str())
+        .bind(&checked.scope.tenant_id)
+        .bind(&invocation.parent.run_id)
+        .bind(&execution.run_id)
+        .bind(&checked.execution_key)
+        .bind(proof.parent_start_bytes())
+        .bind(source)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(sql_error)?;
         let task = TruthReviewTaskIdentityV1 {
             task_key,
             context_key,

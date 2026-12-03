@@ -776,7 +776,10 @@ async fn main() -> Result<()> {
         if argument == std::ffi::OsStr::new("--export-truth-review-request-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
-            println!("{}", truth_review_request_owner::catalog_document(&build_id)?);
+            println!(
+                "{}",
+                truth_review_request_owner::catalog_document(&build_id)?
+            );
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--export-truth-source-catalog") {
