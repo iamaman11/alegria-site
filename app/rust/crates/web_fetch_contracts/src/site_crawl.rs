@@ -15,6 +15,7 @@ pub const MAX_CRAWL_PAGES_V1: u16 = 64;
 pub const MAX_CRAWL_DEPTH_V1: u8 = 8;
 pub const MAX_CRAWL_TOTAL_BYTES_V1: u32 = 16 * 1024 * 1024;
 pub const MAX_CRAWL_LINKS_PER_PAGE_V1: usize = 1024;
+pub const MAX_CRAWL_TOTAL_SECONDS_V1: u16 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +24,7 @@ pub struct SiteCrawlRequestV1 {
     pub max_pages: u16,
     pub max_depth: u8,
     pub max_total_bytes: u32,
+    pub max_total_seconds: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +32,17 @@ pub struct SiteCrawlRequestV1 {
 pub struct CrawlTargetV1 {
     pub url: String,
     pub depth: u8,
+}
+
+/// Only a successfully captured page may supply a final URL and links.
+/// Transport failure is an explicit terminal outcome for this target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrawlPageOutcomeV1 {
+    Captured {
+        final_url: String,
+        links: Vec<String>,
+    },
+    Failed,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -44,6 +57,8 @@ pub enum SiteCrawlPolicyErrorV1 {
     UnexpectedCompletion,
     #[error("capture exceeds the remaining total byte budget")]
     ByteBudgetExceeded,
+    #[error("capture exceeds the remaining total elapsed-time budget")]
+    TimeBudgetExceeded,
     #[error("too many discovered links on one page")]
     LinkBudgetExceeded,
 }
@@ -51,7 +66,8 @@ pub enum SiteCrawlPolicyErrorV1 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrawlProgressV1 {
     pub attempted_pages: u16,
-    pub accepted_body_bytes: u32,
+    pub observed_body_bytes: u32,
+    pub elapsed_millis: u64,
     pub queued_pages: usize,
 }
 
@@ -66,7 +82,8 @@ pub struct CrawlFrontierV1 {
     seen: BTreeSet<String>,
     outstanding: Option<CrawlTargetV1>,
     attempted_pages: u16,
-    accepted_body_bytes: u32,
+    observed_body_bytes: u32,
+    elapsed_millis: u64,
 }
 
 impl CrawlFrontierV1 {
@@ -75,6 +92,7 @@ impl CrawlFrontierV1 {
         if !(1..=MAX_CRAWL_PAGES_V1).contains(&request.max_pages)
             || request.max_depth > MAX_CRAWL_DEPTH_V1
             || !(1..=MAX_CRAWL_TOTAL_BYTES_V1).contains(&request.max_total_bytes)
+            || !(1..=MAX_CRAWL_TOTAL_SECONDS_V1).contains(&request.max_total_seconds)
             || request.seed.max_response_bytes > request.max_total_bytes
         {
             return Err(SiteCrawlPolicyErrorV1::InvalidBudget);
@@ -91,14 +109,16 @@ impl CrawlFrontierV1 {
             seen: BTreeSet::from([url]),
             outstanding: None,
             attempted_pages: 0,
-            accepted_body_bytes: 0,
+            observed_body_bytes: 0,
+            elapsed_millis: 0,
         })
     }
 
     pub fn progress(&self) -> CrawlProgressV1 {
         CrawlProgressV1 {
             attempted_pages: self.attempted_pages,
-            accepted_body_bytes: self.accepted_body_bytes,
+            observed_body_bytes: self.observed_body_bytes,
+            elapsed_millis: self.elapsed_millis,
             queued_pages: self.queued.len(),
         }
     }
@@ -110,8 +130,13 @@ impl CrawlFrontierV1 {
         if self.outstanding.is_some() {
             return Err(SiteCrawlPolicyErrorV1::TargetOutstanding);
         }
-        let remaining = self.request.max_total_bytes - self.accepted_body_bytes;
-        if remaining == 0 || self.attempted_pages >= self.request.max_pages {
+        let remaining = self.request.max_total_bytes - self.observed_body_bytes;
+        let remaining_millis =
+            u64::from(self.request.max_total_seconds) * 1000 - self.elapsed_millis;
+        if remaining == 0
+            || remaining_millis < 1000
+            || self.attempted_pages >= self.request.max_pages
+        {
             return Ok(None);
         }
         let Some(target) = self.queued.pop_front() else {
@@ -120,6 +145,7 @@ impl CrawlFrontierV1 {
         let mut request = self.request.seed.clone();
         request.source_url = target.url.clone();
         request.max_response_bytes = request.max_response_bytes.min(remaining);
+        request.timeout_seconds = request.timeout_seconds.min((remaining_millis / 1000).min(255) as u8);
         self.attempted_pages += 1;
         self.outstanding = Some(target.clone());
         Ok(Some((target, request)))
@@ -130,26 +156,41 @@ impl CrawlFrontierV1 {
     pub fn complete(
         &mut self,
         target: &CrawlTargetV1,
-        final_url: &str,
         observed_body_bytes: u32,
-        links: &[String],
+        elapsed_millis: u64,
+        outcome: CrawlPageOutcomeV1,
     ) -> Result<(), SiteCrawlPolicyErrorV1> {
         if self.outstanding.as_ref() != Some(target) {
             return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion);
         }
-        let remaining = self.request.max_total_bytes - self.accepted_body_bytes;
+        let remaining = self.request.max_total_bytes - self.observed_body_bytes;
         if observed_body_bytes > remaining.min(self.request.seed.max_response_bytes) {
             return Err(SiteCrawlPolicyErrorV1::ByteBudgetExceeded);
         }
-        if links.len() > MAX_CRAWL_LINKS_PER_PAGE_V1 {
-            return Err(SiteCrawlPolicyErrorV1::LinkBudgetExceeded);
+        let remaining_millis =
+            u64::from(self.request.max_total_seconds) * 1000 - self.elapsed_millis;
+        if elapsed_millis > remaining_millis {
+            return Err(SiteCrawlPolicyErrorV1::TimeBudgetExceeded);
         }
-        let mut final_request = self.request.seed.clone();
-        final_request.source_url = final_url.to_owned();
-        validate_static_web_fetch_request_v1(&final_request)?;
-        let base = Url::parse(final_url).map_err(|_| WebFetchPolicyError::InvalidUrl)?;
-        self.accepted_body_bytes += observed_body_bytes;
+        let page = match outcome {
+            CrawlPageOutcomeV1::Failed => None,
+            CrawlPageOutcomeV1::Captured { final_url, links } => {
+                if links.len() > MAX_CRAWL_LINKS_PER_PAGE_V1 {
+                    return Err(SiteCrawlPolicyErrorV1::LinkBudgetExceeded);
+                }
+                let mut final_request = self.request.seed.clone();
+                final_request.source_url = final_url.clone();
+                validate_static_web_fetch_request_v1(&final_request)?;
+                let base = Url::parse(&final_url).map_err(|_| WebFetchPolicyError::InvalidUrl)?;
+                Some((base, links))
+            }
+        };
+        self.observed_body_bytes += observed_body_bytes;
+        self.elapsed_millis += elapsed_millis;
         self.outstanding = None;
+        let Some((base, links)) = page else {
+            return Ok(());
+        };
         self.seen.insert(base.to_string());
         // A redirect may end at an already queued page. Avoid fetching it
         // again; the count already charged for the actual attempted request.
@@ -209,6 +250,7 @@ mod tests {
             max_pages: 3,
             max_depth: 1,
             max_total_bytes: 150,
+            max_total_seconds: 12,
         }
     }
 
@@ -224,39 +266,61 @@ mod tests {
         crawl
             .complete(
                 &root,
-                &root.url,
                 90,
-                &[
-                    "/z".into(),
-                    "/a".into(),
-                    "/a#duplicate".into(),
-                    "/".into(),
-                    "http://example.org/insecure".into(),
-                    "https://foreign.org/".into(),
-                    "https://127.0.0.1/".into(),
-                ],
+                7000,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links: vec![
+                        "/z".into(),
+                        "/a".into(),
+                        "/a#duplicate".into(),
+                        "/".into(),
+                        "http://example.org/insecure".into(),
+                        "https://foreign.org/".into(),
+                        "https://127.0.0.1/".into(),
+                    ],
+                },
             )
             .unwrap();
         let (next, reduced) = crawl.next_request().unwrap().unwrap();
         assert_eq!(next.url, "https://example.org/a");
         assert_eq!(next.depth, 1);
         assert_eq!(reduced.max_response_bytes, 60);
+        assert_eq!(reduced.timeout_seconds, 5);
         assert_eq!(
-            crawl.complete(&root, &root.url, 1, &[]),
+            crawl.complete(&root, 1, 0, CrawlPageOutcomeV1::Failed),
             Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion)
         );
         assert_eq!(
-            crawl.complete(&next, &next.url, 61, &[]),
+            crawl.complete(&next, 61, 0, CrawlPageOutcomeV1::Failed),
             Err(SiteCrawlPolicyErrorV1::ByteBudgetExceeded)
         );
-        crawl.complete(&next, &next.url, 50, &["/deeper".into()]).unwrap();
+        assert_eq!(
+            crawl.complete(&next, 50, 5001, CrawlPageOutcomeV1::Failed),
+            Err(SiteCrawlPolicyErrorV1::TimeBudgetExceeded)
+        );
+        crawl
+            .complete(
+                &next,
+                50,
+                3000,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: next.url.clone(),
+                    links: vec!["/deeper".into()],
+                },
+            )
+            .unwrap();
         let (last, reduced) = crawl.next_request().unwrap().unwrap();
         assert_eq!(last.url, "https://example.org/z");
         assert_eq!(reduced.max_response_bytes, 10);
-        crawl.complete(&last, &last.url, 10, &[]).unwrap();
+        assert_eq!(reduced.timeout_seconds, 2);
+        crawl
+            .complete(&last, 10, 2000, CrawlPageOutcomeV1::Failed)
+            .unwrap();
         assert!(crawl.next_request().unwrap().is_none());
         assert_eq!(crawl.progress().attempted_pages, 3);
-        assert_eq!(crawl.progress().accepted_body_bytes, 150);
+        assert_eq!(crawl.progress().observed_body_bytes, 150);
+        assert_eq!(crawl.progress().elapsed_millis, 12_000);
     }
 
     #[test]
@@ -270,7 +334,15 @@ mod tests {
         let mut crawl = CrawlFrontierV1::new(request()).unwrap();
         let (root, _) = crawl.next_request().unwrap().unwrap();
         assert!(matches!(
-            crawl.complete(&root, "https://foreign.org/", 10, &[]),
+            crawl.complete(
+                &root,
+                10,
+                1,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: "https://foreign.org/".into(),
+                    links: Vec::new(),
+                }
+            ),
             Err(SiteCrawlPolicyErrorV1::InvalidSeed(WebFetchPolicyError::HostNotAllowed))
         ));
     }
