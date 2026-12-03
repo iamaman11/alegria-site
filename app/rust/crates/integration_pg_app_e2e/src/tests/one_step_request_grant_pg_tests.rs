@@ -22,6 +22,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("manual task ownership", include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql")),
         ("manual completion", include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql")),
         ("manual completion input", include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql")),
+        ("generation one-send ledger", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -729,6 +730,178 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     let state: String = sqlx::query_scalar("SELECT job_status FROM pipeline.manual_llm_jobs WHERE task_id=$1")
         .bind(&task_id).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(state,"completed");
+
+    // SQL-only proof of the generation send fence; these synthetic bytes
+    // are not actual server History, verified evidence or a provider call.
+    let quote_issuer = format!("editorial_quote_{nonce}");
+    let generator = format!("editorial_generator_{nonce}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {quote_issuer} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {generator} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {quote_issuer},{generator};
+         GRANT INSERT ON pipeline.editorial_generation_admissions_v1 TO {quote_issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.begin_editorial_generation_v1(uuid,text,text,text,bytea,bytea,bytea,text,text,text),
+           pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint)
+           TO {generator},{foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    for role in [&quote_issuer,&generator] {
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(role).bind(&tenant).execute(&pg.pool).await.unwrap();
+    }
+    let quote_pool=sqlx::PgPool::connect(&as_role(&quote_issuer)).await.unwrap();
+    let gen_pool=sqlx::PgPool::connect(&as_role(&generator)).await.unwrap();
+    let paid_limits=serde_json::json!({
+        "max_admitted_source_bytes":65536,"max_effect_dispatches":1,
+        "max_provider_requests":1,"currency_code":"USD","max_charge_minor_units":1
+    });
+    let begin="SELECT * FROM pipeline.begin_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
+    let confirm="SELECT pipeline.confirm_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8)";
+    for complete_result in [false,true] {
+        let run=Uuid::new_v4();
+        let request=Uuid::new_v4();
+        let approval=Uuid::new_v4();
+        let parent_id=format!("alegria-operation-dag-v2-{run}");
+        let parent_run=Uuid::new_v4().to_string();
+        let child_run=Uuid::new_v4().to_string();
+        let plan="a".repeat(64);
+        let scope=serde_json::json!({"tenant_id":tenant,"run_id":run.to_string()});
+        let source=serde_json::to_vec(&serde_json::json!({
+            "scope":scope,"provider":"openai","model":"test-model",
+            "truth_snapshot_ref":"fixture-snapshot","max_output_tokens":1000,
+            "max_cost_usd_micros":10000
+        })).unwrap();
+        let source_hash=operation_protocol::owner_content_hash(&source);
+        let command_hash=operation_protocol::owner_content_hash(b"{}");
+        let body=b"{\"model\":\"test-model\"}";
+        let prompt_hash=operation_protocol::owner_content_hash(b"fixture-prompt");
+        let dispatch=operation_protocol::owner_content_hash(run.as_bytes());
+        let op=serde_json::json!({"id":"editorial.draft.generate","revision":1});
+        let parent=serde_json::to_vec(&serde_json::json!({
+            "schema_revision":6,"plan":{"hash":plan,"scope":scope,
+              "allowed_effects":["editorial.provider.generate"],
+              "nodes":[{"instance":"one_step","operation":op,
+                "inputs":{"input":{"source":"external","artifact":"source"}},
+                "permitted_effects":["editorial.provider.generate"]}]},
+            "admitted":{"source":{"schema":{"id":"editorial.generation_request","revision":1},
+                "scope":scope,"payload":source}},
+            "owner_commands":{"one_step":{"operation":op,"owner":"editorial_provider","command_bytes":[123,125]}}
+        })).unwrap();
+        let parent_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&parent).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(&plan).bind(&parent_id)
+            .execute(&business_pool).await.unwrap();
+        let expected=serde_json::json!({"schema_revision":1,"plan_hash":plan,
+            "command_hashes":{"one_step":command_hash},"source_payload_hashes":{"source":source_hash}});
+        for (sql,pool) in [(grant_fields,&approver_pool),(grant_insert,&issuer_pool)] {
+            sqlx::query(sql).bind(approval).bind(request).bind(run).bind(&tenant)
+                .bind("authenticated-ci-principal").bind("ci-bounded-approval-v1").bind(&context)
+                .bind("editorial.draft.generate").bind(1_i32).bind(&parent_id).bind(&plan)
+                .bind(expected.to_string()).bind(paid_limits.to_string()).execute(pool).await.unwrap();
+        }
+        let claim=Uuid::new_v4();
+        let reserve_paid=|| sqlx::query_scalar::<_,bool>(reserve)
+            .bind(request).bind(run).bind(&tenant).bind("authenticated-ci-principal")
+            .bind("ci-bounded-approval-v1").bind(&context).bind(&plan).bind(claim)
+            .fetch_one(&operator_pool);
+        assert!(!reserve_paid().await.unwrap(),"no quote cannot reserve");
+        let issue_quote=|pool: &sqlx::PgPool,cost:i64| {
+            let pool=pool.clone();
+            let source=source.clone();
+            let source_hash=source_hash.clone();
+            let command_hash=command_hash.clone();
+            let prompt_hash=prompt_hash.clone();
+            let tenant=tenant.clone();
+            async move {
+                sqlx::query("INSERT INTO pipeline.editorial_generation_admissions_v1
+                    (grant_id,run_id,tenant_id,instance_id,artifact_id,source_hash,command_hash,source_bytes,
+                    request_body,prompt_hash,provider,model,max_input_tokens,max_output_tokens,input_rate,
+                    output_rate,fixed_charge,max_cost,expires_at)
+                    VALUES ($1,$2,$3,'one_step','source',$4,$5,$6,$7,$8,'openai','test-model',
+                    2000,1000,1000000,2000000,1,$9,clock_timestamp()+interval '3 minutes')")
+                    .bind(request).bind(run).bind(tenant).bind(source_hash).bind(command_hash)
+                    .bind(source).bind(body.as_slice()).bind(prompt_hash).bind(cost).execute(&pool).await
+            }
+        };
+        assert!(issue_quote(&gen_pool,4001).await.is_err());
+        assert!(issue_quote(&quote_pool,4000).await.is_err(),"incorrect quote arithmetic");
+        issue_quote(&quote_pool,4001).await.unwrap();
+        assert!(reserve_paid().await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+            .bind(request).bind(claim).fetch_one(&operator_pool).await.unwrap());
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+            parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES ($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow','alegria-operation-dag-v2',
+                $6,$7,clock_timestamp()+interval '2 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
+            .bind(&plan).bind(&parent_sha).execute(&governance_pool).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+            .bind(request).bind(claim).bind(&parent_run).bind(&parent_sha)
+            .fetch_one(&operator_pool).await.unwrap());
+        let acquire=|pool: &sqlx::PgPool,request_body: &[u8]| {
+            let pool=pool.clone();
+            let request_body=request_body.to_vec();
+            let parent_run=parent_run.clone();
+            let child_run=child_run.clone();
+            let dispatch=dispatch.clone();
+            let parent=parent.clone();
+            let source=source.clone();
+            let source_hash=source_hash.clone();
+            let command_hash=command_hash.clone();
+            let prompt_hash=prompt_hash.clone();
+            async move {
+                sqlx::query_as::<_,(String,Option<Uuid>,Option<Vec<u8>>,Option<String>)>(begin)
+                    .bind(request).bind(parent_run).bind(child_run).bind(dispatch)
+                    .bind(parent).bind(source).bind(request_body).bind(source_hash)
+                    .bind(command_hash).bind(prompt_hash).fetch_one(&pool).await
+            }
+        };
+        assert!(acquire(&foreign_pool,body).await.is_err());
+        assert!(acquire(&gen_pool,b"changed").await.is_err());
+        let (left,right)=tokio::join!(acquire(&gen_pool,body),acquire(&gen_pool,body));
+        let (left,right)=(left.unwrap(),right.unwrap());
+        let (started,unknown)=if left.0=="started" {(left,right)} else {(right,left)};
+        assert_eq!(started.0,"started");
+        assert_eq!(unknown.0,"uncertain");
+        assert!(unknown.1.is_none());
+        let permit=started.1.unwrap();
+        assert!(sqlx::query("SELECT send_nonce FROM pipeline.editorial_generation_attempts_v1")
+            .fetch_one(&gen_pool).await.is_err(),"send permit cannot be read back");
+        if complete_result {
+            let response=b"provider-fixture";
+            let output=b"typed-output-fixture";
+            let commit=|nonce:Uuid,cost:i64,result:&[u8]| {
+                let pool=gen_pool.clone();
+                let result=result.to_vec();
+                let dispatch=dispatch.clone();
+                async move {
+                    sqlx::query_scalar::<_,String>(confirm).bind(request).bind(nonce).bind(dispatch)
+                        .bind(response.as_slice()).bind(result).bind(123_i64).bind(456_i32)
+                        .bind(cost).fetch_one(&pool).await
+                }
+            };
+            assert!(commit(Uuid::new_v4(),1036,output).await.is_err());
+            assert!(commit(permit,1035,output).await.is_err());
+            let sha=commit(permit,1036,output).await.unwrap();
+            assert_eq!(commit(permit,1036,output).await.unwrap(),sha);
+            assert!(commit(permit,1036,b"other").await.is_err());
+            let replay=acquire(&gen_pool,body).await.unwrap();
+            assert_eq!(replay,("confirmed".into(),None,Some(output.to_vec()),Some(sha)));
+        } else {
+            // New DB connection simulates loss of the original send permit.
+            let restarted=sqlx::PgPool::connect(&as_role(&generator)).await.unwrap();
+            let replay=acquire(&restarted,body).await.unwrap();
+            assert_eq!(replay,("uncertain".into(),None,None,None));
+            restarted.close().await;
+        }
+    }
+    quote_pool.close().await;
+    gen_pool.close().await;
+    eprintln!("CI_PG_EDITORIAL_GENERATION_ONE_SEND=PASS");
+
     restarted.close().await;
     task_pool.close().await;
     governance_pool.close().await;

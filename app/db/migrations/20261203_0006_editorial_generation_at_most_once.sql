@@ -64,6 +64,7 @@ REVOKE ALL ON pipeline.editorial_generation_admissions_v1,
 CREATE FUNCTION pipeline.editorial_generation_worker_identity_v1()
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
     SELECT pipeline.one_step_is_separate_login_v1()
+      AND NOT has_any_column_privilege(session_user,'pipeline.editorial_generation_attempts_v1','SELECT')
       AND NOT EXISTS (
         SELECT 1 FROM unnest(ARRAY[
           'pipeline.editorial_generation_admissions_v1',
@@ -99,6 +100,8 @@ BEGIN
        OR has_any_column_privilege(session_user,'pipeline.operation_dag_one_step_request_grants_v1','INSERT')
        OR has_function_privilege(session_user,
           'pipeline.begin_editorial_generation_v1(uuid,text,text,text,bytea,bytea,bytea,text,text,text)','EXECUTE')
+       OR has_function_privilege(session_user,
+          'pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint)','EXECUTE')
     THEN
         RAISE EXCEPTION 'editorial generation issuer identity denied' USING ERRCODE='AV001';
     END IF;
@@ -379,6 +382,17 @@ BEGIN
          AND sp.tenant_id=p_tenant_id AND sp.principal_id=p_principal_id
          AND sp.policy_id=p_policy_id
          AND pipeline.one_step_limits_within_v1(g.limits,sp.max_limits)
+  ) THEN RETURN FALSE; END IF;
+  -- Paid generation cannot use the raw-source exception instead of the
+  -- dedicated independently issued evidence/quote record.
+  IF g.operation_id='editorial.draft.generate' AND NOT (
+      g.operation_revision=1 AND g.operation_id='editorial.draft.generate'
+      AND EXISTS (SELECT 1 FROM pipeline.editorial_generation_admissions_v1 e
+          WHERE e.grant_id=g.request_id AND e.run_id=g.run_id AND e.tenant_id=g.tenant_id
+            AND e.issued_by<>session_user AND e.revoked_at IS NULL
+            AND e.expires_at>v_now+interval '90 seconds'
+            AND g.expected_start->'source_payload_hashes'->>e.artifact_id=e.source_hash
+            AND g.expected_start->'command_hashes'->>e.instance_id=e.command_hash)
   ) THEN RETURN FALSE; END IF;
   -- An approved zero-effect *pure calculation* may consume one exact-hash
   -- user-supplied DTO without claiming authenticated source provenance. Both
