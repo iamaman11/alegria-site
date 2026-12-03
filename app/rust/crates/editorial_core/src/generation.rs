@@ -38,7 +38,10 @@ impl PreparedEditorialGeneration {
         owner_content_hash(self.prompt.as_bytes())
     }
 
-    pub fn prepare(input: GenerateEditorialDraftInputV1, scope: &RunScope) -> Result<Self, Failure> {
+    pub fn prepare(
+        input: GenerateEditorialDraftInputV1,
+        scope: &RunScope,
+    ) -> Result<Self, Failure> {
         validate_generation_parameters(&input, scope)?;
         let brief = &input.assembly.brief;
         let provider = input.provider.provider_key();
@@ -61,27 +64,41 @@ impl PreparedEditorialGeneration {
                     target_audience: brief.target_audience.clone(),
                     expertise_goal: brief.expertise_goal.clone(),
                     truth_snapshot_ref: input.truth_snapshot_ref.clone(),
-                    section_templates: brief.sections.iter().map(|section| SectionTemplateBinding {
-                        section_role: section.role.clone(),
-                        heading: section.heading.clone(),
-                        required: section.required
-                            || (section.role == "related_pages" && !brief.required_link_targets.is_empty()),
-                        ..Default::default()
-                    }).collect(),
-                    verified_support: input.assembly.candidate_support.iter().map(|support| SeoVerifiedFactSupportState {
-                        support_ref: support.support_ref.clone(),
-                        role_type: support.role_type.clone(),
-                        freshness_class: support.freshness_class.clone(),
-                        fragment_text: support.fragment_text.clone(),
-                        source_url: support.source_url.clone(),
-                        ..Default::default()
-                    }).collect(),
-                    required_links: brief.required_link_targets.iter().map(|target| LinkRecommendationState {
-                        target_page_key: target.clone(),
-                        source_page_key: brief.page_node_key.clone(),
-                        required_flag: true,
-                        ..Default::default()
-                    }).collect(),
+                    section_templates: brief
+                        .sections
+                        .iter()
+                        .map(|section| SectionTemplateBinding {
+                            section_role: section.role.clone(),
+                            heading: section.heading.clone(),
+                            required: section.required
+                                || (section.role == "related_pages"
+                                    && !brief.required_link_targets.is_empty()),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    verified_support: input
+                        .assembly
+                        .candidate_support
+                        .iter()
+                        .map(|support| SeoVerifiedFactSupportState {
+                            support_ref: support.support_ref.clone(),
+                            role_type: support.role_type.clone(),
+                            freshness_class: support.freshness_class.clone(),
+                            fragment_text: support.fragment_text.clone(),
+                            source_url: support.source_url.clone(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    required_links: brief
+                        .required_link_targets
+                        .iter()
+                        .map(|target| LinkRecommendationState {
+                            target_page_key: target.clone(),
+                            source_page_key: brief.page_node_key.clone(),
+                            required_flag: true,
+                            ..Default::default()
+                        })
+                        .collect(),
                     ..Default::default()
                 }),
             }),
@@ -90,7 +107,11 @@ impl PreparedEditorialGeneration {
         if prompt.is_empty() || prompt.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
             return Err(Failure::InvalidRequest);
         }
-        Ok(Self { input, payload, prompt })
+        Ok(Self {
+            input,
+            payload,
+            prompt,
+        })
     }
 
     /// Render only the strict response of the selected provider/model.
@@ -99,8 +120,9 @@ impl PreparedEditorialGeneration {
         let response = decode_native_editorial_response(bytes)?;
         let provider = self.input.provider.provider_key();
         let model = &self.input.model;
-        let candidate = candidate_from_typed_provider_response(&self.payload, provider, model, &response)
-            .map_err(|_| Failure::InvalidDraft)?;
+        let candidate =
+            candidate_from_typed_provider_response(&self.payload, provider, model, &response)
+                .map_err(|_| Failure::InvalidDraft)?;
         let draft = native_draft_from_candidate(&self.payload, &candidate, provider, model)?;
         encode_editorial_draft_result(&draft)
     }
@@ -139,11 +161,16 @@ fn rounded_charge(tokens: u64, rate: u64) -> Result<u64, Failure> {
 
 impl EditorialBillingQuoteV1 {
     fn cost(&self, usage: EditorialUsageV1) -> Result<u64, Failure> {
-        rounded_charge(usage.billable_input_tokens, self.input_usd_micros_per_million_tokens)?
-            .checked_add(rounded_charge(u64::from(usage.billable_output_tokens),
-                self.output_usd_micros_per_million_tokens)?)
-            .and_then(|total| total.checked_add(self.fixed_charge_usd_micros))
-            .ok_or(Failure::InvalidBudget)
+        rounded_charge(
+            usage.billable_input_tokens,
+            self.input_usd_micros_per_million_tokens,
+        )?
+        .checked_add(rounded_charge(
+            u64::from(usage.billable_output_tokens),
+            self.output_usd_micros_per_million_tokens,
+        )?)
+        .and_then(|total| total.checked_add(self.fixed_charge_usd_micros))
+        .ok_or(Failure::InvalidBudget)
     }
 
     pub fn maximum_cost(&self, prepared: &PreparedEditorialGeneration) -> Result<u64, Failure> {
@@ -168,9 +195,11 @@ impl EditorialBillingQuoteV1 {
 
     /// Reconcile authoritative provider usage after the single call. A
     /// missing/mismatched report must never be treated as zero charge.
-    pub fn reconcile(&self, prepared: &PreparedEditorialGeneration, usage: EditorialUsageV1)
-        -> Result<u64, Failure>
-    {
+    pub fn reconcile(
+        &self,
+        prepared: &PreparedEditorialGeneration,
+        usage: EditorialUsageV1,
+    ) -> Result<u64, Failure> {
         let maximum = self.maximum_cost(prepared)?;
         if usage.billable_input_tokens == 0
             || usage.billable_input_tokens > self.max_billable_input_tokens
@@ -270,12 +299,17 @@ mod tests {
         assert_eq!(draft.page_node_key, "test-page");
         assert_eq!(draft.draft.truth_snapshot_ref, "snapshot-1");
         assert!(draft.draft.body_markdown.contains("15"));
-        assert_eq!(prepared.render_response(response.as_bytes()).unwrap(), (bytes, hash));
+        assert_eq!(
+            prepared.render_response(response.as_bytes()).unwrap(),
+            (bytes, hash)
+        );
         let invented = response.replace("15 дней", "16 дней");
         assert!(prepared.render_response(invented.as_bytes()).is_err());
         let duplicate = response.replace("\"timing\":[", "\"timing\":[],\"timing\":[");
         assert!(prepared.render_response(duplicate.as_bytes()).is_err());
-        assert!(prepared.render_response(br#"{"sections":{"timing":"free prose"}}"#).is_err());
+        assert!(prepared
+            .render_response(br#"{"sections":{"timing":"free prose"}}"#)
+            .is_err());
     }
 
     #[test]

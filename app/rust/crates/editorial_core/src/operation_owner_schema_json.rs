@@ -331,7 +331,9 @@ pub fn editorial_allowed_support(
     .collect()
 }
 
-pub fn prompt_from_input(input: &EditorialDraftGenerateInputPayload) -> Result<String, DomainError> {
+pub fn prompt_from_input(
+    input: &EditorialDraftGenerateInputPayload,
+) -> Result<String, DomainError> {
     let Some(request) = input.request.as_ref() else {
         return Err(DomainError::ValidationFailure {
             message: "editorial draft generation requires LlmDraftRequest".to_string(),
@@ -441,7 +443,6 @@ pub fn prompt_from_input(input: &EditorialDraftGenerateInputPayload) -> Result<S
         )
     ))
 }
-
 
 /// Strict native provider response: no Markdown envelope, duplicate keys,
 /// legacy free-form sections or additional fields.
