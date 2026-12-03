@@ -2,8 +2,9 @@
 //! The read is not a trusted adjudication receipt or permission to write.
 //! Only a separately credentialed caller may obtain this non-wire value.
 
-use operation_protocol::{owner_content_hash, RunScope};
-use sqlx::{PgPool, Row};
+use operation_protocol::{owner_content_hash, PlanHash, RunScope};
+use serde::{Deserialize, Serialize};
+use sqlx::{postgres::PgRow, PgPool, Row};
 use thiserror::Error;
 use truth_domain::operations::{
     BuildFactAssertionsInputV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
@@ -17,6 +18,8 @@ pub enum TruthSourceObservationError {
     InvalidRequest,
     #[error("Truth source reader is not an independent tenant LOGIN")]
     ReaderDenied,
+    #[error("no live independent business root matches tenant, context, run and plan")]
+    BusinessRunDenied,
     #[error("tenant source snapshot is missing, invalid or outside read bounds")]
     SourceUnavailable,
     #[error("stored source bytes differ from their exact hashes")]
@@ -111,15 +114,91 @@ impl PgTruthSourceObservation {
 }
 
 fn database_error(error: sqlx::Error) -> TruthSourceObservationError {
-    if error
-        .as_database_error()
-        .and_then(|error| error.code())
-        .is_some_and(|code| code == "42501")
-    {
-        TruthSourceObservationError::ReaderDenied
-    } else {
-        TruthSourceObservationError::Database(error)
+    match error.as_database_error().and_then(|error| error.code()).as_deref() {
+        Some("42501") => TruthSourceObservationError::ReaderDenied,
+        Some("AV001") => TruthSourceObservationError::BusinessRunDenied,
+        _ => TruthSourceObservationError::Database(error),
     }
+}
+
+/// Typed input for the run-bound reader. Equality with actual Temporal
+/// History must be established by the future owner Activity, not by serde.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TruthSourceRunRequestV1 {
+    pub scope: RunScope,
+    pub context_key: String,
+    pub plan_hash: PlanHash,
+    pub section_id: i64,
+}
+
+impl TruthSourceRunRequestV1 {
+    pub fn validate(&self) -> Result<Uuid, TruthSourceObservationError> {
+        use TruthSourceObservationError as Error;
+
+        let run_id = Uuid::parse_str(&self.scope.run_id).map_err(|_| Error::InvalidRequest)?;
+        let digest = self.plan_hash.as_str();
+        if run_id.is_nil()
+            || run_id.to_string() != self.scope.run_id
+            || self.scope.tenant_id.trim().is_empty()
+            || self.scope.tenant_id.trim() != self.scope.tenant_id
+            || self.context_key.trim().is_empty()
+            || self.context_key.trim() != self.context_key
+            || self.section_id <= 0
+            || digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(run_id)
+    }
+}
+
+/// Non-wire proof of one PostgreSQL observation from a live business root.
+/// Not a bearer token, not a Temporal receipt, and not a write authorization.
+#[derive(Debug)]
+pub struct PgRunTruthSourceObservation {
+    plan_hash: PlanHash,
+    observation: PgTruthSourceObservation,
+}
+
+impl PgRunTruthSourceObservation {
+    pub fn plan_hash(&self) -> &PlanHash {
+        &self.plan_hash
+    }
+
+    pub fn observation(&self) -> &PgTruthSourceObservation {
+        &self.observation
+    }
+}
+
+pub async fn observe_truth_source_for_run(
+    pool: &PgPool,
+    request: &TruthSourceRunRequestV1,
+) -> Result<PgRunTruthSourceObservation, TruthSourceObservationError> {
+    let run_id = request.validate()?;
+    let row = sqlx::query("SELECT * FROM pipeline.observe_truth_source_for_run_v1($1,$2,$3,$4,$5)")
+        .bind(&request.scope.tenant_id)
+        .bind(&request.context_key)
+        .bind(run_id)
+        .bind(request.plan_hash.as_str())
+        .bind(request.section_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?
+        .ok_or(TruthSourceObservationError::SourceUnavailable)?;
+    let observation = decode_observation(
+        row,
+        &request.scope,
+        &request.context_key,
+        request.section_id,
+    )?;
+    Ok(PgRunTruthSourceObservation {
+        plan_hash: request.plan_hash.clone(),
+        observation,
+    })
 }
 
 /// Read the canonical section and its actual parent under the independently
@@ -149,6 +228,16 @@ pub async fn observe_truth_source(
         .await
         .map_err(database_error)?
         .ok_or(Error::SourceUnavailable)?;
+    decode_observation(row, scope, context_key, section_id)
+}
+
+fn decode_observation(
+    row: PgRow,
+    scope: &RunScope,
+    context_key: &str,
+    section_id: i64,
+) -> Result<PgTruthSourceObservation, TruthSourceObservationError> {
+    use TruthSourceObservationError as Error;
 
     let raw_html: String = row.try_get("raw_html").map_err(database_error)?;
     let page_hash: String = row.try_get("page_hash").map_err(database_error)?;

@@ -3,9 +3,10 @@
 #[tokio::test]
 #[serial]
 async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
-    use operation_protocol::{owner_content_hash, RunScope};
+    use operation_protocol::{operation_dag_parent_workflow_id_v2, owner_content_hash, PlanHash, RunScope};
     use postgres_store::truth_source_observation::{
-        observe_truth_source, TruthSourceObservationError as Error,
+        observe_truth_source, observe_truth_source_for_run, TruthSourceObservationError as Error,
+        TruthSourceRunRequestV1,
     };
     use truth_domain::operations::{
         BuildFactAssertionsInputV1, BuildFactAssertionsV1, ExtractedFactV1,
@@ -21,27 +22,61 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     .await
     .expect("apply forward-only Truth policy migration");
 
-    // Reuse existing canonical context ownership; no fake generic context.
-    let fixture = pg_v3_seed_review_fixture(&pg.pool).await;
-    let context = fixture.command.context_key;
-    let tenant = fixture.command.scope.tenant_id;
+    // The existing business-root owner migrations are applied to the
+    // disposable schema exactly as in the external-source PG acceptance.
+    for migration in [
+        include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261125_0018_pg_generic_owner_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0019_qdrant_generic_owner_v3.sql"),
+        include_str!("../../../../../db/migrations/20261125_0020_operation_dag_run_governance_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0021_pg_vector_projection_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0022_pg_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+
+    // Generic kitchen project, with no manufactured visa business record.
+    let nonce = Uuid::new_v4().simple().to_string();
+    let context = format!("kitchen-research:{nonce}");
+    let tenant = format!("ci-kitchen-tenant-{nonce}");
+    sqlx::query(
+        "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES ($1,$2)",
+    )
+    .bind(&context)
+    .bind(&tenant)
+    .execute(&pg.pool)
+    .await
+    .expect("generic context ownership must not depend on a visa row");
+    let is_visa: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM kb.visa_contexts WHERE context_key=$1)",
+    )
+    .bind(&context)
+    .fetch_one(&pg.pool)
+    .await
+    .unwrap();
+    assert!(!is_visa);
     let scope = RunScope {
         tenant_id: tenant.clone(),
         run_id: Uuid::new_v4().to_string(),
     };
-    let nonce = Uuid::new_v4().simple().to_string();
     let curator = format!("truth_curator_{nonce}");
     let reader = format!("truth_reader_{nonce}");
     let foreign = format!("truth_foreign_{nonce}");
+    let issuer = format!("truth_business_{nonce}");
     let password = "disposable_truth_source_policy_test";
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {curator} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {reader} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {foreign} LOGIN NOINHERIT PASSWORD '{password}';
-         GRANT USAGE ON SCHEMA pipeline TO {curator},{reader},{foreign};
+         CREATE ROLE {issuer} LOGIN NOINHERIT PASSWORD '{password}';
+         GRANT USAGE ON SCHEMA pipeline TO {curator},{reader},{foreign},{issuer};
+         GRANT INSERT,SELECT,UPDATE(revoked_at)
+             ON pipeline.operation_dag_business_runs_v1 TO {issuer};
          GRANT EXECUTE ON FUNCTION pipeline.confirm_truth_source_policy_v1(TEXT,TEXT,TEXT,TEXT),
              pipeline.revoke_truth_source_policy_v1(TEXT,TEXT,UUID) TO {curator};
-         GRANT EXECUTE ON FUNCTION pipeline.observe_truth_source_v1(TEXT,TEXT,BIGINT)
+         GRANT EXECUTE ON FUNCTION pipeline.observe_truth_source_v1(TEXT,TEXT,BIGINT),
+             pipeline.observe_truth_source_for_run_v1(TEXT,TEXT,UUID,TEXT,BIGINT)
              TO {reader},{foreign};"
     )))
     .execute(&pg.pool)
@@ -49,12 +84,13 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     .unwrap();
     sqlx::query(
         "INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id)
-         VALUES ($1::name,$3),($2::name,$3),($4::name,'foreign-tenant')",
+         VALUES ($1::name,$3),($2::name,$3),($4::name,'foreign-tenant'),($5::name,$3)",
     )
     .bind(&curator)
     .bind(&reader)
     .bind(&tenant)
     .bind(&foreign)
+    .bind(&issuer)
     .execute(&pg.pool)
     .await
     .unwrap();
@@ -68,6 +104,7 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     let curator_pool = sqlx::PgPool::connect(&login(&curator)).await.unwrap();
     let reader_pool = sqlx::PgPool::connect(&login(&reader)).await.unwrap();
     let foreign_pool = sqlx::PgPool::connect(&login(&foreign)).await.unwrap();
+    let issuer_pool = sqlx::PgPool::connect(&login(&issuer)).await.unwrap();
 
     let source_key = format!("https://example.test/{nonce}/warranty");
     let section_text = "Furniture warranty is 5 years.";
@@ -156,6 +193,108 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     assert!(matches!(
         observe_truth_source(&pg.pool, &scope, &context, section_id).await,
         Err(Error::ReaderDenied)
+    ));
+
+    // The reader cannot mint its own business root. A separate native
+    // issuer registers a generic immutable plan, once for the whole run.
+    let request = TruthSourceRunRequestV1 {
+        scope: scope.clone(),
+        context_key: context.clone(),
+        plan_hash: PlanHash("a".repeat(64)),
+        section_id,
+    };
+    assert!(matches!(
+        observe_truth_source_for_run(&reader_pool, &request).await,
+        Err(Error::BusinessRunDenied)
+    ));
+    let run_id = request.validate().unwrap();
+    let parent_id = operation_dag_parent_workflow_id_v2(&scope.run_id);
+    let issue_sql = "INSERT INTO pipeline.operation_dag_business_runs_v1
+        (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+        VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')";
+    assert!(sqlx::query(issue_sql)
+        .bind(run_id)
+        .bind(&tenant)
+        .bind(&context)
+        .bind(request.plan_hash.as_str())
+        .bind(&parent_id)
+        .execute(&reader_pool)
+        .await
+        .is_err());
+    sqlx::query(issue_sql)
+        .bind(run_id)
+        .bind(&tenant)
+        .bind(&context)
+        .bind(request.plan_hash.as_str())
+        .bind(&parent_id)
+        .execute(&issuer_pool)
+        .await
+        .unwrap();
+    let bound = observe_truth_source_for_run(&reader_pool, &request)
+        .await
+        .unwrap();
+    assert_eq!(bound.plan_hash(), &request.plan_hash);
+    assert_eq!(bound.observation().scope(), &scope);
+    assert_eq!(bound.observation().context_key(), context.as_str());
+    assert_eq!(bound.observation().confirmation_id(), confirmation_id);
+    let mut wrong = request.clone();
+    wrong.plan_hash = PlanHash("b".repeat(64));
+    assert!(matches!(
+        observe_truth_source_for_run(&reader_pool, &wrong).await,
+        Err(Error::BusinessRunDenied)
+    ));
+    wrong = request.clone();
+    wrong.scope.run_id = Uuid::new_v4().to_string();
+    assert!(matches!(
+        observe_truth_source_for_run(&reader_pool, &wrong).await,
+        Err(Error::BusinessRunDenied)
+    ));
+    wrong = request.clone();
+    wrong.scope.run_id = "noncanonical".into();
+    assert!(matches!(
+        observe_truth_source_for_run(&reader_pool, &wrong).await,
+        Err(Error::InvalidRequest)
+    ));
+    assert!(matches!(
+        observe_truth_source_for_run(&foreign_pool, &request).await,
+        Err(Error::ReaderDenied)
+    ));
+    // Reader cannot observe another tenant by substituting its own scope
+    // and still requesting the original context.
+    wrong = request.clone();
+    wrong.scope.tenant_id = "foreign-tenant".into();
+    assert!(matches!(
+        observe_truth_source_for_run(&foreign_pool, &wrong).await,
+        Err(Error::ReaderDenied)
+    ));
+    let expired = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,issued_at,expires_at)
+         VALUES ($1,$2,$3,$4,$5,now()-interval '2 hours',now()-interval '1 hour')",
+    )
+    .bind(expired)
+    .bind(&tenant)
+    .bind(&context)
+    .bind(request.plan_hash.as_str())
+    .bind(operation_dag_parent_workflow_id_v2(&expired.to_string()))
+    .execute(&issuer_pool)
+    .await
+    .unwrap();
+    wrong = request.clone();
+    wrong.scope.run_id = expired.to_string();
+    assert!(matches!(
+        observe_truth_source_for_run(&reader_pool, &wrong).await,
+        Err(Error::BusinessRunDenied)
+    ));
+    sqlx::query("UPDATE pipeline.operation_dag_business_runs_v1 SET revoked_at=now() WHERE run_id=$1")
+        .bind(run_id)
+        .execute(&issuer_pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        observe_truth_source_for_run(&reader_pool, &request).await,
+        Err(Error::BusinessRunDenied)
     ));
 
     let input = BuildFactAssertionsInputV1 {
