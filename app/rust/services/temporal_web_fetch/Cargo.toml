@@ -6,6 +6,7 @@ edition = "2021"
 # Independent Web owner. Compilation is not installation or live admission.
 [dependencies]
 anyhow = { workspace = true }
+futures = { workspace = true }
 operation_protocol = { path = "../../crates/operation_protocol" }
 sqlx = { workspace = true }
 temporal_owner_history = { path = "../../crates/temporal_owner_history" }

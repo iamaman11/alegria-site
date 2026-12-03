@@ -5762,6 +5762,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "chrono",
+ "futures",
  "operation_protocol",
  "reqwest 0.13.5",
  "scraper",
