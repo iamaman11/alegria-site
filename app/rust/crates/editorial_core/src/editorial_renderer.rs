@@ -9,8 +9,8 @@ use contracts::generated::alegria::temporal::v1::{
     ClaimLedgerEntry, EditorialDraftGenerateInputPayload, LlmDraftCandidate, LlmDraftRequest,
     RenderedContentBlock, SeoDraftSectionState,
 };
-use primitives::errors::DomainError;
 use editorial_domain::editorial::{factual_role, support_traceability_label};
+use primitives::errors::DomainError;
 
 use crate::editorial_wire::block_plan as planned_content_blocks;
 use crate::editorial_wire::supports_for_role;
@@ -173,10 +173,8 @@ pub fn build_deterministic_candidate(
                 });
             }
         }
-        let section_key = primitives::hash::artifact_key(
-            "draft_section",
-            &[page_node_key, &block.section_role],
-        );
+        let section_key =
+            primitives::hash::artifact_key("draft_section", &[page_node_key, &block.section_role]);
         markdown.push_str("## ");
         markdown.push_str(&heading);
         markdown.push_str("\n\n");

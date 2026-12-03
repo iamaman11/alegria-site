@@ -85,7 +85,9 @@ pub fn supports_for_role<'a>(
 ) -> Vec<&'a SeoVerifiedFactSupportState> {
     support
         .iter()
-        .filter(|entry| editorial_domain::editorial::role_matches_section(&entry.role_type, section_role))
+        .filter(|entry| {
+            editorial_domain::editorial::role_matches_section(&entry.role_type, section_role)
+        })
         .collect()
 }
 
@@ -306,7 +308,10 @@ mod localized_claim_tests {
         claim: &ClaimLedgerEntry,
         support: &[SeoVerifiedFactSupportState],
     ) -> Result<(), editorial_domain::editorial::EditorialClaimError> {
-        editorial_domain::editorial::validate_editorial_claim(claim_view(claim), &support_views(support))
+        editorial_domain::editorial::validate_editorial_claim(
+            claim_view(claim),
+            &support_views(support),
+        )
     }
 
     fn render_editorial_claim(

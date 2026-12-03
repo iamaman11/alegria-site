@@ -50,7 +50,8 @@ pub fn catalog_document(build_id: &str) -> Result<serde_json::Value> {
 
 /// Existing PG catalog export boundary, not a second catalog authority.
 pub fn manual_editorial_catalog_document(build_id: &str) -> Result<serde_json::Value> {
-    let contract = editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
+    let contract =
+        editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
     let schemas = editorial_core::operation_owner_schema_json::editorial_effect_owner_schemas()?;
     Ok(serde_json::json!({
         "schema_revision": 3,
@@ -199,9 +200,10 @@ mod tests {
         let document = manual_editorial_catalog_document(&build_id).unwrap();
         let entries = document["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 1);
-        let contract = editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
-        let schemas = editorial_core::operation_owner_schema_json::editorial_effect_owner_schemas()
-            .unwrap();
+        let contract =
+            editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
+        let schemas =
+            editorial_core::operation_owner_schema_json::editorial_effect_owner_schemas().unwrap();
         assert_eq!(
             entries[0]["contract"],
             serde_json::to_value(&contract).unwrap()
@@ -212,7 +214,10 @@ mod tests {
         );
         assert_eq!(
             entries[0]["route"],
-            serde_json::to_value(super::super::manual_editorial_owner::compiled_route(&build_id).unwrap()).unwrap()
+            serde_json::to_value(
+                super::super::manual_editorial_owner::compiled_route(&build_id).unwrap()
+            )
+            .unwrap()
         );
         assert!(manual_editorial_catalog_document("development").is_err());
     }

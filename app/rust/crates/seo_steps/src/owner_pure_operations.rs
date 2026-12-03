@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{opportunity_build_step, procedural_extraction_step, serp_normalize_step};
 
-pub use operation_protocol::OwnerPureOperation;
 use editorial_core::owner_pure_operations::{canonical_editorial_role, pure_contract};
 pub use editorial_core::owner_pure_operations::{
     AssembleEditorialDraft, EditorialAssemblyBlockV1, EditorialAssemblyBriefV1,
@@ -37,6 +36,7 @@ pub use editorial_core::owner_pure_operations::{
     EditorialDraftInputV1, EditorialNormalizationFailureV1, EditorialNormalizedRevisionV1,
     EditorialQualityPolicyV1, NormalizeEditorialDraft,
 };
+pub use operation_protocol::OwnerPureOperation;
 
 /// The source owner's explicit, versioned contract list; it is not a
 /// separately installed trusted route catalog or worker readiness proof.
