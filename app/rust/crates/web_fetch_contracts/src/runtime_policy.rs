@@ -30,6 +30,18 @@ pub struct OperatorFetchPolicyV1 {
     pub timeout_seconds: u8,
 }
 
+impl OperatorFetchPolicyV1 {
+    /// Check the exact requested host set and limits before committing an
+    /// external effect permit. The live transport still checks every hop.
+    pub fn authorize(&self, request: &WebFetchRequestV1) -> Result<(), RuntimeWebFetchError> {
+        let operator_hosts = check_operator_admission(request, self)?;
+        if !checked_allowed_hosts(&request.allowed_hosts)?.is_subset(&operator_hosts) {
+            return Err(RuntimeWebFetchError::OperatorHostDenied);
+        }
+        Ok(())
+    }
+}
+
 /// A pre-connect decision. Transport must connect to `pinned_address`
 /// without performing a second, independent hostname resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -34,7 +34,7 @@ use web_fetch_contracts::operation_owner_schema_json::{
     decode_web_request, validate_web_owner_request, verify_web_result_bytes, web_owner_schemas,
     WebRequestV1,
 };
-use web_fetch_contracts::runtime_policy::{check_operator_admission, OperatorFetchPolicyV1};
+use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
 use web_fetch_contracts::site_crawl::{OperatorSiteCrawlPolicyV1, WebSiteCrawlV1};
 use web_fetch_contracts::WebPublicPageFetchV1;
 
@@ -149,7 +149,10 @@ fn prepare_invocation(invocation: &OwnerInvocationV1) -> Result<(&[u8], WebReque
         "Web invocation mismatch"
     );
     let (port, schema) = contract.inputs.iter().next().context("missing Web port")?;
-    let bound = invocation.bound_inputs.get(port).context("missing Web input")?;
+    let bound = invocation
+        .bound_inputs
+        .get(port)
+        .context("missing Web input")?;
     ensure!(
         matches!(&bound.source,ArtifactBinding::External{artifact} if artifact==&bound.artifact_id)
             && bound.produced_evidence.is_none()
@@ -186,7 +189,12 @@ enum Decision {
 
 impl BeginResult {
     fn decide(self, tenant: &str, request: &WebRequestV1) -> Result<Decision> {
-        match (self.state.as_str(), self.send_permit, self.result, self.result_hash) {
+        match (
+            self.state.as_str(),
+            self.send_permit,
+            self.result,
+            self.result_hash,
+        ) {
             ("started", Some(permit), None, None) if !permit.is_nil() => {
                 let allowed_hosts: BTreeSet<String> = self
                     .allowed_hosts
@@ -218,7 +226,7 @@ impl BeginResult {
                 };
                 match request {
                     WebRequestV1::Page(input) => {
-                        check_operator_admission(input, &policy.fetch)?;
+                        policy.fetch.authorize(input)?;
                     }
                     WebRequestV1::Crawl(input) => policy.authorize(input)?,
                 }
@@ -266,8 +274,8 @@ impl WebActivities {
         verify_web_result_bytes(request, &payload)
             .map_err(|_| terminal("web.owner.result_invalid"))?;
         let checked = &invocation.checked_dispatch;
-        let contract = contract(&checked.operation)
-            .map_err(|_| terminal("web.owner.result_invalid"))?;
+        let contract =
+            contract(&checked.operation).map_err(|_| terminal("web.owner.result_invalid"))?;
         let (port, schema) = contract
             .outputs
             .into_iter()
@@ -372,24 +380,22 @@ impl WebActivities {
                 // executor. SQL is already committed; no automatic resend.
                 let owned_request = request.clone();
                 let root = self.archive_root.clone();
-                let payload = tokio::task::spawn_blocking(move || {
-                    capture(&owned_request, &policy, &root)
-                })
-                .await
-                .map_err(|_| terminal("web.owner.outcome_unknown"))?
-                .map_err(|_| terminal("web.owner.capture_or_archive_failed"))?;
+                let payload =
+                    tokio::task::spawn_blocking(move || capture(&owned_request, &policy, &root))
+                        .await
+                        .map_err(|_| terminal("web.owner.outcome_unknown"))?
+                        .map_err(|_| terminal("web.owner.capture_or_archive_failed"))?;
                 let sha = self.result_sha(&payload).await?;
                 let result = self.result(invocation, &request, payload.clone(), &sha)?;
                 let mut confirmation = self.pool.begin().await.map_err(read_error)?;
-                let stored: String = sqlx::query_scalar(
-                    "SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)",
-                )
-                .bind(&checked.execution_key)
-                .bind(permit)
-                .bind(payload)
-                .fetch_one(&mut *confirmation)
-                .await
-                .map_err(read_error)?;
+                let stored: String =
+                    sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+                        .bind(&checked.execution_key)
+                        .bind(permit)
+                        .bind(payload)
+                        .fetch_one(&mut *confirmation)
+                        .await
+                        .map_err(read_error)?;
                 if stored != sha {
                     return Err(terminal("web.owner.receipt_conflict"));
                 }

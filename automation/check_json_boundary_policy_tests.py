@@ -55,6 +55,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
     def test_new_pure_owner_json_is_exact_and_does_not_exempt_domain_modules(self) -> None:
         self.assertEqual(PURE_OWNER_LOCAL_JSON_BOUNDARIES, {
             "app/rust/crates/acquisition/src/operation_owner_schema_json.rs",
+            "app/rust/crates/web_fetch_contracts/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/main.rs",
             "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/synthetic_one_step_json.rs",
@@ -75,6 +76,10 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
         for relative in (
             "app/rust/crates/acquisition/src/operations.rs",
             "app/rust/crates/acquisition/src/new_owner_json.rs",
+            "app/rust/crates/web_fetch_contracts/src/runtime_policy.rs",
+            "app/rust/crates/web_fetch_contracts/src/site_crawl.rs",
+            "app/rust/services/temporal_web_fetch/src/main.rs",
+            "app/rust/services/temporal_web_fetch/src/transport.rs",
             "app/rust/services/temporal_acquisition_pure/src/new_owner_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/unreviewed_pilot_fixture_json.rs",
             "app/rust/crates/truth_domain/src/operations.rs",
