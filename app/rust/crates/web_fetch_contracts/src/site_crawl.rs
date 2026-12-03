@@ -241,7 +241,7 @@ impl CrawlFrontierV1 {
             {
                 continue;
             }
-            let Ok(mut url) = base.join(link) else {
+            let Ok(mut url) = base.join(&link) else {
                 continue;
             };
             url.set_fragment(None);

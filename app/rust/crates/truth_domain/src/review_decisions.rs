@@ -127,6 +127,43 @@ pub struct TruthReviewRecordedV1 {
     pub recording: TruthReviewRecordingV1,
 }
 
+/// Independent review request refers to an existing candidate and its
+/// source version. The native owner must prove tenant, run and source
+/// authority separately; these values are not authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthReviewRequestInputV1 {
+    pub context_key: String,
+    pub candidate_id: String,
+    pub source_snapshot_hash: String,
+}
+
+impl TruthReviewRequestInputV1 {
+    pub fn is_well_formed(&self) -> bool {
+        [
+            self.context_key.as_str(),
+            self.candidate_id.as_str(),
+            self.source_snapshot_hash.as_str(),
+        ]
+        .iter()
+        .all(|value| {
+            !value.is_empty()
+                && value.len() <= 512
+                && value.trim() == *value
+                && !value.chars().any(char::is_control)
+        })
+    }
+}
+
+/// Transaction result, not a separately issued durable owner receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthReviewRequestedV1 {
+    pub task: TruthReviewTaskIdentityV1,
+    pub queue_state: TruthReviewQueueStateV1,
+    pub created: bool,
+}
+
 impl TruthReviewTaskIdentityV1 {
     pub fn is_well_formed(&self) -> bool {
         [

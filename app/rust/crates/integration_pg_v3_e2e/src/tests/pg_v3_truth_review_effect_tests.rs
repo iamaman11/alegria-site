@@ -455,6 +455,12 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     let postgres = PostgresHarness::start()
         .await
         .expect("start disposable real application PostgreSQL");
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261203_0010_exact_truth_review_request.sql"
+    ))
+    .execute(&postgres.pool)
+    .await
+    .expect("install exact candidate review migration");
     let effect_pool = pg_v3_unprivileged_effect_pool(&postgres).await;
 
     // A stolen Worker DB credential is not an HITL adjudicator and cannot
@@ -963,5 +969,109 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     ));
     pg_v3_assert_no_effect(&postgres.pool, &stale).await;
     eprintln!("CI_PG_V3_NEWER_TRUTH_FENCE=PASS");
+    // The exact adapter uses the same queue policy, but cannot create or
+    // supersede another candidate's review. This is a physical transaction
+    // proof using the fixture's DBA pool, not native owner admission.
+    use postgres_store::sqlx_hitl_adapter::{
+        decide_truth_candidate_review_exact, read_truth_review_identity,
+        request_truth_candidate_review_exact,
+    };
+    use truth_domain::review_decisions::{
+        TruthHumanReviewDecisionV1, TruthReviewQueueStateV1, TruthReviewRecordingV1,
+        TruthReviewRequestInputV1, TruthReviewerDecisionInputV1,
+    };
+    let exact = pg_v3_seed_review_fixture(&postgres.pool).await;
+    let sibling_id = format!("{}-sibling", exact.candidate_id);
+    sqlx::query(
+        "INSERT INTO extracted.rule_candidates
+         (rule_candidate_id, context_key, raw_section_id, role, concept_canonical_key,
+          raw_mention, confidence, evidence_section_id, evidence_quote,
+          span_start, span_end, source_key, source_snapshot_hash,
+          llm_provider, llm_model, prompt_version, epistemic_status, tenant_id)
+         SELECT $2, context_key, raw_section_id, 'STEP', concept_canonical_key,
+          raw_mention, confidence, evidence_section_id, evidence_quote,
+          span_start, span_end, source_key, source_snapshot_hash,
+          llm_provider, llm_model, prompt_version, epistemic_status, tenant_id
+         FROM extracted.rule_candidates WHERE rule_candidate_id = $1",
+    )
+    .bind(&exact.candidate_id)
+    .bind(&sibling_id)
+    .execute(&postgres.pool)
+    .await
+    .unwrap();
+    let request = TruthReviewRequestInputV1 {
+        context_key: exact.command.context_key.clone(),
+        candidate_id: exact.candidate_id.clone(),
+        source_snapshot_hash: "pg-v3-immutable-source".into(),
+    };
+    let tenant = &exact.command.scope.tenant_id;
+    let run_id = exact.command.run_id.to_string();
+    assert!(request_truth_candidate_review_exact(&effect_pool, tenant, &run_id, &request)
+        .await
+        .is_err());
+    assert!(request_truth_candidate_review_exact(&postgres.pool, "foreign", &run_id, &request)
+        .await
+        .is_err());
+    let created = request_truth_candidate_review_exact(&postgres.pool, tenant, &run_id, &request)
+        .await
+        .unwrap();
+    assert!(created.created);
+    assert_eq!(created.queue_state, TruthReviewQueueStateV1::Open);
+    let repeated = request_truth_candidate_review_exact(&postgres.pool, tenant, &run_id, &request)
+        .await
+        .unwrap();
+    assert!(!repeated.created);
+    assert_eq!(created.task, repeated.task);
+    let sibling_tasks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM site.seo_hitl_tasks WHERE blocking_execution_key = $1",
+    )
+    .bind(&sibling_id)
+    .fetch_one(&postgres.pool)
+    .await
+    .unwrap();
+    assert_eq!(sibling_tasks, 0);
+    let decision = TruthReviewerDecisionInputV1 {
+        decision: TruthHumanReviewDecisionV1::Approve,
+        reason: "Exact source reviewed.".into(),
+    };
+    let mut wrong = created.task.clone();
+    wrong.claim_digest = "0".repeat(64);
+    assert!(decide_truth_candidate_review_exact(&postgres.pool, &wrong, "truth_reviewer", &decision)
+        .await
+        .is_err());
+    let recorded = decide_truth_candidate_review_exact(
+        &postgres.pool,
+        &created.task,
+        "truth_reviewer",
+        &decision,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorded.recording, TruthReviewRecordingV1::Recorded);
+    assert_eq!(recorded.queue_state, TruthReviewQueueStateV1::InReview);
+    let repeated_vote = decide_truth_candidate_review_exact(
+        &postgres.pool,
+        &created.task,
+        "truth_reviewer",
+        &decision,
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeated_vote.recording, TruthReviewRecordingV1::AlreadyRecorded);
+    assert_eq!(
+        read_truth_review_identity(&postgres.pool, &created.task.task_key)
+            .await
+            .unwrap(),
+        created.task
+    );
+    let status: String = sqlx::query_scalar(
+        "SELECT epistemic_status FROM extracted.rule_candidates WHERE rule_candidate_id = $1",
+    )
+    .bind(&exact.candidate_id)
+    .fetch_one(&postgres.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "needs_hitl", "human vote must never grant Verified");
+    eprintln!("CI_PG_EXACT_TRUTH_REVIEW_REQUEST_AND_SUBMIT=PASS");
     eprintln!("CI_PG_V3_POSTGRES_E2E=PASS");
 }
