@@ -521,15 +521,15 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seo_steps::owner_pure_operations::{
-        BuildInformationArchitecture, ExtractProceduralRules, NormalizeSerpQueries,
-        RecommendInternalLinks, RedactEditorialPii,
-    };
     use operation_protocol::{
         canonical_owner_dispatch_input_bytes, checked_execution_key, owner_child_workflow_id_v2,
         ArtifactId, BoundArtifactV1, CheckedDispatch, OperationInstanceId, OperationOwnerId,
         PlanHash, ProducedArtifactEvidenceV1, RunScope, TemporalExecutionIdentityV4,
         OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    };
+    use seo_steps::owner_pure_operations::{
+        BuildInformationArchitecture, ExtractProceduralRules, NormalizeSerpQueries,
+        RecommendInternalLinks, RedactEditorialPii,
     };
     use std::collections::BTreeSet;
 
