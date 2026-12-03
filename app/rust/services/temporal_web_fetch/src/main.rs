@@ -127,7 +127,9 @@ fn failure_message<T: Serialize>(code: &str, failure: &T) -> String {
 
 fn terminal(failure: Lifecycle) -> ActivityError {
     let message = failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure));
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(message)))
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        message,
+    )))
 }
 
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
@@ -460,12 +462,9 @@ fn capture(
 ) -> Result<Vec<u8>, CaptureFailure> {
     match request {
         WebRequestV1::Page(input) => {
-            let result = page::capture_admitted_public_page_and_persist_v1(
-                input,
-                &policy.fetch,
-                root,
-            )
-            .map_err(CaptureFailure::Page)?;
+            let result =
+                page::capture_admitted_public_page_and_persist_v1(input, &policy.fetch, root)
+                    .map_err(CaptureFailure::Page)?;
             serde_json::to_vec(&result)
                 .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))
         }
