@@ -1109,7 +1109,9 @@ impl fmt::Display for EditorialContractFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidBrief => write!(f, "required content roles must be explicit and unique"),
-            Self::InvalidBlockRole => write!(f, "content block role must be nonempty and canonical"),
+            Self::InvalidBlockRole => {
+                write!(f, "content block role must be nonempty and canonical")
+            }
             Self::InputLimitExceeded => write!(f, "content assessment exceeds bounded input"),
         }
     }
@@ -1280,7 +1282,10 @@ mod tests {
             output.status,
             EditorialContractStatusV1::StructurallyConsistent
         );
-        assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+        assert_eq!(
+            output.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
         input.content.traceability.clear();
         let output = AssessEditorialContentContract::evaluate(&input).unwrap();
         assert_eq!(output.status, EditorialContractStatusV1::NeedsRevision);

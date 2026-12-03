@@ -18,10 +18,10 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
     AssessEditorialContentContract, BuildInformationArchitecture, BuildSeoOpportunities,
-    EditorialContractFailureV1, EditorialPiiFailureV1, ExtractProceduralRules, NormalizeSerpQueries,
-    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
-    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
-    SerpNormalizeFailureV1,
+    EditorialContractFailureV1, EditorialPiiFailureV1, ExtractProceduralRules,
+    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
+    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
+    RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
