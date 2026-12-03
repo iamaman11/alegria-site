@@ -194,19 +194,36 @@ class RustArtifactTests(unittest.TestCase):
 
     def test_grant_issuer_artifact_is_independent_exact_sha_and_tamper_evident(self) -> None:
         with patch.object(artifacts, "TARGET", self.target):
-            source = self.executable("one_step_request_issuer", b"separately privileged grant issuer")
+            sources = {
+                "one_step_request_issuer": self.executable(
+                    "one_step_request_issuer", b"separately privileged grant issuer"),
+                "editorial_generation_issuer": self.executable(
+                    "editorial_generation_issuer", b"separately privileged editorial issuer"),
+            }
             bundle = self.root / "grant_issuer_bundle"
             manifest = artifacts.package("one_step_request_issuer", SHA, bundle)
-            self.assertEqual(set(manifest["files"]), {"one_step_request_issuer"})
+            self.assertEqual(set(manifest["files"]), set(sources))
             for wrong in ("acquisition_pure", "v3", "dataforseo_effects"):
                 with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "manifest"):
                     artifacts.install(wrong, SHA, bundle, target=self.root / f"wrong_{wrong}")
             target = self.root / "grant_issuer_install"
             artifacts.install("one_step_request_issuer", SHA, bundle, target=target)
-            self.assertEqual((target / "one_step_request_issuer").read_bytes(), source.read_bytes())
-            (bundle / "one_step_request_issuer").write_bytes(b"forged issuer")
-            with self.assertRaisesRegex(ValueError, "digest"):
-                artifacts.install("one_step_request_issuer", SHA, bundle, target=self.root / "forged")
+            for name, source in sources.items():
+                with self.subTest(name=name):
+                    self.assertEqual((target / name).read_bytes(), source.read_bytes())
+                    entry = bundle / name
+                    original = entry.read_bytes()
+                    try:
+                        entry.write_bytes(b"forged issuer")
+                        with self.assertRaisesRegex(ValueError, "digest"):
+                            artifacts.install("one_step_request_issuer", SHA, bundle,
+                                              target=self.root / f"forged_{name}")
+                        entry.unlink()
+                        with self.assertRaisesRegex(ValueError, "manifest"):
+                            artifacts.install("one_step_request_issuer", SHA, bundle,
+                                              target=self.root / f"missing_{name}")
+                    finally:
+                        entry.write_bytes(original)
 
     def test_independent_pure_seo_steps_and_truth_owner_artifacts_are_exact_sha_pinned(self) -> None:
         with patch.object(artifacts, "TARGET", self.target):
