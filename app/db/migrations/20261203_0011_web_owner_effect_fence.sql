@@ -32,6 +32,7 @@ CREATE TABLE pipeline.web_owner_attempts_v1 (
     child_run TEXT NOT NULL CHECK (length(child_run) BETWEEN 1 AND 128),
     dispatch_key TEXT NOT NULL UNIQUE CHECK (dispatch_key ~ '^[0-9a-f]{64}$'),
     source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
+    policy_snapshot JSONB NOT NULL CHECK (jsonb_typeof(policy_snapshot)='object'),
     send_nonce UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     started_by NAME NOT NULL DEFAULT session_user,
     started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
@@ -73,6 +74,34 @@ RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog 
        AND NOT has_any_column_privilege(session_user,'pipeline.web_owner_attempts_v1','SELECT')
        AND NOT has_any_column_privilege(session_user,'pipeline.web_owner_receipts_v1','SELECT')
 $$;
+
+-- Policy is independently provisioned by a DBA, not a worker or
+-- governance issuer. Even a mistaken relation GRANT must not permit an
+-- ordinary LOGIN to provision or expand its own egress authority.
+CREATE FUNCTION pipeline.guard_web_owner_policy_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname=session_user
+        AND (r.rolsuper OR r.rolcreaterole)) THEN
+        RAISE EXCEPTION 'Web policy requires independent DBA provisioning' USING ERRCODE='AV001';
+    END IF;
+    IF TG_OP='TRUNCATE' THEN
+        RAISE EXCEPTION 'Web policies cannot be truncated' USING ERRCODE='AV001';
+    ELSIF TG_OP='DELETE' THEN
+        RETURN OLD;
+    END IF;
+    IF NEW.expires_at<=clock_timestamp()
+       OR NOT EXISTS (SELECT 1 FROM pipeline.tenant_role_ownership own
+          WHERE own.role_name=NEW.role_name AND own.tenant_id=NEW.tenant_id) THEN
+        RAISE EXCEPTION 'Web policy tenant or expiration denied' USING ERRCODE='AV001';
+    END IF;
+    RETURN NEW;
+END;
+$;
+CREATE TRIGGER web_owner_policy_dba BEFORE INSERT OR UPDATE OR DELETE
+    ON pipeline.web_owner_policies_v1 FOR EACH ROW EXECUTE FUNCTION pipeline.guard_web_owner_policy_v1();
+CREATE TRIGGER web_owner_policy_no_truncate BEFORE TRUNCATE
+    ON pipeline.web_owner_policies_v1 FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_web_owner_policy_v1();
 
 -- An immutable attempt is a committed authorization to make one external
 -- effect. A missing receipt after that point is UNKNOWN, not permission to
@@ -131,7 +160,7 @@ BEGIN
     SELECT * INTO b FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=p_run;
     v_sha:=encode(public.digest(p_parent,'sha256'),'hex');
     v_source_sha:=encode(public.digest(p_source,'sha256'),'hex');
-    IF g.issued_by=session_user OR b.issued_by=session_user
+    IF g.issued_by=session_user OR b.issued_by=session_user OR g.issued_by=b.issued_by
        OR NOT pipeline.operation_dag_governance_matches_v2(p_run,p_tenant,g.context_key,
             g.parent_workflow_id,p_parent_run,g.plan_hash,v_sha,FALSE) THEN
         RAISE EXCEPTION 'Web exact independent governance denied' USING ERRCODE='AV001';
@@ -193,8 +222,8 @@ BEGIN
         AND expires_at>clock_timestamp() FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Web egress policy denied' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.web_owner_attempts_v1
-        (run_id,instance_id,tenant_id,operation_id,parent_run,child_run,dispatch_key,source_sha256)
-        VALUES(p_run,p_instance,p_tenant,p_operation,p_parent_run,p_child_run,p_dispatch,v_source_sha)
+        (run_id,instance_id,tenant_id,operation_id,parent_run,child_run,dispatch_key,source_sha256,policy_snapshot)
+        VALUES(p_run,p_instance,p_tenant,p_operation,p_parent_run,p_child_run,p_dispatch,v_source_sha,to_jsonb(policy))
         RETURNING send_nonce INTO v_nonce;
     RETURN QUERY SELECT 'started'::text,v_nonce,NULL::bytea,NULL::text,policy.allowed_hosts,
         policy.max_response_bytes,policy.max_redirects,policy.timeout_seconds,
@@ -233,7 +262,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION pipeline.web_owner_worker_identity_v1(),
-    pipeline.guard_web_owner_append_v1(),
+    pipeline.guard_web_owner_append_v1(),pipeline.guard_web_owner_policy_v1(),
     pipeline.begin_web_owner_effect_v1(UUID,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA),
     pipeline.confirm_web_owner_effect_v1(TEXT,UUID,BYTEA) FROM PUBLIC;
 COMMIT;

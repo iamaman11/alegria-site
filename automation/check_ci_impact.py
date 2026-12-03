@@ -489,7 +489,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_truth_source_observation_independent_policy_and_exact_bytes", physical_test_names)
         self.assertIn("pg_v3_manual_editorial_task_native_login_and_immutable_identity", physical_test_names)
         self.assertIn("pg_v3_automatic_editorial_native_owner_denies_unadmitted_start", physical_test_names)
-        self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts", physical_test_names)
+        self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts", physical_test_names)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 14)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
         self.assertEqual(len(physical_test_names), 15, "a new PG E2E must be assigned to a mandatory filter")

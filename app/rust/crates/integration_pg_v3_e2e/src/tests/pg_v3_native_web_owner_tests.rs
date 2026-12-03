@@ -2,7 +2,7 @@
 // independent one-node runs. No provider, DNS or public HTTP success is faked.
 #[tokio::test]
 #[serial]
-async fn pg_v3_native_web_owner_denies_both_unadmitted_starts() {
+async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts() {
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, ArtifactBinding,
         ContractCatalog, ExecutionPlan, ExternalArtifact, Operation, OperationDagRunV6,
@@ -124,6 +124,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts() {
             seed:page,max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
         }).unwrap(),
     ];
+    let mut sql_fixtures = Vec::new();
     for (contract,source_bytes) in contracts.into_iter().zip(payloads) {
         let scope=RunScope {tenant_id:tenant.clone(),run_id:Uuid::new_v4().to_string()};
         let input=contract.inputs.keys().next().unwrap().clone();
@@ -189,7 +190,8 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts() {
         assert!(history_text.contains("web.owner.governance_or_read_pending")
             || history_text.contains("web.owner.admission_denied"),
             "expected missing independent PostgreSQL governance denial");
-        assert!(!history_text.contains("web.owner.capture_or_archive_failed"));
+        assert!(!history_text.contains("web.owner.page_capture_failed"));
+        assert!(!history_text.contains("web.owner.site_crawl_failed"));
         assert_eq!(fs::read_dir(&files.archive).unwrap().count(),0);
         fs::write(&files.history,history).unwrap();
         let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
@@ -198,6 +200,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts() {
         assert!(replay.status.success(),"native Web SDK replay failed: {}",
             String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"));
+        sql_fixtures.push(run);
     }
     for sql in [
         "SELECT count(*) FROM pipeline.web_owner_attempts_v1",
@@ -207,4 +210,115 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts() {
         assert_eq!(count,0,"unadmitted Web runs cannot create effect state");
     }
     eprintln!("CI_TEMPORAL_WEB_BOTH_OPERATIONS_NO_ADMISSION=PASS");
+
+    // SQL-only capability proof. These fixture History identifiers are NOT
+    // claimed to be genuine server executions; the worker is never called
+    // and no successful network result is synthesized for Temporal.
+    let business=format!("web_business_{marker}");
+    let governance=format!("web_governance_{marker}");
+    let context=format!("ci-web-context-{marker}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {business} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{password}';
+         GRANT USAGE ON SCHEMA pipeline TO {business},{governance};
+         GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
+         GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
+         GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {governance};"
+    ))).execute(&pg.pool).await.unwrap();
+    for issuer in [&business,&governance] {
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(issuer).bind(&tenant).execute(&pg.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+                 VALUES($1,$2,'tourist','BY')")
+        .bind(&context).bind(format!("X{}",&marker[..8]))
+        .execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+        .bind(&context).bind(&tenant).execute(&pg.pool).await.unwrap();
+    let dsn=|name:&str|pg.database_url.replacen("postgres://postgres:postgres_password@",
+        &format!("postgres://{name}:{password}@"),1);
+    let business_pool=sqlx::PgPool::connect(&dsn(&business)).await.unwrap();
+    let governance_pool=sqlx::PgPool::connect(&dsn(&governance)).await.unwrap();
+    let owner_pool=sqlx::PgPool::connect(&owner_dsn).await.unwrap();
+
+    for run in sql_fixtures {
+        let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
+        let operation=run.plan.nodes[0].operation.id.as_str();
+        let parent_id=operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
+        let parent_run=Uuid::new_v4().to_string();
+        let child_run=Uuid::new_v4().to_string();
+        let dispatch=operation_protocol::owner_content_hash(child_run.as_bytes());
+        let parent_bytes=serde_json::to_vec(&run).unwrap();
+        let source=&run.admitted.values().next().unwrap().payload;
+        let parent_hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&parent_bytes).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str()).bind(&parent_id)
+            .execute(&business_pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '10 minutes')")
+            .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
+            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(run.plan.hash.as_str()).bind(&parent_hash)
+            .execute(&governance_pool).await.unwrap();
+
+        type Decision=(String,Option<Uuid>,Option<Vec<u8>>,Option<String>);
+        let begin=|source:&[u8], child:&str| {
+            sqlx::query_as::<_,Decision>("SELECT state,send_permit,result,result_hash
+                FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(run_id).bind("one_step").bind(tenant.clone()).bind(operation.to_owned())
+                .bind(parent_run.clone()).bind(child.to_owned()).bind(dispatch.clone())
+                .bind(parent_bytes.clone()).bind(source.to_vec())
+        };
+        // Governance alone is insufficient: exact operator policy is
+        // independently required before the one-time permit exists.
+        assert!(begin(source,&child_run).fetch_one(&owner_pool).await.is_err());
+        let pages:i16=if operation=="web.public_page.fetch" {1} else {2};
+        let depth:i16=if pages==1 {0} else {1};
+        sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+            (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
+             timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+            VALUES($1::name,$2,$3,ARRAY['example.org'],1024,1,5,$4,$5,2048,10,
+                clock_timestamp()+interval '10 minutes')")
+            .bind(&role).bind(&tenant).bind(operation).bind(pages).bind(depth)
+            .execute(&pg.pool).await.unwrap();
+        assert!(begin(b"changed input",&child_run).fetch_one(&owner_pool).await.is_err());
+        let first=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
+        assert_eq!(first.0,"started");
+        let nonce=first.1.expect("one permit");
+        assert!(first.2.is_none() && first.3.is_none());
+        let second=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
+        assert_eq!(second,("uncertain".into(),None,None,None));
+        assert!(begin(source,&Uuid::new_v4().to_string()).fetch_one(&owner_pool).await.is_err());
+        // SQL receipt is an opaque byte fence, not a source attestation.
+        let fixture=b"SQL-only receipt fixture; no HTTPS or Temporal success".to_vec();
+        let confirm=|nonce:Uuid,bytes:Vec<u8>| {
+            sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+                .bind(dispatch.clone()).bind(nonce).bind(bytes)
+        };
+        assert!(confirm(Uuid::new_v4(),fixture.clone()).fetch_one(&owner_pool).await.is_err());
+        let sha=confirm(nonce,fixture.clone()).fetch_one(&owner_pool).await.unwrap();
+        assert_eq!(confirm(nonce,fixture.clone()).fetch_one(&owner_pool).await.unwrap(),sha);
+        assert!(confirm(nonce,b"conflict".to_vec()).fetch_one(&owner_pool).await.is_err());
+        // Revocation prevents new policy claims, but cannot change a
+        // previously committed receipt or grant a second send permit.
+        sqlx::query("DELETE FROM pipeline.web_owner_policies_v1 WHERE role_name=$1::name AND operation_id=$2")
+            .bind(&role).bind(operation).execute(&pg.pool).await.unwrap();
+        let confirmed=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
+        assert_eq!(confirmed,("confirmed".into(),None,Some(fixture),Some(sha)));
+        let policy_host:String=sqlx::query_scalar("SELECT policy_snapshot->'allowed_hosts'->>0
+            FROM pipeline.web_owner_attempts_v1 WHERE dispatch_key=$1")
+            .bind(&dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(policy_host,"example.org");
+    }
+    for table in ["web_owner_attempts_v1","web_owner_receipts_v1"] {
+        let query=sqlx::AssertSqlSafe(format!("SELECT count(*) FROM pipeline.{table}"));
+        let count:i64=sqlx::query_scalar(query).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,2);
+    }
+    eprintln!("CI_PG_WEB_BOTH_OPERATIONS_ONE_PERMIT_RECEIPT=PASS");
 }
