@@ -720,3 +720,21 @@ pub(crate) fn encode_generation_admission_input(
 ) -> Result<Vec<u8>, EditorialEffectFailureV1> {
     serde_json::to_vec(input).map_err(|_| EditorialEffectFailureV1::InvalidRequest)
 }
+
+/// Decode the bounded PostgreSQL observation from the restricted reader.
+/// The reader's authenticated connection, not this decoder, establishes
+/// provenance. Do not expose this as a caller authorization API.
+pub fn decode_editorial_evidence_observation(
+    bytes: &[u8],
+) -> Result<crate::admission::EditorialEvidenceObservationV1, EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    if bytes.is_empty() || bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::AdmissionRequired);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| Failure::AdmissionRequired)?;
+    let observation: crate::admission::EditorialEvidenceObservationV1 =
+        serde_json::from_value(value).map_err(|_| Failure::AdmissionRequired)?;
+    observation.snapshot_ref()?;
+    Ok(observation)
+}

@@ -24,6 +24,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("manual completion input", include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql")),
         ("generation one-send ledger", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
         ("generation restricted read", include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql")),
+        ("editorial evidence observation", include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -928,6 +929,60 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             restarted.close().await;
         }
     }
+    // A real tenant read-only LOGIN sees existing planned page identities
+    // and required links, not caller-proposed links. This fixture has no
+    // verified facts; an empty support set is explicit, never fabricated.
+    let evidence_reader=format!("editorial_evidence_{nonce}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {evidence_reader} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {evidence_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.observe_editorial_evidence_v1(text,text,text,text)
+            TO {evidence_reader},{foreign},{generator};"
+    ))).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+        .bind(&evidence_reader).bind(&tenant).execute(&pg.pool).await.unwrap();
+    let evidence_pool=sqlx::PgPool::connect(&as_role(&evidence_reader)).await.unwrap();
+    let site_scope=format!("site-scope-{nonce}");
+    let page=format!("page-{nonce}");
+    let target=format!("target-{nonce}");
+    sqlx::query("INSERT INTO site.site_scopes(scope_signature,locale,context_key) VALUES($1,'ru',$2)")
+        .bind(&site_scope).bind(&context).execute(&pg.pool).await.unwrap();
+    for (key,slug) in [(&page,"source"),(&target,"target")] {
+        sqlx::query("INSERT INTO site.page_nodes(page_node_key,scope_signature,page_type_key,dominant_intent,
+            canonical_slug,canonical_url_path,lifecycle_state)
+            VALUES($1,$2,'overview_page','informational',$3,$4,'planned')")
+            .bind(key).bind(&site_scope).bind(slug).bind(format!("/{nonce}/{slug}/"))
+            .execute(&pg.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO site.link_recommendations(link_recommendation_key,scope_signature,
+        source_page_key,target_page_key,required_flag,status) VALUES($1,$2,$3,$4,true,'accepted')")
+        .bind(format!("link-{nonce}")).bind(&site_scope).bind(&page).bind(&target)
+        .execute(&pg.pool).await.unwrap();
+    let observe="SELECT pipeline.observe_editorial_evidence_v1($1,$2,$3,$4)";
+    let observed:serde_json::Value=sqlx::query_scalar(observe)
+        .bind(&tenant).bind(&context).bind(&page).bind("Applicants")
+        .fetch_one(&evidence_pool).await.unwrap();
+    assert_eq!(observed["locale"],"ru");
+    assert_eq!(observed["support"],serde_json::json!([]));
+    assert_eq!(observed["required_links"][0]["target_page_key"],target);
+    assert_eq!(observed["required_links"][0]["provenance_hash"].as_str().unwrap().len(),64);
+    for denied in [&foreign_pool,&gen_pool,&quote_pool] {
+        assert!(sqlx::query_scalar::<_,serde_json::Value>(observe)
+            .bind(&tenant).bind(&context).bind(&page).bind("Applicants")
+            .fetch_one(denied).await.is_err());
+    }
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(observe)
+        .bind(&tenant).bind("wrong-context").bind(&page).bind("Applicants")
+        .fetch_one(&evidence_pool).await.is_err());
+    sqlx::query("UPDATE site.page_nodes SET lifecycle_state='blocked' WHERE page_node_key=$1")
+        .bind(&target).execute(&pg.pool).await.unwrap();
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(observe)
+        .bind(&tenant).bind(&context).bind(&page).bind("Applicants")
+        .fetch_one(&evidence_pool).await.is_err(),"required blocked link must not disappear silently");
+    assert!(sqlx::query("SELECT * FROM verified.rule_instances")
+        .fetch_all(&evidence_pool).await.is_err(),"reader has no broad table SELECT");
+    evidence_pool.close().await;
+    eprintln!("CI_PG_EDITORIAL_EVIDENCE_LINK_SCOPE=PASS");
     quote_pool.close().await;
     gen_pool.close().await;
     eprintln!("CI_PG_EDITORIAL_GENERATION_ONE_SEND=PASS");
