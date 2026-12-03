@@ -1224,6 +1224,9 @@ SUITE_OWNERS = {
     },
     "pg_effect_v3": {
         "paths": {
+            "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
+            "app/rust/crates/postgres_store/src/truth_source_observation.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/db/schema.sql",
             "app/db/migrations/20261124_0003_pg_truth_review_v3.sql",
             "app/db/migrations/20261125_0001_raw_truth_source_writer_fence.sql",
@@ -1756,7 +1759,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 10),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 11),),
 }
 
 

@@ -424,7 +424,7 @@ class ImpactFixtures(unittest.TestCase):
         })
         self.assertIn("INTEGRATION_TEMPORAL_WORKER_BIN", SUITE_OWNERS["temporal_restart"]["runtime_binaries"])
 
-    def test_pg_v3_package_is_physically_isolated_and_owns_ten_pg_tests_once(self) -> None:
+    def test_pg_v3_package_is_physically_isolated_and_owns_eleven_pg_tests_once(self) -> None:
         root = Path(__file__).resolve().parents[1]
         owner_root = root / "app/rust/crates/integration_pg_v3_e2e"
         manifest = tomllib.loads((owner_root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -445,6 +445,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn('#[cfg(all(test, feature = "e2e"))]', new_lib)
         names = (
             "pg_v3_truth_review_effect_tests.rs",
+            "pg_v3_truth_source_observation_tests.rs",
             "pg_v3_admission_race_tests.rs",
             "pg_v3_operator_cli_tests.rs",
             "pg_v5_ordered_children_tests.rs",
@@ -459,6 +460,7 @@ class ImpactFixtures(unittest.TestCase):
                 source = (owner_root / "src/tests" / filename).read_text(encoding="utf-8")
                 expected = {
                     "pg_v3_truth_review_effect_tests.rs": 2,
+                    "pg_v3_truth_source_observation_tests.rs": 1,
                     "pg_v3_admission_race_tests.rs": 3,
                     "pg_v3_operator_cli_tests.rs": 3,
                     "pg_v5_ordered_children_tests.rs": 1,
@@ -477,13 +479,14 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_tenant_context_rls_blocks_unprovisioned_cross_tenant_effect", physical_test_names)
         self.assertIn("pg_v3_hitl_concurrent_mutation_fenced", physical_test_names)
         self.assertIn("pg_v3_tenant_ingress_native_login_and_rls_provenance", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 10)
+        self.assertIn("pg_v3_truth_source_observation_independent_policy_and_exact_bytes", physical_test_names)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 11)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 11, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), 12, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())
-        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 10))
+        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 11))
         self.assertIn("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql",
                       SUITE_OWNERS["pg_effect_v3"]["paths"])
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
