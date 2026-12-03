@@ -610,6 +610,7 @@ SUITE_OWNERS = {
         "paths": {
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
             "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
+            "app/db/migrations/20261203_0004_manual_editorial_native_completion.sql",
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/one_step_request_grant_pg_tests.rs",
         },
@@ -1093,6 +1094,7 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_one_step_grant_tests.rs",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
             "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
+            "app/db/migrations/20261203_0004_manual_editorial_native_completion.sql",
             "infra/cloudflare/site-architect-mcp/src/admission.ts",
             "infra/cloudflare/site-architect-mcp/test/loopback-admission.ts",
         },

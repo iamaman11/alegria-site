@@ -144,6 +144,22 @@ Tests check descriptor parity, no pure dispatch, exact whole-artifact hash,
 unknown fields, scope mismatch and forged rendering. Real submission
 transaction/History admission and provider execution remain open.
 
+ED-02 PostgreSQL completion capability (source, pending CI): migration
+`20261203_0004_manual_editorial_native_completion.sql` reuses existing
+one-step grant/approval and independently attested parent. An approved
+single manual input with one PG effect and zero provider/charge budget is
+not an authenticated HTML snapshot. Private transaction checks tenant,
+distinct origin and submission roots, parent SHA-256, exact admitted
+input bytes, active authorization on first write, task fingerprint and
+full result bytes. Existing inbox row stores completion identity and receipt;
+exact replay is readback, altered input/output conflicts. No new table,
+automatic grants or installed route. SQL fixture uses real PG and distinct
+LOGINs with explicitly synthetic parent governance; NOT Temporal child
+History or typed renderer acceptance. Future Activity must independently
+attest child History, compare the actual sealed BLAKE3 grant/input hashes
+and render/verify the typed draft before invoking this capability.
+Origin must remain active on first completion; no expiry bypass.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid

@@ -17,6 +17,10 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("trusted raw source", include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql")),
         ("one-use user Start grant", include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
         ("EX-02 zero-budget pure input", include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql")),
+        ("Truth policy", include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql")),
+        ("generic context", include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql")),
+        ("manual task ownership", include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql")),
+        ("manual completion", include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -489,37 +493,43 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             "semantic.entity_spans",
             1,
             source_expected.clone(),
-            nonzero_provider_limits,
+            nonzero_provider_limits.clone(),
             false,
         ),
         (
             "semantic.entity_spans",
             1,
             source_expected.clone(),
-            nonzero_effect_limits,
+            nonzero_effect_limits.clone(),
             false,
         ),
         (
             "semantic.entity_spans",
             1,
             source_expected.clone(),
-            nonzero_charge_limits,
+            nonzero_charge_limits.clone(),
             false,
         ),
         (
             "semantic.entity_spans",
             2,
-            source_expected,
+            source_expected.clone(),
             limits.clone(),
             false,
         ),
         (
             "semantic.entity_spans",
             1,
-            multi_source_expected,
+            multi_source_expected.clone(),
             limits.clone(),
             false,
         ),
+        ("editorial.draft.submit_manual", 1, source_expected.clone(), nonzero_effect_limits.clone(), true),
+        ("editorial.draft.submit_manual", 2, source_expected.clone(), nonzero_effect_limits.clone(), false),
+        ("editorial.draft.submit_manual", 1, source_expected.clone(), limits.clone(), false),
+        ("editorial.draft.submit_manual", 1, source_expected.clone(), nonzero_provider_limits.clone(), false),
+        ("editorial.draft.submit_manual", 1, source_expected.clone(), nonzero_charge_limits.clone(), false),
+        ("editorial.draft.submit_manual", 1, multi_source_expected, nonzero_effect_limits.clone(), false),
     ] {
         let next_run_id = Uuid::new_v4();
         let next_request_id = Uuid::new_v4();
@@ -556,8 +566,151 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             .bind(&context).bind(&next_plan_hash).bind(Uuid::new_v4())
             .fetch_one(&operator_pool).await.unwrap();
         assert_eq!(reserved, permitted,
-            "{operation}: raw attestation may be absent ONLY for zero-budget, approved pure inputs");
+            "{operation}: raw attestation may be absent only for approved pure or single no-charge manual input");
     }
+
+
+    // SQL transaction only: synthetic parent bytes are not a real Temporal
+    // History and this fixture is not typed editorial renderer acceptance.
+    let task_issuer = format!("manual_task_issuer_{nonce}");
+    let governance = format!("manual_governance_{nonce}");
+    let completion = format!("manual_completion_{nonce}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {task_issuer} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {completion} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {task_issuer},{governance},{completion};
+         GRANT EXECUTE ON FUNCTION pipeline.issue_manual_editorial_task_v1(uuid,text,text,jsonb) TO {task_issuer};
+         GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
+         GRANT EXECUTE ON FUNCTION pipeline.complete_manual_editorial_task_v1(uuid,text,bytea,text,bytea,bytea)
+             TO {completion},{foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    for role in [&task_issuer, &governance, &completion] {
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(role).bind(&tenant).execute(&pg.pool).await.unwrap();
+    }
+    let task_pool = sqlx::PgPool::connect(&as_role(&task_issuer)).await.unwrap();
+    let governance_pool = sqlx::PgPool::connect(&as_role(&governance)).await.unwrap();
+    let completion_pool = sqlx::PgPool::connect(&as_role(&completion)).await.unwrap();
+    let origin_run = Uuid::new_v4();
+    let submission_run = Uuid::new_v4();
+    let submission_parent = format!("alegria-operation-dag-v2-{submission_run}");
+    let origin_plan = "1".repeat(64);
+    let submission_plan = "2".repeat(64);
+    for (run, plan) in [(origin_run, &origin_plan), (submission_run, &submission_plan)] {
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+             VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '15 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(plan)
+            .bind(format!("alegria-operation-dag-v2-{run}"))
+            .execute(&business_pool).await.unwrap();
+    }
+    let task_input = serde_json::json!({
+        "run_id":origin_run.to_string(),
+        "provider_policy":"chat_manual",
+        "request":{"run_id":origin_run.to_string(),"request_key":"kitchen-request",
+            "output_contract":"llm_draft_candidate@2","provider_policy":"chat_manual",
+            "editorial_brief":{"page_node_key":"kitchen"}}
+    });
+    let task = sqlx::query("SELECT * FROM pipeline.issue_manual_editorial_task_v1($1,$2,$3,$4)")
+        .bind(origin_run).bind(&context).bind(&origin_plan)
+        .bind(sqlx::types::Json(task_input)).fetch_one(&task_pool).await.unwrap();
+    let task_id: String = sqlx::Row::get(&task,"task_id");
+    let input_hash: String = sqlx::Row::get(&task,"input_sha256");
+    let scope = serde_json::json!({"tenant_id":tenant,"run_id":submission_run.to_string()});
+    let submission = serde_json::json!({"scope":scope,"task_id":task_id,
+        "input_sha256":input_hash,"model":"manual-model",
+        "response":{"title":"Kitchen warranty","description":"Coverage",
+            "claims":{"overview":[{"support_ref":"source-1","text":"Five years","question":"",
+                "evidence_spans":[]}]}}});
+    let submission_bytes = serde_json::to_vec(&submission).unwrap();
+    let operation = serde_json::json!({"id":"editorial.draft.submit_manual","revision":1});
+    let parent = serde_json::json!({
+        "schema_revision":6,
+        "plan":{"hash":submission_plan,"scope":scope,
+            "allowed_effects":["pg.editorial.manual_submission"],
+            "nodes":[{"instance":"one_step","operation":operation,
+                "inputs":{"input":{"source":"external","artifact":"source"}},
+                "permitted_effects":["pg.editorial.manual_submission"]}]},
+        "admitted":{"source":{"schema":{"id":"editorial.manual_submission","revision":1},
+            "scope":scope,"payload":submission_bytes}},
+        "owner_commands":{"one_step":{"operation":operation,"owner":"postgres_store",
+            "command_bytes":[123,125]}}
+    });
+    let parent_bytes = serde_json::to_vec(&parent).unwrap();
+    let parent_sha: String = sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+        .bind(&parent_bytes).fetch_one(&pg.pool).await.unwrap();
+    let expected = serde_json::json!({"schema_revision":1,"plan_hash":submission_plan,
+        "command_hashes":{"one_step":operation_protocol::owner_content_hash(b"{}")},
+        "source_payload_hashes":{"source":operation_protocol::owner_content_hash(&submission_bytes)}});
+    let manual_request = Uuid::new_v4();
+    let manual_approval = Uuid::new_v4();
+    for (sql,pool) in [(grant_fields,&approver_pool),(grant_insert,&issuer_pool)] {
+        sqlx::query(sql).bind(manual_approval).bind(manual_request).bind(submission_run)
+            .bind(&tenant).bind("authenticated-ci-principal").bind("ci-bounded-approval-v1")
+            .bind(&context).bind("editorial.draft.submit_manual").bind(1_i32)
+            .bind(&submission_parent).bind(&submission_plan)
+            .bind(expected.to_string()).bind(nonzero_effect_limits.to_string())
+            .execute(pool).await.unwrap();
+    }
+    let claim_nonce = Uuid::new_v4();
+    assert!(sqlx::query_scalar::<_,bool>(reserve)
+        .bind(manual_request).bind(submission_run).bind(&tenant)
+        .bind("authenticated-ci-principal").bind("ci-bounded-approval-v1")
+        .bind(&context).bind(&submission_plan).bind(claim_nonce)
+        .fetch_one(&operator_pool).await.unwrap());
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+        .bind(manual_request).bind(claim_nonce).fetch_one(&operator_pool).await.unwrap());
+    let parent_run = format!("sql-fixture-{nonce}");
+    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+        (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+        VALUES ($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow','alegria-operation-dag-v2',
+                $6,$7,clock_timestamp()+interval '4 minutes')")
+        .bind(submission_run).bind(&tenant).bind(&context).bind(&submission_parent)
+        .bind(&parent_run).bind(&submission_plan).bind(&parent_sha)
+        .execute(&governance_pool).await.unwrap();
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+        .bind(manual_request).bind(claim_nonce).bind(&parent_run).bind(&parent_sha)
+        .fetch_one(&operator_pool).await.unwrap());
+    let result_bytes = serde_json::to_vec(&serde_json::json!({
+        "page_node_key":"kitchen","draft_key":"sql-fixture-draft","draft":{"body_markdown":"fixture"}
+    })).unwrap();
+    let dispatch = "3".repeat(64);
+    let complete = "SELECT result_bytes FROM pipeline.complete_manual_editorial_task_v1($1,$2,$3,$4,$5,$6)";
+    let mut changed_submission = submission.clone();
+    changed_submission["model"] = serde_json::json!("substituted-model");
+    let changed_bytes = serde_json::to_vec(&changed_submission).unwrap();
+    assert!(sqlx::query_scalar::<_,Vec<u8>>(complete)
+        .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
+        .bind(&changed_bytes).bind(&result_bytes).fetch_one(&completion_pool).await.is_err());
+    assert!(sqlx::query_scalar::<_,Vec<u8>>(complete)
+        .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
+        .bind(&submission_bytes).bind(&result_bytes).fetch_one(&foreign_pool).await.is_err());
+    let result: Vec<u8> = sqlx::query_scalar(complete)
+        .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
+        .bind(&submission_bytes).bind(&result_bytes).fetch_one(&completion_pool).await.unwrap();
+    assert_eq!(result,result_bytes);
+    completion_pool.close().await;
+    let restarted = sqlx::PgPool::connect(&as_role(&completion)).await.unwrap();
+    let retry: Vec<u8> = sqlx::query_scalar(complete)
+        .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
+        .bind(&submission_bytes).bind(&result_bytes).fetch_one(&restarted).await.unwrap();
+    assert_eq!(retry,result_bytes);
+    let changed_result = serde_json::to_vec(&serde_json::json!({
+        "page_node_key":"kitchen","draft_key":"changed-draft","draft":{"body_markdown":"other"}
+    })).unwrap();
+    assert!(sqlx::query_scalar::<_,Vec<u8>>(complete)
+        .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
+        .bind(&submission_bytes).bind(&changed_result).fetch_one(&restarted).await.is_err());
+    let state: String = sqlx::query_scalar("SELECT job_status FROM pipeline.manual_llm_jobs WHERE task_id=$1")
+        .bind(&task_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(state,"completed");
+    restarted.close().await;
+    task_pool.close().await;
+    governance_pool.close().await;
 
     issuer_pool.close().await;
     approver_pool.close().await;
