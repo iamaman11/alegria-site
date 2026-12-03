@@ -359,83 +359,42 @@ pub async fn request_truth_candidate_review_exact_in_tx(
     {
         return Err(contract_violation("invalid exact truth review request"));
     }
-    // Use the canonical context lock BEFORE locking candidate/task rows.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('truth-context|' || $1, 0))")
-        .bind(&request.context_key)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| infra_unavailable(e.to_string()))?;
-    let candidate = sqlx::query(
-        "SELECT c.source_snapshot_hash, c.evidence_quote, c.span_start,
-                c.span_end, s.content_md, s.content_hash
-         FROM extracted.rule_candidates c
-         JOIN raw.sections s ON s.id = c.raw_section_id
-         JOIN raw.pages p ON p.id = s.page_id
-         WHERE c.rule_candidate_id = $1 AND c.context_key = $2
-           AND c.tenant_id = $3 AND s.tenant_id = $3 AND p.tenant_id = $3
-           AND c.evidence_section_id = s.id
-           AND c.epistemic_status = 'needs_hitl'
-         FOR SHARE OF c, s, p",
-    )
-    .bind(&request.candidate_id)
-    .bind(&request.context_key)
-    .bind(tenant_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| infra_unavailable(e.to_string()))?
-    .ok_or_else(|| contract_violation("unresolved exact tenant candidate not found"))?;
-    let source_hash: String = candidate.get("source_snapshot_hash");
-    let section_hash: String = candidate.get("content_hash");
-    let text: String = candidate.get("content_md");
-    let quote: String = candidate.get("evidence_quote");
-    let start: i32 = candidate.get("span_start");
-    let end: i32 = candidate.get("span_end");
-    if source_hash != request.source_snapshot_hash
-        || section_hash != source_hash
-        || start < 0
-        || end <= start
-        || quote.trim().is_empty()
-        || text.get(start as usize..end as usize).map(str::trim) != Some(quote.as_str())
-    {
-        return Err(contract_violation("exact review source or quote changed"));
-    }
-    let created: i64 =
-        sqlx::query_scalar("SELECT site.reconcile_truth_candidate_reviews_filtered_v1($1, $2, $3)")
-            .bind(&request.context_key)
-            .bind(run_id)
-            .bind(&request.candidate_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|e| infra_unavailable(e.to_string()))?;
-    if !(0..=1).contains(&created) {
-        return Err(contract_violation("exact review created multiple tasks"));
-    }
-    let task_key = format!(
-        "truth_candidate_review@1:{}:{}",
-        request.candidate_id, request.source_snapshot_hash
-    );
     let row = sqlx::query(
-        "SELECT task_key, scope_signature, queue_state, decision_payload,
-                encode(public.digest((decision_payload - 'review')::text, 'sha256'),
-                       'hex') AS claim_digest
-         FROM site.seo_hitl_tasks
-         WHERE task_key = $1 AND task_type = 'truth_candidate_review'
-           AND tenant_id = $2 AND scope_signature = $3
-         FOR UPDATE",
+        "SELECT * FROM site.request_truth_candidate_review_exact_v1($1,$2,$3,$4,$5)",
     )
-    .bind(&task_key)
     .bind(tenant_id)
+    .bind(run_id)
     .bind(&request.context_key)
-    .fetch_optional(&mut **tx)
+    .bind(&request.candidate_id)
+    .bind(&request.source_snapshot_hash)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(|e| infra_unavailable(e.to_string()))?
-    .ok_or_else(|| contract_violation("exact review task missing after reconciliation"))?;
-    let payload: Value = row.get::<Json<Value>, _>("decision_payload").0;
-    let task = review_identity_from_row(&row, &payload)?;
-    let queue_state: String = row.get("queue_state");
+    .map_err(crate::sqlx_error::classify_sqlx)?;
+    let task = TruthReviewTaskIdentityV1 {
+        task_key: row
+            .try_get("task_key")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        context_key: row
+            .try_get("context_key")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        candidate_id: row
+            .try_get("candidate_id")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        source_snapshot_hash: row
+            .try_get("source_snapshot_hash")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        claim_digest: row
+            .try_get("claim_digest")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+    };
+    let queue_state: String = row
+        .try_get("queue_state")
+        .map_err(crate::sqlx_error::classify_sqlx)?;
     let queue_state = TruthReviewQueueStateV1::from_storage_label(&queue_state)
         .ok_or_else(|| contract_violation("unknown truth review queue state"))?;
-    if task.candidate_id != request.candidate_id
+    if !task.is_well_formed()
+        || task.context_key != request.context_key
+        || task.candidate_id != request.candidate_id
         || task.source_snapshot_hash != request.source_snapshot_hash
         || !queue_state.permits_vote()
     {
@@ -444,7 +403,9 @@ pub async fn request_truth_candidate_review_exact_in_tx(
     Ok(TruthReviewRequestedV1 {
         task,
         queue_state,
-        created: created == 1,
+        created: row
+            .try_get("created")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
     })
 }
 
