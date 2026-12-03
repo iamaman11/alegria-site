@@ -488,8 +488,10 @@ pub(crate) fn encode_openai_editorial_request(
     model: &str,
     max_completion_tokens: u32,
 ) -> Result<Vec<u8>, EditorialEffectFailureV1> {
-    if prompt.is_empty() || prompt.len() > DAG_MAX_INPUT_BYTES
-        || model.is_empty() || !(1..=16_384).contains(&max_completion_tokens)
+    if prompt.is_empty()
+        || prompt.len() > DAG_MAX_INPUT_BYTES
+        || model.is_empty()
+        || !(1..=16_384).contains(&max_completion_tokens)
     {
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
@@ -584,34 +586,61 @@ pub(crate) fn decode_openai_editorial_response(
     if raw.is_empty() || raw.len() > 4_194_304 {
         return Err(Failure::OutcomeUnknown);
     }
-    let value = operation_protocol::decode_unique_schema_json(raw)
-        .map_err(|_| Failure::OutcomeUnknown)?;
+    let value =
+        operation_protocol::decode_unique_schema_json(raw).map_err(|_| Failure::OutcomeUnknown)?;
     let response: OpenAiEditorialChatResponse =
         serde_json::from_value(value).map_err(|_| Failure::OutcomeUnknown)?;
     let usage = response.usage;
-    if response.id.is_empty() || response.id.len() > 256
-        || response.id.chars().any(|c| c.is_control() || c.is_whitespace())
-        || response.object != "chat.completion" || response.model != model
-        || response.service_tier != "default" || response.choices.len() != 1
+    if response.id.is_empty()
+        || response.id.len() > 256
+        || response
+            .id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || response.object != "chat.completion"
+        || response.model != model
+        || response.service_tier != "default"
+        || response.choices.len() != 1
         || usage.prompt_tokens == 0
-        || usage.prompt_tokens.checked_add(u64::from(usage.completion_tokens)) != Some(usage.total_tokens)
-        || usage.prompt_tokens_details.is_some_and(|d| d.audio_tokens != 0 || d.cached_tokens > usage.prompt_tokens)
-        || usage.completion_tokens_details.is_some_and(|d|
-            d.audio_tokens != 0 || d.reasoning_tokens > usage.completion_tokens
-            || d.accepted_prediction_tokens != 0 || d.rejected_prediction_tokens != 0)
+        || usage
+            .prompt_tokens
+            .checked_add(u64::from(usage.completion_tokens))
+            != Some(usage.total_tokens)
+        || usage
+            .prompt_tokens_details
+            .is_some_and(|d| d.audio_tokens != 0 || d.cached_tokens > usage.prompt_tokens)
+        || usage.completion_tokens_details.is_some_and(|d| {
+            d.audio_tokens != 0
+                || d.reasoning_tokens > usage.completion_tokens
+                || d.accepted_prediction_tokens != 0
+                || d.rejected_prediction_tokens != 0
+        })
     {
         return Err(Failure::OutcomeUnknown);
     }
-    let choice = response.choices.into_iter().next().ok_or(Failure::OutcomeUnknown)?;
-    if choice.index != 0 || choice.finish_reason != "stop" || choice.message.role != "assistant"
-        || choice.message.refusal.is_some() || choice.message.tool_calls.is_some()
-        || choice.message.function_call.is_some() || choice.message.audio.is_some()
-        || choice.message.content.is_empty() || choice.message.content.len() > DAG_MAX_RESULT_BYTES
+    let choice = response
+        .choices
+        .into_iter()
+        .next()
+        .ok_or(Failure::OutcomeUnknown)?;
+    if choice.index != 0
+        || choice.finish_reason != "stop"
+        || choice.message.role != "assistant"
+        || choice.message.refusal.is_some()
+        || choice.message.tool_calls.is_some()
+        || choice.message.function_call.is_some()
+        || choice.message.audio.is_some()
+        || choice.message.content.is_empty()
+        || choice.message.content.len() > DAG_MAX_RESULT_BYTES
     {
         return Err(Failure::OutcomeUnknown);
     }
-    Ok((response.id, choice.message.content, crate::generation::EditorialUsageV1 {
-        billable_input_tokens: usage.prompt_tokens,
-        billable_output_tokens: usage.completion_tokens,
-    }))
+    Ok((
+        response.id,
+        choice.message.content,
+        crate::generation::EditorialUsageV1 {
+            billable_input_tokens: usage.prompt_tokens,
+            billable_output_tokens: usage.completion_tokens,
+        },
+    ))
 }

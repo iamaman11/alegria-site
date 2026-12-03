@@ -69,9 +69,15 @@ impl PreparedEditorialGeneration {
         };
         let maximum_cost = quote.maximum_cost(self)?;
         let body = crate::operation_owner_schema_json::encode_openai_editorial_request(
-            self.prompt(), &self.input.model, self.input.max_output_tokens,
+            self.prompt(),
+            &self.input.model,
+            self.input.max_output_tokens,
         )?;
-        Ok(PreparedOpenAiEditorialRequest { quote, body, maximum_cost })
+        Ok(PreparedOpenAiEditorialRequest {
+            quote,
+            body,
+            maximum_cost,
+        })
     }
 
     pub fn prepare(
@@ -297,14 +303,17 @@ impl PreparedOpenAiEditorialRequest {
         raw: &[u8],
     ) -> Result<ValidatedOpenAiEditorialResult, Failure> {
         let expected_body = crate::operation_owner_schema_json::encode_openai_editorial_request(
-            prepared.prompt(), &prepared.input().model, prepared.input().max_output_tokens,
+            prepared.prompt(),
+            &prepared.input().model,
+            prepared.input().max_output_tokens,
         )?;
         if expected_body != self.body || self.quote.maximum_cost(prepared)? != self.maximum_cost {
             return Err(Failure::AdmissionRequired);
         }
         let (response_id, content, usage) =
             crate::operation_owner_schema_json::decode_openai_editorial_response(
-                raw, &self.quote.model,
+                raw,
+                &self.quote.model,
             )?;
         let actual_cost_usd_micros = self.quote.reconcile(prepared, usage)?;
         let (draft_bytes, draft_content_hash) = prepared.render_response(content.as_bytes())?;
@@ -492,12 +501,19 @@ mod tests {
         assert!(prepared.prepare_openai_chat(&wrong).is_err());
 
         let response = r#"{"id":"chatcmpl-fixture","object":"chat.completion","model":"configured-model","service_tier":"default","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"claims\":{\"timing\":[{\"support_ref\":\"rule1\",\"text\":\"Обычно решение принимается за 15 дней.\"}]},\"metadata\":{\"title\":\"Сроки рассмотрения заявления\",\"description\":\"Официальные сведения о порядке и сроках рассмотрения заявлений.\"}}"}}],"usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}}"#;
-        let result = request.validate_response(&prepared, response.as_bytes()).unwrap();
+        let result = request
+            .validate_response(&prepared, response.as_bytes())
+            .unwrap();
         assert_eq!(result.actual_cost_usd_micros, 1035);
-        assert_eq!(result.response_content_hash, owner_content_hash(response.as_bytes()));
+        assert_eq!(
+            result.response_content_hash,
+            owner_content_hash(response.as_bytes())
+        );
         assert_eq!(
             decode_editorial_draft_result(&result.draft_bytes, &result.draft_content_hash)
-                .unwrap().draft.truth_snapshot_ref,
+                .unwrap()
+                .draft
+                .truth_snapshot_ref,
             "snapshot-1"
         );
         for (old, bad) in [
@@ -506,11 +522,16 @@ mod tests {
             ("\"stop\"", "\"length\""),
             ("\"prompt_tokens\":123", "\"prompt_tokens\":2001"),
             ("\"total_tokens\":579", "\"total_tokens\":580"),
-            ("\"completion_tokens\":456", "\"completion_tokens\":456,\"completion_tokens\":1"),
+            (
+                "\"completion_tokens\":456",
+                "\"completion_tokens\":456,\"completion_tokens\":1",
+            ),
             ("15 дней", "16 дней"),
         ] {
             let altered = response.replace(old, bad);
-            assert!(request.validate_response(&prepared, altered.as_bytes()).is_err());
+            assert!(request
+                .validate_response(&prepared, altered.as_bytes())
+                .is_err());
         }
     }
 }

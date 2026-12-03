@@ -49,14 +49,20 @@ impl SingleJsonPost {
     ) -> std::result::Result<Self, SingleJsonPostError> {
         use SingleJsonPostError as Error;
         let url = reqwest::Url::parse(endpoint).map_err(|_| Error::InvalidConfiguration)?;
-        if url.scheme() != "https" || url.host_str().is_none()
-            || !url.username().is_empty() || url.password().is_some()
-            || url.query().is_some() || url.fragment().is_some()
-            || bearer.is_empty() || bearer.len() > 8192
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || bearer.is_empty()
+            || bearer.len() > 8192
             || bearer.chars().any(|c| c.is_control() || c.is_whitespace())
-            || exact_body.is_empty() || exact_body.len() > 1_048_576
+            || exact_body.is_empty()
+            || exact_body.len() > 1_048_576
             || !(1..=4_194_304).contains(&max_response_bytes)
-            || timeout.is_zero() || timeout > Duration::from_secs(180)
+            || timeout.is_zero()
+            || timeout > Duration::from_secs(180)
         {
             return Err(Error::InvalidConfiguration);
         }
@@ -66,24 +72,38 @@ impl SingleJsonPost {
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(10))
             .timeout(timeout)
-            .build().map_err(|_| Error::InvalidConfiguration)?;
-        let request = client.post(url)
+            .build()
+            .map_err(|_| Error::InvalidConfiguration)?;
+        let request = client
+            .post(url)
             .bearer_auth(bearer)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(exact_body)
-            .build().map_err(|_| Error::InvalidConfiguration)?;
-        Ok(Self { client, request, max_response_bytes })
+            .build()
+            .map_err(|_| Error::InvalidConfiguration)?;
+        Ok(Self {
+            client,
+            request,
+            max_response_bytes,
+        })
     }
 
     /// Consumes the prepared request, with no retry path. A non-2xx
     /// response is not evidence that the remote effect did not happen.
     pub async fn execute(self) -> std::result::Result<Vec<u8>, SingleJsonPostError> {
         use SingleJsonPostError as Error;
-        let mut response = self.client.execute(self.request).await.map_err(|_| Error::OutcomeUnknown)?;
+        let mut response = self
+            .client
+            .execute(self.request)
+            .await
+            .map_err(|_| Error::OutcomeUnknown)?;
         if !response.status().is_success() {
             return Err(Error::HttpStatus(response.status().as_u16()));
         }
-        if response.content_length().is_some_and(|size| size > self.max_response_bytes as u64) {
+        if response
+            .content_length()
+            .is_some_and(|size| size > self.max_response_bytes as u64)
+        {
             return Err(Error::ResponseTooLarge);
         }
         let mut bytes = Vec::new();
@@ -108,23 +128,41 @@ mod single_post_tests {
     fn prepared_request_is_exact_and_invalid_config_never_sends() {
         let body = br#"{"model":"pinned","stream":false}"#.to_vec();
         let prepared = SingleJsonPost::prepare_bearer(
-            "https://api.openai.com/v1/chat/completions", "disposable-fixture",
-            body.clone(), 1024, Duration::from_secs(5),
-        ).unwrap();
+            "https://api.openai.com/v1/chat/completions",
+            "disposable-fixture",
+            body.clone(),
+            1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(prepared.request.method(), reqwest::Method::POST);
-        assert_eq!(prepared.request.body().and_then(reqwest::Body::as_bytes), Some(body.as_slice()));
+        assert_eq!(
+            prepared.request.body().and_then(reqwest::Body::as_bytes),
+            Some(body.as_slice())
+        );
         for invalid in [
             "http://api.openai.com/v1/chat/completions",
             "https://user:pass@api.openai.com/v1/chat/completions",
             "https://api.openai.com/v1/chat/completions?secret=value",
         ] {
-            assert!(matches!(SingleJsonPost::prepare_bearer(
-                invalid, "fixture", body.clone(), 1024, Duration::from_secs(5),
-            ), Err(SingleJsonPostError::InvalidConfiguration)));
+            assert!(matches!(
+                SingleJsonPost::prepare_bearer(
+                    invalid,
+                    "fixture",
+                    body.clone(),
+                    1024,
+                    Duration::from_secs(5),
+                ),
+                Err(SingleJsonPostError::InvalidConfiguration)
+            ));
         }
         assert!(SingleJsonPost::prepare_bearer(
-            "https://api.openai.com/v1/chat/completions", "bad\ncredential",
-            body, 1024, Duration::from_secs(5),
-        ).is_err());
+            "https://api.openai.com/v1/chat/completions",
+            "bad\ncredential",
+            body,
+            1024,
+            Duration::from_secs(5),
+        )
+        .is_err());
     }
 }
