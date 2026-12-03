@@ -745,7 +745,7 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use acquisition::operations::{
-        ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, PrepareEntitySpanInput,
+        ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, ParsePdf, PrepareEntitySpanInput,
         SectionHtml,
     };
     use acquisition::source_relevance::{DomBlockRelevanceOutput, PageUtilityClassifierOutput};
@@ -790,23 +790,29 @@ mod tests {
         }
     }
 
-    fn acquisition_samples() -> Vec<(OperationRef, &'static [u8])> {
+    fn acquisition_samples() -> Vec<(OperationRef, Vec<u8>)> {
         vec![
             (
                 ClassifySourcePage::contract().reference,
-                br#"{"url":"https://example.org/visa","title":"Visa","raw_text":"Visa fee EUR 25"}"#,
+                br#"{"url":"https://example.org/visa","title":"Visa","raw_text":"Visa fee EUR 25"}"#.to_vec(),
             ),
             (
                 EvaluateDomBlocks::contract().reference,
-                br#"{"blocks":[{"dom_block_id":"body","block_role":"content_main","text":"Visa fee EUR 25"}]}"#,
+                br#"{"blocks":[{"dom_block_id":"body","block_role":"content_main","text":"Visa fee EUR 25"}]}"#.to_vec(),
             ),
             (
                 PrepareEntitySpanInput::contract().reference,
-                br#"{"page":{"url":"https://example.org/visa","title":"Visa","raw_text":"Visa fee EUR 25"},"block":{"dom_block_id":"body","block_role":"content_main","text":"Visa fee EUR 25"}}"#,
+                br#"{"page":{"url":"https://example.org/visa","title":"Visa","raw_text":"Visa fee EUR 25"},"block":{"dom_block_id":"body","block_role":"content_main","text":"Visa fee EUR 25"}}"#.to_vec(),
             ),
             (
                 SectionHtml::contract().reference,
-                br#"{"url":"https://example.org/visa","html":"<h1>Fees</h1><p>EUR 25</p>"}"#,
+                br#"{"url":"https://example.org/visa","html":"<h1>Fees</h1><p>EUR 25</p>"}"#.to_vec(),
+            ),
+            (
+                ParsePdf::contract().reference,
+                serde_json::to_vec(&acquisition::pdf_parser::pdf_snapshot_v1(
+                    include_bytes!("../../../crates/acquisition/tests/fixtures/two_text_pages.pdf").to_vec(),
+                )).unwrap(),
             ),
         ]
     }
@@ -886,7 +892,7 @@ mod tests {
     #[test]
     fn all_compiled_acquisition_operations_have_independent_validate_only() {
         for (operation, input) in acquisition_samples() {
-            let request = validation_for(&operation, input);
+            let request = validation_for(&operation, &input);
             verify_owner_validation(&request).unwrap();
 
             let mut foreign_owner = request.clone();
@@ -923,10 +929,10 @@ mod tests {
     }
 
     #[test]
-    fn four_compiled_acquisition_one_node_dispatches_have_typed_deterministic_receipts() {
+    fn five_compiled_acquisition_one_node_dispatches_have_typed_deterministic_receipts() {
         TRUSTED_ACQUISITION.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         for (operation, input) in acquisition_samples() {
-            let invocation = one_node_invocation(&operation, input);
+            let invocation = one_node_invocation(&operation, &input);
             let first = verify_owner_invocation(&invocation).unwrap();
             let repeated = verify_owner_invocation(&invocation).unwrap();
             assert_eq!(first.receipt_bytes, repeated.receipt_bytes);
@@ -977,7 +983,7 @@ mod tests {
     fn extraction_prelude_rejects_page_and_block_gate_failures_before_owner_execution() {
         let operation = PrepareEntitySpanInput::contract().reference;
         let valid: serde_json::Value = serde_json::from_slice(
-            acquisition_samples()
+            &acquisition_samples()
                 .into_iter()
                 .find(|(reference, _)| *reference == operation)
                 .unwrap()
@@ -1145,12 +1151,13 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), 5);
         for operation in [
             ClassifySourcePage::contract().reference,
             EvaluateDomBlocks::contract().reference,
             PrepareEntitySpanInput::contract().reference,
             SectionHtml::contract().reference,
+            ParsePdf::contract().reference,
         ] {
             let contract = contract(&operation).unwrap();
             let entry = entries

@@ -135,6 +135,9 @@ fn page_text(doc: &lopdf::Document, page: u32) -> std::result::Result<String, lo
 pub const MAX_INLINE_PDF_BYTES_V1: usize = 96 * 1024;
 pub const MAX_PDF_PAGES_V1: usize = 128;
 pub const MAX_PDF_TEXT_BYTES_V1: usize = 128 * 1024;
+pub const MAX_PDF_STREAM_BYTES_V1: usize = 256 * 1024;
+pub const MAX_PDF_OBJECTS_V1: usize = 4096;
+pub const MAX_PDF_TOTAL_PAGE_BYTES_V1: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
@@ -142,6 +145,9 @@ pub enum PdfParseFailureV1 {
     InputTooLarge,
     InvalidDigest,
     InvalidDocument,
+    ObjectLimitExceeded,
+    LoadStreamLimitExceeded,
+    PageStreamLimitExceeded { page: u32 },
     PageCountOutOfRange,
     UnreadablePage { page: u32 },
     EmptyPage { page: u32 },
@@ -155,6 +161,22 @@ impl std::fmt::Display for PdfParseFailureV1 {
 }
 
 impl std::error::Error for PdfParseFailureV1 {}
+
+/// Construct literal bytes and their exact hash; this does not authenticate
+/// provenance or authorize the document as evidence.
+pub fn pdf_snapshot_v1(bytes: Vec<u8>) -> PdfSnapshotV1 {
+    PdfSnapshotV1 {
+        content_hash: primitives::hash::blake3_hex(&bytes),
+        pdf_bytes: bytes,
+    }
+}
+
+fn decompression_limit(error: &lopdf::Error) -> bool {
+    matches!(
+        error,
+        lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })
+    )
+}
 
 /// Pure input preflight: exact immutable bytes and digest, no parser, file,
 /// transport, network or independent provenance attestation.
@@ -176,22 +198,72 @@ pub fn validate_pdf_snapshot_v1(
 /// Strict ACQ-05 core. Produces the same canonical section artifact as HTML
 /// extraction, without claiming verified facts or authenticated provenance.
 /// No OCR or guessed text. A blank/scanned/unreadable page fails explicitly.
-/// This core is not installed as a remote owner until parser resource limits
-/// and the native Activity/History boundary are independently reviewed.
+/// The native library bounds load-time object/xref decompression and text
+/// extraction; there is no external process or caller-selected file path.
 pub fn parse_pdf_sections_v1(
     input: &PdfSnapshotV1,
 ) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {
     validate_pdf_snapshot_v1(input)?;
-    let doc = lopdf::Document::load_mem(&input.pdf_bytes)
-        .map_err(|_| PdfParseFailureV1::InvalidDocument)?;
-    let pages = doc.get_pages();
+    let doc = lopdf::Document::load_mem_with_options(
+        &input.pdf_bytes,
+        lopdf::LoadOptions {
+            strict: true,
+            max_decompressed_size: Some(MAX_PDF_STREAM_BYTES_V1),
+            ..Default::default()
+        },
+    )
+    .map_err(|error| {
+        if decompression_limit(&error) {
+            PdfParseFailureV1::LoadStreamLimitExceeded
+        } else {
+            PdfParseFailureV1::InvalidDocument
+        }
+    })?;
+    if doc.objects.len() > MAX_PDF_OBJECTS_V1 {
+        return Err(PdfParseFailureV1::ObjectLimitExceeded);
+    }
+    let pages = doc
+        .page_iter()
+        .take(MAX_PDF_PAGES_V1 + 1)
+        .collect::<Vec<_>>();
     if pages.is_empty() || pages.len() > MAX_PDF_PAGES_V1 {
         return Err(PdfParseFailureV1::PageCountOutOfRange);
     }
     let mut sections = Vec::new();
     let mut text_bytes = 0usize;
-    for page in pages.keys().copied() {
-        let text = page_text(&doc, page).map_err(|_| PdfParseFailureV1::UnreadablePage { page })?;
+    let mut total_page_bytes = 0usize;
+    for (index, page_id) in pages.into_iter().enumerate() {
+        let page = (index + 1) as u32;
+        // The upstream content reader can fall back to raw bytes on a
+        // decoding error. Validate every referenced stream first instead.
+        let mut page_bytes = 0usize;
+        for stream_id in doc.get_page_contents(page_id) {
+            let stream = doc
+                .get_object(stream_id)
+                .and_then(lopdf::Object::as_stream)
+                .map_err(|_| PdfParseFailureV1::UnreadablePage { page })?;
+            let remaining = (MAX_PDF_STREAM_BYTES_V1 - page_bytes)
+                .min(MAX_PDF_TOTAL_PAGE_BYTES_V1 - total_page_bytes);
+            let decoded = stream.decompressed_content_with_limit(remaining).map_err(|error| {
+                if decompression_limit(&error) {
+                    PdfParseFailureV1::PageStreamLimitExceeded { page }
+                } else {
+                    PdfParseFailureV1::UnreadablePage { page }
+                }
+            })?;
+            page_bytes += decoded.len();
+            total_page_bytes += decoded.len();
+        }
+        let text = doc
+            .extract_text_with_limit(&[page], MAX_PDF_STREAM_BYTES_V1)
+            .map_err(|error| {
+                if decompression_limit(&error) {
+                    PdfParseFailureV1::PageStreamLimitExceeded { page }
+                } else {
+                    PdfParseFailureV1::UnreadablePage { page }
+                }
+            })?;
+        let text = text.trim().to_owned();
         if text.is_empty() {
             return Err(PdfParseFailureV1::EmptyPage { page });
         }
@@ -298,6 +370,29 @@ mod tests {
             parse_pdf_sections_v1(&blank),
             Err(PdfParseFailureV1::EmptyPage { page: 2 }
                 | PdfParseFailureV1::UnreadablePage { page: 2 })
+        ));
+    }
+
+    #[test]
+    fn bounded_native_decoder_rejects_small_compressed_oversized_page() {
+        let mut doc =
+            lopdf::Document::load_mem(include_bytes!("../tests/fixtures/two_text_pages.pdf"))
+                .unwrap();
+        let page_id = doc.get_pages()[&1];
+        let stream_id = doc.get_page_contents(page_id)[0];
+        let mut stream = lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            vec![b' '; MAX_PDF_STREAM_BYTES_V1 + 1],
+        );
+        stream.compress().unwrap();
+        doc.objects.insert(stream_id, lopdf::Object::Stream(stream));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert!(bytes.len() < MAX_INLINE_PDF_BYTES_V1);
+        assert!(matches!(
+            parse_pdf_sections_v1(&pdf_snapshot_v1(bytes)),
+            Err(PdfParseFailureV1::PageStreamLimitExceeded { page: 1 })
+                | Err(PdfParseFailureV1::LoadStreamLimitExceeded)
         ));
     }
 

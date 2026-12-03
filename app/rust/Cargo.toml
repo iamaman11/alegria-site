@@ -97,7 +97,7 @@ petgraph = "0.7.1"
 dashmap = "6.1.0"
 flatbuffers = "25.2.10"
 scraper = "0.22.0"
-lopdf = "0.42.0"
+lopdf = "0.47.0"
 regex = "1.11.1"
 ego-tree = "0.10.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2"] }

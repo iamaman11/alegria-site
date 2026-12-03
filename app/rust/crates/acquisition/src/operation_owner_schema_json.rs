@@ -17,8 +17,9 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::operations::{
-    ClassifySourcePage, EvaluateDomBlocks, PrepareEntitySpanInput, PrepareEntitySpanInputFailure,
-    PrepareEntitySpanRequest, PureAcquisitionOperation, SectionHtml,
+    ClassifySourcePage, EvaluateDomBlocks, ParsePdf, PdfParseFailureV1, PdfSnapshotV1,
+    PrepareEntitySpanInput, PrepareEntitySpanInputFailure, PrepareEntitySpanRequest,
+    PureAcquisitionOperation, SectionHtml,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub enum AcquisitionPureWireError {
     InputTooLarge,
     InvalidInput,
     PreparationRejected(PrepareEntitySpanInputFailure),
+    PdfRejected(PdfParseFailureV1),
     InvalidOutput,
     OutputTooLarge,
 }
@@ -48,6 +50,11 @@ pub fn validate_acquisition_pure_input(
     }
     if operation == &SectionHtml::contract().reference {
         return decode_input::<SectionHtml>(payload);
+    }
+    if operation == &ParsePdf::contract().reference {
+        // Same strict parser as execution; ValidateOnly cannot approve a
+        // malformed or over-budget document by checking only its envelope.
+        return parse_pdf(payload).map(|_| ());
     }
     if operation == &PrepareEntitySpanInput::contract().reference {
         return prepare(payload).map(|_| ());
@@ -83,10 +90,21 @@ pub fn execute_acquisition_pure(
     if operation == &SectionHtml::contract().reference {
         return evaluate::<SectionHtml>(payload);
     }
+    if operation == &ParsePdf::contract().reference {
+        return encode_output(&parse_pdf(payload)?);
+    }
     if operation == &PrepareEntitySpanInput::contract().reference {
         return encode_output(&prepare(payload)?);
     }
     Err(AcquisitionPureWireError::UnknownOperation)
+}
+
+fn parse_pdf(
+    payload: &[u8],
+) -> Result<source_section_contracts::DocumentSectionsV1, AcquisitionPureWireError> {
+    let input: PdfSnapshotV1 =
+        serde_json::from_slice(payload).map_err(|_| AcquisitionPureWireError::InvalidInput)?;
+    ParsePdf::evaluate(&input).map_err(AcquisitionPureWireError::PdfRejected)
 }
 
 fn prepare(
@@ -201,11 +219,19 @@ pub fn acquisition_owner_schemas(
         },
         WireRole::SerializeOutput,
     )?;
+    let pdf_failure = dto_descriptor::<<ParsePdf as Operation>::Failure>(
+        &ArtifactSchema {
+            id: "acquisition.pdf_parse_failure".into(),
+            revision: 1,
+        },
+        WireRole::SerializeOutput,
+    )?;
     let entries = [
         generated_owner_schema::<ClassifySourcePage>(infallible())?,
         generated_owner_schema::<EvaluateDomBlocks>(infallible())?,
         generated_owner_schema::<PrepareEntitySpanInput>(failure)?,
         generated_owner_schema::<SectionHtml>(infallible())?,
+        generated_owner_schema::<ParsePdf>(pdf_failure)?,
     ];
     Ok(entries
         .into_iter()
@@ -221,7 +247,7 @@ mod tests {
     #[test]
     fn owner_schemas_are_generated_from_real_input_and_output_dtos() {
         let schemas = acquisition_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 4);
+        assert_eq!(schemas.len(), 5);
         for (operation, pinned) in schemas {
             let contract = if operation == ClassifySourcePage::contract().reference {
                 ClassifySourcePage::contract()
@@ -229,6 +255,8 @@ mod tests {
                 EvaluateDomBlocks::contract()
             } else if operation == PrepareEntitySpanInput::contract().reference {
                 PrepareEntitySpanInput::contract()
+            } else if operation == ParsePdf::contract().reference {
+                ParsePdf::contract()
             } else {
                 SectionHtml::contract()
             };
@@ -247,7 +275,9 @@ mod tests {
                 assert_eq!(schema["type"], "object");
                 assert!(schema["properties"].is_object());
             }
-            if operation != PrepareEntitySpanInput::contract().reference {
+            if operation != PrepareEntitySpanInput::contract().reference
+                && operation != ParsePdf::contract().reference
+            {
                 assert_eq!(pinned.schema.failure.descriptor_bytes, b"false");
             }
         }
@@ -338,6 +368,29 @@ mod tests {
         assert_eq!(
             validate_acquisition_pure_input(&operation, br#"{"url":"x","html":"y","extra":true}"#),
             Err(AcquisitionPureWireError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn pdf_wire_exact_bytes_and_failure_are_independent() {
+        let op = ParsePdf::contract().reference;
+        let mut input = crate::pdf_parser::pdf_snapshot_v1(
+            include_bytes!("../tests/fixtures/two_text_pages.pdf").to_vec(),
+        );
+        let bytes = serde_json::to_vec(&input).unwrap();
+        validate_acquisition_pure_input(&op, &bytes).unwrap();
+        let result: crate::operations::DocumentSectionsV1 =
+            serde_json::from_slice(&execute_acquisition_pure(&op, &bytes).unwrap()).unwrap();
+        assert_eq!(result.sections.len(), 2);
+        input.pdf_bytes.push(b' ');
+        let changed = serde_json::to_vec(&input).unwrap();
+        assert_eq!(
+            validate_acquisition_pure_input(&op, &changed),
+            Err(AcquisitionPureWireError::PdfRejected(PdfParseFailureV1::InvalidDigest))
+        );
+        assert_eq!(
+            execute_acquisition_pure(&op, &changed),
+            Err(AcquisitionPureWireError::PdfRejected(PdfParseFailureV1::InvalidDigest))
         );
     }
 
