@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{types::Json, PgPool, Row};
 use std::collections::BTreeSet;
+use truth_domain::review_decisions::TruthHumanReviewDecisionV1;
 
 fn contract_violation(message: impl Into<String>) -> DomainError {
     DomainError::ContractViolation {
@@ -322,16 +323,19 @@ pub async fn decide_truth_candidate_review(
 ) -> std::result::Result<String, DomainError> {
     let actor_role = actor_role.trim();
     let reason = reason.trim();
+    let invalid_review = || {
+        contract_violation("truth review needs a task, human actor, valid decision and explicit reason")
+    };
+    let typed_decision =
+        TruthHumanReviewDecisionV1::from_storage_label(decision).ok_or_else(invalid_review)?;
     if task_key.trim().is_empty()
         || actor_role.is_empty()
         || actor_role == "seo_system"
         || reason.is_empty()
-        || !matches!(decision, "approve" | "reject" | "request_changes")
     {
-        return Err(contract_violation(
-            "truth review needs a task, human actor, valid decision and explicit reason",
-        ));
+        return Err(invalid_review());
     }
+    let decision = typed_decision.storage_label();
     let mut tx = pool
         .begin()
         .await
@@ -438,23 +442,18 @@ pub async fn decide_truth_candidate_review(
     }
     if !matches!(state.as_str(), "open" | "in_review" | "reopened")
         || previous.is_some_and(|review| {
-            matches!(
-                review.get("decision").and_then(Value::as_str),
-                Some("approve" | "reject")
-            )
+            review.get("decision").and_then(Value::as_str)
+                .and_then(TruthHumanReviewDecisionV1::from_storage_label)
+                .is_some_and(TruthHumanReviewDecisionV1::is_final_vote)
         })
     {
         return Err(contract_violation(
             "truth review already decided; do not overwrite its audit",
         ));
     }
-    let next_state = if decision == "request_changes" {
-        "reopened"
-    } else {
-        // Remain actionable until independent truth adjudication changes the
-        // candidate or its source snapshot; no human vote grants VERIFIED.
-        "in_review"
-    };
+    // Remain actionable until independent Truth adjudication; no vote
+    // grants VERIFIED. The domain owns the typed decision/queue mapping.
+    let next_state = typed_decision.next_queue_state();
     // In particular, "approve" is NOT a verified candidate and does not
     // write to extracted.rule_candidates or verified.rule_instances.
     let recorded = json!({

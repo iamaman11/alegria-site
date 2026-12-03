@@ -1,0 +1,277 @@
+//! Bounded site-crawl frontier. All network effects remain with the existing
+//! public HTTPS owner. The frontier does not grant DNS, robots, TLS, capture
+//! or persistence authority, and it has no dependency on another operation.
+use std::collections::{BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use url::Url;
+
+use crate::{
+    validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1, MAX_URL_LENGTH_V1,
+};
+
+pub const MAX_CRAWL_PAGES_V1: u16 = 64;
+pub const MAX_CRAWL_DEPTH_V1: u8 = 8;
+pub const MAX_CRAWL_TOTAL_BYTES_V1: u32 = 16 * 1024 * 1024;
+pub const MAX_CRAWL_LINKS_PER_PAGE_V1: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCrawlRequestV1 {
+    pub seed: WebFetchRequestV1,
+    pub max_pages: u16,
+    pub max_depth: u8,
+    pub max_total_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlTargetV1 {
+    pub url: String,
+    pub depth: u8,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SiteCrawlPolicyErrorV1 {
+    #[error("invalid crawl budget")]
+    InvalidBudget,
+    #[error("invalid seed request")]
+    InvalidSeed(#[from] WebFetchPolicyError),
+    #[error("previous target has not been completed")]
+    TargetOutstanding,
+    #[error("completion does not match the outstanding target")]
+    UnexpectedCompletion,
+    #[error("capture exceeds the remaining total byte budget")]
+    ByteBudgetExceeded,
+    #[error("too many discovered links on one page")]
+    LinkBudgetExceeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrawlProgressV1 {
+    pub attempted_pages: u16,
+    pub accepted_body_bytes: u32,
+    pub queued_pages: usize,
+}
+
+/// One deterministic breadth-first traversal, with an explicit one-target
+/// ownership handshake. Redirect and discovered URLs cannot enlarge the
+/// request's exact allowed-host set. The transport must apply independent
+/// operator policy and charge real decoded/wire bytes during every request;
+/// this in-memory frontier is only the shared traversal and accounting core.
+pub struct CrawlFrontierV1 {
+    request: SiteCrawlRequestV1,
+    queued: VecDeque<CrawlTargetV1>,
+    seen: BTreeSet<String>,
+    outstanding: Option<CrawlTargetV1>,
+    attempted_pages: u16,
+    accepted_body_bytes: u32,
+}
+
+impl CrawlFrontierV1 {
+    pub fn new(request: SiteCrawlRequestV1) -> Result<Self, SiteCrawlPolicyErrorV1> {
+        validate_static_web_fetch_request_v1(&request.seed)?;
+        if !(1..=MAX_CRAWL_PAGES_V1).contains(&request.max_pages)
+            || request.max_depth > MAX_CRAWL_DEPTH_V1
+            || !(1..=MAX_CRAWL_TOTAL_BYTES_V1).contains(&request.max_total_bytes)
+            || request.seed.max_response_bytes > request.max_total_bytes
+        {
+            return Err(SiteCrawlPolicyErrorV1::InvalidBudget);
+        }
+        let url = Url::parse(&request.seed.source_url)
+            .map_err(|_| WebFetchPolicyError::InvalidUrl)?
+            .to_string();
+        Ok(Self {
+            request,
+            queued: VecDeque::from([CrawlTargetV1 {
+                url: url.clone(),
+                depth: 0,
+            }]),
+            seen: BTreeSet::from([url]),
+            outstanding: None,
+            attempted_pages: 0,
+            accepted_body_bytes: 0,
+        })
+    }
+
+    pub fn progress(&self) -> CrawlProgressV1 {
+        CrawlProgressV1 {
+            attempted_pages: self.attempted_pages,
+            accepted_body_bytes: self.accepted_body_bytes,
+            queued_pages: self.queued.len(),
+        }
+    }
+
+    /// The returned per-page budget is reduced BEFORE the next network call.
+    pub fn next_request(
+        &mut self,
+    ) -> Result<Option<(CrawlTargetV1, WebFetchRequestV1)>, SiteCrawlPolicyErrorV1> {
+        if self.outstanding.is_some() {
+            return Err(SiteCrawlPolicyErrorV1::TargetOutstanding);
+        }
+        let remaining = self.request.max_total_bytes - self.accepted_body_bytes;
+        if remaining == 0 || self.attempted_pages >= self.request.max_pages {
+            return Ok(None);
+        }
+        let Some(target) = self.queued.pop_front() else {
+            return Ok(None);
+        };
+        let mut request = self.request.seed.clone();
+        request.source_url = target.url.clone();
+        request.max_response_bytes = request.max_response_bytes.min(remaining);
+        self.attempted_pages += 1;
+        self.outstanding = Some(target.clone());
+        Ok(Some((target, request)))
+    }
+
+    /// Consume real observed bytes even on a failed page. Failed captures must
+    /// provide no links. The caller cannot skip accounting to retry a target.
+    pub fn complete(
+        &mut self,
+        target: &CrawlTargetV1,
+        final_url: &str,
+        observed_body_bytes: u32,
+        links: &[String],
+    ) -> Result<(), SiteCrawlPolicyErrorV1> {
+        if self.outstanding.as_ref() != Some(target) {
+            return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion);
+        }
+        let remaining = self.request.max_total_bytes - self.accepted_body_bytes;
+        if observed_body_bytes > remaining.min(self.request.seed.max_response_bytes) {
+            return Err(SiteCrawlPolicyErrorV1::ByteBudgetExceeded);
+        }
+        if links.len() > MAX_CRAWL_LINKS_PER_PAGE_V1 {
+            return Err(SiteCrawlPolicyErrorV1::LinkBudgetExceeded);
+        }
+        let mut final_request = self.request.seed.clone();
+        final_request.source_url = final_url.to_owned();
+        validate_static_web_fetch_request_v1(&final_request)?;
+        let base = Url::parse(final_url).map_err(|_| WebFetchPolicyError::InvalidUrl)?;
+        self.accepted_body_bytes += observed_body_bytes;
+        self.outstanding = None;
+        self.seen.insert(base.to_string());
+        // A redirect may end at an already queued page. Avoid fetching it
+        // again; the count already charged for the actual attempted request.
+        self.queued.retain(|pending| pending.url != base.as_str());
+        if target.depth >= self.request.max_depth || observed_body_bytes == 0 {
+            return Ok(());
+        }
+        let mut candidates = BTreeSet::new();
+        for link in links {
+            if link.len() > MAX_URL_LENGTH_V1
+                || link.chars().any(char::is_control)
+                || link.contains('\\')
+            {
+                continue;
+            }
+            let Ok(mut url) = base.join(link) else {
+                continue;
+            };
+            url.set_fragment(None);
+            let mut discovered = self.request.seed.clone();
+            discovered.source_url = url.to_string();
+            if validate_static_web_fetch_request_v1(&discovered).is_ok()
+                && !self.seen.contains(&discovered.source_url)
+            {
+                candidates.insert(discovered.source_url);
+            }
+        }
+        for url in candidates {
+            if self.attempted_pages as usize + self.queued.len() >= self.request.max_pages as usize {
+                break;
+            }
+            if self.seen.insert(url.clone()) {
+                self.queued.push_back(CrawlTargetV1 {
+                    url,
+                    depth: target.depth + 1,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> SiteCrawlRequestV1 {
+        SiteCrawlRequestV1 {
+            seed: WebFetchRequestV1 {
+                tenant_id: "tenant-1".into(),
+                source_url: "https://example.org/".into(),
+                allowed_hosts: BTreeSet::from(["example.org".into()]),
+                max_response_bytes: 100,
+                max_redirects: 2,
+                timeout_seconds: 10,
+            },
+            max_pages: 3,
+            max_depth: 1,
+            max_total_bytes: 150,
+        }
+    }
+
+    #[test]
+    fn traversal_is_bounded_deduplicated_and_never_extends_host_allowlist() {
+        let mut crawl = CrawlFrontierV1::new(request()).unwrap();
+        let (root, first) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(first.max_response_bytes, 100);
+        assert!(matches!(
+            crawl.next_request(),
+            Err(SiteCrawlPolicyErrorV1::TargetOutstanding)
+        ));
+        crawl
+            .complete(
+                &root,
+                &root.url,
+                90,
+                &[
+                    "/z".into(),
+                    "/a".into(),
+                    "/a#duplicate".into(),
+                    "/".into(),
+                    "http://example.org/insecure".into(),
+                    "https://foreign.org/".into(),
+                    "https://127.0.0.1/".into(),
+                ],
+            )
+            .unwrap();
+        let (next, reduced) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(next.url, "https://example.org/a");
+        assert_eq!(next.depth, 1);
+        assert_eq!(reduced.max_response_bytes, 60);
+        assert_eq!(
+            crawl.complete(&root, &root.url, 1, &[]),
+            Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion)
+        );
+        assert_eq!(
+            crawl.complete(&next, &next.url, 61, &[]),
+            Err(SiteCrawlPolicyErrorV1::ByteBudgetExceeded)
+        );
+        crawl.complete(&next, &next.url, 50, &["/deeper".into()]).unwrap();
+        let (last, reduced) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(last.url, "https://example.org/z");
+        assert_eq!(reduced.max_response_bytes, 10);
+        crawl.complete(&last, &last.url, 10, &[]).unwrap();
+        assert!(crawl.next_request().unwrap().is_none());
+        assert_eq!(crawl.progress().attempted_pages, 3);
+        assert_eq!(crawl.progress().accepted_body_bytes, 150);
+    }
+
+    #[test]
+    fn invalid_budget_and_cross_host_redirect_are_denied() {
+        let mut bad = request();
+        bad.max_pages = MAX_CRAWL_PAGES_V1 + 1;
+        assert!(matches!(
+            CrawlFrontierV1::new(bad),
+            Err(SiteCrawlPolicyErrorV1::InvalidBudget)
+        ));
+        let mut crawl = CrawlFrontierV1::new(request()).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        assert!(matches!(
+            crawl.complete(&root, "https://foreign.org/", 10, &[]),
+            Err(SiteCrawlPolicyErrorV1::InvalidSeed(WebFetchPolicyError::HostNotAllowed))
+        ));
+    }
+}

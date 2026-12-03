@@ -24,6 +24,22 @@ pub struct HtmlSnapshotV1 {
     pub html: String,
 }
 
+/// Caller-supplied PDF bytes are not evidence of acquisition authority.
+/// A separate owner must authenticate their provenance before any Truth write.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PdfSnapshotV1 {
+    pub pdf_bytes: Vec<u8>,
+    pub content_hash: String,
+}
+
+pub fn pdf_snapshot_schema() -> ArtifactSchema {
+    ArtifactSchema {
+        id: "evidence.pdf_snapshot".into(),
+        revision: 1,
+    }
+}
+
 pub fn html_snapshot_schema() -> ArtifactSchema {
     ArtifactSchema {
         id: "evidence.html_snapshot".into(),

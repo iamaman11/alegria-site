@@ -9,6 +9,63 @@ use crate::contradictions::{ContradictionGateOutput, FactAssertion};
 use crate::truth_candidates::{truth_scope_target, TruthParamValue};
 use crate::truth_governance::SourceGovernanceRecord;
 
+/// A human review decision is not a Truth verification verdict. The PG
+/// adapter owns authenticated human identity and current snapshot checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TruthHumanReviewDecisionV1 {
+    Approve,
+    Reject,
+    RequestChanges,
+}
+
+impl TruthHumanReviewDecisionV1 {
+    pub fn from_storage_label(value: &str) -> Option<Self> {
+        Some(match value {
+            "approve" => Self::Approve,
+            "reject" => Self::Reject,
+            "request_changes" => Self::RequestChanges,
+            _ => return None,
+        })
+    }
+
+    pub fn storage_label(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::RequestChanges => "request_changes",
+        }
+    }
+
+    pub fn next_queue_state(self) -> &'static str {
+        match self {
+            Self::Approve | Self::Reject => "in_review",
+            Self::RequestChanges => "reopened",
+        }
+    }
+
+    pub fn is_final_vote(self) -> bool {
+        matches!(self, Self::Approve | Self::Reject)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn human_review_decisions_do_not_grant_verified() {
+    for (label, state, final_vote) in [
+        ("approve", "in_review", true),
+        ("reject", "in_review", true),
+        ("request_changes", "reopened", false),
+    ] {
+        let decision = TruthHumanReviewDecisionV1::from_storage_label(label).unwrap();
+        assert_eq!(decision.storage_label(), label);
+        assert_eq!(decision.next_queue_state(), state);
+        assert_eq!(decision.is_final_vote(), final_vote);
+    }
+    assert!(TruthHumanReviewDecisionV1::from_storage_label("verified").is_none());
+    assert!(TruthHumanReviewDecisionV1::from_storage_label("APPROVE").is_none());
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidatedTruthCandidateRecord {
     pub section_id: i64,
