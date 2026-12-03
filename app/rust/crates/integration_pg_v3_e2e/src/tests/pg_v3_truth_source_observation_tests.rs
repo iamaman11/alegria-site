@@ -237,6 +237,18 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     assert_eq!(bound.observation().scope(), &scope);
     assert_eq!(bound.observation().context_key(), context.as_str());
     assert_eq!(bound.observation().confirmation_id(), confirmation_id);
+    pg_v3_truth_source_native_temporal(
+        &pg,
+        &issuer_pool,
+        &login(&reader),
+        &tenant,
+        &context,
+        section_id,
+        section_text,
+        confirmation_id,
+    )
+    .await;
+
     let mut wrong = request.clone();
     wrong.plan_hash = PlanHash("b".repeat(64));
     assert!(matches!(
@@ -415,4 +427,277 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
         .fetch_one(&curator_pool)
         .await
         .is_err());
+}
+
+
+// Reuse the same real PostgreSQL fixture and mandatory shard. This runs the
+// generic V2 parent and existing PG owner, no fake Activity or new service.
+#[cfg(unix)]
+async fn pg_v3_truth_source_native_temporal(
+    pg: &PostgresHarness,
+    issuer_pool: &sqlx::PgPool,
+    reader_url: &str,
+    tenant: &str,
+    context_key: &str,
+    section_id: i64,
+    section_text: &str,
+    confirmation_id: Uuid,
+) {
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, ArtifactBinding, ContractCatalog,
+        ExecutionPlan, ExternalArtifact, Operation, OperationDagReceiptV1, OperationDagRunV6,
+        OperationNode, OwnerCommandWireV1, PinnedOwnerRouteV1, PlanHash, RunScope,
+        OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+        OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
+    };
+    use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::OpenOptionsExt};
+    use temporalio_common::data_converters::{PayloadConverter, RawValue};
+    use truth_domain::{
+        operation_owner_schema_json::pg_truth_source_owner_schema,
+        source_observation_contract::{ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1},
+    };
+
+    assert_eq!(env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    assert_eq!(env::var("ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK").as_deref(), Ok("true"));
+    let build_id = env::var("GITHUB_SHA").expect("exact-source CI build");
+    let worker_bin = pg_v3_effect_worker_binary();
+    let parent_bin = PathBuf::from(
+        env::var_os("INTEGRATION_EFFECT_DAG_WORKER_BIN")
+            .expect("exact-source V2 parent binary"),
+    );
+    let export = Command::new(&worker_bin)
+        .arg("--export-truth-source-catalog")
+        .env("WORKER_BUILD_ID", &build_id)
+        .output()
+        .unwrap();
+    assert!(export.status.success(), "PG owner structural export failed");
+    let document: serde_json::Value = serde_json::from_slice(&export.stdout).unwrap();
+    let entry = &document["entries"][0];
+    let contract = ObserveTruthSourceV1::contract();
+    assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
+    assert_eq!(entry["owner_schema"], serde_json::to_value(pg_truth_source_owner_schema().unwrap()).unwrap());
+    let route: PinnedOwnerRouteV1 = serde_json::from_value(entry["route"].clone()).unwrap();
+    assert_eq!(route.build_id, build_id);
+
+    // Keep the production root-owned catalog fence. The disposable CI
+    // runner alone provisions /etc/alegria; never bypass trust in a worker.
+    struct Files {
+        catalog: PathBuf,
+        dsn: PathBuf,
+        source: PathBuf,
+        history: PathBuf,
+    }
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = Command::new("sudo").args(["rm", "-f", "--"]).arg(&self.catalog).status();
+            for path in [&self.dsn, &self.source, &self.history] {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let marker = Uuid::new_v4().simple().to_string();
+    let files = Files {
+        catalog: PathBuf::from(format!("/etc/alegria/ci-pg-truth-{marker}.json")),
+        dsn: env::temp_dir().join(format!("ci-pg-truth-{marker}.dsn")),
+        source: env::temp_dir().join(format!("ci-pg-truth-{marker}.json")),
+        history: env::temp_dir().join(format!("ci-pg-truth-{marker}.history")),
+    };
+    fs::write(&files.source, &export.stdout).unwrap();
+    assert!(Command::new("sudo")
+        .args(["install", "-o", "root", "-g", "root", "-m", "0644"])
+        .arg(&files.source)
+        .arg(&files.catalog)
+        .status()
+        .unwrap()
+        .success());
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&files.dsn)
+        .unwrap()
+        .write_all(reader_url.as_bytes())
+        .unwrap();
+
+    let (_effect_pool, effect_url) = pg_v3_unprivileged_effect_identity(pg).await;
+    let temporal = TemporalHarness::start().await.expect("actual native Temporal");
+    let _parent = ChildGuard {
+        child: Command::new(&parent_bin)
+            .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION", "true")
+            .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE", OPERATION_DAG_PARENT_QUEUE_V2)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &files.catalog)
+            .env("WORKER_BUILD_ID", &build_id)
+            .env("TEMPORAL_URL", &temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env_remove("DATABASE_URL")
+            .spawn()
+            .expect("native V2 parent"),
+    };
+    let _owner = ChildGuard {
+        child: Command::new(&worker_bin)
+            .env("ALEGRIA_ENABLE_PG_EFFECT_V3", "true")
+            .env("ALEGRIA_ENABLE_PG_OWNER_V1", "true")
+            .env("PG_EFFECT_WORKER_DATABASE_URL", &effect_url)
+            .env("PG_TRUTH_SOURCE_READER_DATABASE_URL_FILE", &files.dsn)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &files.catalog)
+            .env("WORKER_BUILD_ID", &build_id)
+            .env("TEMPORAL_URL", &temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env_remove("DATABASE_URL")
+            .spawn()
+            .expect("existing PG owner with independently credentialed reader"),
+    };
+    let client = connect_client(
+        &temporal.temporal_url,
+        format!("ci-pg-truth-{marker}"),
+        &temporal.namespace,
+    )
+    .await
+    .unwrap();
+
+    let make_run = |run_id: Uuid, lookup: Vec<u8>| {
+        let scope = RunScope {
+            tenant_id: tenant.into(),
+            run_id: run_id.to_string(),
+        };
+        let mut contracts = ContractCatalog::default();
+        contracts.register_contract(contract.clone()).unwrap();
+        let meta = ExternalArtifact {
+            schema: contract.inputs[&operation_protocol::PortId::from("lookup")].clone(),
+            scope: scope.clone(),
+            provenance: "ci:lookup-only".into(),
+        };
+        let plan = ExecutionPlan {
+            schema_revision: PLAN_SCHEMA_REVISION,
+            scope: scope.clone(),
+            allowed_effects: contract.effects.clone(),
+            external_artifacts: BTreeMap::from([("lookup".into(), meta.clone())]),
+            pinned_contracts: Vec::new(),
+            nodes: vec![OperationNode {
+                instance: "observe".into(),
+                operation: contract.reference.clone(),
+                inputs: BTreeMap::from([("lookup".into(), ArtifactBinding::External {
+                    artifact: "lookup".into(),
+                })]),
+                outputs: BTreeMap::from([("observation".into(), "result".into())]),
+                after: BTreeSet::new(),
+                permitted_effects: contract.effects.clone(),
+            }],
+            hash: PlanHash(String::new()),
+        }
+        .seal(&contracts)
+        .unwrap();
+        OperationDagRunV6 {
+            schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            plan,
+            admitted: BTreeMap::from([("lookup".into(), AdmittedArtifactV1 {
+                schema: meta.schema,
+                scope,
+                provenance: meta.provenance,
+                payload: lookup,
+            })]),
+            owner_commands: BTreeMap::from([("observe".into(), OwnerCommandWireV1 {
+                operation: contract.reference.clone(),
+                owner: contract.owner.clone(),
+                contract_hash: contract.fingerprint().unwrap(),
+                command_bytes: b"{}".to_vec(),
+            })]),
+            pinned_routes: vec![route.clone()],
+        }
+    };
+    let lookup = serde_json::to_vec(&TruthSourceLookupV1 {
+        context_key: context_key.into(),
+        section_id,
+    })
+    .unwrap();
+    let missing_root = make_run(Uuid::new_v4(), lookup.clone());
+    let missing = client.start_workflow(
+        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&missing_root, &PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(
+            OPERATION_DAG_PARENT_QUEUE_V2,
+            operation_dag_parent_workflow_id_v2(&missing_root.plan.scope.run_id),
+        ).build(),
+    ).await.unwrap();
+    let failed = timeout(
+        Duration::from_secs(90),
+        missing.get_result(WorkflowGetResultOptions::default()),
+    )
+    .await
+    .expect("missing-root run must terminate");
+    assert!(failed.is_err(), "native History alone is not business-root authority");
+
+    let run_id = Uuid::new_v4();
+    let run = make_run(run_id, lookup);
+    let parent_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
+    sqlx::query(
+        "INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+         VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')",
+    )
+    .bind(run_id)
+    .bind(tenant)
+    .bind(context_key)
+    .bind(run.plan.hash.as_str())
+    .bind(&parent_id)
+    .execute(issuer_pool)
+    .await
+    .unwrap();
+    let parent = client.start_workflow(
+        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&run, &PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, parent_id).build(),
+    ).await.unwrap();
+    let completed = timeout(
+        Duration::from_secs(90),
+        parent.get_result(WorkflowGetResultOptions::default()),
+    )
+    .await
+    .expect("native PG reader timeout")
+    .expect("native PG reader failed");
+    let result: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    assert_eq!(result.order, vec!["observe".into()]);
+    assert_eq!(result.plan_hash, run.plan.hash);
+    let output: TruthSourceObservationV1 =
+        serde_json::from_slice(&result.artifacts[&"result".into()].payload).unwrap();
+    assert_eq!(output.context_key, context_key);
+    assert_eq!(output.section_text, section_text);
+    assert_eq!(output.confirmation_id, confirmation_id.to_string());
+    assert_eq!(output.policy.trust_level, 5);
+    assert_eq!(result.artifacts[&"result".into()].scope, run.plan.scope);
+    let proof = &result.produced_evidence[&"result".into()];
+    assert_eq!(proof.payload_hash, operation_protocol::owner_content_hash(&result.artifacts[&"result".into()].payload));
+    let child = client.get_workflow_handle::<UntypedWorkflow>(proof.child_workflow_id.clone());
+    let history = child
+        .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .to_json()
+        .await
+        .expect("actual PG observation child History");
+    assert_eq!(scheduled_temporal_activities(&history), vec!["observe_truth_source_owner_v1".to_string()]);
+    fs::write(&files.history, history).unwrap();
+    let replay = Command::new(&worker_bin)
+        .arg("--replay-owner-history")
+        .arg(&files.history)
+        .env_remove("PG_TRUTH_SOURCE_READER_DATABASE_URL_FILE")
+        .env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+        .env("TEMPORAL_URL", "http://127.0.0.1:1")
+        .output()
+        .unwrap();
+    assert!(replay.status.success(), "native PG observation SDK replay failed: {}", String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    eprintln!("CI_TEMPORAL_PG_TRUTH_SOURCE_OBSERVATION=PASS");
+}
+
+#[cfg(not(unix))]
+async fn pg_v3_truth_source_native_temporal(
+    _pg: &PostgresHarness,
+    _issuer_pool: &sqlx::PgPool,
+    _reader_url: &str,
+    _tenant: &str,
+    _context_key: &str,
+    _section_id: i64,
+    _section_text: &str,
+    _confirmation_id: Uuid,
+) {
+    panic!("native PG Truth observation requires the existing trusted-catalog Unix owner fence");
 }

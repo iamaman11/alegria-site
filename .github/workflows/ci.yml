@@ -2127,6 +2127,14 @@ jobs:
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json --suite-job architecture-and-rust \
             --execute-precompiled-e2e --e2e-shard '${{ matrix.shard }}'
+      - name: Provision root-owned native DAG route directory for PG Truth
+        if: matrix.shard == 'verify_d'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d -o root -g root -m 0755 /etc/alegria
+          test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
+          echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
       - name: Execute exact selected PG V3 effect and pure-DAG shard
         if: matrix.shard == 'verify_d'
         run: |
