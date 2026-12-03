@@ -194,6 +194,49 @@ pub fn web_owner_schemas(
         .collect())
 }
 
+/// Validate saved output bytes against the exact owner-native request and
+/// canonical typed serialization before reusing a committed receipt.
+pub fn verify_web_result_bytes(
+    request: &WebRequestV1,
+    bytes: &[u8],
+) -> Result<(), WebPreflightError> {
+    use crate::site_crawl::SiteCrawlResultV1;
+    use crate::WebPageSnapshotV1;
+
+    if bytes.len() > operation_protocol::DAG_MAX_RESULT_BYTES {
+        return Err(WebPreflightError::InvalidInput);
+    }
+    let valid = match request {
+        WebRequestV1::Page(input) => {
+            let output: WebPageSnapshotV1 = decode(bytes)?;
+            output.tenant_id == input.tenant_id
+                && output.source_url == input.source_url
+                && output.body_bytes <= input.max_response_bytes
+                && !output.snapshot_key.is_empty()
+                && !output.evidence_key.is_empty()
+                && serde_json::to_vec(&output).ok().as_deref() == Some(bytes)
+        }
+        WebRequestV1::Crawl(input) => {
+            let output: SiteCrawlResultV1 = decode(bytes)?;
+            output.tenant_id == input.seed.tenant_id
+                && output.pages.len() == usize::from(output.progress.attempted_pages)
+                && output.progress.attempted_pages <= input.max_pages
+                && output.progress.observed_body_bytes <= input.max_total_bytes
+                && output.progress.elapsed_millis <= u64::from(input.max_total_seconds) * 1000
+                && output.pages.iter().all(|page| {
+                    page.target.depth <= input.max_depth
+                        && !page.snapshot_key.is_empty()
+                        && !page.evidence_key.is_empty()
+                })
+                && serde_json::to_vec(&output).ok().as_deref() == Some(bytes)
+        }
+    };
+    if !valid {
+        return Err(WebPreflightError::InvalidInput);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

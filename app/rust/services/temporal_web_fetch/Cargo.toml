@@ -3,11 +3,19 @@ name = "temporal_web_fetch"
 version.workspace = true
 edition = "2021"
 
-# This is the native, owner-only HTTPS transport and immutable byte archive.
-# Installation as a Temporal effectful owner additionally requires an
-# independently authorized admission/receipt service. Merely compiling this
-# package must never register a trusted operation route.
+# Independent Web owner. Compilation is not installation or live admission.
 [dependencies]
+anyhow = { workspace = true }
+operation_protocol = { path = "../../crates/operation_protocol" }
+sqlx = { workspace = true }
+temporal_owner_history = { path = "../../crates/temporal_owner_history" }
+temporalio-client = { workspace = true }
+temporalio-common = { workspace = true }
+temporalio-macros = { workspace = true }
+temporalio-sdk = { workspace = true }
+temporalio-workflow = { workspace = true }
+tokio = { workspace = true }
+trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 web_fetch_contracts = { path = "../../crates/web_fetch_contracts" }
 reqwest = { workspace = true, features = ["blocking"] }
 scraper = { workspace = true }

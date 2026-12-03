@@ -1,0 +1,603 @@
+//! Independent native Temporal Web owner. History and the existing V2
+//! business governance precede the committed one-use network permit.
+//! Neither operation invokes a sibling owner or sends raw HTML to History.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{ensure, Context, Result};
+use operation_protocol::{
+    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
+    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
+    OWNER_OPERATION_CHILD_TYPE_V1,
+};
+use serde::Serialize;
+use sqlx::PgPool;
+use temporal_web_fetch::{crawl, page};
+use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
+use temporalio_macros::{activities, workflow, workflow_methods};
+use temporalio_sdk::activities::{ActivityContext, ActivityError};
+use temporalio_sdk::runtime::RuntimeOptions;
+use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
+use temporalio_sdk::{
+    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext,
+    WorkflowContextView, WorkflowResult, WorkflowTermination,
+};
+use url::Url;
+use uuid::Uuid;
+use web_fetch_contracts::operation_owner_schema_json::{
+    decode_web_request, validate_web_owner_request, verify_web_result_bytes, web_owner_schemas,
+    WebRequestV1,
+};
+use web_fetch_contracts::runtime_policy::{check_operator_admission, OperatorFetchPolicyV1};
+use web_fetch_contracts::site_crawl::{OperatorSiteCrawlPolicyV1, WebSiteCrawlV1};
+use web_fetch_contracts::WebPublicPageFetchV1;
+
+const QUEUE: &str = "alegria-web-owner-v1";
+
+fn contracts() -> [OperationContract; 2] {
+    [WebPublicPageFetchV1::contract(), WebSiteCrawlV1::contract()]
+}
+
+fn contract(operation: &OperationRef) -> Result<OperationContract> {
+    contracts()
+        .into_iter()
+        .find(|value| &value.reference == operation)
+        .context("unknown Web operation")
+}
+
+fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
+    ensure!(
+        build.len() == 40
+            && build.bytes().all(|b| b.is_ascii_hexdigit())
+            && build.bytes().any(|b| b != b'0'),
+        "immutable source SHA required"
+    );
+    Ok(PinnedOwnerRouteV1 {
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        contract_hash: contract.fingerprint()?,
+        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+        task_queue: QUEUE.into(),
+        build_id: build.into(),
+    })
+}
+
+#[derive(Serialize)]
+struct ParameterSchema {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(rename = "additionalProperties")]
+    additional_properties: bool,
+}
+
+#[derive(Serialize)]
+struct CatalogEntry {
+    contract: OperationContract,
+    route: PinnedOwnerRouteV1,
+    parameter_schema: ParameterSchema,
+    owner_schema: PinnedOwnerOperationSchemaV3,
+}
+
+#[derive(Serialize)]
+struct Catalog {
+    schema_revision: u16,
+    entries: Vec<CatalogEntry>,
+}
+
+fn export_catalog(build: &str) -> Result<String> {
+    let schemas = web_owner_schemas()?;
+    let entries = contracts()
+        .into_iter()
+        .map(|contract| {
+            Ok(CatalogEntry {
+                route: route(&contract, build)?,
+                owner_schema: schemas[&contract.reference].clone(),
+                contract,
+                parameter_schema: ParameterSchema {
+                    kind: "object",
+                    additional_properties: false,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(serde_json::to_string(&Catalog {
+        schema_revision: 3,
+        entries,
+    })?)
+}
+
+fn terminal(code: &str) -> ActivityError {
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        code.to_owned(),
+    )))
+}
+
+fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+        std::io::Error::other("web.owner.invalid_request"),
+    ))
+}
+
+fn read_error(error: sqlx::Error) -> ActivityError {
+    let code = error.as_database_error().and_then(|e| e.code());
+    if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
+        || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
+    {
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+            "web.owner.governance_or_read_pending",
+        )))
+    } else {
+        terminal("web.owner.admission_denied")
+    }
+}
+
+fn prepare_invocation(invocation: &OwnerInvocationV1) -> Result<(&[u8], WebRequestV1)> {
+    let checked = &invocation.checked_dispatch;
+    let contract = contract(&checked.operation)?;
+    ensure!(
+        checked.owner == contract.owner
+            && checked.effects == contract.effects
+            && checked.idempotency == contract.idempotency
+            && invocation.command_bytes == b"{}"
+            && invocation.bound_inputs.len() == 1,
+        "Web invocation mismatch"
+    );
+    let (port, schema) = contract.inputs.iter().next().context("missing Web port")?;
+    let bound = invocation.bound_inputs.get(port).context("missing Web input")?;
+    ensure!(
+        matches!(&bound.source,ArtifactBinding::External{artifact} if artifact==&bound.artifact_id)
+            && bound.produced_evidence.is_none()
+            && bound.artifact.scope == checked.scope
+            && &bound.artifact.schema == schema,
+        "Web external input mismatch"
+    );
+    let source = bound.artifact.payload.as_slice();
+    let request = decode_web_request(&checked.operation, source, &checked.scope)?;
+    Ok((source, request))
+}
+
+#[derive(sqlx::FromRow)]
+struct BeginResult {
+    state: String,
+    send_permit: Option<Uuid>,
+    result: Option<Vec<u8>>,
+    result_hash: Option<String>,
+    allowed_hosts: Option<Vec<String>>,
+    max_response_bytes: Option<i32>,
+    max_redirects: Option<i16>,
+    timeout_seconds: Option<i16>,
+    max_pages: Option<i16>,
+    max_depth: Option<i16>,
+    max_total_bytes: Option<i32>,
+    max_total_seconds: Option<i16>,
+}
+
+enum Decision {
+    First(Uuid, OperatorSiteCrawlPolicyV1),
+    Confirmed(Vec<u8>, String),
+    Uncertain,
+}
+
+impl BeginResult {
+    fn decide(self, tenant: &str, request: &WebRequestV1) -> Result<Decision> {
+        match (self.state.as_str(), self.send_permit, self.result, self.result_hash) {
+            ("started", Some(permit), None, None) if !permit.is_nil() => {
+                let allowed_hosts: BTreeSet<String> = self
+                    .allowed_hosts
+                    .context("missing policy hosts")?
+                    .into_iter()
+                    .collect();
+                let policy = OperatorSiteCrawlPolicyV1 {
+                    fetch: OperatorFetchPolicyV1 {
+                        authorized_tenant_id: tenant.into(),
+                        allowed_hosts,
+                        max_response_bytes: u32::try_from(
+                            self.max_response_bytes.context("missing response budget")?,
+                        )?,
+                        max_redirects: u8::try_from(
+                            self.max_redirects.context("missing redirect budget")?,
+                        )?,
+                        timeout_seconds: u8::try_from(
+                            self.timeout_seconds.context("missing timeout")?,
+                        )?,
+                    },
+                    max_pages: u16::try_from(self.max_pages.context("missing page budget")?)?,
+                    max_depth: u8::try_from(self.max_depth.context("missing depth budget")?)?,
+                    max_total_bytes: u32::try_from(
+                        self.max_total_bytes.context("missing byte budget")?,
+                    )?,
+                    max_total_seconds: u16::try_from(
+                        self.max_total_seconds.context("missing time budget")?,
+                    )?,
+                };
+                match request {
+                    WebRequestV1::Page(input) => {
+                        check_operator_admission(input, &policy.fetch)?;
+                    }
+                    WebRequestV1::Crawl(input) => policy.authorize(input)?,
+                }
+                Ok(Decision::First(permit, policy))
+            }
+            ("confirmed", None, Some(bytes), Some(hash)) => Ok(Decision::Confirmed(bytes, hash)),
+            ("uncertain", None, None, None) => Ok(Decision::Uncertain),
+            _ => anyhow::bail!("invalid Web effect decision"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Receipt<'a> {
+    dispatch_execution_key: &'a str,
+    operation: &'a OperationRef,
+    result_sha256: &'a str,
+    result_content_hash: String,
+}
+
+struct WebActivities {
+    pool: PgPool,
+    client: Client,
+    namespace: String,
+    routes: TrustedRouteCatalog,
+    archive_root: PathBuf,
+}
+
+impl WebActivities {
+    async fn result_sha(&self, bytes: &[u8]) -> Result<String, ActivityError> {
+        sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(bytes)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| terminal("web.owner.receipt_read_failed"))
+    }
+
+    fn result(
+        &self,
+        invocation: &OwnerInvocationV1,
+        request: &WebRequestV1,
+        payload: Vec<u8>,
+        sha: &str,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        verify_web_result_bytes(request, &payload)
+            .map_err(|_| terminal("web.owner.result_invalid"))?;
+        let checked = &invocation.checked_dispatch;
+        let contract = contract(&checked.operation)
+            .map_err(|_| terminal("web.owner.result_invalid"))?;
+        let (port, schema) = contract
+            .outputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| terminal("web.owner.result_invalid"))?;
+        let receipt_bytes = serde_json::to_vec(&Receipt {
+            dispatch_execution_key: &checked.execution_key,
+            operation: &checked.operation,
+            result_sha256: sha,
+            result_content_hash: owner_content_hash(&payload),
+        })
+        .map_err(|_| terminal("web.owner.receipt_invalid"))?;
+        let result = OwnerResultV1 {
+            dispatch_execution_key: checked.execution_key.clone(),
+            outputs: BTreeMap::from([(
+                port,
+                AdmittedArtifactV1 {
+                    schema,
+                    scope: checked.scope.clone(),
+                    provenance: format!("web.owner:{}", checked.execution_key),
+                    payload,
+                },
+            )]),
+            receipt_bytes,
+        };
+        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Web owner result")
+            .map_err(|_| terminal("web.owner.result_too_large"))?;
+        result
+            .verify_integrity(checked, &self.routes)
+            .map_err(|_| terminal("web.owner.result_invalid"))?;
+        Ok(result)
+    }
+
+    async fn execute(
+        &self,
+        ctx: &ActivityContext,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let info = ctx.info();
+        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
+            || info.task_queue != QUEUE
+        {
+            return Err(terminal("web.owner.history_unverified"));
+        }
+        let execution = TemporalExecutionIdentityV4 {
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .ok_or_else(|| terminal("web.owner.history_unverified"))?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .ok_or_else(|| terminal("web.owner.history_unverified"))?,
+        };
+        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            &self.routes,
+            &[],
+        )
+        .await
+        .map_err(|_| terminal("web.owner.history_unverified"))?;
+        let (source, request) =
+            prepare_invocation(invocation).map_err(|_| terminal("web.owner.invalid_request"))?;
+        let checked = &invocation.checked_dispatch;
+        let run = Uuid::parse_str(&checked.scope.run_id)
+            .map_err(|_| terminal("web.owner.invalid_scope"))?;
+        let mut preclaim = self.pool.begin().await.map_err(read_error)?;
+        let begin: BeginResult = sqlx::query_as(
+            "SELECT * FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(run)
+        .bind(checked.instance.as_str())
+        .bind(&checked.scope.tenant_id)
+        .bind(checked.operation.id.as_str())
+        .bind(&invocation.parent.run_id)
+        .bind(&execution.run_id)
+        .bind(&checked.execution_key)
+        .bind(proof.parent_start_bytes())
+        .bind(source)
+        .fetch_one(&mut *preclaim)
+        .await
+        .map_err(read_error)?;
+        // Policy is validated before committing the one-use permit. A denied
+        // request drops the transaction without ever issuing a network call.
+        let decision = begin
+            .decide(&checked.scope.tenant_id, &request)
+            .map_err(|_| terminal("web.owner.policy_denied"))?;
+        preclaim.commit().await.map_err(read_error)?;
+        match decision {
+            Decision::Uncertain => Err(terminal("web.owner.outcome_unknown")),
+            Decision::Confirmed(bytes, sha) => {
+                if sha != self.result_sha(&bytes).await? {
+                    return Err(terminal("web.owner.receipt_conflict"));
+                }
+                self.result(invocation, &request, bytes, &sha)
+            }
+            Decision::First(permit, policy) => {
+                // All network and archive I/O stays off the async SDK
+                // executor. SQL is already committed; no automatic resend.
+                let owned_request = request.clone();
+                let root = self.archive_root.clone();
+                let payload = tokio::task::spawn_blocking(move || {
+                    capture(&owned_request, &policy, &root)
+                })
+                .await
+                .map_err(|_| terminal("web.owner.outcome_unknown"))?
+                .map_err(|_| terminal("web.owner.capture_or_archive_failed"))?;
+                let sha = self.result_sha(&payload).await?;
+                let result = self.result(invocation, &request, payload.clone(), &sha)?;
+                let mut confirmation = self.pool.begin().await.map_err(read_error)?;
+                let stored: String = sqlx::query_scalar(
+                    "SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)",
+                )
+                .bind(&checked.execution_key)
+                .bind(permit)
+                .bind(payload)
+                .fetch_one(&mut *confirmation)
+                .await
+                .map_err(read_error)?;
+                if stored != sha {
+                    return Err(terminal("web.owner.receipt_conflict"));
+                }
+                confirmation.commit().await.map_err(read_error)?;
+                Ok(result)
+            }
+        }
+    }
+}
+
+fn capture(
+    request: &WebRequestV1,
+    policy: &OperatorSiteCrawlPolicyV1,
+    root: &Path,
+) -> Result<Vec<u8>> {
+    match request {
+        WebRequestV1::Page(input) => Ok(serde_json::to_vec(
+            &page::capture_admitted_public_page_and_persist_v1(input, &policy.fetch, root)?,
+        )?),
+        WebRequestV1::Crawl(input) => Ok(serde_json::to_vec(
+            &crawl::capture_admitted_site_and_persist_v1(input.clone(), policy, root)?,
+        )?),
+    }
+}
+
+#[activities]
+impl WebActivities {
+    #[activity(name = "execute_web_owner_v1")]
+    async fn execute_web_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        self.execute(&ctx, &invocation).await
+    }
+}
+
+#[workflow]
+struct AlegriaOwnerValidateV1Workflow {
+    request: OwnerValidationRequestV1,
+}
+
+#[workflow_methods]
+impl AlegriaOwnerValidateV1Workflow {
+    #[init]
+    fn new(_ctx: &WorkflowContextView, request: OwnerValidationRequestV1) -> Self {
+        Self { request }
+    }
+
+    #[run]
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
+        validate_web_owner_request(&ctx.state(|s| s.request.clone())).map_err(workflow_error)
+    }
+}
+
+#[workflow]
+struct AlegriaOwnerOperationV1Workflow {
+    invocation: OwnerInvocationV1,
+}
+
+#[workflow_methods]
+impl AlegriaOwnerOperationV1Workflow {
+    #[init]
+    fn new(_ctx: &WorkflowContextView, invocation: OwnerInvocationV1) -> Self {
+        Self { invocation }
+    }
+
+    #[run]
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
+        let invocation = ctx.state(|s| s.invocation.clone());
+        prepare_invocation(&invocation).map_err(workflow_error)?;
+        let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(600));
+        // Retry only transient governance/read errors; the committed SQL
+        // attempt prevents any second network effect on an ambiguous outcome.
+        options.retry_policy = Some(
+            temporalio_common::RetryPolicy::builder()
+                .maximum_attempts(3)
+                .build(),
+        );
+        Ok(ctx
+            .execute_activity(WebActivities::execute_web_owner_v1, invocation, options)
+            .await?)
+    }
+}
+
+async fn run_worker() -> Result<()> {
+    ensure!(
+        std::env::var("ALEGRIA_ENABLE_WEB_OWNER_V1").as_deref() == Ok("true"),
+        "explicit Web owner opt-in required"
+    );
+    let build = std::env::var("WORKER_BUILD_ID")?;
+    let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
+        .context("installed catalog required")?;
+    let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
+    let schemas = web_owner_schemas()?;
+    for contract in contracts() {
+        ensure!(
+            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route(&contract, &build)?],
+            "installed Web route mismatch"
+        );
+        bundle.verify_caller_schema(&contract.reference, &schemas[&contract.reference])?;
+    }
+    let archive_root = PathBuf::from(
+        std::env::var_os("WEB_OWNER_ARCHIVE_ROOT").context("private archive root required")?,
+    );
+    ensure!(
+        archive_root.is_absolute() && archive_root.is_dir(),
+        "private archive root not provisioned"
+    );
+    let dsn = std::env::var("WEB_OWNER_DATABASE_URL").context("independent owner DSN required")?;
+    let pool = PgPool::connect(&dsn)
+        .await
+        .map_err(|_| anyhow::anyhow!("Web owner database unavailable"))?;
+    let rights: bool = sqlx::query_scalar(
+        "SELECT current_user=session_user AND EXISTS(
+          SELECT 1 FROM pg_roles r WHERE r.rolname=session_user AND r.rolcanlogin AND NOT r.rolinherit
+          AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb
+          AND NOT r.rolreplication AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid))
+         AND has_function_privilege(current_user,'pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea)','EXECUTE')
+         AND has_function_privilege(current_user,'pipeline.confirm_web_owner_effect_v1(text,uuid,bytea)','EXECUTE')
+         AND NOT has_any_column_privilege(current_user,'pipeline.web_owner_policies_v1','INSERT')
+         AND NOT has_any_column_privilege(current_user,'pipeline.web_owner_attempts_v1','SELECT')
+         AND NOT has_any_column_privilege(current_user,'pipeline.web_owner_receipts_v1','SELECT')",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| anyhow::anyhow!("Web owner privileges unavailable"))?;
+    ensure!(rights, "independent Web role not provisioned");
+    let endpoint = std::env::var("TEMPORAL_URL")?;
+    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
+    let runtime = Runtime::from_current_tokio(
+        RuntimeOptions::builder()
+            .build()
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+    )?;
+    let connection = Connection::connect(
+        ConnectionOptions::new(Url::parse(&endpoint)?)
+            .identity(format!("alegria-web-owner:{}", std::process::id()))
+            .build(),
+    )
+    .await?;
+    let client = Client::new(connection, ClientOptions::new(&namespace).build())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut options = WorkerOptions::new(QUEUE)
+        .register_activities(WebActivities {
+            pool,
+            client: client.clone(),
+            namespace,
+            routes: bundle.routes,
+            archive_root,
+        })
+        .build();
+    options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
+    options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    Worker::new(&runtime, client, options)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .run()
+        .await?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(argument) = args.next() {
+        if argument == "--export-trusted-catalog-v3" {
+            ensure!(args.next().is_none(), "unexpected catalog export argument");
+            println!("{}", export_catalog(&std::env::var("WORKER_BUILD_ID")?)?);
+            return Ok(());
+        }
+        ensure!(argument == "--replay-history", "unknown Web owner command");
+        let path = args.next().context("missing History file")?;
+        ensure!(args.next().is_none(), "unexpected replay argument");
+        let history = WorkflowHistory::from_json(&std::fs::read(path)?)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut options = WorkflowReplayerOptions::new()
+            .namespace("default".to_owned())
+            .task_queue(QUEUE.to_owned())
+            .build();
+        options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
+        options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+        WorkflowReplayer::new(options)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .replay_workflow(history)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        println!("CI_TEMPORAL_WEB_OWNER_REPLAY=PASS");
+        return Ok(());
+    }
+    run_worker().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_independent_routes_share_the_queue_but_not_effects() {
+        let [page, crawl] = contracts();
+        assert_ne!(page.reference, crawl.reference);
+        assert!(page.effects.is_disjoint(&crawl.effects));
+        assert_eq!(page.owner, crawl.owner);
+        let build = "a".repeat(40);
+        assert_eq!(route(&page, &build).unwrap().task_queue, QUEUE);
+        assert_eq!(route(&crawl, &build).unwrap().task_queue, QUEUE);
+        assert!(route(&page, "dev").is_err());
+        assert!(export_catalog(&build).is_ok());
+    }
+}
