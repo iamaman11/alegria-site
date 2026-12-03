@@ -114,7 +114,11 @@ impl PgTruthSourceObservation {
 }
 
 fn database_error(error: sqlx::Error) -> TruthSourceObservationError {
-    match error.as_database_error().and_then(|error| error.code()).as_deref() {
+    match error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+    {
         Some("42501") => TruthSourceObservationError::ReaderDenied,
         Some("AV001") => TruthSourceObservationError::BusinessRunDenied,
         _ => TruthSourceObservationError::Database(error),
