@@ -1175,19 +1175,19 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     let mut tx=postgres.pool.begin().await.unwrap();
     let staged=vote("reviewer-a",tenant,&second.claim_digest,"request_changes")
         .fetch_one(&mut *tx).await.unwrap();
-    assert_eq!(staged,("reopened".into(),"recorded".into()));
+    assert_eq!(staged,("reopened".to_owned(),"recorded".to_owned()));
     tx.rollback().await.unwrap();
     let state:String=sqlx::query_scalar("SELECT queue_state FROM site.seo_hitl_tasks WHERE task_key=$1")
         .bind(&second.task_key).fetch_one(&postgres.pool).await.unwrap();
     assert_eq!(state,"open");
     assert_eq!(vote("reviewer-a",tenant,&second.claim_digest,"request_changes")
-        .fetch_one(&postgres.pool).await.unwrap(),("reopened".into(),"recorded".into()));
+        .fetch_one(&postgres.pool).await.unwrap(),("reopened".to_owned(),"recorded".to_owned()));
     assert_eq!(vote("reviewer-a",tenant,&second.claim_digest,"request_changes")
-        .fetch_one(&postgres.pool).await.unwrap(),("reopened".into(),"already_recorded".into()));
+        .fetch_one(&postgres.pool).await.unwrap(),("reopened".to_owned(),"already_recorded".to_owned()));
     assert_eq!(vote("reviewer-b",tenant,&second.claim_digest,"approve")
-        .fetch_one(&postgres.pool).await.unwrap(),("in_review".into(),"recorded".into()));
+        .fetch_one(&postgres.pool).await.unwrap(),("in_review".to_owned(),"recorded".to_owned()));
     assert_eq!(vote("reviewer-b",tenant,&second.claim_digest,"approve")
-        .fetch_one(&postgres.pool).await.unwrap(),("in_review".into(),"already_recorded".into()));
+        .fetch_one(&postgres.pool).await.unwrap(),("in_review".to_owned(),"already_recorded".to_owned()));
     assert!(vote("reviewer-a",tenant,&second.claim_digest,"approve")
         .fetch_one(&postgres.pool).await.is_err());
     let legacy = TruthReviewerDecisionInputV1 {
