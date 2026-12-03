@@ -1243,7 +1243,9 @@ pub enum EditorialQualityFailureV1 {
 impl fmt::Display for EditorialQualityFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidBrief => write!(f, "quality check needs explicit locale and required roles"),
+            Self::InvalidBrief => {
+                write!(f, "quality check needs explicit locale and required roles")
+            }
             Self::InputLimitExceeded => write!(f, "draft quality input exceeds collection limits"),
         }
     }
