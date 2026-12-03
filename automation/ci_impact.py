@@ -1242,6 +1242,8 @@ SUITE_OWNERS = {
             "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
             "app/db/migrations/20261203_0002_truth_run_context_observation.sql",
             "app/db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql",
+            "app/db/migrations/20261203_0004_manual_editorial_native_completion.sql",
+            "app/db/migrations/20261203_0005_manual_editorial_native_read.sql",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/truth_domain/src/source_derivation.rs",
@@ -1277,6 +1279,8 @@ SUITE_OWNERS = {
         },
         "prefixes": (
             "app/rust/crates/integration_pg_v3_e2e/",
+            "app/rust/crates/editorial_core/",
+            "app/rust/crates/editorial_domain/",
             "app/rust/services/temporal_pg_effects/",
             "app/rust/services/temporal_orchestrator/",
             "app/rust/crates/seo_application/src/operation_adapter/",
@@ -1285,7 +1289,7 @@ SUITE_OWNERS = {
         ),
         "lock_crates": {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
-            "truth_domain", "postgres_store", "operation_protocol",
+            "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.

@@ -11,6 +11,7 @@ edition = "2021"
 default = []
 e2e = [
   "dep:anyhow",
+  "dep:editorial_core",
   "dep:operation_protocol",
   "dep:postgres_store",
   "dep:serde_json",
@@ -28,6 +29,7 @@ e2e = [
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+editorial_core = { path = "../editorial_core", optional = true }
 operation_protocol = { path = "../operation_protocol", optional = true }
 postgres_store = { path = "../postgres_store", optional = true }
 serde_json = { workspace = true, optional = true }
