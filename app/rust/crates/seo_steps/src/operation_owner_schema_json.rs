@@ -363,6 +363,54 @@ pub fn decode_editorial_generation_request(
     Ok(input)
 }
 
+/// Convert the SQL-authenticated task bytes and independently attested
+/// submission into the complete canonical draft. The expected hashes must
+/// come from the sealed SQL grant, never from the user or a recomputed plan.
+/// This function grants no persistence or execution authority.
+pub fn prepare_manual_editorial_completion(
+    stored_task_bytes: &[u8],
+    submission_bytes: &[u8],
+    command_bytes: &[u8],
+    expected_source_hash: &str,
+    expected_command_hash: &str,
+    scope: &operation_protocol::RunScope,
+) -> Result<(Vec<u8>, String), EditorialEffectFailureV1> {
+    use contracts::generated::alegria::temporal::v1::EditorialDraftGenerateInputPayload;
+    use EditorialEffectFailureV1 as Failure;
+
+    if command_bytes != b"{}"
+        || operation_protocol::owner_content_hash(command_bytes) != expected_command_hash
+        || operation_protocol::owner_content_hash(submission_bytes) != expected_source_hash
+    {
+        return Err(Failure::AdmissionRequired);
+    }
+    let submission = decode_manual_editorial_submission(submission_bytes, scope)?;
+    if stored_task_bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::TaskConflict);
+    }
+    let value = operation_protocol::decode_unique_schema_json(stored_task_bytes)
+        .map_err(|_| Failure::TaskConflict)?;
+    let task: EditorialDraftGenerateInputPayload =
+        serde_json::from_value(value).map_err(|_| Failure::TaskConflict)?;
+    let request = task.request.as_ref().ok_or(Failure::TaskConflict)?;
+    if task.run_id.is_empty()
+        || task.run_id == scope.run_id
+        || request.run_id != task.run_id
+        || task.provider_policy != "chat_manual"
+        || request.provider_policy != "chat_manual"
+        || request.output_contract != "llm_draft_candidate@2"
+    {
+        return Err(Failure::TaskConflict);
+    }
+    let draft = crate::editorial_renderer::render_native_manual_draft(
+        &task,
+        &submission.model,
+        &submission.response,
+    )
+    .map_err(|_| Failure::InvalidDraft)?;
+    encode_editorial_draft_result(&draft)
+}
+
 /// Persist the exact complete artifact bytes with the admitted receipt,
 /// rather than identifying a full revision by its body hash alone.
 pub fn encode_editorial_draft_result(
@@ -476,6 +524,105 @@ mod tests {
         let generation = &effects[&GenerateEditorialDraft::contract().reference];
         let manual = &effects[&SubmitManualEditorialDraft::contract().reference];
         assert_eq!(generation.schema.outputs, manual.schema.outputs);
+    }
+
+    #[test]
+    fn manual_completion_preparation_binds_sealed_hashes_and_origin() {
+        use contracts::generated::alegria::temporal::v1::{
+            EditorialBrief, EditorialDraftGenerateInputPayload, LlmDraftRequest,
+            SectionTemplateBinding, SeoVerifiedFactSupportState,
+        };
+        use crate::editorial_effect_contracts::{
+            EditorialEffectScopeV1, ManualEditorialClaimV1, ManualEditorialResponseV1,
+        };
+
+        let mut task = EditorialDraftGenerateInputPayload {
+            run_id: "origin-run".into(),
+            provider_policy: "chat_manual".into(),
+            request: Some(LlmDraftRequest {
+                run_id: "origin-run".into(),
+                request_key: "request-1".into(),
+                provider_policy: "chat_manual".into(),
+                output_contract: "llm_draft_candidate@2".into(),
+                editorial_brief: Some(EditorialBrief {
+                    locale_code: "ru".into(),
+                    page_node_key: "test-page".into(),
+                    truth_snapshot_ref: "snapshot-1".into(),
+                    section_templates: vec![SectionTemplateBinding {
+                        section_role: "timing".into(),
+                        heading: "Сроки".into(),
+                        required: true,
+                        ..Default::default()
+                    }],
+                    verified_support: vec![SeoVerifiedFactSupportState {
+                        support_ref: "rule1".into(),
+                        role_type: "timeline_item".into(),
+                        freshness_class: "fresh".into(),
+                        fragment_text: "The decision normally takes 15 days.".into(),
+                        source_url: "https://example.org/official".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let scope = operation_protocol::RunScope {
+            tenant_id: "tenant-1".into(),
+            run_id: "submission-run".into(),
+        };
+        let submission = SubmitManualEditorialDraftInputV1 {
+            scope: EditorialEffectScopeV1 {
+                tenant_id: scope.tenant_id.clone(),
+                run_id: scope.run_id.clone(),
+            },
+            task_id: "a".repeat(64),
+            input_sha256: "b".repeat(64),
+            model: "test".into(),
+            response: ManualEditorialResponseV1 {
+                title: "Сроки рассмотрения заявления".into(),
+                description: "Официальные сведения о порядке и сроках рассмотрения заявлений."
+                    .into(),
+                claims: BTreeMap::from([(
+                    "timing".into(),
+                    vec![ManualEditorialClaimV1 {
+                        support_ref: "rule1".into(),
+                        text: "Обычно решение принимается за 15 дней.".into(),
+                        question: String::new(),
+                        evidence_spans: Vec::new(),
+                    }],
+                )]),
+            },
+        };
+        let submission_bytes = serde_json::to_vec(&submission).unwrap();
+        let source_hash = operation_protocol::owner_content_hash(&submission_bytes);
+        let command_hash = operation_protocol::owner_content_hash(b"{}");
+        let prepare = |task_bytes: &[u8], sealed_source_hash: &str| {
+            prepare_manual_editorial_completion(
+                task_bytes,
+                &submission_bytes,
+                b"{}",
+                sealed_source_hash,
+                &command_hash,
+                &scope,
+            )
+        };
+        let task_bytes = serde_json::to_vec(&task).unwrap();
+        let (bytes, hash) = prepare(&task_bytes, &source_hash).unwrap();
+        let output = decode_editorial_draft_result(&bytes, &hash).unwrap();
+        assert_eq!(output.page_node_key, "test-page");
+        assert_eq!(output.draft.truth_snapshot_ref, "snapshot-1");
+        assert_eq!(
+            prepare(&task_bytes, &"0".repeat(64)),
+            Err(EditorialEffectFailureV1::AdmissionRequired)
+        );
+        task.run_id = scope.run_id.clone();
+        task.request.as_mut().unwrap().run_id = scope.run_id.clone();
+        assert_eq!(
+            prepare(&serde_json::to_vec(&task).unwrap(), &source_hash),
+            Err(EditorialEffectFailureV1::TaskConflict)
+        );
     }
 
     #[test]
