@@ -1715,20 +1715,20 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .bind(&submit_parent_id).execute(&business_pool).await.unwrap();
     let authorization=Uuid::new_v4();
     let request=Uuid::new_v4();
-    for (table,pool) in [
-        ("pipeline.operation_dag_one_step_request_approvals_v1",&approver_pool),
-        ("pipeline.operation_dag_one_step_request_grants_v1",&issuer_pool),
+    for (table,pool,lifetime) in [
+        ("pipeline.operation_dag_one_step_request_approvals_v1",&approver_pool,300_i32),
+        ("pipeline.operation_dag_one_step_request_grants_v1",&issuer_pool,240_i32),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table}(authorization_event_id,request_id,run_id,tenant_id,
              principal_id,policy_id,context_key,operation_id,operation_revision,parent_workflow_id,
              plan_hash,expected_start,limits,expires_at)
              VALUES($1,$2,$3,$4,$5,$6,$7,'truth.review.submit',1,$8,$9,$10::jsonb,$11::jsonb,
-                 clock_timestamp()+interval '4 minutes')")))
+                 clock_timestamp()+make_interval(secs=>$12))")))
             .bind(authorization).bind(request).bind(submit_run_id).bind(tenant)
             .bind(principal).bind(policy).bind(context).bind(&submit_parent_id)
             .bind(submit_run.plan.hash.as_str()).bind(expected.to_string()).bind(limits.to_string())
-            .execute(pool).await.unwrap();
+            .bind(f64::from(lifetime)).execute(pool).await.unwrap();
     }
     let reservation=Uuid::new_v4();
     let reserved:bool=sqlx::query_scalar("SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,$4,$5,$6,$7,$8)")
