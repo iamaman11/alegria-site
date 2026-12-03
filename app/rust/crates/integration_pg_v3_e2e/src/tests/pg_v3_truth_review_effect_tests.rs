@@ -1263,7 +1263,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         PinnedOwnerRouteV1, PlanHash, RunScope, OPERATION_DAG_PARENT_QUEUE_V2,
         OPERATION_DAG_PARENT_TYPE_V2, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     };
-    use std::{collections::{BTreeMap,BTreeSet},io::Write,os::unix::fs::OpenOptionsExt};
+    use std::{collections::{BTreeMap,BTreeSet},io::Write,os::unix::fs::{DirBuilderExt,OpenOptionsExt}};
     use temporalio_client::WorkflowDescribeOptions;
     use temporalio_common::data_converters::{PayloadConverter,RawValue};
     use truth_domain::{
@@ -1335,17 +1335,24 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert_eq!(entries[0]["owner_schema"],serde_json::to_value(&schemas[&contract.reference]).unwrap());
     let route:PinnedOwnerRouteV1=serde_json::from_value(entries[0]["route"].clone()).unwrap();
     assert_eq!(route.build_id,build);
-    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,history:PathBuf}
+    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,history:PathBuf,private_dir:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
             for path in [&self.source,&self.dsn,&self.history] { let _=fs::remove_file(path); }
+            let _=fs::remove_dir(&self.private_dir);
         }
     }
+    // The production reader validates EVERY ancestor, so /tmp is not a
+    // valid secret location even when its immediate child has mode 0700.
+    let private_dir=PathBuf::from(env::var_os("HOME").expect("runner home"))
+        .join(format!(".ci-review-request-{marker}"));
+    fs::DirBuilder::new().mode(0o700).create(&private_dir).unwrap();
     let files=Files {
         catalog:PathBuf::from(format!("/etc/alegria/ci-review-request-{marker}.json")),
         source:env::temp_dir().join(format!("ci-review-request-{marker}.json")),
-        dsn:env::temp_dir().join(format!("ci-review-request-{marker}.dsn")),
+        dsn:private_dir.join("owner.dsn"),
+        private_dir,
         history:env::temp_dir().join(format!("ci-review-request-{marker}.history")),
     };
     fs::write(&files.source,&export.stdout).unwrap();
@@ -1354,13 +1361,13 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.dsn)
         .unwrap().write_all(owner_dsn.as_bytes()).unwrap();
     let temporal=TemporalHarness::start().await.unwrap();
-    let _parent=ChildGuard {child:Command::new(&parent_bin)
+    let mut parent_worker=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
         .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
-    let _owner=ChildGuard {child:Command::new(&worker_bin)
+    let mut owner_worker=ChildGuard {child:Command::new(&worker_bin)
         .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE",&files.dsn)
@@ -1435,8 +1442,23 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .bind(run_id).bind(tenant).bind(context).bind(&parent_id).bind(&parent_run)
         .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
         .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pool).await.unwrap();
-    let result=timeout(Duration::from_secs(90),parent.get_result(WorkflowGetResultOptions::default()))
-        .await.expect("native exact review request timeout").expect("native exact review request failed");
+    // Observe real child process termination, not a sleep-based readiness
+    // check. A startup refusal must fail the test immediately with its exit
+    // status; the worker's inherited stderr retains the actual reason.
+    let result=timeout(Duration::from_secs(90),async {
+        let result=parent.get_result(WorkflowGetResultOptions::default());
+        tokio::pin!(result);
+        let mut monitor=tokio::time::interval(Duration::from_millis(100));
+        loop {
+            tokio::select! {
+                result=&mut result=>break result.expect("native exact review request failed"),
+                _=monitor.tick()=>{
+                    assert!(parent_worker.child.try_wait().unwrap().is_none(),"native Review parent exited");
+                    assert!(owner_worker.child.try_wait().unwrap().is_none(),"native Review owner exited; inspect inherited worker stderr");
+                }
+            }
+        }
+    }).await.expect("native exact review request timeout");
     let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
     assert_eq!(receipt.order,vec!["one_step".into()]);
     let output=&receipt.artifacts[&"result".into()];
