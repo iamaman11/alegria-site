@@ -333,8 +333,8 @@ pub async fn request_truth_candidate_review_exact(
         .begin()
         .await
         .map_err(|e| infra_unavailable(e.to_string()))?;
-    let result = request_truth_candidate_review_exact_in_tx(&mut tx, tenant_id, run_id, request)
-        .await?;
+    let result =
+        request_truth_candidate_review_exact_in_tx(&mut tx, tenant_id, run_id, request).await?;
     tx.commit()
         .await
         .map_err(|e| infra_unavailable(e.to_string()))?;
@@ -630,8 +630,7 @@ async fn decide_truth_candidate_review_inner(
         .ok_or_else(|| contract_violation("unknown truth review queue state"))?;
     let payload: Value = row.get::<Json<Value>, _>("decision_payload").0;
     let identity = review_identity_from_row(&row, &payload)?;
-    if context != identity.context_key || expected.is_some_and(|expected| expected != &identity)
-    {
+    if context != identity.context_key || expected.is_some_and(|expected| expected != &identity) {
         return Err(contract_violation(
             "truth review claim changed; reload exact task",
         ));
