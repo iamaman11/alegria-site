@@ -467,6 +467,12 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     .execute(&postgres.pool)
     .await
     .expect("install canonical exact review transaction");
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261204_0001_canonical_truth_review_vote.sql"
+    ))
+    .execute(&postgres.pool)
+    .await
+    .expect("install canonical review vote transaction");
     let effect_pool = pg_v3_unprivileged_effect_pool(&postgres).await;
 
     // A stolen Worker DB credential is not an HITL adjudicator and cannot
