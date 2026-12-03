@@ -1054,20 +1054,74 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     let child_run=Uuid::new_v4().to_string();
     let plan="a".repeat(64);
     let scope=serde_json::json!({"tenant_id":tenant,"run_id":run.to_string()});
-    // SQL-only scope/quote fixture; the separate Rust issuer derives the
-    // canonical observation hash and exact typed provider request.
-    let source=serde_json::to_vec(&serde_json::json!({
-        "scope":scope,"provider":"openai","model":"test-model",
-        "truth_snapshot_ref":format!("editorial-evidence-v1:{}","a".repeat(64)),
-        "max_output_tokens":1000,"max_cost_usd_micros":10000,
-        "assembly":{"brief":{"page_node_key":page,"locale":"ru","target_audience":"Applicants",
-            "required_link_targets":[target]},
-            "candidate_support":[current["support"][0]["support"]]}
-    })).unwrap();
-    let source_hash=operation_protocol::owner_content_hash(&source);
-    let command_hash=operation_protocol::owner_content_hash(b"{}");
-    let prompt_hash=operation_protocol::owner_content_hash(b"fixture-prompt");
-    let body=b"{\"model\":\"test-model\"}";
+    // Build the real issuer's strict input from the independently read SQL
+    // observation. The source remains sealed in the same one-step grant.
+    use editorial_core::editorial_effect_contracts::{
+        EditorialEffectScopeV1, EditorialProviderV1, GenerateEditorialDraftInputV1,
+    };
+    use editorial_core::generation::OpenAiEditorialTariffV1;
+    use editorial_core::operation_owner_schema_json::decode_editorial_evidence_observation;
+    use editorial_core::owner_pure_operations::{
+        AssembleEditorialDraft, EditorialAssemblyBriefV1, EditorialAssemblyInputV1,
+        EditorialAssemblySectionV1, EditorialQualityPolicyV1, OwnerPureOperation,
+    };
+    let evidence = decode_editorial_evidence_observation(current.to_string().as_bytes()).unwrap();
+    let run_scope = operation_protocol::RunScope {
+        tenant_id: tenant.clone(),
+        run_id: run.to_string(),
+    };
+    let assembly = AssembleEditorialDraft::evaluate(&EditorialAssemblyInputV1 {
+        policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+        brief: EditorialAssemblyBriefV1 {
+            page_node_key: page.clone(),
+            title: "Consular fees".into(),
+            locale: "ru".into(),
+            target_audience: "Applicants".into(),
+            expertise_goal: "Explain official fees".into(),
+            sections: vec![
+                EditorialAssemblySectionV1 {
+                    role: "fees".into(),
+                    heading: "Fees".into(),
+                    required: true,
+                },
+                EditorialAssemblySectionV1 {
+                    role: "related_pages".into(),
+                    heading: "Related pages".into(),
+                    required: true,
+                },
+            ],
+            required_link_targets: vec![target.clone()],
+        },
+        support: evidence.support.iter().map(|row| row.support.clone()).collect(),
+    }).unwrap();
+    let input = GenerateEditorialDraftInputV1 {
+        scope: EditorialEffectScopeV1 {
+            tenant_id: tenant.clone(),
+            run_id: run.to_string(),
+        },
+        request_id: request.to_string(),
+        truth_snapshot_ref: evidence.snapshot_ref().unwrap(),
+        assembly,
+        provider: EditorialProviderV1::Openai,
+        model: "test-model".into(),
+        max_output_tokens: 1000,
+        max_cost_usd_micros: 10_000,
+    };
+    let tariff = OpenAiEditorialTariffV1 {
+        model: "test-model".into(),
+        max_context_tokens: 2000,
+        input_usd_micros_per_million_tokens: 1_000_000,
+        output_usd_micros_per_million_tokens: 2_000_000,
+    };
+    let source = serde_json::to_vec(&input).unwrap();
+    let source_hash = operation_protocol::owner_content_hash(&source);
+    let command_hash = operation_protocol::owner_content_hash(b"{}");
+    let prepared = editorial_core::admission::prepare_editorial_admission(
+        &source, b"{}", &run_scope, &context, &source_hash, &command_hash, &evidence, &tariff,
+    ).unwrap();
+    let prompt_hash = prepared.request.quote().prompt_hash.clone();
+    let body = prepared.request.body();
+    assert_eq!(prepared.request.maximum_cost(), 4000);
     let dispatch=operation_protocol::owner_content_hash(run.as_bytes());
     let op=serde_json::json!({"id":"editorial.draft.generate","revision":1});
     let parent=serde_json::to_vec(&serde_json::json!({
@@ -1110,7 +1164,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         let command_hash=command_hash.clone();
         let prompt_hash=prompt_hash.clone();
         async move {
-            sqlx::query_scalar::<_,Uuid>(issue_sql).bind(request).bind(source).bind(body.as_slice())
+            sqlx::query_scalar::<_,Uuid>(issue_sql).bind(request).bind(source).bind(body)
                 .bind(prompt_hash).bind(hash).bind(command_hash).bind(observation).bind("test-model")
                 .bind(2000_i64).bind(1000_i32).bind(1000000_i64).bind(2000000_i64).bind(4000_i64)
                 .fetch_one(&pool).await
@@ -1121,8 +1175,73 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     assert!(issue(&evidence_pool,&fabricated,&source_hash).await.is_err());
     assert!(issue(&evidence_pool,&current,&"f".repeat(64)).await.is_err());
     assert!(issue(&foreign_pool,&current,&source_hash).await.is_err());
-    assert_eq!(issue(&evidence_pool,&current,&source_hash).await.unwrap(),request);
+    // Run the independently compiled executable, not an in-process
+    // imitation of its CLI or a direct SQL success substituted for it.
+    // The test uses synthetic tariff values and never opens a provider connection.
+    let binary = std::env::var_os("INTEGRATION_EDITORIAL_GENERATION_ISSUER_BIN")
+        .expect("exact-source editorial issuer executable required");
+    let binary = std::fs::canonicalize(binary).unwrap();
+    assert!(binary.is_file());
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    struct PrivateFixture(std::path::PathBuf);
+    impl Drop for PrivateFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let home = std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
+    let private = PrivateFixture(home.join(format!(".alegria-editorial-issuer-{nonce}")));
+    std::fs::DirBuilder::new().mode(0o700).create(&private.0).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = private.0.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true).create_new(true).mode(0o600).open(&path).unwrap();
+        file.write_all(bytes).unwrap();
+        path
+    };
+    let dsn_file = write("issuer.dsn", as_role(&evidence_reader).as_bytes());
+    let foreign_dsn = write("foreign.dsn", as_role(&foreign).as_bytes());
+    let tariff_file = write("tariff.json", &serde_json::to_vec(&tariff).unwrap());
+    let source_file = write("request.json", &source);
+    let mut changed_source = source.clone();
+    changed_source.push(b' ');
+    let changed_file = write("changed.json", &changed_source);
+    let invoke = |enabled: &str, dsn: &std::path::Path, input: &std::path::Path| {
+        std::process::Command::new(&binary)
+            .env_clear()
+            .env("ALEGRIA_ENABLE_EDITORIAL_GENERATION_ISSUER_V1", enabled)
+            .env("EDITORIAL_GENERATION_ISSUER_DATABASE_URL_FILE", dsn)
+            .env("EDITORIAL_GENERATION_ISSUER_TARIFF_FILE", &tariff_file)
+            .arg("--issue-editorial-v1").arg(request.to_string()).arg(input)
+            .output().expect("execute native editorial issuer")
+    };
+    assert!(!invoke("false", &dsn_file, &source_file).status.success());
+    assert!(!invoke("true", &foreign_dsn, &source_file).status.success());
+    assert!(!invoke("true", &dsn_file, &changed_file).status.success());
+    let count_admissions = || sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pipeline.editorial_generation_admissions_v1 WHERE grant_id=$1"
+    ).bind(request).fetch_one(&pg.pool);
+    assert_eq!(count_admissions().await.unwrap(), 0);
+    let issued = invoke("true", &dsn_file, &source_file);
+    assert!(issued.status.success(), "native issuer refused exact typed request: {}",
+        String::from_utf8_lossy(&issued.stderr));
+    assert_eq!(String::from_utf8(issued.stdout).unwrap().trim(),
+        format!("EDITORIAL_GENERATION_ADMISSION_ISSUED_NOT_STARTED grant_id={request}"));
+    assert_eq!(count_admissions().await.unwrap(), 1);
+    let persisted: (Vec<u8>, Vec<u8>, String, serde_json::Value, i64) = sqlx::query_as(
+        "SELECT source_bytes,request_body,prompt_hash,evidence_observation,max_cost
+         FROM pipeline.editorial_generation_admissions_v1 WHERE grant_id=$1"
+    ).bind(request).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(persisted, (source.clone(), body.to_vec(), prompt_hash.clone(), current.clone(), 4000));
+    let state: String = sqlx::query_scalar(
+        "SELECT state::text FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1"
+    ).bind(request).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(state, "unclaimed", "issuer must not reserve or Start");
+    assert!(!invoke("true", &dsn_file, &source_file).status.success());
     assert!(issue(&evidence_pool,&current,&source_hash).await.is_err(),"no duplicate admission");
+    assert_eq!(count_admissions().await.unwrap(), 1);
+    eprintln!("CI_PG_EDITORIAL_GENERATION_ISSUER_BINARY=PASS");
     let claim=Uuid::new_v4();
     assert!(sqlx::query_scalar::<_,bool>(reserve)
         .bind(request).bind(run).bind(&tenant).bind("authenticated-ci-principal")
@@ -1142,7 +1261,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         .fetch_one(&operator_pool).await.unwrap());
     let preclaim=||sqlx::query_as::<_,(String,Option<Uuid>,Option<Vec<u8>>,Option<String>)>(begin)
         .bind(request).bind(&parent_run).bind(&child_run).bind(&dispatch)
-        .bind(&parent).bind(&source).bind(body.as_slice()).bind(&source_hash)
+        .bind(&parent).bind(&source).bind(body).bind(&source_hash)
         .bind(&command_hash).bind(&prompt_hash).fetch_one(&gen_pool);
     sqlx::query("UPDATE verified.rule_instances SET evidence_quote='changed before send' WHERE rule_instance_id=$1")
         .bind(&rule).execute(&pg.pool).await.unwrap();

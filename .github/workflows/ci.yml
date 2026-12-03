@@ -1930,8 +1930,8 @@ jobs:
   # source-bound test compiler and, if needed, independently compiled Workers.
   rust-pg-app-e2e:
     name: rust-pg-app-e2e (${{ matrix.shard }})
-    needs: [impact, rust-e2e-pg-app-harness]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-app-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-app-harness.result == 'success'
+    needs: [impact, rust-e2e-pg-app-harness, architecture-and-rust]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-app-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-app-harness.result == 'success' && needs.architecture-and-rust.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1953,6 +1953,11 @@ jobs:
         with:
           name: rust-e2e-pg-app-harness-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/pg_app_harness
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 'pg_app_truth'
+        with:
+          name: rust-e2e-one-step-request-issuer-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/one_step_request_issuer
       - name: Verify exact-source real test executable
         shell: bash
         run: |
@@ -1962,6 +1967,12 @@ jobs:
           python3 automation/rust_ci_artifacts.py install \
             --kind pg_app_harness --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/pg_app_harness"
+      - name: Verify exact-source independent editorial issuer
+        if: matrix.shard == 'pg_app_truth'
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind one_step_request_issuer --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/one_step_request_issuer"
       - name: Execute exact selected pg app real E2E shard
         run: |
           python3 automation/run_scoped_cargo_feedback.py \

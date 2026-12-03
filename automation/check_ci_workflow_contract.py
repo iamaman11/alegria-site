@@ -580,6 +580,10 @@ def check() -> None:
         runner = runner_blocks[owner]
         assert "rust-e2e-legacy-" not in runner and "rust-e2e-v3-" not in runner
         assert "rust-e2e-truth-harness" not in runner
+    pg_app_runner = runner_blocks["rust-pg-app-e2e"]
+    assert "needs.architecture-and-rust.result == 'success'" in pg_app_runner
+    assert "name: rust-e2e-one-step-request-issuer-${{ github.sha }}" in pg_app_runner
+    assert '--kind one_step_request_issuer --source-sha "$GITHUB_SHA"' in pg_app_runner
     for owner, worker in (
         ("rust-temporal-legacy-e2e", "legacy"),
         ("rust-outbox-e2e", "legacy"),

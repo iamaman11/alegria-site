@@ -624,12 +624,18 @@ SUITE_OWNERS = {
         },
         "prefixes": (
             "app/rust/services/one_step_request_issuer/",
+            "app/rust/crates/editorial_core/",
             "app/rust/services/temporal_pg_effects/",
             "app/rust/crates/operation_protocol/",
         ),
         "lock_crates": {"operation_protocol", "one_step_request_issuer",
-                        "temporal_pg_effects", "integration_pg_app_e2e"},
+                        "temporal_pg_effects", "integration_pg_app_e2e", "editorial_core"},
         "on_unknown_global_input": True,
+        "prepare": ("cargo", "build", "--locked", "-p", "one_step_request_issuer",
+                    "--bin", "editorial_generation_issuer"),
+        "runtime_binaries": {
+            "INTEGRATION_EDITORIAL_GENERATION_ISSUER_BIN": "editorial_generation_issuer",
+        },
         "command": (
             "cargo", "test", "-p", "integration_pg_app_e2e", "--features", "e2e",
             "--lib", "one_step_grant_pg_", "--locked", "--", "--nocapture",

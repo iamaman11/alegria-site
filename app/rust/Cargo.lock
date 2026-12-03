@@ -2305,6 +2305,7 @@ dependencies = [
  "async-trait",
  "axum",
  "contracts",
+ "editorial_core",
  "infrastructure",
  "integration_data_fixtures",
  "integration_harness",
