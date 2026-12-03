@@ -21,9 +21,10 @@ use crate::owner_pure_operations::{
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
     EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialNormalizationFailureV1,
     EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1, EditorialQualityFailureV1,
-    ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries, OpportunityBuildFailureV1,
-    OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
-    RecommendInternalLinks, RedactEditorialPii, SerpNormalizeFailureV1,
+    ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries,
+    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
+    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
+    SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,9 +385,10 @@ mod tests {
             .unwrap()
             .replace("\"markdown\":\"Five years\"", "\"markdown\":\"Ten years\"");
         assert!(validate_seo_steps_pure_input(&op, invalid.as_bytes()).is_err());
-        let forged = String::from_utf8(input.to_vec())
-            .unwrap()
-            .replace("\"draft_key\":\"draft-1\"", "\"draft_key\":\"draft-1\",\"approved\":true");
+        let forged = String::from_utf8(input.to_vec()).unwrap().replace(
+            "\"draft_key\":\"draft-1\"",
+            "\"draft_key\":\"draft-1\",\"approved\":true",
+        );
         assert_eq!(
             validate_seo_steps_pure_input(&op, forged.as_bytes()),
             Err(SeoStepsPureWireError::InvalidInput)

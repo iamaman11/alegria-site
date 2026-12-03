@@ -2011,8 +2011,7 @@ mod tests {
             title: "Kitchen warranty".into(),
             meta_description: "Warranty terms".into(),
             draft: DraftQualityInput {
-                body_markdown: "# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n"
-                    .into(),
+                body_markdown: "# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n".into(),
                 locale: "en".into(),
                 truth_snapshot_ref: "snapshot-1".into(),
                 schema_markup_json: String::new(),
