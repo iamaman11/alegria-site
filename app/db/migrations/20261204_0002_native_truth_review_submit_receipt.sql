@@ -6,7 +6,7 @@ SET LOCAL lock_timeout='5s';
 
 CREATE TABLE pipeline.truth_review_submit_receipts_v1 (
     receipt_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    request_id UUID NOT NULL UNIQUE REFERENCES pipeline.operation_dag_one_stev_request_grants_v1(request_id),
+    request_id UUID NOT NULL UNIQUE REFERENCES pipeline.operation_dag_one_step_request_grants_v1(request_id),
     run_id UUID NOT NULL REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
     instance_id TEXT NOT NULL CHECK (octet_length(instance_id) BETWEEN 1 AND 128),
     tenant_id TEXT NOT NULL,
@@ -68,8 +68,8 @@ BEGIN
             ('extracted','rule_candidates'),('raw','sections'),('raw','pages'),
             ('pipeline','operation_dag_business_runs_v1'),
             ('pipeline','operation_dag_run_governance_v2'),
-            ('pipeline','operation_dag_one_stev_request_grants_v1'),
-            ('pipeline','operation_dag_one_stev_request_approvals_v1'),
+            ('pipeline','operation_dag_one_step_request_grants_v1'),
+            ('pipeline','operation_dag_one_step_request_approvals_v1'),
             ('pipeline','operation_dag_one_step_principal_policies_v1'),
             ('pipeline','operation_dag_one_step_start_principals_v1'))
           AND (has_any_column_privilege(session_user,c.oid,'INSERT')
@@ -99,7 +99,7 @@ BEGIN
     THEN
         RAISE EXCEPTION 'Truth review submit DTO denied' USING ERRCODE='AV001';
     END IF;
-    SELECT gr.request_id INTO v_request FROM pipeline.operation_dag_one_stev_request_grants_v1 gr
+    SELECT gr.request_id INTO v_request FROM pipeline.operation_dag_one_step_request_grants_v1 gr
         WHERE gr.run_id=v_run AND gr.tenant_id=v_tenant;
     IF NOT FOUND THEN RAISE EXCEPTION 'Truth review submit grant pending' USING ERRCODE='P0002'; END IF;
     -- Match the context-first lock order of the canonical Truth vote.
@@ -110,7 +110,7 @@ BEGIN
     v_parent_sha:=encode(public.digest(p_parent,'sha256'),'hex');
     v_task_sha:=encode(public.digest(p_task,'sha256'),'hex');
     v_decision_sha:=encode(public.digest(p_decision,'sha256'),'hex');
-    SELECT * INTO g FROM pipeline.operation_dag_one_stev_request_grants_v1 gr
+    SELECT * INTO g FROM pipeline.operation_dag_one_step_request_grants_v1 gr
         WHERE gr.request_id=v_request FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Truth review submit grant pending' USING ERRCODE='P0002'; END IF;
     IF g.state IN ('reserved','start_outcome_unknown') AND g.revoked_at IS NULL
@@ -139,7 +139,7 @@ BEGIN
     THEN
         RAISE EXCEPTION 'Truth review submit exact Start denied' USING ERRCODE='AV001';
     END IF;
-    SELECT * INTO a FROM pipeline.operation_dag_one_stev_request_approvals_v1 ap
+    SELECT * INTO a FROM pipeline.operation_dag_one_step_request_approvals_v1 ap
         WHERE ap.authorization_event_id=g.authorization_event_id FOR SHARE;
     IF NOT FOUND OR a.approved_by IN (session_user,g.issued_by,g.reserved_by)
        OR a.request_id IS DISTINCT FROM v_request OR a.run_id IS DISTINCT FROM v_run
