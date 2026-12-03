@@ -295,6 +295,53 @@ pub fn decode_pg_truth_review_write(
     Err(Failure::InvalidInput)
 }
 
+/// Domain transaction outputs, before the independent native owner adds
+/// its atomic receipt. The task port is the exact identity, not a wrapper
+/// whose creation flag changes the downstream input type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TruthReviewWriteOutputV1 {
+    Task(crate::review_decisions::TruthReviewTaskIdentityV1),
+    Recorded(crate::review_decisions::TruthReviewRecordedV1),
+}
+
+/// Check the actual transaction output against the prepared typed request
+/// before encoding the single output port. This does not establish that the
+/// SQL transaction committed; the owner must persist the receipt atomically.
+pub fn encode_pg_truth_review_write_output(
+    input: &PreparedTruthReviewWriteV1,
+    output: &TruthReviewWriteOutputV1,
+) -> Result<(PortId, Vec<u8>), crate::review_write_contract::TruthReviewWriteFailureV1> {
+    use crate::review_decisions::TruthReviewRecordingV1;
+    use crate::review_write_contract::TruthReviewWriteFailureV1 as Failure;
+
+    let (port, bytes) = match (input, output) {
+        (PreparedTruthReviewWriteV1::Request(case), TruthReviewWriteOutputV1::Task(task))
+            if task.is_well_formed()
+                && case.context_key == task.context_key
+                && case.candidate_id == task.candidate_id
+                && case.source_snapshot_hash == task.source_snapshot_hash =>
+        {
+            (PortId::from("task"), serde_json::to_vec(task))
+        }
+        (PreparedTruthReviewWriteV1::Submit(input), TruthReviewWriteOutputV1::Recorded(result))
+            if result.task.is_well_formed()
+                && result.task == input.task
+                && result.decision == input.decision.decision
+                && (result.recording == TruthReviewRecordingV1::AlreadyRecorded
+                    || result.queue_state.storage_label()
+                        == result.decision.next_queue_state()) =>
+        {
+            (PortId::from("receipt"), serde_json::to_vec(result))
+        }
+        _ => return Err(Failure::ReceiptConflict),
+    };
+    let bytes = bytes.map_err(|_| Failure::ReceiptConflict)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(Failure::ResultTooLarge);
+    }
+    Ok((port, bytes))
+}
+
 /// Side-effect-free ValidateOnly preparation for the future native PG
 /// owner. Admission and human identity remain independent runtime checks.
 pub fn validate_pg_truth_review_write_request(
@@ -563,6 +610,35 @@ mod wire_tests {
             assert!(decode_pg_truth_review_write(&submit.reference, &inputs).is_err());
         }
         inputs.insert(PortId::from("decision"), decision.as_slice());
+        let prepared = decode_pg_truth_review_write(&submit.reference, &inputs).unwrap();
+        let PreparedTruthReviewWriteV1::Submit(submission) = &prepared else {
+            panic!("submit must preserve its typed ports");
+        };
+        use crate::review_decisions::{
+            TruthHumanReviewDecisionV1, TruthReviewQueueStateV1, TruthReviewRecordedV1,
+            TruthReviewRecordingV1,
+        };
+        let mut recorded = TruthReviewRecordedV1 {
+            task: submission.task.clone(),
+            decision: TruthHumanReviewDecisionV1::Approve,
+            queue_state: TruthReviewQueueStateV1::InReview,
+            recording: TruthReviewRecordingV1::Recorded,
+        };
+        assert_eq!(
+            encode_pg_truth_review_write_output(
+                &prepared,
+                &TruthReviewWriteOutputV1::Recorded(recorded.clone())
+            )
+            .unwrap()
+            .0,
+            PortId::from("receipt")
+        );
+        recorded.queue_state = TruthReviewQueueStateV1::Resolved;
+        assert!(encode_pg_truth_review_write_output(
+            &prepared,
+            &TruthReviewWriteOutputV1::Recorded(recorded)
+        )
+        .is_err());
         inputs.remove(&PortId::from("task"));
         assert!(decode_pg_truth_review_write(&submit.reference, &inputs).is_err());
     }

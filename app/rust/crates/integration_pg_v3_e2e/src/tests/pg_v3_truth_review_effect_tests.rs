@@ -1010,7 +1010,8 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     // a SQL adapter proof, not an authenticated native Temporal admission.
     use operation_protocol::{Operation as _, PortId};
     use truth_domain::operation_owner_schema_json::{
-        decode_pg_truth_review_write, PreparedTruthReviewWriteV1,
+        decode_pg_truth_review_write, encode_pg_truth_review_write_output,
+        PreparedTruthReviewWriteV1, TruthReviewWriteOutputV1,
     };
     use truth_domain::review_write_contract::{RequestTruthReviewV1, SubmitTruthReviewV1};
     let case_bytes = serde_json::to_vec(&request).unwrap();
@@ -1040,6 +1041,11 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
         .unwrap();
     assert!(created.created);
     assert_eq!(created.queue_state, TruthReviewQueueStateV1::Open);
+    let (task_port, task_wire) = encode_pg_truth_review_write_output(
+        &PreparedTruthReviewWriteV1::Request(request.clone()),
+        &TruthReviewWriteOutputV1::Task(created.task.clone()),
+    ).unwrap();
+    assert_eq!(task_port, PortId::from("task"));
     let repeated = request_truth_candidate_review_exact(&postgres.pool, tenant, &run_id, &request)
         .await
         .unwrap();
@@ -1057,7 +1063,7 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
         decision: TruthHumanReviewDecisionV1::Approve,
         reason: "Exact source reviewed.".into(),
     };
-    let task_bytes = serde_json::to_vec(&created.task).unwrap();
+    let task_bytes = task_wire;
     let decision_bytes = serde_json::to_vec(&decision).unwrap();
     let PreparedTruthReviewWriteV1::Submit(submission) = decode_pg_truth_review_write(
         &SubmitTruthReviewV1::contract().reference,
@@ -1067,7 +1073,7 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
         ]),
     ).unwrap() else { panic!("wrong typed review submission"); };
     assert_eq!(submission.task, created.task);
-    let decision = submission.decision;
+    let decision = submission.decision.clone();
     let mut wrong = submission.task.clone();
     wrong.claim_digest = "0".repeat(64);
     assert!(decide_truth_candidate_review_exact(&postgres.pool, &wrong, "truth_reviewer", &decision)
@@ -1089,6 +1095,12 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     .unwrap();
     assert_eq!(recorded.recording, TruthReviewRecordingV1::Recorded);
     assert_eq!(recorded.queue_state, TruthReviewQueueStateV1::InReview);
+    let (receipt_port, receipt_wire) = encode_pg_truth_review_write_output(
+        &PreparedTruthReviewWriteV1::Submit(submission),
+        &TruthReviewWriteOutputV1::Recorded(recorded.clone()),
+    ).unwrap();
+    assert_eq!(receipt_port, PortId::from("receipt"));
+    assert_eq!(receipt_wire, serde_json::to_vec(&recorded).unwrap());
     let repeated_vote = decide_truth_candidate_review_exact(
         &postgres.pool,
         &created.task,
