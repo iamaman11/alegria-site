@@ -170,6 +170,7 @@ pub enum SiteCrawlFailureV1 {
 }
 
 pub const MAX_CRAWL_RESULT_BYTES_V1: usize = operation_protocol::DAG_MAX_RESULT_BYTES;
+pub const CRAWL_EFFECT_ID_V1: &str = "web.site.crawl_and_persist";
 
 pub struct WebSiteCrawlV1;
 
@@ -200,7 +201,7 @@ impl Operation for WebSiteCrawlV1 {
                 },
             )]),
             invalidates: BTreeSet::new(),
-            effects: BTreeSet::from([EffectId::from(crate::EFFECT_ID_V1)]),
+            effects: BTreeSet::from([EffectId::from(CRAWL_EFFECT_ID_V1)]),
             idempotency: IdempotencyPolicy::AtMostOnce,
         }
     }
@@ -510,6 +511,10 @@ mod tests {
             "web.crawl_result"
         );
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
+        assert!(contract.effects.contains(&EffectId::from(CRAWL_EFFECT_ID_V1)));
+        assert!(!contract
+            .effects
+            .contains(&EffectId::from(crate::EFFECT_ID_V1)));
         let mut crawl = CrawlFrontierV1::new(request()).unwrap();
         let (target, issued) = crawl.next_request_at(4000).unwrap().unwrap();
         assert_eq!(issued.timeout_seconds, 8);

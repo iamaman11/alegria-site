@@ -143,14 +143,11 @@ pub(crate) fn persist_captured_site_v1(
 ) -> Result<SiteCrawlResultV1, SiteCrawlFailureV1> {
     let mut pages = Vec::with_capacity(capture.pages.len());
     for page in capture.pages {
-        let stored = persist_captured_html_v1(
-            trusted_archive_root,
-            &capture.tenant_id,
-            &page.capture,
-        )
-        .map_err(|_| SiteCrawlFailureV1::Archive {
-            target: page.target.clone(),
-        })?;
+        let stored =
+            persist_captured_html_v1(trusted_archive_root, &capture.tenant_id, &page.capture)
+                .map_err(|_| SiteCrawlFailureV1::Archive {
+                    target: page.target.clone(),
+                })?;
         pages.push(ArchivedCrawlPageV1 {
             target: page.target,
             final_url: page.capture.checked_transport.final_url,
