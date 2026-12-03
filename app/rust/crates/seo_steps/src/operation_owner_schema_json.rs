@@ -24,12 +24,12 @@ use crate::editorial_effect_contracts::{
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
-    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialNormalizationFailureV1,
-    EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1, EditorialQualityFailureV1,
-    EditorialDraftInputV1, ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries,
-    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
-    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
-    SerpNormalizeFailureV1,
+    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialDraftInputV1,
+    EditorialNormalizationFailureV1, EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1,
+    EditorialQualityFailureV1, ExtractProceduralRules, NormalizeEditorialDraft,
+    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
+    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
+    RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,8 +340,8 @@ pub fn decode_manual_editorial_submission(
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(EditorialEffectFailureV1::InvalidSubmission);
     }
-    let input = serde_json::from_slice(bytes)
-        .map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
+    let input =
+        serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
     validate_manual_parameters(&input, scope)?;
     Ok(input)
 }
@@ -353,8 +353,8 @@ pub fn decode_editorial_generation_request(
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
-    let input = serde_json::from_slice(bytes)
-        .map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    let input =
+        serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
     validate_generation_parameters(&input, scope)?;
     Ok(input)
 }
@@ -379,7 +379,8 @@ pub fn decode_editorial_draft_result(
     {
         return Err(EditorialEffectFailureV1::InvalidDraft);
     }
-    let draft = serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
+    let draft =
+        serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
     let (canonical, _) = encode_editorial_draft_result(&draft)?;
     if canonical != bytes {
         return Err(EditorialEffectFailureV1::InvalidDraft);
