@@ -185,3 +185,139 @@ impl EditorialBillingQuoteV1 {
         Ok(cost)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editorial_effect_contracts::EditorialEffectScopeV1;
+    use crate::operation_owner_schema_json::decode_editorial_draft_result;
+    use crate::owner_pure_operations::{
+        AssembleEditorialDraft, EditorialAssemblyBriefV1, EditorialAssemblyInputV1,
+        EditorialAssemblySectionV1, EditorialQualityPolicyV1, OwnerPureOperation,
+    };
+    use editorial_domain::draft_quality::operations::VerifiedSupportInput;
+
+    fn prepared() -> PreparedEditorialGeneration {
+        let scope = RunScope {
+            tenant_id: "tenant-1".into(),
+            run_id: "run-1".into(),
+        };
+        let assembly = AssembleEditorialDraft::evaluate(&EditorialAssemblyInputV1 {
+            policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+            brief: EditorialAssemblyBriefV1 {
+                page_node_key: "test-page".into(),
+                title: "Сроки рассмотрения заявления".into(),
+                locale: "ru".into(),
+                target_audience: "Applicants".into(),
+                expertise_goal: "Explain official timing".into(),
+                sections: vec![EditorialAssemblySectionV1 {
+                    role: "timing".into(),
+                    heading: "Сроки".into(),
+                    required: true,
+                }],
+                required_link_targets: Vec::new(),
+            },
+            support: vec![VerifiedSupportInput {
+                support_ref: "rule1".into(),
+                role_type: "timeline_item".into(),
+                freshness_class: "fresh".into(),
+                fragment_text: "The decision normally takes 15 days.".into(),
+                source_url: "https://example.org/official".into(),
+            }],
+        })
+        .unwrap();
+        PreparedEditorialGeneration::prepare(
+            GenerateEditorialDraftInputV1 {
+                scope: EditorialEffectScopeV1 {
+                    tenant_id: scope.tenant_id.clone(),
+                    run_id: scope.run_id.clone(),
+                },
+                request_id: "request-1".into(),
+                truth_snapshot_ref: "snapshot-1".into(),
+                assembly,
+                provider: EditorialProviderV1::Openai,
+                model: "configured-model".into(),
+                max_output_tokens: 1000,
+                max_cost_usd_micros: 10_000,
+            },
+            &scope,
+        )
+        .unwrap()
+    }
+
+    fn quote(prepared: &PreparedEditorialGeneration) -> EditorialBillingQuoteV1 {
+        EditorialBillingQuoteV1 {
+            provider: prepared.input().provider,
+            model: prepared.input().model.clone(),
+            prompt_hash: prepared.prompt_hash(),
+            max_billable_input_tokens: 2000,
+            max_billable_output_tokens: 1000,
+            input_usd_micros_per_million_tokens: 1_000_000,
+            output_usd_micros_per_million_tokens: 2_000_000,
+            fixed_charge_usd_micros: 1,
+        }
+    }
+
+    #[test]
+    fn exact_prompt_and_provider_response_share_canonical_draft_renderer() {
+        let prepared = prepared();
+        assert!(prepared.prompt().contains("ALLOWED_CLAIMS_JSON:"));
+        assert!(prepared.prompt().contains("rule1"));
+        assert!(prepared.prompt().contains("15 days"));
+        let response = r#"{"claims":{"timing":[{"support_ref":"rule1","text":"Обычно решение принимается за 15 дней."}]},"metadata":{"title":"Сроки рассмотрения заявления","description":"Официальные сведения о порядке и сроках рассмотрения заявлений."}}"#;
+        let (bytes, hash) = prepared.render_response(response.as_bytes()).unwrap();
+        let draft = decode_editorial_draft_result(&bytes, &hash).unwrap();
+        assert_eq!(draft.page_node_key, "test-page");
+        assert_eq!(draft.draft.truth_snapshot_ref, "snapshot-1");
+        assert!(draft.draft.body_markdown.contains("15"));
+        assert_eq!(prepared.render_response(response.as_bytes()).unwrap(), (bytes, hash));
+        let invented = response.replace("15 дней", "16 дней");
+        assert!(prepared.render_response(invented.as_bytes()).is_err());
+        let duplicate = response.replace("\"timing\":[", "\"timing\":[],\"timing\":[");
+        assert!(prepared.render_response(duplicate.as_bytes()).is_err());
+        assert!(prepared.render_response(br#"{"sections":{"timing":"free prose"}}"#).is_err());
+    }
+
+    #[test]
+    fn budget_uses_exact_prompt_and_checked_integer_microdollars() {
+        let prepared = prepared();
+        let quote = quote(&prepared);
+        assert_eq!(quote.maximum_cost(&prepared), Ok(4001));
+        assert_eq!(
+            quote.reconcile(
+                &prepared,
+                EditorialUsageV1 {
+                    billable_input_tokens: 123,
+                    billable_output_tokens: 456,
+                }
+            ),
+            Ok(1036)
+        );
+        assert_eq!(
+            quote.reconcile(
+                &prepared,
+                EditorialUsageV1 {
+                    billable_input_tokens: 2001,
+                    billable_output_tokens: 0,
+                }
+            ),
+            Err(Failure::OutcomeUnknown)
+        );
+        let mut invalid = quote.clone();
+        invalid.prompt_hash = "0".repeat(64);
+        assert_eq!(invalid.maximum_cost(&prepared), Err(Failure::InvalidBudget));
+        invalid = quote.clone();
+        invalid.model = "another-model".into();
+        assert_eq!(invalid.maximum_cost(&prepared), Err(Failure::InvalidBudget));
+        invalid = quote.clone();
+        invalid.max_billable_output_tokens = 999;
+        assert_eq!(invalid.maximum_cost(&prepared), Err(Failure::InvalidBudget));
+        invalid = quote.clone();
+        invalid.output_usd_micros_per_million_tokens = 10_000_000;
+        assert_eq!(invalid.maximum_cost(&prepared), Err(Failure::InvalidBudget));
+        invalid.max_billable_input_tokens = u64::MAX;
+        invalid.input_usd_micros_per_million_tokens = u64::MAX;
+        assert_eq!(invalid.maximum_cost(&prepared), Err(Failure::InvalidBudget));
+        assert_eq!(rounded_charge(1, 1), Ok(1));
+    }
+}
