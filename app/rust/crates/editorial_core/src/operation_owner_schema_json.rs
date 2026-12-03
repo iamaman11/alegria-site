@@ -748,7 +748,7 @@ pub fn decode_openai_editorial_tariff(
     if bytes.is_empty() || bytes.len() > 4096 {
         return Err(Failure::InvalidBudget);
     }
-    let value = operation_protocol::decode_unique_schema_json(bytes)
-        .map_err(|_| Failure::InvalidBudget)?;
+    let value =
+        operation_protocol::decode_unique_schema_json(bytes).map_err(|_| Failure::InvalidBudget)?;
     serde_json::from_value(value).map_err(|_| Failure::InvalidBudget)
 }
