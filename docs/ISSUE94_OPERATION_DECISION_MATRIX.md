@@ -116,6 +116,21 @@ UPDATE обязан затронуть ровно одну pending-запись.
 manual_llm_jobs не имеет собственного tenant_id; нельзя считать его
 автоматически готовым для нового effect owner.
 
+ED-02 PostgreSQL task ownership: additive migration
+`20261203_0003_manual_editorial_native_task_ownership.sql` keeps the
+existing manual_llm_jobs inbox and gives native tasks a separate storage
+discriminator (not a new operation ID), tenant/run/context/issuer identity,
+RLS, immutable request, exact PostgreSQL SHA-256 and one task per run/page.
+Independent restricted task issuer checks a live existing business root;
+no historical tenant backfill. Legacy editorial/truth queries retain their
+old discriminator; tenant-bound roles do not inherit unassigned jobs.
+Native mutation/completion is intentionally closed until the real admitted
+ED-02 submission owner is connected. Issuance validates the outer task
+envelope only; not source verification or authenticated user approval.
+Real native LOGIN fixture covers tenant isolation, duplicate issuance,
+changed request, direct mutation, truncate and revoked root.
+No role grants or deployment created by the migration.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid

@@ -1229,6 +1229,8 @@ SUITE_OWNERS = {
         "paths": {
             "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
             "app/db/migrations/20261203_0002_truth_run_context_observation.sql",
+            "app/db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/truth_domain/src/source_derivation.rs",
             "app/rust/crates/source_section_contracts/src/lib.rs",
@@ -1770,7 +1772,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 11),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 12),),
 }
 
 
