@@ -56,6 +56,7 @@ mod operator_single_step_start_v2;
 mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
+mod truth_review_request_owner;
 mod truth_source_owner;
 
 // Operator and worker connect directly through the already-linked Temporal SDK.
@@ -135,10 +136,24 @@ struct PgTruthReviewActivities {
     pool: Arc<PgPool>,
     truth_source: Option<truth_source_owner::TruthSourceReader>,
     manual_editorial: Option<manual_editorial_owner::ManualEditorialOwner>,
+    review_request: Option<truth_review_request_owner::ReviewRequestOwner>,
 }
 
 #[activities]
 impl PgTruthReviewActivities {
+    #[activity(name = "execute_truth_review_request_owner_v1")]
+    async fn execute_truth_review_request_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .review_request
+            .as_ref()
+            .ok_or_else(|| activity_terminal("truth.review.request_owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
     #[activity(name = "observe_truth_source_owner_v1")]
     async fn observe_truth_source_owner_v1(
         self: Arc<Self>,
@@ -388,6 +403,8 @@ impl AlegriaOwnerValidateV1Workflow {
         let request = ctx.state(|state| state.immutable_request.clone());
         let validation = if request.operation.id.as_str() == manual_editorial_owner::OPERATION_ID {
             manual_editorial_owner::validate_preflight(&request)
+        } else if request.operation.id.as_str() == truth_review_request_owner::OPERATION_ID {
+            truth_review_request_owner::validate_preflight(&request)
         } else {
             validate_pg_owner_v2_preflight(&request)
         };
@@ -412,6 +429,29 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
+        if invocation.checked_dispatch.operation.id.as_str()
+            == truth_review_request_owner::OPERATION_ID
+        {
+            truth_review_request_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_truth_review_request_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
         if invocation.checked_dispatch.operation.id.as_str() == manual_editorial_owner::OPERATION_ID
         {
             manual_editorial_owner::validate_invocation(&invocation).map_err(|error| {
@@ -733,6 +773,12 @@ async fn main() -> Result<()> {
             );
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-truth-review-request-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", truth_review_request_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-truth-source-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1043,11 +1089,19 @@ async fn main() -> Result<()> {
         manual_editorial.is_none() || generic_enabled,
         "manual editorial requires the existing generic PG owner queue"
     );
+    let review_request =
+        truth_review_request_owner::ReviewRequestOwner::from_env(&pool, client.clone(), &namespace)
+            .await?;
+    anyhow::ensure!(
+        review_request.is_none() || generic_enabled,
+        "Truth review request requires the existing generic PG owner queue"
+    );
     let activity_options = WorkerOptions::new(PG_EFFECT_TASK_QUEUE)
         .register_activities(PgTruthReviewActivities {
             pool: Arc::new(pool),
             truth_source,
             manual_editorial,
+            review_request,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)

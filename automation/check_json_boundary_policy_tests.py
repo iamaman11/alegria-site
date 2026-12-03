@@ -282,6 +282,14 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertFalse(is_allowed_json_boundary(ROOT / relative))
 
+    def test_truth_review_request_json_is_confined_to_exact_native_owner(self) -> None:
+        self.assertTrue(is_allowed_json_boundary(
+            ROOT / "app/rust/services/temporal_pg_effects/src/truth_review_request_owner.rs"
+        ))
+        self.assertFalse(is_allowed_json_boundary(
+            ROOT / "app/rust/services/temporal_pg_effects/src/truth_review_future_owner.rs"
+        ))
+
     def test_operator_json_is_confined_to_one_cli_adapter_and_one_e2e_fixture(self) -> None:
         self.assertEqual(PG_V3_OPERATOR_JSON_BOUNDARIES, {
             "app/rust/services/temporal_pg_effects/src/operator.rs",
