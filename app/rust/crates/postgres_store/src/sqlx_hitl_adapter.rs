@@ -598,7 +598,9 @@ async fn decide_truth_candidate_review_inner(
         || (recording == TruthReviewRecordingV1::Recorded
             && queue_state.storage_label() != typed_decision.next_queue_state())
     {
-        return Err(contract_violation("truth review transaction output differs"));
+        return Err(contract_violation(
+            "truth review transaction output differs",
+        ));
     }
     Ok(TruthReviewRecordedV1 {
         task,

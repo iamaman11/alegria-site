@@ -159,9 +159,9 @@ async fn bootstrap_schema(pool: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!(
         "../../../../db/migrations/20261204_0001_canonical_truth_review_vote.sql"
     ))
-        .execute(pool)
-        .await
-        .context("apply canonical Truth review vote migration")?;
+    .execute(pool)
+    .await
+    .context("apply canonical Truth review vote migration")?;
     Ok(())
 }
 
