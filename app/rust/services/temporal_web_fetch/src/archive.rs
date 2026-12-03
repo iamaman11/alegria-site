@@ -219,7 +219,9 @@ fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
     {
         return Err(invalid_data("invalid archived snapshot identity"));
     }
-    let tenant = blake3::hash(snapshot.tenant.as_bytes()).to_hex().to_string();
+    let tenant = blake3::hash(snapshot.tenant.as_bytes())
+        .to_hex()
+        .to_string();
     let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
     let expected_key = format!("{prefix}{}.html", snapshot.content_hash);
     if snapshot.snapshot_key != expected_key {
@@ -250,7 +252,8 @@ fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
     evidence_file
         .take(evidence_size + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != evidence_size || blake3::hash(&bytes).to_hex().as_str() != evidence_hash
+    if bytes.len() as u64 != evidence_size
+        || blake3::hash(&bytes).to_hex().as_str() != evidence_hash
     {
         return Err(invalid_data("archive evidence digest mismatch"));
     }

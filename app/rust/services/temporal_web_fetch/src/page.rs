@@ -161,6 +161,10 @@ mod tests {
             b"<h1>Page</h1>"
         );
         assert!(root.join(&saved.evidence_key).is_file());
+        let output = web_fetch_contracts::operation_owner_schema_json::WebResultV1::Page(
+            saved.clone(),
+        );
+        crate::archive::verify_archived_output_v1(&root, &output).unwrap();
         assert_eq!(saved.tenant_id, request.tenant_id);
         assert!(!serde_json::to_string(&saved).unwrap().contains("<h1>"));
         let mut tampered = capture(&request);
@@ -169,6 +173,8 @@ mod tests {
             persist_page_v1(&request, &root, tampered, 1000),
             Err(WebPageFetchFailureV1::Archive)
         );
+        std::fs::write(root.join(&saved.evidence_key), b"tampered").unwrap();
+        assert!(crate::archive::verify_archived_output_v1(&root, &output).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

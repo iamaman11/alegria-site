@@ -2374,6 +2374,7 @@ dependencies = [
  "truth_domain",
  "url",
  "uuid",
+ "web_fetch_contracts",
 ]
 
 [[package]]

@@ -266,6 +266,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_native_web_owner_tests.rs",
         })
         for relative in PG_V3_E2E_HISTORY_TEST_BOUNDARIES:
             with self.subTest(relative=relative):

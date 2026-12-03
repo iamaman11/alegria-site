@@ -659,7 +659,7 @@ def check() -> None:
     # The separately compiled DataForSEO provider artifact is published once
     # from an already-required parallel owner. No second Cargo pass may be
     # appended to the generic parent/PG binary chain on the slowest PR path.
-    issuer_build = 'cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider --bins'
+    issuer_build = 'cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider -p temporal_web_fetch --bins'
     assert issuer_build in architecture
     assert '--kind dataforseo_effects --source-sha "$GITHUB_SHA"' in architecture
     assert 'name: rust-e2e-dataforseo-effects-${{ github.sha }}' in architecture
@@ -708,10 +708,13 @@ def check() -> None:
     assert pg_runner.count('--kind v3 --source-sha "$GITHUB_SHA"') == 1
     # The reviewed PG-to-Acquisition composition also installs the same
     # independently compiled Acquisition artifact for verify_d only.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 5
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 6
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
     assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in architecture
+    assert pg_runner.count('name: rust-e2e-web-owner-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind web_owner --source-sha "$GITHUB_SHA"') == 1
+    assert '--kind web_owner --source-sha "$GITHUB_SHA"' in architecture
     assert pg_runner.count('name: rust-e2e-acquisition-pure-${{ github.sha }}') == 1
     assert pg_runner.count('--kind acquisition_pure --source-sha "$GITHUB_SHA"') == 1
     assert "if: matrix.shard == 'verify_d'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
