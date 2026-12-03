@@ -273,6 +273,9 @@ ACQUISITION_SOURCE_ISSUER_JSON_BOUNDARIES = frozenset({
 # exemption. They do not start Temporal or grant external owner admission.
 PURE_OWNER_LOCAL_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/acquisition/src/operation_owner_schema_json.rs",
+    # Web owner-local strict typed input and generated descriptor codec only;
+    # no permission for transport, policy, activity or orchestration JSON.
+    "app/rust/crates/web_fetch_contracts/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_acquisition_pure/src/main.rs",
     # Deliberately isolated, offline ACQ-01 pilot fixture serialization only;
     # no SQL grant or Temporal Start is reachable from this JSON boundary.
