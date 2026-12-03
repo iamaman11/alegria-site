@@ -294,6 +294,93 @@ pub fn decode_pg_truth_review_write(
     Err(Failure::InvalidInput)
 }
 
+/// The role is an existing DBA-provisioned one-step policy identifier,
+/// not an actor supplied in either business DTO.
+pub const TRUTH_REVIEWER_POLICY_ID_V1: &str = "truth-reviewer-v1";
+
+/// Non-wire preparation for an authenticated human vote. This value is not
+/// an SQL capability: the owner must load the confirmed grant and independent
+/// policy from their canonical records and attest the actual server History.
+#[derive(Debug)]
+pub struct PreparedAuthenticatedTruthReviewV1 {
+    principal_id: String,
+    submission: crate::review_write_contract::TruthReviewSubmitPortsV1,
+}
+
+impl PreparedAuthenticatedTruthReviewV1 {
+    pub fn principal_id(&self) -> &str {
+        &self.principal_id
+    }
+
+    pub fn submission(&self) -> &crate::review_write_contract::TruthReviewSubmitPortsV1 {
+        &self.submission
+    }
+}
+
+/// First effect only: revalidate both approved input bytes and the existing
+/// reviewer identity against the actual confirmed one-operation Start.
+/// A replay must read its durable receipt, not issue a fresh human vote.
+pub fn prepare_authenticated_truth_review_v1(
+    record: &operation_protocol::TrustedOneStepRequestGrantV1,
+    run: &operation_protocol::OperationDagRunV6,
+    routes: &operation_protocol::TrustedRouteCatalog,
+    policy: &operation_protocol::IndependentlyAuthenticatedOneStepPolicyV1,
+    now_unix_seconds: i64,
+) -> Result<PreparedAuthenticatedTruthReviewV1, crate::review_write_contract::TruthReviewWriteFailureV1>
+{
+    use crate::review_write_contract::{SubmitTruthReviewV1, TruthReviewWriteFailureV1 as Failure};
+    use operation_protocol::ArtifactBinding;
+
+    let contract = SubmitTruthReviewV1::contract();
+    if record.operation != contract.reference
+        || policy.policy_id != TRUTH_REVIEWER_POLICY_ID_V1
+        || record.limits.max_effect_dispatches != 1
+        || record.limits.max_provider_requests != 0
+        || record.limits.max_charge_minor_units != 0
+    {
+        return Err(Failure::ReviewerNotAuthenticated);
+    }
+    operation_protocol::verify_confirmed_one_step_request_for_effect_v1(
+        record,
+        run,
+        routes,
+        policy,
+        now_unix_seconds,
+    )
+    .map_err(|_| Failure::ReviewerNotAuthenticated)?;
+    let node = run.plan.nodes.first().ok_or(Failure::InvalidEnvelope)?;
+    let command = run
+        .owner_commands
+        .get(&node.instance)
+        .ok_or(Failure::InvalidEnvelope)?;
+    if command.command_bytes != b"{}" || node.inputs.len() != 2 {
+        return Err(Failure::InvalidEnvelope);
+    }
+    let inputs = node
+        .inputs
+        .iter()
+        .map(|(port, binding)| {
+            let ArtifactBinding::External { artifact } = binding else {
+                return Err(Failure::InvalidEnvelope);
+            };
+            let admitted = run.admitted.get(artifact).ok_or(Failure::InvalidEnvelope)?;
+            Ok((port.clone(), admitted.payload.as_slice()))
+        })
+        .collect::<Result<BTreeMap<_, _>, Failure>>()?;
+    let PreparedTruthReviewWriteV1::Submit(submission) =
+        decode_pg_truth_review_write(&contract.reference, &inputs)?
+    else {
+        return Err(Failure::InvalidEnvelope);
+    };
+    if submission.task.context_key != record.context_key {
+        return Err(Failure::ReviewerNotAuthenticated);
+    }
+    Ok(PreparedAuthenticatedTruthReviewV1 {
+        principal_id: record.authenticated_principal_id.clone(),
+        submission,
+    })
+}
+
 /// Domain transaction outputs, before the independent native owner adds
 /// its atomic receipt. The task port is the exact identity, not a wrapper
 /// whose creation flag changes the downstream input type.
