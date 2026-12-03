@@ -528,12 +528,12 @@ mod tests {
         OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use seo_steps::owner_pure_operations::{
-        BuildInformationArchitecture, ExtractProceduralRules, NormalizeSerpQueries,
-        RecommendInternalLinks, RedactEditorialPii,
+        AssessEditorialContentContract, BuildInformationArchitecture, ExtractProceduralRules,
+        NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 7] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 8] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -556,6 +556,10 @@ mod tests {
             (
                 RedactEditorialPii::contract().reference,
                 br#"{"text":"Kitchen warranty. Email test@example.test"}"#,
+            ),
+            (
+                AssessEditorialContentContract::contract().reference,
+                br#"{"required_roles":["warranty"],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#,
             ),
         ]
     }

@@ -73,6 +73,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<BuildInformationArchitecture>()?;
     catalog.register::<RecommendInternalLinks>()?;
     catalog.register::<RedactEditorialPii>()?;
+    catalog.register::<AssessEditorialContentContract>()?;
     Ok(catalog)
 }
 
@@ -1064,6 +1065,137 @@ impl OwnerPureOperation for RedactEditorialPii {
     }
 }
 
+/// ED-04a: assess a caller-supplied draft against an explicit brief.
+/// The existing domain rule checks content blocks and reference consistency.
+/// Neither the input labels nor this assessment confer verified evidence.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialContractInputV1 {
+    pub required_roles: Vec<String>,
+    pub content: seo_domain::content_contract::operations::ContentContractInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialContractStatusV1 {
+    StructurallyConsistent,
+    NeedsRevision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialContractEvidenceV1 {
+    CallerSupplied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialContractAssessmentV1 {
+    pub status: EditorialContractStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub missing_required_roles: Vec<String>,
+    pub violations: Vec<seo_domain::content_contract::operations::ContentContractViolation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialContractFailureV1 {
+    InvalidBrief,
+    InvalidBlockRole,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialContractFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBrief => write!(f, "required content roles must be explicit and unique"),
+            Self::InvalidBlockRole => write!(f, "content block role must be nonempty and canonical"),
+            Self::InputLimitExceeded => write!(f, "content assessment exceeds bounded input"),
+        }
+    }
+}
+
+impl Error for EditorialContractFailureV1 {}
+
+pub struct AssessEditorialContentContract;
+
+impl Operation for AssessEditorialContentContract {
+    type Input = EditorialContractInputV1;
+    type Output = EditorialContractAssessmentV1;
+    type Failure = EditorialContractFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.content_contract.validate",
+            "editorial.content_contract_assessment_input",
+            "editorial.contract_assessment",
+        )
+    }
+}
+
+fn canonical_editorial_role(role: &str) -> bool {
+    !role.is_empty() && role.len() <= 80 && role.trim() == role
+}
+
+impl OwnerPureOperation for AssessEditorialContentContract {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::content_contract::operations::ValidateContentContract;
+
+        let content = &input.content;
+        if input.required_roles.len() > 64
+            || content.blocks.len() > 128
+            || content.claims.len() > 256
+            || content.traceability.len() > 256
+            || content.links.len() > 256
+        {
+            return Err(EditorialContractFailureV1::InputLimitExceeded);
+        }
+        let mut required = BTreeSet::new();
+        if input.required_roles.is_empty()
+            || input
+                .required_roles
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !required.insert(role.as_str()))
+        {
+            return Err(EditorialContractFailureV1::InvalidBrief);
+        }
+        if content
+            .blocks
+            .iter()
+            .any(|block| !canonical_editorial_role(&block.role))
+        {
+            return Err(EditorialContractFailureV1::InvalidBlockRole);
+        }
+        // The brief, rather than a flag provided by the draft author, owns
+        // mandatory roles. Never let a required block be relabeled optional.
+        let mut normalized = content.clone();
+        let mut present_required = BTreeSet::new();
+        for block in &mut normalized.blocks {
+            if required.contains(block.role.as_str()) {
+                block.required = true;
+                present_required.insert(block.role.clone());
+            }
+        }
+        let missing_required_roles = required
+            .into_iter()
+            .filter(|role| !present_required.contains(*role))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let assessed = ValidateContentContract::evaluate(&normalized);
+        let status = if assessed.valid && missing_required_roles.is_empty() {
+            EditorialContractStatusV1::StructurallyConsistent
+        } else {
+            EditorialContractStatusV1::NeedsRevision
+        };
+        Ok(EditorialContractAssessmentV1 {
+            status,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            missing_required_roles,
+            violations: assessed.violations,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,6 +1224,9 @@ mod tests {
         typed_schema::<EditorialPiiInputV1>();
         typed_schema::<EditorialPiiOutputV1>();
         typed_schema::<EditorialPiiFailureV1>();
+        typed_schema::<EditorialContractInputV1>();
+        typed_schema::<EditorialContractAssessmentV1>();
+        typed_schema::<EditorialContractFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
@@ -1100,6 +1235,7 @@ mod tests {
             BuildInformationArchitecture::contract(),
             RecommendInternalLinks::contract(),
             RedactEditorialPii::contract(),
+            AssessEditorialContentContract::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -1108,7 +1244,58 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 7);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 8);
+    }
+
+    #[test]
+    fn editorial_contract_uses_explicit_brief_and_never_authenticates_evidence() {
+        use seo_domain::content_contract::operations::{
+            ContentBlockInput, ContentContractInput, EvidenceInput,
+        };
+
+        let evidence = EvidenceInput {
+            validation_verdict: "supported".into(),
+            traceability_label: "verified_fact".into(),
+            support_refs: vec!["source-ref".into()],
+        };
+        let mut input = EditorialContractInputV1 {
+            required_roles: vec!["warranty".into()],
+            content: ContentContractInput {
+                blocks: vec![ContentBlockInput {
+                    role: "warranty".into(),
+                    block_type: "prose".into(),
+                    heading: "Kitchen warranty".into(),
+                    markdown: "Five years".into(),
+                    required: false,
+                    support_refs: vec!["source-ref".into()],
+                }],
+                claims: vec![evidence.clone()],
+                traceability: vec![evidence],
+                links: Vec::new(),
+                publish_links: None,
+            },
+        };
+        let output = AssessEditorialContentContract::evaluate(&input).unwrap();
+        assert_eq!(
+            output.status,
+            EditorialContractStatusV1::StructurallyConsistent
+        );
+        assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+        input.content.traceability.clear();
+        let output = AssessEditorialContentContract::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialContractStatusV1::NeedsRevision);
+        assert!(output
+            .violations
+            .iter()
+            .any(|violation| violation.code == "unmatched_factual_support_ref"));
+        input.required_roles.push("installation".into());
+        let output = AssessEditorialContentContract::evaluate(&input).unwrap();
+        assert_eq!(output.missing_required_roles, vec!["installation"]);
+        input.required_roles.push("warranty".into());
+        assert_eq!(
+            AssessEditorialContentContract::evaluate(&input),
+            Err(EditorialContractFailureV1::InvalidBrief)
+        );
     }
 
     #[test]

@@ -111,7 +111,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
         IaBuildInputV1, IaBuildOutputV1, LinkPlanInputV1, LinkPlanOutputV1,
         OwnerPureOperation, RecommendInternalLinks, RedactEditorialPii, EditorialPiiOutputV1,
-        EditorialPiiCoverageV1,
+        EditorialPiiCoverageV1, AssessEditorialContentContract, EditorialContractAssessmentV1,
+        EditorialContractStatusV1, EditorialContractEvidenceV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -119,7 +120,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 7);
+    assert_eq!(schemas.len(), 8);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     let tree = BuildInformationArchitecture::evaluate(
         &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
@@ -155,6 +156,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             RedactEditorialPii::contract(),
             br#"{"text":"Kitchen warranty: 5 years. Email demo@example.test"}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            AssessEditorialContentContract::contract(),
+            br#"{"required_roles":["warranty"],"content":{"blocks":[{"role":"warranty","block_type":"prose","heading":"Kitchen warranty","markdown":"Five years","required":false,"support_refs":[]}],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -277,6 +283,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.text, "Kitchen warranty: 5 years. Email [redacted:email]");
                 assert!(output.changed);
                 assert_eq!(output.coverage, EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns);
+            },
+            7 => {
+                let output: EditorialContractAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.status, EditorialContractStatusV1::NeedsRevision);
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+                assert!(output.missing_required_roles.is_empty());
+                assert!(output.violations.iter().any(|v| v.code == "unsupported_factual_content_block"));
             },
             _ => unreachable!(),
         }

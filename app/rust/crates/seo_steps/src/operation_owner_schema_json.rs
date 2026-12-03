@@ -17,10 +17,11 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    BuildInformationArchitecture, BuildSeoOpportunities, EditorialPiiFailureV1,
-    ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation,
-    PlanningFailureV1, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
-    RecommendInternalLinks, RedactEditorialPii, SerpNormalizeFailureV1,
+    AssessEditorialContentContract, BuildInformationArchitecture, BuildSeoOpportunities,
+    EditorialContractFailureV1, EditorialPiiFailureV1, ExtractProceduralRules, NormalizeSerpQueries,
+    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
+    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
+    SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &RedactEditorialPii::contract().reference {
         return evaluate::<RedactEditorialPii>(payload);
+    }
+    if operation == &AssessEditorialContentContract::contract().reference {
+        return evaluate::<AssessEditorialContentContract>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -240,6 +244,13 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<AssessEditorialContentContract>(descriptor::<EditorialContractFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.contract_assessment_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -255,7 +266,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 7);
+        assert_eq!(schemas.len(), 8);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -265,6 +276,7 @@ mod tests {
                 BuildInformationArchitecture::contract(),
                 RecommendInternalLinks::contract(),
                 RedactEditorialPii::contract(),
+                AssessEditorialContentContract::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -298,6 +310,7 @@ mod tests {
             BuildInformationArchitecture::contract().reference,
             RecommendInternalLinks::contract().reference,
             RedactEditorialPii::contract().reference,
+            AssessEditorialContentContract::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -308,6 +321,21 @@ mod tests {
             );
             assert_ne!(schema, Value::Bool(false));
         }
+    }
+
+    #[test]
+    fn editorial_contract_wire_rejects_authority_claim_and_implicit_brief() {
+        let op = AssessEditorialContentContract::contract().reference;
+        let empty = br#"{"required_roles":[],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#;
+        assert!(matches!(
+            validate_seo_steps_pure_input(&op, empty),
+            Err(SeoStepsPureWireError::DomainFailure { .. })
+        ));
+        let forged = br#"{"required_roles":["warranty"],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null,"verified":true}}"#;
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
     }
 
     #[test]
