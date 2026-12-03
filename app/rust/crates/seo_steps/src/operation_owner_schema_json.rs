@@ -388,6 +388,65 @@ pub fn decode_editorial_draft_result(
     Ok(draft)
 }
 
+/// Historical wire markup retained byte-for-byte; the renderer never
+/// parses JSON. Native typed candidates clear the legacy placeholder.
+pub(crate) fn encode_legacy_editorial_markup(
+    support: &[contracts::generated::alegria::temporal::v1::SeoVerifiedFactSupportState],
+) -> (String, String) {
+    let faq_items = support
+        .iter()
+        .take(6)
+        .map(|support| {
+            serde_json::json!({
+                "@type": "Question",
+                "name": "What does the verified source say?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": support.fragment_text,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let faq_json = serde_json::to_string(&faq_items).unwrap_or_else(|_| "[]".to_string());
+    let schema_markup_json = serde_json::to_string(&serde_json::json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Article",
+                "headline": "Expert travel visa guide",
+            },
+            {
+                "@type": "FAQPage",
+                "mainEntity": faq_items,
+            }
+        ]
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+    (faq_json, schema_markup_json)
+}
+
+/// Typed editorial claims are converted to schema.org FAQ JSON only at
+/// this existing owner wire boundary.
+pub(crate) fn encode_typed_editorial_faq(
+    claims: &[contracts::generated::alegria::temporal::v1::ClaimLedgerEntry],
+) -> Result<String, primitives::errors::DomainError> {
+    use primitives::errors::DomainError;
+    use serde_json::json;
+
+    let faq = claims
+        .iter()
+        .filter(|claim| claim.source_section_key == "faq")
+        .filter_map(|claim| claim.editorial_proposal.as_ref())
+        .map(|proposal| {
+            json!({"@type": "Question", "name": proposal.question,
+            "acceptedAnswer": {"@type": "Answer", "text": proposal.text}})
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&faq).map_err(|err| DomainError::ValidationFailure {
+        message: format!("FAQ serialization failed: {err}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,6 +5,7 @@ pub mod draft_assemble_step;
 pub mod draft_normalize_step;
 pub mod draft_qa_step;
 pub mod editorial_effect_contracts;
+pub mod editorial_renderer;
 pub mod editorial_wire;
 pub mod global_site_reconcile_step;
 pub mod hitl_operator_surface_step;

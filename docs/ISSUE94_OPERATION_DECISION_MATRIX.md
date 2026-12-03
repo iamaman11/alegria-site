@@ -160,6 +160,17 @@ attest child History, compare the actual sealed BLAKE3 grant/input hashes
 and render/verify the typed draft before invoking this capability.
 Origin must remain active on first completion; no expiry bypass.
 
+ED-02 renderer layer extraction: moved the existing deterministic
+candidate builder, typed claim overlay, native manual adapter and metadata
+validation into `seo_steps::editorial_renderer`. Legacy provider/queue
+paths reuse these functions. FAQ and historical schema.org serialization
+remain in the existing owner JSON codec; no additional JSON exemption,
+HTTP client, SQL connection or provider dependency in the shared renderer.
+This prepares the PG owner to use the same typed renderer rather than
+importing the infrastructure/provider crate. No Activity or completion
+authority installed in this extraction. Legacy placeholder markup is
+retained only for historical deterministic output, not native approval.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid

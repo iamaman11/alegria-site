@@ -1,20 +1,3 @@
-fn validated_metadata_field(key: &str, value: &str) -> Result<String, DomainError> {
-    let value = value.trim();
-    let chars = value.chars().count();
-    let (min, max) = if key == "title" { (15, 110) } else { (45, 190) };
-    if chars < min
-        || chars > max
-        || value
-            .chars()
-            .any(|ch| matches!(ch, '<' | '>' | '\n' | '\r' | '\0'))
-    {
-        return Err(DomainError::ValidationFailure {
-            message: format!("editorial metadata {key} failed length/plain-text checks"),
-        });
-    }
-    Ok(value.to_string())
-}
-
 fn parse_generated_sections(text: &str) -> Result<GeneratedSections, DomainError> {
     let value: Value = serde_json::from_str(text).map_err(|e| DomainError::InfraUnavailable {
         message: format!("llm output is not valid JSON: {e}"),
