@@ -2,13 +2,21 @@
 //! The read is not a trusted adjudication receipt or permission to write.
 //! Only a separately credentialed caller may obtain this non-wire value.
 
-use operation_protocol::{owner_content_hash, PlanHash, RunScope};
+use operation_protocol::{
+    decode_unique_schema_json, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
+    OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PlanHash,
+    PortId, RunScope, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgRow, PgPool, Row};
 use thiserror::Error;
 use truth_domain::operations::{
     BuildFactAssertionsInputV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
     FactAuthorityClassV1, FactFreshnessV1, FactSourcePolicyV1, FactSourceV1, PureTruthOperation,
+};
+use truth_domain::source_observation_contract::{
+    ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1, TruthSourceReadFailureV1,
+    INPUT_PORT, OUTPUT_PORT,
 };
 use uuid::Uuid;
 
@@ -304,4 +312,165 @@ fn decode_observation(
         },
         freshness,
     })
+}
+
+/// Decode the actual typed lookup rather than an arbitrary SQL/owner command.
+/// The plan hash is taken from the checked dispatch, never from a literal.
+fn lookup_request(
+    scope: &RunScope,
+    plan_hash: &PlanHash,
+    payload: &[u8],
+) -> Result<TruthSourceRunRequestV1, TruthSourceReadFailureV1> {
+    if payload.len() > DAG_MAX_INPUT_BYTES {
+        return Err(TruthSourceReadFailureV1::InvalidRequest);
+    }
+    let value = decode_unique_schema_json(payload)
+        .map_err(|_| TruthSourceReadFailureV1::InvalidRequest)?;
+    let lookup: TruthSourceLookupV1 =
+        serde_json::from_value(value).map_err(|_| TruthSourceReadFailureV1::InvalidRequest)?;
+    let request = TruthSourceRunRequestV1 {
+        scope: scope.clone(),
+        context_key: lookup.context_key,
+        plan_hash: plan_hash.clone(),
+        section_id: lookup.section_id,
+    };
+    request
+        .validate()
+        .map_err(|_| TruthSourceReadFailureV1::InvalidRequest)?;
+    Ok(request)
+}
+
+pub fn validate_truth_source_preflight(
+    request: &OwnerValidationRequestV1,
+) -> anyhow::Result<OwnerValidationResultV1> {
+    request.validate_shape()?;
+    let contract = ObserveTruthSourceV1::contract();
+    anyhow::ensure!(
+        request.operation == contract.reference
+            && request.owner == contract.owner
+            && request.contract_hash == contract.fingerprint()?
+            && request.input_schemas == contract.inputs
+            && request.command_bytes == b"{}"
+            && request.produced_input_ports.is_empty(),
+        "Truth source preflight rejected unknown contract, command or Produced lookup"
+    );
+    let bound = request
+        .external_inputs
+        .get(&PortId::from(INPUT_PORT))
+        .ok_or_else(|| anyhow::anyhow!("Truth source lookup missing"))?;
+    lookup_request(&request.scope, &request.plan_hash, &bound.payload)
+        .map_err(|failure| anyhow::anyhow!(failure.code()))?;
+    Ok(OwnerValidationResultV1::accepted(request)?)
+}
+
+/// Structural check in the deterministic Workflow, repeated in the Activity
+/// with the independently installed route catalog and actual History.
+pub fn validate_truth_source_invocation(
+    invocation: &OwnerInvocationV1,
+) -> Result<TruthSourceRunRequestV1, TruthSourceReadFailureV1> {
+    use TruthSourceReadFailureV1 as Failure;
+
+    let contract = ObserveTruthSourceV1::contract();
+    let checked = &invocation.checked_dispatch;
+    if checked.operation != contract.reference
+        || checked.owner != contract.owner
+        || checked.effects != contract.effects
+        || checked.idempotency != contract.idempotency
+        || invocation.command_bytes != b"{}"
+        || invocation.bound_inputs.len() != 1
+    {
+        return Err(Failure::InvalidRequest);
+    }
+    let port = PortId::from(INPUT_PORT);
+    let bound = invocation
+        .bound_inputs
+        .get(&port)
+        .ok_or(Failure::InvalidRequest)?;
+    if !matches!(&bound.source, ArtifactBinding::External { artifact }
+        if artifact == &bound.artifact_id)
+        || bound.produced_evidence.is_some()
+        || bound.artifact.scope != checked.scope
+        || bound.artifact.schema != contract.inputs[&port]
+    {
+        return Err(Failure::InvalidRequest);
+    }
+    lookup_request(&checked.scope, &checked.plan_hash, &bound.artifact.payload)
+}
+
+impl From<TruthSourceObservationError> for TruthSourceReadFailureV1 {
+    fn from(error: TruthSourceObservationError) -> Self {
+        match error {
+            TruthSourceObservationError::InvalidRequest => Self::InvalidRequest,
+            TruthSourceObservationError::ReaderDenied => Self::ReaderDenied,
+            TruthSourceObservationError::BusinessRunDenied => Self::BusinessRunDenied,
+            TruthSourceObservationError::SourceUnavailable => Self::SourceUnavailable,
+            TruthSourceObservationError::SnapshotHashMismatch => Self::SnapshotHashMismatch,
+            TruthSourceObservationError::PolicyNotConfirmed => Self::PolicyNotConfirmed,
+            TruthSourceObservationError::InvalidPolicy => Self::InvalidPolicy,
+            TruthSourceObservationError::AssertionMismatch => Self::AssertionMismatch,
+            TruthSourceObservationError::Database(_) => Self::Database,
+        }
+    }
+}
+
+/// Called only after independently observed actual Temporal History.
+/// The result is a read observation, not an immutable PG write receipt.
+/// The caller cannot provide authority policy, freshness or source bytes.
+pub async fn execute_truth_source_owner(
+    pool: &PgPool,
+    invocation: &OwnerInvocationV1,
+    catalog: &TrustedRouteCatalog,
+) -> Result<OwnerResultV1, TruthSourceReadFailureV1> {
+    use TruthSourceReadFailureV1 as Failure;
+
+    invocation
+        .verify_integrity(catalog)
+        .map_err(|_| Failure::InvalidRequest)?;
+    let request = validate_truth_source_invocation(invocation)?;
+    let observed = observe_truth_source_for_run(pool, &request).await?;
+    let source = observed.observation();
+    let output = TruthSourceObservationV1 {
+        context_key: source.context_key().to_owned(),
+        source: source.source().clone(),
+        section_text: source.section_text().to_owned(),
+        section_hash: source.section_hash().to_owned(),
+        confirmation_id: source.confirmation_id().to_string(),
+        policy_hash: source.policy_hash().to_owned(),
+        policy: source.policy().clone(),
+        freshness: source.freshness(),
+    };
+    let payload = serde_json::to_vec(&output).map_err(|_| Failure::InvalidRequest)?;
+    // OwnerResult serializes bytes as an array; bound the entire envelope too.
+    if payload.len() > DAG_MAX_RESULT_BYTES {
+        return Err(Failure::ResultTooLarge);
+    }
+    let receipt_bytes = serde_json::to_vec(&(
+        "pg.truth_source.observed_v1",
+        &invocation.checked_dispatch.execution_key,
+        observed.plan_hash(),
+        &output.confirmation_id,
+        owner_content_hash(&payload),
+    ))
+    .map_err(|_| Failure::InvalidRequest)?;
+    let contract = ObserveTruthSourceV1::contract();
+    let port = PortId::from(OUTPUT_PORT);
+    let result = OwnerResultV1 {
+        dispatch_execution_key: invocation.checked_dispatch.execution_key.clone(),
+        outputs: std::collections::BTreeMap::from([(
+            port.clone(),
+            AdmittedArtifactV1 {
+                schema: contract.outputs[&port].clone(),
+                scope: request.scope,
+                provenance: "pg.truth_source.observed_v1".into(),
+                payload,
+            },
+        )]),
+        receipt_bytes,
+    };
+    operation_protocol::enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Truth source result")
+        .map_err(|_| Failure::ResultTooLarge)?;
+    result
+        .verify_integrity(&invocation.checked_dispatch, catalog)
+        .map_err(|_| Failure::InvalidRequest)?;
+    Ok(result)
 }

@@ -1226,6 +1226,7 @@ SUITE_OWNERS = {
         "paths": {
             "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
             "app/db/migrations/20261203_0002_truth_run_context_observation.sql",
+            "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/postgres_store/src/truth_source_observation.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/db/schema.sql",

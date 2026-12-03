@@ -55,6 +55,7 @@ mod operator_single_step_start_v2;
 mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
+mod truth_source_owner;
 
 // Operator and worker connect directly through the already-linked Temporal SDK.
 // Keep the independently compiled PG owner outside the SEO gateway closure.
@@ -131,10 +132,24 @@ const V5_CHILD_COMMAND_TASK_QUEUE: &str = "alegria-pg-command-v5";
 
 struct PgTruthReviewActivities {
     pool: Arc<PgPool>,
+    truth_source: Option<truth_source_owner::TruthSourceReader>,
 }
 
 #[activities]
 impl PgTruthReviewActivities {
+    #[activity(name = "observe_truth_source_owner_v1")]
+    async fn observe_truth_source_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let reader = self
+            .truth_source
+            .as_ref()
+            .ok_or_else(|| activity_terminal("truth_source.reader_not_installed"))?;
+        reader.observe(&ctx, &invocation).await
+    }
+
     /// The vector is read from an immutable PG-owned source row under a
     /// separately admitted SQL transaction, never received from the DAG
     /// command or from any downstream provider.
@@ -377,6 +392,30 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
+        if invocation.checked_dispatch.operation.id.as_str()
+            == truth_domain::source_observation_contract::OPERATION_ID
+        {
+            postgres_store::truth_source_observation::validate_truth_source_invocation(&invocation)
+                .map_err(|failure| {
+                    temporalio_sdk::WorkflowTermination::failed_application(
+                        ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                    )
+                })?;
+            let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(30));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(1)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::observe_truth_source_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
         if invocation.checked_dispatch.operation.id.as_str() == PG_VECTOR_PROJECTION_OPERATION_ID {
             validate_pg_vector_projection_invocation_v1(&invocation).map_err(|error| {
                 temporalio_sdk::WorkflowTermination::failed_application(
@@ -648,6 +687,12 @@ async fn main() -> Result<()> {
     // credentials, live Temporal, and the experimental Worker enable flag.
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == std::ffi::OsStr::new("--export-truth-source-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", truth_source_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--healthcheck") {
             anyhow::ensure!(args.next().is_none(), "unexpected healthcheck arguments");
             operator_signed_ingress_v1::check_private_ingress_listener().await?;
@@ -939,9 +984,16 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let truth_source =
+        truth_source_owner::TruthSourceReader::from_env(&pool, client.clone(), &namespace).await?;
+    anyhow::ensure!(
+        truth_source.is_none() || generic_enabled,
+        "Truth source reader requires the existing generic PG owner queue"
+    );
     let activity_options = WorkerOptions::new(PG_EFFECT_TASK_QUEUE)
         .register_activities(PgTruthReviewActivities {
             pool: Arc::new(pool),
+            truth_source,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)
