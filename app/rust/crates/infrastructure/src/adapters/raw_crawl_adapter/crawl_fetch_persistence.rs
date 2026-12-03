@@ -334,73 +334,51 @@ pub async fn save_crawled_html(
         redirect_chain: redirect_chain.to_vec(),
         robots: robots_trace.clone(),
     };
-    let trace_json = serde_json::to_value(&trace).map_err(|err| {
-        primitives::errors::DomainError::InfraUnavailable {
-            message: format!("serialize crawl trace: {err}"),
-        }
-    })?;
-    let redirect_chain_json = Json(json!(redirect_chain));
-    let robots_trace_json = Json(robots_trace.clone());
-    let source_observation_json = Json(trace_json.clone());
+    let section_rows = sections
+        .iter()
+        .map(|section| postgres_store::raw_snapshot_write::RawSectionWrite {
+            heading_path: &section.heading_path,
+            heading_level: section.heading_level,
+            section_order: section.section_order,
+            section_type: &section.section_type,
+            content_md: &section.content_md,
+            content_hash: &section.content_hash,
+        })
+        .collect::<Vec<_>>();
 
-    // A source snapshot is immutable evidence. Even a same-day re-fetch must
-    // create a new page and sections: VERIFIED rules and graph projections may
-    // hold foreign keys to the original raw.sections rows. Never rewrite them.
+    // Every capture is a new immutable evidence snapshot. The shared
+    // PostgreSQL insertion primitive leaves the transaction with its caller.
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
-    let page_id: i64 = sqlx::query_scalar(
-        "INSERT INTO raw.pages
-         (url, domain, dtype, status_code, content_type, crawled_at, final_url, redirect_chain, robots_trace,
-          source_observation, title, meta_desc, canonical, word_count, content, raw_html, raw_html_bytes,
-          content_hash, processed)
-         VALUES ($1, $2, $3, $4, $5, now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false)
-         RETURNING id",
+    let inserted = postgres_store::raw_snapshot_write::insert_raw_snapshot_in_tx(
+        &mut tx,
+        &postgres_store::raw_snapshot_write::RawSnapshotWrite {
+            source_url,
+            domain: &domain,
+            dtype,
+            status_code,
+            content_type,
+            final_url,
+            redirect_chain,
+            robots_trace,
+            source_observation: &trace,
+            title: &meta.title,
+            meta_desc: &meta.meta_desc,
+            canonical: &meta.canonical,
+            word_count: meta.word_count,
+            content: &content,
+            raw_html,
+            sections: &section_rows,
+        },
     )
-    .bind(source_url)
-    .bind(&domain)
-    .bind(dtype)
-    .bind(status_code as i16)
-    .bind(content_type)
-    .bind(final_url)
-    .bind(redirect_chain_json)
-    .bind(robots_trace_json)
-    .bind(source_observation_json)
-    .bind(&meta.title)
-    .bind(&meta.meta_desc)
-    .bind(&meta.canonical)
-    .bind(meta.word_count as i32)
-    .bind(Json(content.clone()))
-    .bind(raw_html)
-    .bind(raw_html.len() as i32)
-    .bind(&content_hash)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(classify_sqlx)?;
-
-    for section in &sections {
-        sqlx::query(
-            "INSERT INTO raw.sections
-             (page_id, heading_path, heading_level, section_order, section_type, content_md, content_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(page_id)
-        .bind(&section.heading_path)
-        .bind(section.heading_level as i16)
-        .bind(section.section_order as i32)
-        .bind(&section.section_type)
-        .bind(&section.content_md)
-        .bind(&section.content_hash)
-        .execute(&mut *tx)
-        .await
-        .map_err(classify_sqlx)?;
-    }
-
+    .await?;
+    let page_id = inserted.page_id;
     tx.commit().await.map_err(classify_sqlx)?;
     let _ = record_content_hash_alias_linkage(pool, page_id, source_url, final_url, &content_hash)
         .await;
     Ok(SavedRawPage {
         page_id,
-        section_count: sections.len(),
-        content_hash,
+        section_count: inserted.section_ids.len(),
+        content_hash: inserted.content_hash,
     })
 }
 

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use postgres_store::sqlx_hitl_adapter;
 use primitives::errors::DomainError;
 use seo_ports::knowledge::{VerifiedRuleEmbeddingBatch, VerifiedRuleUpsertBatch};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use truth_domain::review_decisions::TruthAdjudicationCandidateDecision;
 use truth_domain::semantic_truth_write::{
     persisted_candidate_status, truth_candidate_write_fields, SemanticTruthWriteOutcome,
@@ -116,8 +116,83 @@ where
         return Ok(previous);
     }
     sqlx_seo_adapter::reject_stale_truth_run_in_tx(&mut tx, run_id, context_key).await?;
-    lock_and_validate_prepared_sources_in_tx(&mut tx, raw_by_section).await?;
-    sqlx_seo_adapter::lock_truth_rule_projections_in_tx(&mut tx, semantic_outcomes.keys()).await?;
+    let result = apply_verified_truth_state_in_tx(
+        &mut tx,
+        PreparedTruthStateWrite {
+            run_id,
+            context_key,
+            decisions,
+            semantic_slots,
+            semantic_outcomes,
+            raw_by_section,
+            projection_change,
+            projection_embeddings,
+        },
+    )
+    .await?;
+    let output = make_output(
+        result.verified_rule_count,
+        result.demoted_rule_count,
+        result.changed_truth_keys,
+    );
+    sqlx_step_ledger_adapter::complete_step_execution_with_output_in_tx(
+        &mut tx,
+        run_id,
+        "verified_truth_write",
+        1,
+        step_input,
+        &output,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| DomainError::InfraUnavailable {
+            message: format!("verified_truth_write commit transaction: {error}"),
+        })?;
+    Ok(output)
+}
+
+
+/// Prepared mutation data is independent of the legacy RuntimeProtoPayload
+/// and journal. Keep it private until an independent native admission and
+/// receipt owner can prove the same authoritative preconditions.
+struct PreparedTruthStateWrite<'a> {
+    run_id: &'a str,
+    context_key: &'a str,
+    decisions: &'a [TruthAdjudicationCandidateDecision],
+    semantic_slots: &'a [String],
+    semantic_outcomes: BTreeMap<String, SemanticTruthWriteOutcome<'a>>,
+    raw_by_section: &'a BTreeMap<i64, raw_crawl_adapter::RawSectionRecord>,
+    projection_change: &'a VerifiedRuleUpsertBatch,
+    projection_embeddings: Option<VerifiedRuleEmbeddingBatch>,
+}
+
+struct AppliedTruthState {
+    verified_rule_count: usize,
+    demoted_rule_count: usize,
+    changed_truth_keys: Vec<String>,
+}
+
+/// Single canonical Truth/Outbox mutation implementation. The caller MUST
+/// hold the context lock, validate prepared decisions and source authority,
+/// check replay and reject stale run order before invoking this function.
+/// The enclosing transaction owns the durable journal/receipt and COMMIT.
+async fn apply_verified_truth_state_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: PreparedTruthStateWrite<'_>,
+) -> Result<AppliedTruthState, DomainError> {
+    let PreparedTruthStateWrite {
+        run_id,
+        context_key,
+        decisions,
+        semantic_slots,
+        semantic_outcomes,
+        raw_by_section,
+        projection_change,
+        projection_embeddings,
+    } = prepared;
+    lock_and_validate_prepared_sources_in_tx(tx, raw_by_section).await?;
+    sqlx_seo_adapter::lock_truth_rule_projections_in_tx(tx, semantic_outcomes.keys()).await?;
 
     // Optional Voyage embedding is safe for a never-projected identity, but
     // not for a previously materialized global rule. Otherwise a new Truth
@@ -131,7 +206,7 @@ where
         projection_embeddings.as_ref(),
     );
     postgres_store::sqlx_outbox_adapter::lock_and_reject_projected_legacy_truth_write_in_tx(
-        &mut tx,
+        tx,
         &unstaged_global_rules,
     )
     .await
@@ -145,7 +220,7 @@ where
     for (decision, semantic_slot) in decisions.iter().zip(semantic_slots) {
         // Validated above before acquiring any SQL locks.
         let raw_section = &raw_by_section[&decision.section_id];
-        raw_crawl_adapter::ensure_source_in_tx(&mut tx, raw_section).await?;
+        raw_crawl_adapter::ensure_source_in_tx(tx, raw_section).await?;
         let fields = truth_candidate_write_fields(decision);
         let slot_outcome =
             semantic_outcomes
@@ -156,7 +231,7 @@ where
         let candidate_status = persisted_candidate_status(decision, slot_outcome);
         let persisted_candidate_id =
             sqlx_seo_adapter::upsert_extracted_rule_candidate_from_adjudication_in_tx(
-                &mut tx,
+                tx,
                 &sqlx_seo_adapter::VerifiedTruthCandidateWrite {
                     rule_candidate_id: decision.rule_candidate_id.clone(),
                     context_key: context_key.to_string(),
@@ -186,7 +261,7 @@ where
 
     // HITL reconciliation covers the entire context, not merely the newly
     // adjudicated slots, and is inside this same transaction.
-    sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(&mut tx, context_key, run_id)
+    sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id)
         .await?;
 
     let mut changed_truth_keys = Vec::new();
@@ -200,7 +275,7 @@ where
             SemanticTruthWriteOutcome::Verified(decision) => {
                 let role_type = decision.role.to_ascii_lowercase();
                 sqlx_seo_adapter::upsert_verified_rule_instance_in_tx(
-                    &mut tx,
+                    tx,
                     &sqlx_seo_adapter::VerifiedRuleInstanceWrite {
                         rule_instance_id: rule_instance_id.clone(),
                         context_key: context_key.to_string(),
@@ -246,7 +321,7 @@ where
             }
             SemanticTruthWriteOutcome::Disputed => {
                 sqlx_seo_adapter::demote_verified_rule_instance_in_tx(
-                    &mut tx,
+                    tx,
                     &rule_instance_id,
                     "disputed",
                     "needs_hitl",
@@ -259,7 +334,7 @@ where
             }
             SemanticTruthWriteOutcome::Rejected(decision) => {
                 sqlx_seo_adapter::demote_verified_rule_instance_in_tx(
-                    &mut tx,
+                    tx,
                     &rule_instance_id,
                     "deprecated",
                     "not_admissible",
@@ -278,7 +353,7 @@ where
     demoted_rule_projection_ids.sort();
     demoted_rule_projection_ids.dedup();
     verified_rule_projection_adapter::stage_rule_point_deletes_in_tx(
-        &mut tx,
+        tx,
         run_id,
         context_key,
         &demoted_rule_projection_ids,
@@ -286,7 +361,7 @@ where
     .await?;
     if let Some(embeddings) = projection_embeddings {
         verified_rule_projection_adapter::stage_rule_upserts_in_tx(
-            &mut tx,
+            tx,
             projection_change,
             embeddings,
         )
@@ -294,20 +369,9 @@ where
     }
     changed_truth_keys.sort();
     changed_truth_keys.dedup();
-    let output = make_output(verified_rule_count, demoted_rule_count, changed_truth_keys);
-    sqlx_step_ledger_adapter::complete_step_execution_with_output_in_tx(
-        &mut tx,
-        run_id,
-        "verified_truth_write",
-        1,
-        step_input,
-        &output,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .map_err(|error| DomainError::InfraUnavailable {
-            message: format!("verified_truth_write commit transaction: {error}"),
-        })?;
-    Ok(output)
+    Ok(AppliedTruthState {
+        verified_rule_count,
+        demoted_rule_count,
+        changed_truth_keys,
+    })
 }

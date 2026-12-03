@@ -1073,5 +1073,122 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     .unwrap();
     assert_eq!(status, "needs_hitl", "human vote must never grant Verified");
     eprintln!("CI_PG_EXACT_TRUTH_REVIEW_REQUEST_AND_SUBMIT=PASS");
+
+    // Shared raw insertion path: the caller owns COMMIT, so source bytes
+    // and section IDs can later be bound to an exact native receipt.
+    use postgres_store::raw_snapshot_write::{
+        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotWrite,
+    };
+    let url = "https://raw-registration.example.test/fees";
+    let html = "<h1>Fee</h1><p>Consular fee is 35 EUR</p>";
+    let quote = "Consular fee is 35 EUR";
+    // The test obtains the actual digest via the same primitive already
+    // used by raw storage, not by accepting an asserted hash.
+    let quote_hash: String = sqlx::query_scalar(
+        "SELECT content_hash FROM raw.sections
+         WHERE id = (SELECT raw_section_id FROM extracted.rule_candidates
+                     WHERE rule_candidate_id = $1)",
+    )
+    .bind(&exact.candidate_id)
+    .fetch_one(&postgres.pool)
+    .await
+    .unwrap();
+    // Fixture source hash is deliberately synthetic. Neither it nor a
+    // different caller hash is accepted by the canonical insert primitive.
+    let section = RawSectionWrite {
+        heading_path: "Fee",
+        heading_level: 1,
+        section_order: 0,
+        section_type: "fees",
+        content_md: quote,
+        content_hash: &quote_hash,
+    };
+    let redirect_chain = vec![url.to_owned()];
+    let trace = [("allowed", true)];
+    let content = [("extractor", "ci")];
+    let mut tx = postgres.pool.begin().await.unwrap();
+    let invalid_sections = [section];
+    let invalid = RawSnapshotWrite {
+        source_url: url,
+        domain: "raw-registration.example.test",
+        dtype: "organic_competitor",
+        status_code: 200,
+        content_type: "text/html",
+        final_url: url,
+        redirect_chain: &redirect_chain,
+        robots_trace: &trace,
+        source_observation: &trace,
+        title: "Fee",
+        meta_desc: "",
+        canonical: "",
+        word_count: 5,
+        content: &content,
+        raw_html: html,
+        sections: &invalid_sections,
+    };
+    assert!(insert_raw_snapshot_in_tx(&mut tx, &invalid).await.is_err());
+    let pages: i64 = sqlx::query_scalar("SELECT count(*) FROM raw.pages WHERE url = $1")
+        .bind(url)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(pages, 0, "preflight must fail before any write");
+    tx.rollback().await.unwrap();
+
+    // Obtain the canonical content digest of the same text through the
+    // storage primitive itself, then roll back the temporary row.
+    let mut tx = postgres.pool.begin().await.unwrap();
+    let digest_source = RawSnapshotWrite {
+        sections: &[],
+        raw_html: quote,
+        ..invalid
+    };
+    let digest = insert_raw_snapshot_in_tx(&mut tx, &digest_source)
+        .await
+        .unwrap()
+        .content_hash;
+    tx.rollback().await.unwrap();
+    let valid_sections = [RawSectionWrite {
+        content_hash: &digest,
+        ..invalid_sections[0]
+    }];
+    let valid = RawSnapshotWrite {
+        sections: &valid_sections,
+        raw_html: html,
+        ..digest_source
+    };
+    let mut tx = postgres.pool.begin().await.unwrap();
+    let rolled_back = insert_raw_snapshot_in_tx(&mut tx, &valid).await.unwrap();
+    tx.rollback().await.unwrap();
+    let pages: i64 = sqlx::query_scalar("SELECT count(*) FROM raw.pages WHERE id = $1")
+        .bind(rolled_back.page_id)
+        .fetch_one(&postgres.pool)
+        .await
+        .unwrap();
+    assert_eq!(pages, 0);
+    let mut tx = postgres.pool.begin().await.unwrap();
+    let committed = insert_raw_snapshot_in_tx(&mut tx, &valid).await.unwrap();
+    tx.commit().await.unwrap();
+    let actual: String = sqlx::query_scalar("SELECT raw_html FROM raw.pages WHERE id = $1")
+        .bind(committed.page_id)
+        .fetch_one(&postgres.pool)
+        .await
+        .unwrap();
+    assert_eq!(actual, html);
+    assert_eq!(committed.section_ids.len(), 1);
+    let section_text: String =
+        sqlx::query_scalar("SELECT content_md FROM raw.sections WHERE id = $1")
+            .bind(committed.section_ids[0])
+            .fetch_one(&postgres.pool)
+            .await
+            .unwrap();
+    assert_eq!(section_text, quote);
+    let registered: i64 = sqlx::query_scalar("SELECT count(*) FROM kb.sources WHERE source_key = $1")
+        .bind(url)
+        .fetch_one(&postgres.pool)
+        .await
+        .unwrap();
+    assert_eq!(registered, 0, "raw persistence must not mint source authority");
+    eprintln!("CI_PG_RAW_SNAPSHOT_TRANSACTION_BOUNDARY=PASS");
     eprintln!("CI_PG_V3_POSTGRES_E2E=PASS");
 }
