@@ -358,7 +358,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 69)
+                             for _, _, _, count in rows), 70)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -743,7 +743,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_70_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_71_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -759,7 +759,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 45
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 46
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25
@@ -1159,9 +1159,13 @@ class ImpactFixtures(unittest.TestCase):
         report = self.impact("app/rust/crates/http_client/src/lib.rs")
         self.assertEqual(report["analysis"], "scoped")
         self.assertEqual(report["affected_crates"], ["gsc_sync", "http_client"])
-        self.assertEqual(report["selected_suites"], [])
+        # The independent editorial provider uses this transport. Even a
+        # shared HTTP client change must select its native negative E2E.
+        self.assertEqual(report["selected_suites"], ["pg_effect_v3"])
         self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [
             ["cargo", "build", "--locked", "--lib", "--package", "http_client"],
+            ["cargo", "build", "--locked", "--package", "integration_harness",
+             "--features", "e2e", "--lib"],
         ])
 
     def test_main_prime_skips_binary_only_change_without_reusable_outputs(self) -> None:

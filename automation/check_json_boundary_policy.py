@@ -26,6 +26,10 @@ PG_V3_E2E_HISTORY_TEST_BOUNDARIES = frozenset({
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
     # Disposable SQL JSONB wire fixture only, not a production DTO exemption.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
+    # Exact opt-in automatic ED-02 native wire test checks the compiled
+    # owner catalog, typed Start payload and real Temporal History. No
+    # production owner, domain, or other integration file is exempted.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
 })
 
 # The V3 operator's separately credentialed CLI decodes a strictly typed
