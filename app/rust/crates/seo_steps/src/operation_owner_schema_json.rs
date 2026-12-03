@@ -528,12 +528,12 @@ mod tests {
 
     #[test]
     fn manual_completion_preparation_binds_sealed_hashes_and_origin() {
+        use crate::editorial_effect_contracts::{
+            EditorialEffectScopeV1, ManualEditorialClaimV1, ManualEditorialResponseV1,
+        };
         use contracts::generated::alegria::temporal::v1::{
             EditorialBrief, EditorialDraftGenerateInputPayload, LlmDraftRequest,
             SectionTemplateBinding, SeoVerifiedFactSupportState,
-        };
-        use crate::editorial_effect_contracts::{
-            EditorialEffectScopeV1, ManualEditorialClaimV1, ManualEditorialResponseV1,
         };
 
         let mut task = EditorialDraftGenerateInputPayload {
@@ -669,10 +669,9 @@ mod tests {
             decode_manual_editorial_submission(&bytes, &foreign_scope),
             Err(EditorialEffectFailureV1::InvalidScope)
         );
-        let duplicate = String::from_utf8(bytes).unwrap().replace(
-            "\"overview\":[",
-            "\"overview\":[],\"overview\":[",
-        );
+        let duplicate = String::from_utf8(bytes)
+            .unwrap()
+            .replace("\"overview\":[", "\"overview\":[],\"overview\":[");
         assert!(decode_manual_editorial_submission(duplicate.as_bytes(), &scope).is_err());
         let mut forged = input;
         forged["approved"] = serde_json::json!(true);
