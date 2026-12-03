@@ -115,6 +115,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         EditorialContractStatusV1, EditorialContractEvidenceV1, AssessEditorialDraftQuality,
         EditorialQualityAssessmentV1, EditorialQualityStatusV1, AssessEditorialPageAdmissibility,
         EditorialPageAdmissibilityOutputV1, EditorialPageAdmissibilityStatusV1,
+        AssembleEditorialDraft, EditorialAssemblyOutputV1, EditorialAssemblyStatusV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -122,7 +123,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 10);
+    assert_eq!(schemas.len(), 11);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     let tree = BuildInformationArchitecture::evaluate(
         &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
@@ -173,6 +174,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             AssessEditorialPageAdmissibility::contract(),
             br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            AssembleEditorialDraft::contract(),
+            br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -316,6 +322,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.revision_id, "revision-1");
                 assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
                 assert!(!output.issues.is_empty());
+            },
+            10 => {
+                let output: EditorialAssemblyOutputV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.status, EditorialAssemblyStatusV1::MissingRequiredSupport);
+                assert_eq!(output.blocks.len(), 1);
+                assert_eq!(output.missing_required_roles, vec!["overview"]);
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
             },
             _ => unreachable!(),
         }

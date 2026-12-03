@@ -528,13 +528,13 @@ mod tests {
         OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use seo_steps::owner_pure_operations::{
-        AssessEditorialContentContract, AssessEditorialDraftQuality,
+        AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
         AssessEditorialPageAdmissibility, BuildInformationArchitecture, ExtractProceduralRules,
         NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 10] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 11] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -569,6 +569,10 @@ mod tests {
             (
                 AssessEditorialPageAdmissibility::contract().reference,
                 br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#,
+            ),
+            (
+                AssembleEditorialDraft::contract().reference,
+                br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#,
             ),
         ]
     }

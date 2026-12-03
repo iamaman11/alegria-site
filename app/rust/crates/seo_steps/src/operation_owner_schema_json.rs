@@ -17,12 +17,13 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    AssessEditorialContentContract, AssessEditorialDraftQuality, AssessEditorialPageAdmissibility,
-    BuildInformationArchitecture, BuildSeoOpportunities, EditorialContractFailureV1,
-    EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1, EditorialQualityFailureV1,
-    ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation,
-    PlanningFailureV1, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
-    RecommendInternalLinks, RedactEditorialPii, SerpNormalizeFailureV1,
+    AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
+    AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
+    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialPageAdmissibilityFailureV1,
+    EditorialPiiFailureV1, EditorialQualityFailureV1, ExtractProceduralRules,
+    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
+    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
+    RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &AssessEditorialPageAdmissibility::contract().reference {
         return evaluate::<AssessEditorialPageAdmissibility>(payload);
+    }
+    if operation == &AssembleEditorialDraft::contract().reference {
+        return evaluate::<AssembleEditorialDraft>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -274,6 +278,13 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<AssembleEditorialDraft>(descriptor::<EditorialAssemblyFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.draft_assembly_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -289,7 +300,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 10);
+        assert_eq!(schemas.len(), 11);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -302,6 +313,7 @@ mod tests {
                 AssessEditorialContentContract::contract(),
                 AssessEditorialDraftQuality::contract(),
                 AssessEditorialPageAdmissibility::contract(),
+                AssembleEditorialDraft::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -338,6 +350,7 @@ mod tests {
             AssessEditorialContentContract::contract().reference,
             AssessEditorialDraftQuality::contract().reference,
             AssessEditorialPageAdmissibility::contract().reference,
+            AssembleEditorialDraft::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -348,6 +361,24 @@ mod tests {
             );
             assert_ne!(schema, Value::Bool(false));
         }
+    }
+
+    #[test]
+    fn draft_assembly_wire_rejects_missing_brief_and_extra_authority() {
+        let op = AssembleEditorialDraft::contract().reference;
+        let input = br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#;
+        assert!(execute_seo_steps_pure(&op, input).is_ok());
+        let invalid = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"required\":true", "\"required\":false");
+        assert!(validate_seo_steps_pure_input(&op, invalid.as_bytes()).is_err());
+        let forged = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"locale\":\"en\"", "\"locale\":\"en\",\"verified\":true");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
     }
 
     #[test]

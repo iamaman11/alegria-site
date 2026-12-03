@@ -76,6 +76,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<AssessEditorialContentContract>()?;
     catalog.register::<AssessEditorialDraftQuality>()?;
     catalog.register::<AssessEditorialPageAdmissibility>()?;
+    catalog.register::<AssembleEditorialDraft>()?;
     Ok(catalog)
 }
 
@@ -1546,6 +1547,229 @@ impl OwnerPureOperation for AssessEditorialPageAdmissibility {
     }
 }
 
+/// ED-01: build an explicit draft plan, not a generated or accepted draft.
+/// The existing domain block planner supplies the historical block policy.
+/// Caller-supplied evidence must be authenticated separately before use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialAssemblySectionV1 {
+    pub role: String,
+    pub heading: String,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialAssemblyBriefV1 {
+    pub page_node_key: String,
+    pub title: String,
+    pub locale: String,
+    pub target_audience: String,
+    pub expertise_goal: String,
+    pub sections: Vec<EditorialAssemblySectionV1>,
+    pub required_link_targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialAssemblyInputV1 {
+    pub policy: EditorialQualityPolicyV1,
+    pub brief: EditorialAssemblyBriefV1,
+    pub support: Vec<seo_domain::draft_quality::operations::VerifiedSupportInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialAssemblyBlockV1 {
+    pub role: String,
+    pub block_type: String,
+    pub heading: String,
+    pub required: bool,
+    pub deterministic_only: bool,
+    pub candidate_support_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialAssemblyStatusV1 {
+    PlanPrepared,
+    MissingRequiredSupport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialAssemblyOutputV1 {
+    pub policy: EditorialQualityPolicyV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub brief: EditorialAssemblyBriefV1,
+    pub status: EditorialAssemblyStatusV1,
+    pub blocks: Vec<EditorialAssemblyBlockV1>,
+    pub missing_required_roles: Vec<String>,
+    pub excluded_support_refs: Vec<String>,
+    pub candidate_support: Vec<seo_domain::draft_quality::operations::VerifiedSupportInput>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialAssemblyFailureV1 {
+    InvalidBrief,
+    InvalidSupportIdentity,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialAssemblyFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBrief => write!(f, "invalid or incomplete draft brief"),
+            Self::InvalidSupportIdentity => write!(f, "empty or duplicate support identity"),
+            Self::InputLimitExceeded => write!(f, "draft assembly exceeds collection limits"),
+        }
+    }
+}
+
+impl Error for EditorialAssemblyFailureV1 {}
+
+pub struct AssembleEditorialDraft;
+
+impl Operation for AssembleEditorialDraft {
+    type Input = EditorialAssemblyInputV1;
+    type Output = EditorialAssemblyOutputV1;
+    type Failure = EditorialAssemblyFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.draft.assemble",
+            "editorial.draft_assembly_input",
+            "editorial.draft_assembly",
+        )
+    }
+}
+
+impl OwnerPureOperation for AssembleEditorialDraft {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::editorial::{
+            factual_role, planned_content_blocks, role_matches_section, SectionTemplate,
+            VerifiedSupport,
+        };
+
+        let brief = &input.brief;
+        if brief.sections.len() > 64
+            || brief.required_link_targets.len() > 128
+            || input.support.len() > 256
+        {
+            return Err(EditorialAssemblyFailureV1::InputLimitExceeded);
+        }
+        let nonblank = |value: &str| !value.trim().is_empty() && value.trim() == value;
+        let mut roles = BTreeSet::new();
+        let mut links = BTreeSet::new();
+        if [
+            &brief.page_node_key,
+            &brief.title,
+            &brief.locale,
+            &brief.target_audience,
+            &brief.expertise_goal,
+        ]
+        .iter()
+        .any(|value| !nonblank(value))
+            || !brief.sections.iter().any(|section| section.required)
+            || brief.sections.iter().any(|section| {
+                !canonical_editorial_role(&section.role)
+                    || !nonblank(&section.heading)
+                    || !roles.insert(section.role.as_str())
+            })
+            || brief
+                .required_link_targets
+                .iter()
+                .any(|target| !nonblank(target) || !links.insert(target.as_str()))
+            || (!links.is_empty() && !roles.contains("related_pages"))
+            || links.contains(brief.page_node_key.as_str())
+        {
+            return Err(EditorialAssemblyFailureV1::InvalidBrief);
+        }
+        let mut refs = BTreeSet::new();
+        let mut excluded_support_refs = Vec::new();
+        let mut candidate_support = Vec::new();
+        for entry in &input.support {
+            if !nonblank(&entry.support_ref) || !refs.insert(entry.support_ref.as_str()) {
+                return Err(EditorialAssemblyFailureV1::InvalidSupportIdentity);
+            }
+            if entry.freshness_class != "fresh"
+                || !nonblank(&entry.role_type)
+                || entry.fragment_text.trim().is_empty()
+                || entry.source_url.trim().is_empty()
+                || !brief
+                    .sections
+                    .iter()
+                    .any(|section| role_matches_section(&entry.role_type, &section.role))
+            {
+                excluded_support_refs.push(entry.support_ref.clone());
+            } else {
+                candidate_support.push(entry.clone());
+            }
+        }
+        let templates = brief
+            .sections
+            .iter()
+            .map(|section| SectionTemplate {
+                section_role: &section.role,
+                heading: &section.heading,
+                required: section.required
+                    || (section.role == "related_pages" && !links.is_empty()),
+            })
+            .collect::<Vec<_>>();
+        let support = candidate_support
+            .iter()
+            .map(|entry| VerifiedSupport {
+                support_ref: &entry.support_ref,
+                fragment_text: &entry.fragment_text,
+                role_type: &entry.role_type,
+                freshness_class: &entry.freshness_class,
+                source_url: &entry.source_url,
+            })
+            .collect::<Vec<_>>();
+        let blocks = planned_content_blocks(&templates, &support, !links.is_empty())
+            .into_iter()
+            .map(|block| {
+                let candidate_support_refs = support
+                    .iter()
+                    .filter(|entry| role_matches_section(entry.role_type, &block.section_role))
+                    .map(|entry| entry.support_ref.to_string())
+                    .collect();
+                EditorialAssemblyBlockV1 {
+                    role: block.section_role,
+                    block_type: block.block_type,
+                    heading: block.heading,
+                    required: block.required,
+                    deterministic_only: block.deterministic_only,
+                    candidate_support_refs,
+                }
+            })
+            .collect::<Vec<_>>();
+        let missing_required_roles = blocks
+            .iter()
+            .filter(|block| {
+                block.required && factual_role(&block.role) && block.candidate_support_refs.is_empty()
+            })
+            .map(|block| block.role.clone())
+            .collect::<Vec<_>>();
+        let status = if missing_required_roles.is_empty() {
+            EditorialAssemblyStatusV1::PlanPrepared
+        } else {
+            EditorialAssemblyStatusV1::MissingRequiredSupport
+        };
+        Ok(EditorialAssemblyOutputV1 {
+            policy: input.policy,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            brief: brief.clone(),
+            status,
+            blocks,
+            missing_required_roles,
+            excluded_support_refs,
+            candidate_support,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1583,6 +1807,9 @@ mod tests {
         typed_schema::<EditorialPageAdmissibilityInputV1>();
         typed_schema::<EditorialPageAdmissibilityOutputV1>();
         typed_schema::<EditorialPageAdmissibilityFailureV1>();
+        typed_schema::<EditorialAssemblyInputV1>();
+        typed_schema::<EditorialAssemblyOutputV1>();
+        typed_schema::<EditorialAssemblyFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
@@ -1594,6 +1821,7 @@ mod tests {
             AssessEditorialContentContract::contract(),
             AssessEditorialDraftQuality::contract(),
             AssessEditorialPageAdmissibility::contract(),
+            AssembleEditorialDraft::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -1602,7 +1830,58 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 10);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 11);
+    }
+
+    #[test]
+    fn draft_assembly_uses_explicit_sections_and_excludes_stale_support() {
+        let mut input = EditorialAssemblyInputV1 {
+            policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+            brief: EditorialAssemblyBriefV1 {
+                page_node_key: "kitchen".into(),
+                title: "Kitchen warranty".into(),
+                locale: "en".into(),
+                target_audience: "Homeowners".into(),
+                expertise_goal: "Explain warranty coverage".into(),
+                sections: vec![EditorialAssemblySectionV1 {
+                    role: "overview".into(),
+                    heading: "Coverage".into(),
+                    required: true,
+                }],
+                required_link_targets: Vec::new(),
+            },
+            support: vec![
+                seo_domain::draft_quality::operations::VerifiedSupportInput {
+                    support_ref: "source-1".into(),
+                    fragment_text: "Five years".into(),
+                    role_type: "warranty".into(),
+                    freshness_class: "fresh".into(),
+                    source_url: "https://example.test/warranty".into(),
+                },
+            ],
+        };
+        let output = AssembleEditorialDraft::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialAssemblyStatusV1::PlanPrepared);
+        assert_eq!(output.blocks.len(), 1);
+        assert_eq!(output.blocks[0].candidate_support_refs, vec!["source-1"]);
+        assert_eq!(
+            output.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        input.support[0].freshness_class = "stale".into();
+        let output = AssembleEditorialDraft::evaluate(&input).unwrap();
+        assert_eq!(
+            output.status,
+            EditorialAssemblyStatusV1::MissingRequiredSupport
+        );
+        assert_eq!(output.missing_required_roles, vec!["overview"]);
+        assert_eq!(output.excluded_support_refs, vec!["source-1"]);
+        assert!(output.candidate_support.is_empty());
+        input.support.push(input.support[0].clone());
+        assert_eq!(
+            AssembleEditorialDraft::evaluate(&input),
+            Err(EditorialAssemblyFailureV1::InvalidSupportIdentity)
+        );
     }
 
     #[test]
