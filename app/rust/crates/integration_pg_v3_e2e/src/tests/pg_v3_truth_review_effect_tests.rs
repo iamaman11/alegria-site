@@ -473,7 +473,31 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     .execute(&postgres.pool)
     .await
     .expect("install canonical review vote transaction");
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261203_0013_native_truth_review_request_receipt.sql"
+    ))
+    .execute(&postgres.pool)
+    .await
+    .expect("install immutable review receipt guard");
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261204_0002_native_truth_review_submit_receipt.sql"
+    ))
+    .execute(&postgres.pool)
+    .await
+    .expect("install native review submission transaction");
     let effect_pool = pg_v3_unprivileged_effect_pool(&postgres).await;
+    let submit_execute: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege(current_user,
+          'pipeline.execute_truth_review_submit_v1(uuid,text,text,text,bytea,bytea,bytea)',
+          'EXECUTE')",
+    )
+    .fetch_one(&effect_pool)
+    .await
+    .unwrap();
+    assert!(
+        !submit_execute,
+        "existing PG effect role must not acquire reviewer authority"
+    );
 
     // A stolen Worker DB credential is not an HITL adjudicator and cannot
     // manufacture a receipt. Only the independently validating owner SQL
