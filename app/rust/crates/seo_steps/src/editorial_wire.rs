@@ -115,7 +115,11 @@ pub fn native_draft_from_candidate(
         || candidate.candidate_key
             != seo_domain::artifact_identity::seo_artifact_key(
                 "llm_draft_candidate",
-                &[&request.request_key, &candidate.provider_key, &candidate.model_key],
+                &[
+                    &request.request_key,
+                    &candidate.provider_key,
+                    &candidate.model_key,
+                ],
             )
     {
         return Err(Failure::InvalidDraft);
@@ -126,11 +130,14 @@ pub fn native_draft_from_candidate(
         &brief.required_links,
     );
     if plan.len() != candidate.sections.len()
-        || plan.iter().zip(&candidate.sections).any(|(planned, section)| {
-            planned.section_role != section.section_role
-                || planned.heading != section.heading
-                || planned.required != section.required
-        })
+        || plan
+            .iter()
+            .zip(&candidate.sections)
+            .any(|(planned, section)| {
+                planned.section_role != section.section_role
+                    || planned.heading != section.heading
+                    || planned.required != section.required
+            })
     {
         return Err(Failure::InvalidDraft);
     }
