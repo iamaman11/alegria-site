@@ -188,8 +188,7 @@ pub fn prepare_observed_adjudication(
         )) {
             return Err(Error::DuplicateSourceSection);
         }
-        if let Some(previous) =
-            source_records.insert(observed.source.source_key.as_str(), observed)
+        if let Some(previous) = source_records.insert(observed.source.source_key.as_str(), observed)
         {
             if previous.confirmation_id != observed.confirmation_id
                 || previous.policy_hash != observed.policy_hash
