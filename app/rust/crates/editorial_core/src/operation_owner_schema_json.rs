@@ -651,7 +651,8 @@ pub fn encode_editorial_generation_catalog(
     route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, EditorialEffectFailureV1> {
     let contract = GenerateEditorialDraft::contract();
-    let schemas = editorial_effect_owner_schemas().map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    let schemas =
+        editorial_effect_owner_schemas().map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -660,7 +661,8 @@ pub fn encode_editorial_generation_catalog(
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": schemas[&contract.reference],
         }],
-    })).map_err(|_| EditorialEffectFailureV1::InvalidRequest)
+    }))
+    .map_err(|_| EditorialEffectFailureV1::InvalidRequest)
 }
 
 #[derive(Serialize)]
@@ -686,7 +688,10 @@ pub fn encode_editorial_generation_receipt(
     result: &crate::generation::ValidatedOpenAiEditorialResult,
 ) -> Result<Vec<u8>, EditorialEffectFailureV1> {
     serde_json::to_vec(&EditorialGenerationReceipt {
-        grant_id, dispatch_execution_key, provider: "openai", model,
+        grant_id,
+        dispatch_execution_key,
+        provider: "openai",
+        model,
         response_id: &result.response_id,
         response_content_hash: &result.response_content_hash,
         result_sha256,
@@ -694,5 +699,6 @@ pub fn encode_editorial_generation_receipt(
         billable_input_tokens: result.usage.billable_input_tokens,
         billable_output_tokens: result.usage.billable_output_tokens,
         calculated_cost_usd_micros: result.actual_cost_usd_micros,
-    }).map_err(|_| EditorialEffectFailureV1::InvalidDraft)
+    })
+    .map_err(|_| EditorialEffectFailureV1::InvalidDraft)
 }

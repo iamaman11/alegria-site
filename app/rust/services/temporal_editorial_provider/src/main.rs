@@ -27,8 +27,8 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
-    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
-    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
+    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext,
+    WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use url::Url;
 use uuid::Uuid;
@@ -36,232 +36,410 @@ use uuid::Uuid;
 const QUEUE: &str = "alegria-editorial-provider-owner-v1";
 
 fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
-    ensure!(build.len()==40 && build.bytes().all(|b| b.is_ascii_hexdigit())
-        && build.bytes().any(|b| b!=b'0'), "immutable source SHA required");
-    let contract=GenerateEditorialDraft::contract();
+    ensure!(
+        build.len() == 40
+            && build.bytes().all(|b| b.is_ascii_hexdigit())
+            && build.bytes().any(|b| b != b'0'),
+        "immutable source SHA required"
+    );
+    let contract = GenerateEditorialDraft::contract();
     Ok(PinnedOwnerRouteV1 {
-        operation:contract.reference.clone(),owner:contract.owner.clone(),
-        contract_hash:contract.fingerprint()?,
-        workflow_type:OWNER_OPERATION_CHILD_TYPE_V1.into(),task_queue:QUEUE.into(),
-        build_id:build.into(),
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        contract_hash: contract.fingerprint()?,
+        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+        task_queue: QUEUE.into(),
+        build_id: build.into(),
     })
 }
 
 fn terminal(code: &str) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(code.to_owned())))
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        code.to_owned(),
+    )))
 }
 
 fn workflow_error(_: anyhow::Error) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other("editorial.generation.invalid_request")))
+        std::io::Error::other("editorial.generation.invalid_request"),
+    ))
 }
 
 fn validate_preflight(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1> {
     request.validate_shape()?;
-    let contract=GenerateEditorialDraft::contract();
-    ensure!(request.operation==contract.reference && request.owner==contract.owner
-        && request.contract_hash==contract.fingerprint()?
-        && request.input_schemas==contract.inputs && request.command_bytes==b"{}"
-        && request.produced_input_ports.is_empty() && request.external_inputs.len()==1,
-        "generation requires one exact external typed request");
-    let input=request.external_inputs.get(&PortId::from("input")).context("generation request missing")?;
-    let decoded=decode_editorial_generation_request(&input.payload,&request.scope)?;
-    ensure!(decoded.provider==EditorialProviderV1::Openai,"provider not installed");
-    PreparedEditorialGeneration::prepare(decoded,&request.scope)?;
+    let contract = GenerateEditorialDraft::contract();
+    ensure!(
+        request.operation == contract.reference
+            && request.owner == contract.owner
+            && request.contract_hash == contract.fingerprint()?
+            && request.input_schemas == contract.inputs
+            && request.command_bytes == b"{}"
+            && request.produced_input_ports.is_empty()
+            && request.external_inputs.len() == 1,
+        "generation requires one exact external typed request"
+    );
+    let input = request
+        .external_inputs
+        .get(&PortId::from("input"))
+        .context("generation request missing")?;
+    let decoded = decode_editorial_generation_request(&input.payload, &request.scope)?;
+    ensure!(
+        decoded.provider == EditorialProviderV1::Openai,
+        "provider not installed"
+    );
+    PreparedEditorialGeneration::prepare(decoded, &request.scope)?;
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
-fn prepare_invocation(invocation: &OwnerInvocationV1) -> Result<(&[u8],PreparedEditorialGeneration)> {
-    let contract=GenerateEditorialDraft::contract();
-    let checked=&invocation.checked_dispatch;
-    ensure!(checked.operation==contract.reference && checked.owner==contract.owner
-        && checked.effects==contract.effects && checked.idempotency==contract.idempotency
-        && invocation.command_bytes==b"{}" && invocation.bound_inputs.len()==1,
-        "generation invocation mismatch");
-    let port=PortId::from("input");
-    let bound=invocation.bound_inputs.get(&port).context("generation request missing")?;
-    ensure!(matches!(&bound.source,ArtifactBinding::External{artifact} if artifact==&bound.artifact_id)
-        && bound.produced_evidence.is_none() && bound.artifact.scope==checked.scope
-        && bound.artifact.schema==contract.inputs[&port],"generation input not admitted");
-    let source=bound.artifact.payload.as_slice();
-    let decoded=decode_editorial_generation_request(source,&checked.scope)?;
-    ensure!(decoded.provider==EditorialProviderV1::Openai,"provider not installed");
-    Ok((source,PreparedEditorialGeneration::prepare(decoded,&checked.scope)?))
+fn prepare_invocation(
+    invocation: &OwnerInvocationV1,
+) -> Result<(&[u8], PreparedEditorialGeneration)> {
+    let contract = GenerateEditorialDraft::contract();
+    let checked = &invocation.checked_dispatch;
+    ensure!(
+        checked.operation == contract.reference
+            && checked.owner == contract.owner
+            && checked.effects == contract.effects
+            && checked.idempotency == contract.idempotency
+            && invocation.command_bytes == b"{}"
+            && invocation.bound_inputs.len() == 1,
+        "generation invocation mismatch"
+    );
+    let port = PortId::from("input");
+    let bound = invocation
+        .bound_inputs
+        .get(&port)
+        .context("generation request missing")?;
+    ensure!(
+        matches!(&bound.source,ArtifactBinding::External{artifact} if artifact==&bound.artifact_id)
+            && bound.produced_evidence.is_none()
+            && bound.artifact.scope == checked.scope
+            && bound.artifact.schema == contract.inputs[&port],
+        "generation input not admitted"
+    );
+    let source = bound.artifact.payload.as_slice();
+    let decoded = decode_editorial_generation_request(source, &checked.scope)?;
+    ensure!(
+        decoded.provider == EditorialProviderV1::Openai,
+        "provider not installed"
+    );
+    Ok((
+        source,
+        PreparedEditorialGeneration::prepare(decoded, &checked.scope)?,
+    ))
 }
 
 #[derive(sqlx::FromRow)]
 struct Admission {
-    grant_id:Uuid,source_hash:String,command_hash:String,prompt_hash:String,
-    request_body:Vec<u8>,provider:String,model:String,max_input_tokens:i64,max_output_tokens:i32,
-    input_rate:i64,output_rate:i64,fixed_charge:i64,max_cost:i64,
+    grant_id: Uuid,
+    source_hash: String,
+    command_hash: String,
+    prompt_hash: String,
+    request_body: Vec<u8>,
+    provider: String,
+    model: String,
+    max_input_tokens: i64,
+    max_output_tokens: i32,
+    input_rate: i64,
+    output_rate: i64,
+    fixed_charge: i64,
+    max_cost: i64,
 }
 
 impl Admission {
-    fn verify(&self, source:&[u8], command:&[u8], prepared:&PreparedEditorialGeneration)
-        -> Result<PreparedOpenAiEditorialRequest>
-    {
-        ensure!(self.provider=="openai" && self.model==prepared.input().model
-            && self.source_hash==owner_content_hash(source)
-            && self.command_hash==owner_content_hash(command)
-            && self.prompt_hash==prepared.prompt_hash() && self.fixed_charge==0
-            && u32::try_from(self.max_output_tokens)?==prepared.input().max_output_tokens,
-            "independent admission differs from typed invocation");
-        let request=prepared.prepare_openai_chat(&OpenAiEditorialTariffV1 {
-            model:self.model.clone(), max_context_tokens:u64::try_from(self.max_input_tokens)?,
-            input_usd_micros_per_million_tokens:u64::try_from(self.input_rate)?,
-            output_usd_micros_per_million_tokens:u64::try_from(self.output_rate)?,
+    fn verify(
+        &self,
+        source: &[u8],
+        command: &[u8],
+        prepared: &PreparedEditorialGeneration,
+    ) -> Result<PreparedOpenAiEditorialRequest> {
+        ensure!(
+            self.provider == "openai"
+                && self.model == prepared.input().model
+                && self.source_hash == owner_content_hash(source)
+                && self.command_hash == owner_content_hash(command)
+                && self.prompt_hash == prepared.prompt_hash()
+                && self.fixed_charge == 0
+                && u32::try_from(self.max_output_tokens)? == prepared.input().max_output_tokens,
+            "independent admission differs from typed invocation"
+        );
+        let request = prepared.prepare_openai_chat(&OpenAiEditorialTariffV1 {
+            model: self.model.clone(),
+            max_context_tokens: u64::try_from(self.max_input_tokens)?,
+            input_usd_micros_per_million_tokens: u64::try_from(self.input_rate)?,
+            output_usd_micros_per_million_tokens: u64::try_from(self.output_rate)?,
         })?;
-        ensure!(request.body()==self.request_body.as_slice()
-            && request.maximum_cost()==u64::try_from(self.max_cost)?,
-            "independent request bytes or tariff differ");
+        ensure!(
+            request.body() == self.request_body.as_slice()
+                && request.maximum_cost() == u64::try_from(self.max_cost)?,
+            "independent request bytes or tariff differ"
+        );
         Ok(request)
     }
 }
 
 #[derive(sqlx::FromRow)]
 struct BeginResult {
-    state:String,send_permit:Option<Uuid>,result:Option<Vec<u8>>,result_hash:Option<String>,
+    state: String,
+    send_permit: Option<Uuid>,
+    result: Option<Vec<u8>>,
+    result_hash: Option<String>,
 }
 
 enum SendDecision {
-    First(Uuid), Confirmed(Vec<u8>,String), Uncertain,
+    First(Uuid),
+    Confirmed(Vec<u8>, String),
+    Uncertain,
 }
 
 impl BeginResult {
-    fn decide(self)->Result<SendDecision> {
-        match (self.state.as_str(),self.send_permit,self.result,self.result_hash) {
-            ("started",Some(permit),None,None) if !permit.is_nil()=>Ok(SendDecision::First(permit)),
-            ("confirmed",None,Some(bytes),Some(hash))=>Ok(SendDecision::Confirmed(bytes,hash)),
-            ("uncertain",None,None,None)=>Ok(SendDecision::Uncertain),
-            _=>anyhow::bail!("invalid send decision"),
+    fn decide(self) -> Result<SendDecision> {
+        match (
+            self.state.as_str(),
+            self.send_permit,
+            self.result,
+            self.result_hash,
+        ) {
+            ("started", Some(permit), None, None) if !permit.is_nil() => {
+                Ok(SendDecision::First(permit))
+            }
+            ("confirmed", None, Some(bytes), Some(hash)) => {
+                Ok(SendDecision::Confirmed(bytes, hash))
+            }
+            ("uncertain", None, None, None) => Ok(SendDecision::Uncertain),
+            _ => anyhow::bail!("invalid send decision"),
         }
     }
 }
 
 #[derive(sqlx::FromRow)]
 struct StoredReceipt {
-    provider_response:Vec<u8>,result_bytes:Vec<u8>,result_sha256:String,
-    input_tokens:i64,output_tokens:i32,actual_cost:i64,
+    provider_response: Vec<u8>,
+    result_bytes: Vec<u8>,
+    result_sha256: String,
+    input_tokens: i64,
+    output_tokens: i32,
+    actual_cost: i64,
 }
 
 struct EditorialActivities {
-    pool:PgPool,client:Client,namespace:String,routes:TrustedRouteCatalog,api_key:String,
+    pool: PgPool,
+    client: Client,
+    namespace: String,
+    routes: TrustedRouteCatalog,
+    api_key: String,
 }
 
-fn read_error(error:sqlx::Error)->ActivityError {
-    let code=error.as_database_error().and_then(|e|e.code());
-    if matches!(code.as_deref(),Some("P0002"|"40001"|"40P01"))
-        || matches!(error,sqlx::Error::Io(_)|sqlx::Error::PoolTimedOut) {
+fn read_error(error: sqlx::Error) -> ActivityError {
+    let code = error.as_database_error().and_then(|e| e.code());
+    if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
+        || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
+    {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            "editorial.generation.admission_or_read_pending")))
+            "editorial.generation.admission_or_read_pending",
+        )))
     } else {
         terminal("editorial.generation.admission_denied")
     }
 }
 
 impl EditorialActivities {
-    async fn result_sha(&self,bytes:&[u8])->Result<String,ActivityError>{
+    async fn result_sha(&self, bytes: &[u8]) -> Result<String, ActivityError> {
         sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(bytes).fetch_one(&self.pool).await
-            .map_err(|_|terminal("editorial.generation.persistence_outcome_unknown"))
+            .bind(bytes)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| terminal("editorial.generation.persistence_outcome_unknown"))
     }
 
-    fn result(&self,invocation:&OwnerInvocationV1,admission:&Admission,validated:&ValidatedOpenAiEditorialResult,
-        sha:&str)->Result<OwnerResultV1,ActivityError>{
-        let checked=&invocation.checked_dispatch;
-        let port=PortId::from("output");
-        let result=OwnerResultV1{
-            dispatch_execution_key:checked.execution_key.clone(),
-            outputs:BTreeMap::from([(port.clone(),AdmittedArtifactV1 {
-                schema:GenerateEditorialDraft::contract().outputs[&port].clone(),
-                scope:checked.scope.clone(),
-                provenance:format!("editorial.provider.generate:{}",admission.grant_id),
-                payload:validated.draft_bytes.clone(),
-            })]),
-            receipt_bytes:encode_editorial_generation_receipt(
-                &admission.grant_id.to_string(),&checked.execution_key,&admission.model,sha,validated)
-                .map_err(|_|terminal("editorial.generation.invalid_receipt"))?,
+    fn result(
+        &self,
+        invocation: &OwnerInvocationV1,
+        admission: &Admission,
+        validated: &ValidatedOpenAiEditorialResult,
+        sha: &str,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let checked = &invocation.checked_dispatch;
+        let port = PortId::from("output");
+        let result = OwnerResultV1 {
+            dispatch_execution_key: checked.execution_key.clone(),
+            outputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: GenerateEditorialDraft::contract().outputs[&port].clone(),
+                    scope: checked.scope.clone(),
+                    provenance: format!("editorial.provider.generate:{}", admission.grant_id),
+                    payload: validated.draft_bytes.clone(),
+                },
+            )]),
+            receipt_bytes: encode_editorial_generation_receipt(
+                &admission.grant_id.to_string(),
+                &checked.execution_key,
+                &admission.model,
+                sha,
+                validated,
+            )
+            .map_err(|_| terminal("editorial.generation.invalid_receipt"))?,
         };
-        enforce_json_budget(&result,DAG_MAX_RESULT_BYTES,"editorial generation result")
-            .map_err(|_|terminal("editorial.generation.result_too_large"))?;
-        result.verify_integrity(checked,&self.routes)
-            .map_err(|_|terminal("editorial.generation.invalid_result"))?;
+        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "editorial generation result")
+            .map_err(|_| terminal("editorial.generation.result_too_large"))?;
+        result
+            .verify_integrity(checked, &self.routes)
+            .map_err(|_| terminal("editorial.generation.invalid_result"))?;
         Ok(result)
     }
 
-    async fn execute(&self,ctx:&ActivityContext,invocation:&OwnerInvocationV1)->Result<OwnerResultV1,ActivityError>{
-        let info=ctx.info();
-        if info.workflow_type.as_deref()!=Some(OWNER_OPERATION_CHILD_TYPE_V1) || info.task_queue!=QUEUE {
+    async fn execute(
+        &self,
+        ctx: &ActivityContext,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let info = ctx.info();
+        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
+            || info.task_queue != QUEUE
+        {
             return Err(terminal("editorial.generation.history_unverified"));
         }
-        let execution=TemporalExecutionIdentityV4{
-            workflow_id:info.workflow_id.clone().ok_or_else(||terminal("editorial.generation.history_unverified"))?,
-            run_id:info.workflow_run_id.clone().ok_or_else(||terminal("editorial.generation.history_unverified"))?,
+        let execution = TemporalExecutionIdentityV4 {
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .ok_or_else(|| terminal("editorial.generation.history_unverified"))?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .ok_or_else(|| terminal("editorial.generation.history_unverified"))?,
         };
-        let proof=temporal_owner_history::attest_owner_invocation_with_producers(
-            &self.client,&self.namespace,invocation,&execution,&self.routes,&[])
-            .await.map_err(|_|terminal("editorial.generation.history_unverified"))?;
-        let (source,prepared)=prepare_invocation(invocation)
-            .map_err(|_|terminal("editorial.generation.invalid_request"))?;
-        let checked=&invocation.checked_dispatch;
-        let run=Uuid::parse_str(&checked.scope.run_id)
-            .map_err(|_|terminal("editorial.generation.invalid_scope"))?;
-        let admission:Admission=sqlx::query_as(
-            "SELECT * FROM pipeline.read_editorial_generation_admission_v1($1,$2,$3,$4)")
-            .bind(run).bind(&invocation.parent.run_id).bind(proof.parent_start_bytes()).bind(source)
-            .fetch_one(&self.pool).await.map_err(read_error)?;
-        let request=admission.verify(source,&invocation.command_bytes,&prepared)
-            .map_err(|_|terminal("editorial.generation.admission_mismatch"))?;
+        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            &self.routes,
+            &[],
+        )
+        .await
+        .map_err(|_| terminal("editorial.generation.history_unverified"))?;
+        let (source, prepared) = prepare_invocation(invocation)
+            .map_err(|_| terminal("editorial.generation.invalid_request"))?;
+        let checked = &invocation.checked_dispatch;
+        let run = Uuid::parse_str(&checked.scope.run_id)
+            .map_err(|_| terminal("editorial.generation.invalid_scope"))?;
+        let admission: Admission = sqlx::query_as(
+            "SELECT * FROM pipeline.read_editorial_generation_admission_v1($1,$2,$3,$4)",
+        )
+        .bind(run)
+        .bind(&invocation.parent.run_id)
+        .bind(proof.parent_start_bytes())
+        .bind(source)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(read_error)?;
+        let request = admission
+            .verify(source, &invocation.command_bytes, &prepared)
+            .map_err(|_| terminal("editorial.generation.admission_mismatch"))?;
         // Build and validate HTTP configuration before claiming the one-use permit.
-        let transport=SingleJsonPost::prepare_bearer(
-            OPENAI_EDITORIAL_CHAT_ENDPOINT,&self.api_key,request.body().to_vec(),4_194_304,Duration::from_secs(90))
-            .map_err(|_|terminal("editorial.generation.transport_unavailable"))?;
+        let transport = SingleJsonPost::prepare_bearer(
+            OPENAI_EDITORIAL_CHAT_ENDPOINT,
+            &self.api_key,
+            request.body().to_vec(),
+            4_194_304,
+            Duration::from_secs(90),
+        )
+        .map_err(|_| terminal("editorial.generation.transport_unavailable"))?;
         // Explicit transaction commit is the send fence. Merely receiving
         // the first returned row is not evidence that PostgreSQL committed.
-        let mut preclaim=self.pool.begin().await.map_err(read_error)?;
-        let begin:BeginResult=sqlx::query_as(
-            "SELECT * FROM pipeline.begin_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(admission.grant_id).bind(&invocation.parent.run_id).bind(&execution.run_id)
-            .bind(&checked.execution_key).bind(proof.parent_start_bytes()).bind(source)
-            .bind(request.body()).bind(&admission.source_hash).bind(&admission.command_hash).bind(&admission.prompt_hash)
-            .fetch_one(&mut *preclaim).await.map_err(read_error)?;
+        let mut preclaim = self.pool.begin().await.map_err(read_error)?;
+        let begin: BeginResult = sqlx::query_as(
+            "SELECT * FROM pipeline.begin_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        )
+        .bind(admission.grant_id)
+        .bind(&invocation.parent.run_id)
+        .bind(&execution.run_id)
+        .bind(&checked.execution_key)
+        .bind(proof.parent_start_bytes())
+        .bind(source)
+        .bind(request.body())
+        .bind(&admission.source_hash)
+        .bind(&admission.command_hash)
+        .bind(&admission.prompt_hash)
+        .fetch_one(&mut *preclaim)
+        .await
+        .map_err(read_error)?;
         preclaim.commit().await.map_err(read_error)?;
-        match begin.decide().map_err(|_|terminal("editorial.generation.invalid_send_decision"))? {
-            SendDecision::Uncertain=>Err(terminal("editorial.generation.outcome_unknown")),
-            SendDecision::Confirmed(bytes,sha)=>{
-                let saved:StoredReceipt=sqlx::query_as(
-                    "SELECT * FROM pipeline.read_editorial_generation_receipt_v1($1,$2,$3,$4)")
-                    .bind(admission.grant_id).bind(&invocation.parent.run_id).bind(&execution.run_id)
-                    .bind(&checked.execution_key).fetch_one(&self.pool).await.map_err(read_error)?;
-                let validated=request.validate_response(&prepared,&saved.provider_response)
-                    .map_err(|_|terminal("editorial.generation.receipt_conflict"))?;
-                if bytes!=saved.result_bytes || bytes!=validated.draft_bytes
-                    || sha!=saved.result_sha256 || sha!=self.result_sha(&bytes).await?
-                    || i64::try_from(validated.usage.billable_input_tokens).ok()!=Some(saved.input_tokens)
-                    || i32::try_from(validated.usage.billable_output_tokens).ok()!=Some(saved.output_tokens)
-                    || i64::try_from(validated.actual_cost_usd_micros).ok()!=Some(saved.actual_cost) {
+        match begin
+            .decide()
+            .map_err(|_| terminal("editorial.generation.invalid_send_decision"))?
+        {
+            SendDecision::Uncertain => Err(terminal("editorial.generation.outcome_unknown")),
+            SendDecision::Confirmed(bytes, sha) => {
+                let saved: StoredReceipt = sqlx::query_as(
+                    "SELECT * FROM pipeline.read_editorial_generation_receipt_v1($1,$2,$3,$4)",
+                )
+                .bind(admission.grant_id)
+                .bind(&invocation.parent.run_id)
+                .bind(&execution.run_id)
+                .bind(&checked.execution_key)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(read_error)?;
+                let validated = request
+                    .validate_response(&prepared, &saved.provider_response)
+                    .map_err(|_| terminal("editorial.generation.receipt_conflict"))?;
+                if bytes != saved.result_bytes
+                    || bytes != validated.draft_bytes
+                    || sha != saved.result_sha256
+                    || sha != self.result_sha(&bytes).await?
+                    || i64::try_from(validated.usage.billable_input_tokens).ok()
+                        != Some(saved.input_tokens)
+                    || i32::try_from(validated.usage.billable_output_tokens).ok()
+                        != Some(saved.output_tokens)
+                    || i64::try_from(validated.actual_cost_usd_micros).ok()
+                        != Some(saved.actual_cost)
+                {
                     return Err(terminal("editorial.generation.receipt_conflict"));
                 }
-                self.result(invocation,&admission,&validated,&sha)
+                self.result(invocation, &admission, &validated, &sha)
             }
-            SendDecision::First(permit)=>{
+            SendDecision::First(permit) => {
                 // Consumed transport value, never reused. All failures from
                 // this point leave a committed attempt: no automatic re-send.
-                let raw=transport.execute().await.map_err(|_|terminal("editorial.generation.outcome_unknown"))?;
-                let validated=request.validate_response(&prepared,&raw)
-                    .map_err(|_|terminal("editorial.generation.response_or_usage_invalid"))?;
-                let sha=self.result_sha(&validated.draft_bytes).await?;
-                let result=self.result(invocation,&admission,&validated,&sha)?;
-                let mut confirmation=self.pool.begin().await.map_err(read_error)?;
-                let stored:String=sqlx::query_scalar(
-                    "SELECT pipeline.confirm_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8)")
-                    .bind(admission.grant_id).bind(permit).bind(&checked.execution_key)
-                    .bind(&raw).bind(&validated.draft_bytes)
-                    .bind(i64::try_from(validated.usage.billable_input_tokens).map_err(|_|terminal("editorial.generation.usage_invalid"))?)
-                    .bind(i32::try_from(validated.usage.billable_output_tokens).map_err(|_|terminal("editorial.generation.usage_invalid"))?)
-                    .bind(i64::try_from(validated.actual_cost_usd_micros).map_err(|_|terminal("editorial.generation.usage_invalid"))?)
-                    .fetch_one(&mut *confirmation).await.map_err(read_error)?;
-                if stored!=sha {return Err(terminal("editorial.generation.receipt_conflict"));}
+                let raw = transport
+                    .execute()
+                    .await
+                    .map_err(|_| terminal("editorial.generation.outcome_unknown"))?;
+                let validated = request
+                    .validate_response(&prepared, &raw)
+                    .map_err(|_| terminal("editorial.generation.response_or_usage_invalid"))?;
+                let sha = self.result_sha(&validated.draft_bytes).await?;
+                let result = self.result(invocation, &admission, &validated, &sha)?;
+                let mut confirmation = self.pool.begin().await.map_err(read_error)?;
+                let stored: String = sqlx::query_scalar(
+                    "SELECT pipeline.confirm_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+                )
+                .bind(admission.grant_id)
+                .bind(permit)
+                .bind(&checked.execution_key)
+                .bind(&raw)
+                .bind(&validated.draft_bytes)
+                .bind(
+                    i64::try_from(validated.usage.billable_input_tokens)
+                        .map_err(|_| terminal("editorial.generation.usage_invalid"))?,
+                )
+                .bind(
+                    i32::try_from(validated.usage.billable_output_tokens)
+                        .map_err(|_| terminal("editorial.generation.usage_invalid"))?,
+                )
+                .bind(
+                    i64::try_from(validated.actual_cost_usd_micros)
+                        .map_err(|_| terminal("editorial.generation.usage_invalid"))?,
+                )
+                .fetch_one(&mut *confirmation)
+                .await
+                .map_err(read_error)?;
+                if stored != sha {
+                    return Err(terminal("editorial.generation.receipt_conflict"));
+                }
                 confirmation.commit().await.map_err(read_error)?;
                 Ok(result)
             }
@@ -271,59 +449,92 @@ impl EditorialActivities {
 
 #[activities]
 impl EditorialActivities {
-    #[activity(name="generate_editorial_owner_v1")]
-    async fn generate_editorial_owner_v1(self:Arc<Self>,ctx:ActivityContext,invocation:OwnerInvocationV1)
-        ->Result<OwnerResultV1,ActivityError>{
-        self.execute(&ctx,&invocation).await
+    #[activity(name = "generate_editorial_owner_v1")]
+    async fn generate_editorial_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        self.execute(&ctx, &invocation).await
     }
 }
 
 #[workflow]
-struct AlegriaOwnerValidateV1Workflow {request:OwnerValidationRequestV1}
+struct AlegriaOwnerValidateV1Workflow {
+    request: OwnerValidationRequestV1,
+}
 #[workflow_methods]
 impl AlegriaOwnerValidateV1Workflow {
     #[init]
-    fn new(_ctx:&WorkflowContextView,request:OwnerValidationRequestV1)->Self{Self{request}}
+    fn new(_ctx: &WorkflowContextView, request: OwnerValidationRequestV1) -> Self {
+        Self { request }
+    }
     #[run]
-    async fn run(ctx:&mut WorkflowContext<Self>)->WorkflowResult<OwnerValidationResultV1>{
-        validate_preflight(&ctx.state(|s|s.request.clone())).map_err(workflow_error)
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
+        validate_preflight(&ctx.state(|s| s.request.clone())).map_err(workflow_error)
     }
 }
 
 #[workflow]
-struct AlegriaOwnerOperationV1Workflow {invocation:OwnerInvocationV1}
+struct AlegriaOwnerOperationV1Workflow {
+    invocation: OwnerInvocationV1,
+}
 #[workflow_methods]
 impl AlegriaOwnerOperationV1Workflow {
     #[init]
-    fn new(_ctx:&WorkflowContextView,invocation:OwnerInvocationV1)->Self{Self{invocation}}
+    fn new(_ctx: &WorkflowContextView, invocation: OwnerInvocationV1) -> Self {
+        Self { invocation }
+    }
     #[run]
-    async fn run(ctx:&mut WorkflowContext<Self>)->WorkflowResult<OwnerResultV1>{
-        let invocation=ctx.state(|s|s.invocation.clone());
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
+        let invocation = ctx.state(|s| s.invocation.clone());
         prepare_invocation(&invocation).map_err(workflow_error)?;
-        let mut options=ActivityOptions::schedule_to_close_timeout(Duration::from_secs(300));
+        let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(300));
         // Retry only transient reads/preclaim uncertainty. SQL permanently
         // fences the paid send, even after an Activity process crash.
-        options.retry_policy=Some(temporalio_common::RetryPolicy::builder().maximum_attempts(3).build());
-        Ok(ctx.execute_activity(EditorialActivities::generate_editorial_owner_v1,invocation,options).await?)
+        options.retry_policy = Some(
+            temporalio_common::RetryPolicy::builder()
+                .maximum_attempts(3)
+                .build(),
+        );
+        Ok(ctx
+            .execute_activity(
+                EditorialActivities::generate_editorial_owner_v1,
+                invocation,
+                options,
+            )
+            .await?)
     }
 }
 
-async fn run_worker()->Result<()>{
-    ensure!(std::env::var("ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1").as_deref()==Ok("true"),
-        "explicit editorial provider owner opt-in required");
-    let build=std::env::var("WORKER_BUILD_ID")?;
-    let catalog=std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH").context("installed catalog required")?;
-    let bundle=trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
-    let contract=GenerateEditorialDraft::contract();
-    ensure!(bundle.routes.catalog().contract(&contract.reference)==Some(&contract)
-        && bundle.routes.trusted_snapshot_for([&contract.reference])?==vec![route(&build)?],
-        "installed editorial provider route mismatch");
-    bundle.verify_caller_schema(&contract.reference,&editorial_effect_owner_schemas()?[&contract.reference])?;
+async fn run_worker() -> Result<()> {
+    ensure!(
+        std::env::var("ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1").as_deref() == Ok("true"),
+        "explicit editorial provider owner opt-in required"
+    );
+    let build = std::env::var("WORKER_BUILD_ID")?;
+    let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
+        .context("installed catalog required")?;
+    let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
+    let contract = GenerateEditorialDraft::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+            && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route(&build)?],
+        "installed editorial provider route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &contract.reference,
+        &editorial_effect_owner_schemas()?[&contract.reference],
+    )?;
     // The deployment must inject these secrets only into this dedicated
     // worker's process. No caller/plan or catalog contains credentials.
-    let dsn=std::env::var("EDITORIAL_PROVIDER_DATABASE_URL").context("independent owner DSN required")?;
-    let api_key=std::env::var("EDITORIAL_PROVIDER_OPENAI_API_KEY").context("owner key required")?;
-    let pool=PgPool::connect(&dsn).await.map_err(|_|anyhow::anyhow!("editorial owner database unavailable"))?;
+    let dsn = std::env::var("EDITORIAL_PROVIDER_DATABASE_URL")
+        .context("independent owner DSN required")?;
+    let api_key =
+        std::env::var("EDITORIAL_PROVIDER_OPENAI_API_KEY").context("owner key required")?;
+    let pool = PgPool::connect(&dsn)
+        .await
+        .map_err(|_| anyhow::anyhow!("editorial owner database unavailable"))?;
     let rights:bool=sqlx::query_scalar(
         "SELECT current_user=session_user AND EXISTS(
           SELECT 1 FROM pg_roles r WHERE r.rolname=session_user AND r.rolcanlogin AND NOT r.rolinherit
@@ -336,41 +547,74 @@ async fn run_worker()->Result<()>{
          AND NOT has_any_column_privilege(current_user,'pipeline.editorial_generation_attempts_v1','SELECT')
          AND NOT has_any_column_privilege(current_user,'pipeline.editorial_generation_admissions_v1','INSERT')")
         .fetch_one(&pool).await.map_err(|_|anyhow::anyhow!("editorial owner privileges unavailable"))?;
-    ensure!(rights,"independent editorial provider role not provisioned");
-    let endpoint=std::env::var("TEMPORAL_URL")?;
-    let namespace=std::env::var("TEMPORAL_NAMESPACE")?;
-    let runtime=Runtime::from_current_tokio(RuntimeOptions::builder().build().map_err(|e|anyhow::anyhow!("{e}"))?)?;
-    let connection=Connection::connect(ConnectionOptions::new(Url::parse(&endpoint)?)
-        .identity(format!("alegria-editorial-provider:{}",std::process::id())).build()).await?;
-    let client=Client::new(connection,ClientOptions::new(&namespace).build()).map_err(|e|anyhow::anyhow!("{e}"))?;
-    let mut options=WorkerOptions::new(QUEUE).register_activities(EditorialActivities {
-        pool,client:client.clone(),namespace,routes:bundle.routes,api_key,
-    }).build();
+    ensure!(
+        rights,
+        "independent editorial provider role not provisioned"
+    );
+    let endpoint = std::env::var("TEMPORAL_URL")?;
+    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
+    let runtime = Runtime::from_current_tokio(
+        RuntimeOptions::builder()
+            .build()
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+    )?;
+    let connection = Connection::connect(
+        ConnectionOptions::new(Url::parse(&endpoint)?)
+            .identity(format!("alegria-editorial-provider:{}", std::process::id()))
+            .build(),
+    )
+    .await?;
+    let client = Client::new(connection, ClientOptions::new(&namespace).build())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut options = WorkerOptions::new(QUEUE)
+        .register_activities(EditorialActivities {
+            pool,
+            client: client.clone(),
+            namespace,
+            routes: bundle.routes,
+            api_key,
+        })
+        .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
     options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
-    Worker::new(&runtime,client,options).map_err(|e|anyhow::anyhow!("{e}"))?.run().await?;
+    Worker::new(&runtime, client, options)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .run()
+        .await?;
     Ok(())
 }
 
 #[tokio::main]
-async fn main()->Result<()>{
-    let mut args=std::env::args_os().skip(1);
-    if let Some(argument)=args.next(){
-        if argument=="--export-trusted-catalog-v3" {
-            ensure!(args.next().is_none(),"unexpected catalog export argument");
-            println!("{}",encode_editorial_generation_catalog(&route(&std::env::var("WORKER_BUILD_ID")?)?)?);
+async fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(argument) = args.next() {
+        if argument == "--export-trusted-catalog-v3" {
+            ensure!(args.next().is_none(), "unexpected catalog export argument");
+            println!(
+                "{}",
+                encode_editorial_generation_catalog(&route(&std::env::var("WORKER_BUILD_ID")?)?)?
+            );
             return Ok(());
         }
-        ensure!(argument=="--replay-history","unknown editorial owner command");
-        let path=args.next().context("missing History file")?;
-        ensure!(args.next().is_none(),"unexpected replay argument");
-        let history=WorkflowHistory::from_json(&std::fs::read(path)?).map_err(|e|anyhow::anyhow!("{e}"))?;
-        let mut options=WorkflowReplayerOptions::new().namespace("default".to_owned())
-            .task_queue(QUEUE.to_owned()).build();
+        ensure!(
+            argument == "--replay-history",
+            "unknown editorial owner command"
+        );
+        let path = args.next().context("missing History file")?;
+        ensure!(args.next().is_none(), "unexpected replay argument");
+        let history = WorkflowHistory::from_json(&std::fs::read(path)?)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut options = WorkflowReplayerOptions::new()
+            .namespace("default".to_owned())
+            .task_queue(QUEUE.to_owned())
+            .build();
         options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
         options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
-        WorkflowReplayer::new(options).map_err(|e|anyhow::anyhow!("{e}"))?
-            .replay_workflow(history).await.map_err(|e|anyhow::anyhow!("{e}"))?;
+        WorkflowReplayer::new(options)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .replay_workflow(history)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         println!("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS");
         return Ok(());
     }
@@ -378,22 +622,44 @@ async fn main()->Result<()>{
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
 
     #[test]
-    fn send_decision_is_exclusive_and_never_reissues_permit(){
-        let permit=Uuid::new_v4();
-        assert!(matches!(BeginResult{state:"started".into(),send_permit:Some(permit),result:None,result_hash:None}.decide().unwrap(),SendDecision::First(value) if value==permit));
-        assert!(matches!(BeginResult{state:"uncertain".into(),send_permit:None,result:None,result_hash:None}.decide().unwrap(),SendDecision::Uncertain));
-        assert!(BeginResult{state:"confirmed".into(),send_permit:Some(permit),result:Some(vec![1]),result_hash:Some("hash".into())}.decide().is_err());
+    fn send_decision_is_exclusive_and_never_reissues_permit() {
+        let permit = Uuid::new_v4();
+        assert!(
+            matches!(BeginResult{state:"started".into(),send_permit:Some(permit),result:None,result_hash:None}.decide().unwrap(),SendDecision::First(value) if value==permit)
+        );
+        assert!(matches!(
+            BeginResult {
+                state: "uncertain".into(),
+                send_permit: None,
+                result: None,
+                result_hash: None
+            }
+            .decide()
+            .unwrap(),
+            SendDecision::Uncertain
+        ));
+        assert!(BeginResult {
+            state: "confirmed".into(),
+            send_permit: Some(permit),
+            result: Some(vec![1]),
+            result_hash: Some("hash".into())
+        }
+        .decide()
+        .is_err());
     }
 
     #[test]
-    fn route_is_exact_and_build_pinned(){
-        let compiled=route(&"a".repeat(40)).unwrap();
-        assert_eq!(compiled.operation,GenerateEditorialDraft::contract().reference);
-        assert_eq!(compiled.task_queue,QUEUE);
+    fn route_is_exact_and_build_pinned() {
+        let compiled = route(&"a".repeat(40)).unwrap();
+        assert_eq!(
+            compiled.operation,
+            GenerateEditorialDraft::contract().reference
+        );
+        assert_eq!(compiled.task_queue, QUEUE);
         assert!(route("dev").is_err());
     }
 }
