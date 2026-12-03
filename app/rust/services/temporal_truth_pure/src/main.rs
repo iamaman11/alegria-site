@@ -332,12 +332,15 @@ impl TruthHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        temporal_owner_history::attest_owner_invocation(
+        temporal_owner_history::attest_owner_invocation_from(
             &self.client,
             &self.namespace,
             invocation,
             &execution,
             catalog,
+            &PortId::from("assertions"),
+            &BuildFactAssertionsV1::contract().reference,
+            &PortId::from("output"),
         )
         .await
     }
