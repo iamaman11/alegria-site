@@ -84,6 +84,8 @@ pub fn block_plan(
 pub fn native_draft_from_candidate(
     input: &contracts::generated::alegria::temporal::v1::EditorialDraftGenerateInputPayload,
     candidate: &contracts::generated::alegria::temporal::v1::LlmDraftCandidate,
+    expected_provider: &str,
+    expected_model: &str,
 ) -> Result<
     crate::owner_pure_operations::EditorialDraftInputV1,
     crate::editorial_effect_contracts::EditorialEffectFailureV1,
@@ -110,8 +112,10 @@ pub fn native_draft_from_candidate(
         || candidate.request_key != request.request_key
         || candidate.status != "ready"
         || candidate.prompt_version != "seo_editorial_prompt@2"
-        || candidate.provider_key.trim().is_empty()
-        || candidate.model_key.trim().is_empty()
+        || expected_provider.trim().is_empty()
+        || expected_model.trim().is_empty()
+        || candidate.provider_key != expected_provider
+        || candidate.model_key != expected_model
         || candidate.candidate_key
             != seo_domain::artifact_identity::seo_artifact_key(
                 "llm_draft_candidate",
@@ -236,9 +240,23 @@ pub fn native_draft_from_candidate(
     };
     // This verifies the structural contract without running another Temporal
     // operation or substituting a legacy fallback for missing content.
-    NormalizeEditorialDraft::evaluate(&draft)
-        .map(|result| result.normalized)
-        .map_err(|_| Failure::InvalidDraft)
+    let normalized = NormalizeEditorialDraft::evaluate(&draft)
+        .map_err(|_| Failure::InvalidDraft)?
+        .normalized;
+    // Reuse the canonical rendering and ledger policy. A coherent forged
+    // body/section/block must not pass merely because the three agree.
+    // Missing schema markup or persisted snapshot remain QA blockers.
+    use seo_domain::draft_quality::{operations::ValidateDraftQuality, Violation};
+    let assessment = ValidateDraftQuality::evaluate(&normalized.draft);
+    if assessment.unsupported_claims != 0
+        || assessment.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code != Violation::MissingSchemaMarkup.reason_code()
+                && diagnostic.code != Violation::MissingRequiredMetadata.reason_code()
+        })
+    {
+        return Err(Failure::InvalidDraft);
+    }
+    Ok(normalized)
 }
 
 #[cfg(test)]

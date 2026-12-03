@@ -16,12 +16,17 @@ use operation_protocol::{
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
+use crate::editorial_effect_contracts::{
+    validate_generation_parameters, validate_manual_parameters, EditorialEffectFailureV1,
+    GenerateEditorialDraft, GenerateEditorialDraftInputV1, SubmitManualEditorialDraft,
+    SubmitManualEditorialDraftInputV1,
+};
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
     EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialNormalizationFailureV1,
     EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1, EditorialQualityFailureV1,
-    ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries,
+    EditorialDraftInputV1, ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries,
     OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
     PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
     SerpNormalizeFailureV1,
@@ -172,7 +177,7 @@ fn owner_schema<O>(
     failure: OwnerDtoDescriptorV3,
 ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 where
-    O: OwnerPureOperation,
+    O: Operation,
     O::Input: JsonSchema,
     O::Output: JsonSchema,
 {
@@ -303,10 +308,163 @@ pub fn seo_steps_owner_schemas(
         .collect())
 }
 
+/// ED-02 uses the existing descriptor generator. These effect schemas
+/// are never registered by the pure worker and grant no execution authority.
+pub fn editorial_effect_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    let failure = || {
+        descriptor::<EditorialEffectFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.effect_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )
+    };
+    let entries = [
+        owner_schema::<GenerateEditorialDraft>(failure()?)?,
+        owner_schema::<SubmitManualEditorialDraft>(failure()?)?,
+    ];
+    Ok(entries
+        .into_iter()
+        .map(|entry| (entry.schema.operation.clone(), entry))
+        .collect())
+}
+
+/// Preflight only: scope must come from the independently attested execution,
+/// not from the task issuance or from the submitted bytes.
+pub fn decode_manual_editorial_submission(
+    bytes: &[u8],
+    scope: &operation_protocol::RunScope,
+) -> Result<SubmitManualEditorialDraftInputV1, EditorialEffectFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EditorialEffectFailureV1::InvalidSubmission);
+    }
+    let input = serde_json::from_slice(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
+    validate_manual_parameters(&input, scope)?;
+    Ok(input)
+}
+
+pub fn decode_editorial_generation_request(
+    bytes: &[u8],
+    scope: &operation_protocol::RunScope,
+) -> Result<GenerateEditorialDraftInputV1, EditorialEffectFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EditorialEffectFailureV1::InvalidRequest);
+    }
+    let input = serde_json::from_slice(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    validate_generation_parameters(&input, scope)?;
+    Ok(input)
+}
+
+/// Persist the exact complete artifact bytes with the admitted receipt,
+/// rather than identifying a full revision by its body hash alone.
+pub fn encode_editorial_draft_result(
+    draft: &EditorialDraftInputV1,
+) -> Result<(Vec<u8>, String), EditorialEffectFailureV1> {
+    let bytes = serialize_output(draft).map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
+    let hash = operation_protocol::owner_content_hash(&bytes);
+    Ok((bytes, hash))
+}
+
+/// Integrity only, not provenance or execution authority.
+pub fn decode_editorial_draft_result(
+    bytes: &[u8],
+    expected_hash: &str,
+) -> Result<EditorialDraftInputV1, EditorialEffectFailureV1> {
+    if bytes.len() > DAG_MAX_RESULT_BYTES
+        || operation_protocol::owner_content_hash(bytes) != expected_hash
+    {
+        return Err(EditorialEffectFailureV1::InvalidDraft);
+    }
+    let draft = serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
+    let (canonical, _) = encode_editorial_draft_result(&draft)?;
+    if canonical != bytes {
+        return Err(EditorialEffectFailureV1::InvalidDraft);
+    }
+    Ok(draft)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn editorial_effect_schemas_do_not_install_pure_routes() {
+        let effects = editorial_effect_owner_schemas().unwrap();
+        let pure = seo_steps_owner_schemas().unwrap();
+        assert_eq!(effects.len(), 2);
+        for contract in [
+            GenerateEditorialDraft::contract(),
+            SubmitManualEditorialDraft::contract(),
+        ] {
+            let entry = &effects[&contract.reference];
+            entry.validate(&contract).unwrap();
+            assert!(!pure.contains_key(&contract.reference));
+            assert_eq!(
+                execute_seo_steps_pure(&contract.reference, b"{}"),
+                Err(SeoStepsPureWireError::UnknownOperation)
+            );
+        }
+        let generation = &effects[&GenerateEditorialDraft::contract().reference];
+        let manual = &effects[&SubmitManualEditorialDraft::contract().reference];
+        assert_eq!(generation.schema.outputs, manual.schema.outputs);
+    }
+
+    #[test]
+    fn full_draft_result_hash_binds_metadata_and_exact_bytes() {
+        let input = br###"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Coverage","draft":{"body_markdown":"# Kitchen warranty\n\n## Coverage\n\nFive years\n","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###;
+        let draft: EditorialDraftInputV1 = serde_json::from_slice(input).unwrap();
+        let (bytes, hash) = encode_editorial_draft_result(&draft).unwrap();
+        assert_eq!(decode_editorial_draft_result(&bytes, &hash).unwrap(), draft);
+        let mut changed = draft.clone();
+        changed.meta_description = "Other coverage".into();
+        let (changed_bytes, changed_hash) = encode_editorial_draft_result(&changed).unwrap();
+        assert_ne!(hash, changed_hash);
+        assert!(decode_editorial_draft_result(&changed_bytes, &hash).is_err());
+        changed = draft.clone();
+        changed.draft.sections[0].support_refs.clear();
+        let (_, changed_hash) = encode_editorial_draft_result(&changed).unwrap();
+        assert_ne!(hash, changed_hash);
+        let mut noncanonical = bytes;
+        noncanonical.push(b' ');
+        let noncanonical_hash = operation_protocol::owner_content_hash(&noncanonical);
+        assert!(decode_editorial_draft_result(&noncanonical, &noncanonical_hash).is_err());
+    }
+
+    #[test]
+    fn manual_wire_preflight_uses_execution_scope_not_task_origin() {
+        let scope = operation_protocol::RunScope {
+            tenant_id: "tenant-1".into(),
+            run_id: "submission-run".into(),
+        };
+        let input = serde_json::json!({
+            "scope":{"tenant_id":"tenant-1","run_id":"submission-run"},
+            "task_id":"a".repeat(64),
+            "input_sha256":"b".repeat(64),
+            "model":"manual-model",
+            "response":{"title":"Kitchen warranty","description":"Coverage",
+                "claims":{"overview":[{"support_ref":"source-1","text":"Five years",
+                    "question":"","evidence_spans":[]}]}}
+        });
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(decode_manual_editorial_submission(&bytes, &scope).is_ok());
+        let mut foreign_scope = scope.clone();
+        foreign_scope.run_id = "task-issuance-run".into();
+        assert_eq!(
+            decode_manual_editorial_submission(&bytes, &foreign_scope),
+            Err(EditorialEffectFailureV1::InvalidScope)
+        );
+        let mut forged = input;
+        forged["approved"] = serde_json::json!(true);
+        assert!(
+            decode_manual_editorial_submission(&serde_json::to_vec(&forged).unwrap(), &scope)
+                .is_err()
+        );
+    }
 
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {

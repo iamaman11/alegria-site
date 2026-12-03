@@ -131,6 +131,19 @@ Real native LOGIN fixture covers tenant isolation, duplicate issuance,
 changed request, direct mutation, truncate and revoked root.
 No role grants or deployment created by the migration.
 
+ED-02 wire preparation: exact owner descriptors for both effect contracts
+use the same schema generator as pure operations, but are excluded from
+the pure worker catalog. Bounded typed request decoding checks the actual
+execution scope supplied by the future owner, not the task-issuance run.
+Candidate conversion pins expected provider/model and reuses the existing
+QA rendering/ledger policy to reject coherent-but-forged text; absence of
+schema markup or truth snapshot is still a QA blocker, not draft approval.
+Full canonical draft bytes and existing owner BLAKE3 content hash support
+durable exact result readback; not a new identity algorithm or authority.
+Tests check descriptor parity, no pure dispatch, exact whole-artifact hash,
+unknown fields, scope mismatch and forged rendering. Real submission
+transaction/History admission and provider execution remain open.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid

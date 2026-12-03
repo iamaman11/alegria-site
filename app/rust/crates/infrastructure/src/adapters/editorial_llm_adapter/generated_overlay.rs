@@ -174,11 +174,15 @@ pub fn render_native_manual_draft(
             .collect(),
     };
     let candidate = candidate_from_typed_manual_response(stored_input, model_key, &response)?;
-    seo_steps::editorial_wire::native_draft_from_candidate(stored_input, &candidate).map_err(
-        |error| DomainError::ValidationFailure {
-            message: error.to_string(),
-        },
+    seo_steps::editorial_wire::native_draft_from_candidate(
+        stored_input,
+        &candidate,
+        "chat_manual",
+        model_key,
     )
+    .map_err(|error| DomainError::ValidationFailure {
+        message: error.to_string(),
+    })
 }
 
 fn overlay_typed_claims(
@@ -425,6 +429,22 @@ mod typed_claim_overlay_tests {
             "The decision normally takes 15 days."
         );
         assert_eq!(output.draft.claims[0].support_refs, vec!["rule1"]);
+        let raw = envelope("Обычно решение принимается за 15 дней.", "rule1");
+        let mut candidate =
+            candidate_from_generated_text(&input, "chat_manual", "test", &raw).unwrap();
+        assert!(seo_steps::editorial_wire::native_draft_from_candidate(
+            &input, &candidate, "chat_manual", "other-model",
+        )
+        .is_err());
+        let original = candidate.sections[0].body_markdown.clone();
+        let forged = original.replace("15", "3");
+        candidate.sections[0].body_markdown = forged.clone();
+        candidate.content_blocks[0].markdown = forged.clone();
+        candidate.body_markdown = candidate.body_markdown.replace(&original, &forged);
+        assert!(seo_steps::editorial_wire::native_draft_from_candidate(
+            &input, &candidate, "chat_manual", "test",
+        )
+        .is_err());
         response.claims.get_mut("timing").unwrap()[0].text =
             "Обычно решение принимается за 3 дня.".into();
         assert!(render_native_manual_draft(&input, "test", &response).is_err());
