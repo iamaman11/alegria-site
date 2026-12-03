@@ -702,3 +702,21 @@ pub fn encode_editorial_generation_receipt(
     })
     .map_err(|_| EditorialEffectFailureV1::InvalidDraft)
 }
+
+pub(crate) fn encode_editorial_evidence_snapshot(
+    snapshot: &crate::admission::EditorialEvidenceObservationV1,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    let bytes = serde_json::to_vec(snapshot)
+        .map_err(|_| EditorialEffectFailureV1::AdmissionRequired)?;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EditorialEffectFailureV1::AdmissionRequired);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_generation_admission_input(
+    input: &GenerateEditorialDraftInputV1,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    serde_json::to_vec(input).map_err(|_| EditorialEffectFailureV1::InvalidRequest)
+}

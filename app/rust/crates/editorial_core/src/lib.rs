@@ -1,4 +1,5 @@
 //! Shared typed editorial algorithms and wire boundary, without any effect owner.
+pub mod admission;
 pub mod editorial_effect_contracts;
 pub mod editorial_renderer;
 pub mod editorial_wire;
