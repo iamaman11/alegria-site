@@ -3204,6 +3204,7 @@ name = "one_step_request_issuer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "editorial_core",
  "libc",
  "operation_protocol",
  "serde",

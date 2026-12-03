@@ -8,26 +8,12 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
-CREATE FUNCTION pipeline.observe_editorial_evidence_v1(
+CREATE FUNCTION pipeline.editorial_evidence_rows_v1(
     p_tenant TEXT,p_context TEXT,p_page TEXT,p_audience TEXT)
 RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_page RECORD;v_support JSONB;v_links JSONB;
 BEGIN
-    PERFORM pipeline.assert_truth_source_observer_v1(p_tenant,p_context);
-    IF has_function_privilege(session_user,
-          'pipeline.confirm_truth_source_policy_v1(text,text,text,text)','EXECUTE')
-       OR has_function_privilege(session_user,
-          'pipeline.revoke_truth_source_policy_v1(text,text,uuid)','EXECUTE')
-       OR has_function_privilege(session_user,
-          'pipeline.begin_editorial_generation_v1(uuid,text,text,text,bytea,bytea,bytea,text,text,text)','EXECUTE')
-       OR has_function_privilege(session_user,
-          'pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint)','EXECUTE')
-       OR p_page IS NULL OR length(p_page) NOT BETWEEN 1 AND 512 OR p_page<>btrim(p_page)
-       OR p_audience IS NULL OR length(p_audience) NOT BETWEEN 1 AND 4096
-       OR p_audience<>btrim(p_audience) THEN
-        RAISE EXCEPTION 'editorial evidence reader denied' USING ERRCODE='42501';
-    END IF;
     -- The page and locale come from the owned site scope, never from a
     -- proposed fact bundle. Audience is creative request metadata only;
     -- it confers no rule applicability.
@@ -146,6 +132,32 @@ BEGIN
         'support',v_support,'required_links',v_links);
 END;
 $$;
+REVOKE ALL ON FUNCTION pipeline.editorial_evidence_rows_v1(TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
+
+-- A private internal observation is reused by the admission and first-send
+-- guards. Only the public-to-provisioned-LOGIN wrapper may expose the rows.
+CREATE FUNCTION pipeline.observe_editorial_evidence_v1(
+    p_tenant TEXT,p_context TEXT,p_page TEXT,p_audience TEXT)
+RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $
+BEGIN
+    PERFORM pipeline.assert_truth_source_observer_v1(p_tenant,p_context);
+    IF has_function_privilege(session_user,
+          'pipeline.confirm_truth_source_policy_v1(text,text,text,text)','EXECUTE')
+       OR has_function_privilege(session_user,
+          'pipeline.revoke_truth_source_policy_v1(text,text,uuid)','EXECUTE')
+       OR has_function_privilege(session_user,
+          'pipeline.begin_editorial_generation_v1(uuid,text,text,text,bytea,bytea,bytea,text,text,text)','EXECUTE')
+       OR has_function_privilege(session_user,
+          'pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint)','EXECUTE')
+       OR p_page IS NULL OR length(p_page) NOT BETWEEN 1 AND 512 OR p_page<>btrim(p_page)
+       OR p_audience IS NULL OR length(p_audience) NOT BETWEEN 1 AND 4096
+       OR p_audience<>btrim(p_audience) THEN
+        RAISE EXCEPTION 'editorial evidence reader denied' USING ERRCODE='42501';
+    END IF;
+    RETURN pipeline.editorial_evidence_rows_v1(p_tenant,p_context,p_page,p_audience);
+END;
+$;
 REVOKE ALL ON FUNCTION pipeline.observe_editorial_evidence_v1(TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
 COMMENT ON FUNCTION pipeline.observe_editorial_evidence_v1(TEXT,TEXT,TEXT,TEXT) IS
     'Read-only existing Truth/link observation for unconditional facts; no approval or execution authority; no automatic role grant';

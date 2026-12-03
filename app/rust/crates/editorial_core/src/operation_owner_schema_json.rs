@@ -738,3 +738,17 @@ pub fn decode_editorial_evidence_observation(
     observation.snapshot_ref()?;
     Ok(observation)
 }
+
+/// The tariff is deployment-owned configuration, never a request parameter.
+/// The issuer must read it from its separately provisioned private file.
+pub fn decode_openai_editorial_tariff(
+    bytes: &[u8],
+) -> Result<crate::generation::OpenAiEditorialTariffV1, EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    if bytes.is_empty() || bytes.len() > 4096 {
+        return Err(Failure::InvalidBudget);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| Failure::InvalidBudget)?;
+    serde_json::from_value(value).map_err(|_| Failure::InvalidBudget)
+}
