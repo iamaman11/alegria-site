@@ -5584,6 +5584,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "editorial_core",
+ "futures",
  "http_client",
  "operation_protocol",
  "sqlx",

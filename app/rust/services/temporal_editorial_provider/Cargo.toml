@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 anyhow = { workspace = true }
 editorial_core = { path = "../../crates/editorial_core" }
+futures = { workspace = true }
 http_client = { path = "../../crates/http_client" }
 operation_protocol = { path = "../../crates/operation_protocol" }
 sqlx = { workspace = true }
