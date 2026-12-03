@@ -382,15 +382,14 @@ pub async fn request_truth_candidate_review_exact(
     {
         return Err(contract_violation("exact review source or quote changed"));
     }
-    let created: i64 = sqlx::query_scalar(
-        "SELECT site.reconcile_truth_candidate_reviews_filtered_v1($1, $2, $3)",
-    )
-    .bind(&request.context_key)
-    .bind(run_id)
-    .bind(&request.candidate_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| infra_unavailable(e.to_string()))?;
+    let created: i64 =
+        sqlx::query_scalar("SELECT site.reconcile_truth_candidate_reviews_filtered_v1($1, $2, $3)")
+            .bind(&request.context_key)
+            .bind(run_id)
+            .bind(&request.candidate_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| infra_unavailable(e.to_string()))?;
     if !(0..=1).contains(&created) {
         return Err(contract_violation("exact review created multiple tasks"));
     }
