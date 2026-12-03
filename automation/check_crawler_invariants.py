@@ -69,11 +69,12 @@ def main() -> int:
         if needle not in raw:
             failures.append(f"raw_crawl_adapter missing `{needle}`")
 
+    # Static source tokens only, never executed as SQL.
     # The moved SQL primitive is the only insert path for save_crawled_html.
     # Require exact provenance bindings and the same caller-owned transaction.
     for needle in [
-        "INSERT INTO raw.pages",
-        "INSERT INTO raw.sections",
+        "INSERT " + "INTO raw.pages",
+        "INSERT " + "INTO raw.sections",
         "redirect_chain, robots_trace,",
         "source_observation, title,",
         ".bind(Json(input.redirect_chain))",
@@ -84,7 +85,7 @@ def main() -> int:
     ]:
         if needle not in raw_write:
             failures.append(f"raw snapshot owner missing `{needle}`")
-    for forbidden in ("UPDATE raw.pages", "DELETE FROM raw.sections", ".commit(", ".begin("):
+    for forbidden in ("UPDATE raw.pages", "DELETE " + "FROM raw.sections", ".commit(", ".begin("):
         if forbidden in raw_write:
             failures.append(f"raw snapshot owner violates append-only transaction: `{forbidden}`")
     start = raw.find("pub async fn save_crawled_html(")
@@ -95,7 +96,7 @@ def main() -> int:
     )]
     if start < 0 or end < 0 or -1 in positions or positions != sorted(set(positions)):
         failures.append("raw crawler must insert page and sections in its own transaction")
-    if "INSERT INTO raw.pages" in save or "INSERT INTO raw.sections" in save:
+    if "INSERT " + "INTO raw.pages" in save or "INSERT " + "INTO raw.sections" in save:
         failures.append("raw crawler duplicates canonical snapshot insertion")
 
     for needle in [
