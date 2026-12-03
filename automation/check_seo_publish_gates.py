@@ -7,9 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 QA = ROOT / "app/rust/crates/seo_steps/src/draft_qa_step.rs"
 STEP_SUPPORT = ROOT / "app/rust/crates/seo_steps/src/seo_step_support.rs"
-QA_POLICY = ROOT / "app/rust/crates/seo_domain/src/draft_quality.rs"
+QA_POLICY = ROOT / "app/rust/crates/editorial_domain/src/draft_quality.rs"
 CONTRACT_ADAPTER = ROOT / "app/rust/crates/seo_steps/src/content_contract_validate_step.rs"
-CONTRACT_POLICY = ROOT / "app/rust/crates/seo_domain/src/content_contract.rs"
+CONTRACT_POLICY = ROOT / "app/rust/crates/editorial_domain/src/content_contract.rs"
 PUBLISH = ROOT / "app/rust/crates/seo_steps/src/cms_publish_step.rs"
 REVISION = ROOT / "app/rust/crates/seo_domain/src/cms_revision.rs"
 RENDER_VALIDATE = ROOT / "app/rust/crates/seo_steps/src/render_preview_validate_step.rs"
