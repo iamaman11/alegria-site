@@ -7012,7 +7012,7 @@ name = "web_fetch_contracts"
 version = "0.1.0"
 dependencies = [
  "operation_protocol",
- "schemars",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
