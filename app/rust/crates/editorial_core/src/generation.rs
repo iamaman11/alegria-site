@@ -535,72 +535,115 @@ mod tests {
         }
     }
 
-
     #[test]
     fn independent_evidence_binds_exact_source_scope_and_tariff() {
         use crate::admission::{
-            prepare_editorial_admission, EditorialEvidenceObservationV1, EditorialObservedSupportV1,
-            EditorialObservedLinkV1,
+            prepare_editorial_admission, EditorialEvidenceObservationV1, EditorialObservedLinkV1,
+            EditorialObservedSupportV1,
         };
-        let original=prepared();
-        let mut input=original.input().clone();
-        let scope=RunScope{tenant_id:input.scope.tenant_id.clone(),run_id:input.scope.run_id.clone()};
-        let mut evidence=EditorialEvidenceObservationV1{
-            tenant_id:scope.tenant_id.clone(),context_key:"context-1".into(),
-            page_node_key:input.assembly.brief.page_node_key.clone(),locale:input.assembly.brief.locale.clone(),
-            target_audience:input.assembly.brief.target_audience.clone(),
-            support:input.assembly.candidate_support.iter().cloned().map(|support|EditorialObservedSupportV1{
-                support,provenance_hash:"a".repeat(64),
-            }).collect(),required_links:vec![],
+        let original = prepared();
+        let mut input = original.input().clone();
+        let scope = RunScope {
+            tenant_id: input.scope.tenant_id.clone(),
+            run_id: input.scope.run_id.clone(),
         };
-        let mut extra=evidence.support[0].clone();
-        extra.support.support_ref="another-rule".into();
-        extra.provenance_hash="b".repeat(64);
+        let mut evidence = EditorialEvidenceObservationV1 {
+            tenant_id: scope.tenant_id.clone(),
+            context_key: "context-1".into(),
+            page_node_key: input.assembly.brief.page_node_key.clone(),
+            locale: input.assembly.brief.locale.clone(),
+            target_audience: input.assembly.brief.target_audience.clone(),
+            support: input
+                .assembly
+                .candidate_support
+                .iter()
+                .cloned()
+                .map(|support| EditorialObservedSupportV1 {
+                    support,
+                    provenance_hash: "a".repeat(64),
+                })
+                .collect(),
+            required_links: vec![],
+        };
+        let mut extra = evidence.support[0].clone();
+        extra.support.support_ref = "another-rule".into();
+        extra.provenance_hash = "b".repeat(64);
         evidence.support.push(extra);
-        let reference=evidence.snapshot_ref().unwrap();
+        let reference = evidence.snapshot_ref().unwrap();
         evidence.support.reverse();
-        assert_eq!(evidence.snapshot_ref().unwrap(),reference);
-        input.truth_snapshot_ref=reference.clone();
-        let tariff=OpenAiEditorialTariffV1 {
-            model:input.model.clone(), max_context_tokens:2000,
-            input_usd_micros_per_million_tokens:1_000_000,
-            output_usd_micros_per_million_tokens:2_000_000,
+        assert_eq!(evidence.snapshot_ref().unwrap(), reference);
+        input.truth_snapshot_ref = reference.clone();
+        let tariff = OpenAiEditorialTariffV1 {
+            model: input.model.clone(),
+            max_context_tokens: 2000,
+            input_usd_micros_per_million_tokens: 1_000_000,
+            output_usd_micros_per_million_tokens: 2_000_000,
         };
-        let bytes=crate::operation_owner_schema_json::encode_generation_admission_input(&input).unwrap();
-        let source_hash=owner_content_hash(&bytes);
-        let command_hash=owner_content_hash(b"{}");
-        let admit=|observed:&EditorialEvidenceObservationV1,expected_context:&str,expected_hash:&str,tariff:&OpenAiEditorialTariffV1|{
-            prepare_editorial_admission(&bytes,b"{}",&scope,expected_context,expected_hash,&command_hash,observed,tariff)
+        let bytes =
+            crate::operation_owner_schema_json::encode_generation_admission_input(&input).unwrap();
+        let source_hash = owner_content_hash(&bytes);
+        let command_hash = owner_content_hash(b"{}");
+        let admit = |observed: &EditorialEvidenceObservationV1,
+                     expected_context: &str,
+                     expected_hash: &str,
+                     tariff: &OpenAiEditorialTariffV1| {
+            prepare_editorial_admission(
+                &bytes,
+                b"{}",
+                &scope,
+                expected_context,
+                expected_hash,
+                &command_hash,
+                observed,
+                tariff,
+            )
         };
-        let admission=admit(&evidence,"context-1",&source_hash,&tariff).unwrap();
-        assert_eq!(admission.evidence_ref,reference);
-        assert_eq!(admission.request.maximum_cost(),4000);
-        assert_eq!(admission.source_hash,source_hash);
-        assert!(admit(&evidence,"other-context",&source_hash,&tariff).is_err());
-        assert!(admit(&evidence,"context-1",&"f".repeat(64),&tariff).is_err());
-        let mut wrong_tariff=tariff.clone();
-        wrong_tariff.model="other-model".into();
-        assert!(admit(&evidence,"context-1",&source_hash,&wrong_tariff).is_err());
+        let admission = admit(&evidence, "context-1", &source_hash, &tariff).unwrap();
+        assert_eq!(admission.evidence_ref, reference);
+        assert_eq!(admission.request.maximum_cost(), 4000);
+        assert_eq!(admission.source_hash, source_hash);
+        assert!(admit(&evidence, "other-context", &source_hash, &tariff).is_err());
+        assert!(admit(&evidence, "context-1", &"f".repeat(64), &tariff).is_err());
+        let mut wrong_tariff = tariff.clone();
+        wrong_tariff.model = "other-model".into();
+        assert!(admit(&evidence, "context-1", &source_hash, &wrong_tariff).is_err());
         for mutation in 0..6 {
-            let mut changed=evidence.clone();
+            let mut changed = evidence.clone();
             match mutation {
-                0=>changed.tenant_id="other-tenant".into(),
-                1=>changed.support[0].support.fragment_text="fake fact".into(),
-                2=>changed.support[0].provenance_hash="c".repeat(64),
-                3=>changed.support.push(changed.support[0].clone()),
-                4=>changed.required_links.push(EditorialObservedLinkV1{target_page_key:"other-page".into(),provenance_hash:"d".repeat(64)}),
-                _=>changed.support[0].support.freshness_class="stale".into(),
+                0 => changed.tenant_id = "other-tenant".into(),
+                1 => changed.support[0].support.fragment_text = "fake fact".into(),
+                2 => changed.support[0].provenance_hash = "c".repeat(64),
+                3 => changed.support.push(changed.support[0].clone()),
+                4 => changed.required_links.push(EditorialObservedLinkV1 {
+                    target_page_key: "other-page".into(),
+                    provenance_hash: "d".repeat(64),
+                }),
+                _ => changed.support[0].support.freshness_class = "stale".into(),
             }
-            assert!(admit(&changed,"context-1",&source_hash,&tariff).is_err());
+            assert!(admit(&changed, "context-1", &source_hash, &tariff).is_err());
         }
         // Even a freshly recomputed snapshot hash cannot relabel a forged
         // request as matching the independently observed support row.
-        let mut wrong=evidence.clone();
-        let row=wrong.support.iter_mut().find(|row|row.support.support_ref=="rule1").unwrap();
-        row.support.fragment_text="The decision normally takes 16 days.".into();
-        input.truth_snapshot_ref=wrong.snapshot_ref().unwrap();
-        let altered=crate::operation_owner_schema_json::encode_generation_admission_input(&input).unwrap();
-        assert!(prepare_editorial_admission(&altered,b"{}",&scope,"context-1",
-            &owner_content_hash(&altered),&command_hash,&wrong,&tariff).is_err());
+        let mut wrong = evidence.clone();
+        let row = wrong
+            .support
+            .iter_mut()
+            .find(|row| row.support.support_ref == "rule1")
+            .unwrap();
+        row.support.fragment_text = "The decision normally takes 16 days.".into();
+        input.truth_snapshot_ref = wrong.snapshot_ref().unwrap();
+        let altered =
+            crate::operation_owner_schema_json::encode_generation_admission_input(&input).unwrap();
+        assert!(prepare_editorial_admission(
+            &altered,
+            b"{}",
+            &scope,
+            "context-1",
+            &owner_content_hash(&altered),
+            &command_hash,
+            &wrong,
+            &tariff
+        )
+        .is_err());
     }
 }
