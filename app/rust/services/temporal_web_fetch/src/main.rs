@@ -35,8 +35,12 @@ use web_fetch_contracts::operation_owner_schema_json::{
     WebRequestV1,
 };
 use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
-use web_fetch_contracts::site_crawl::{OperatorSiteCrawlPolicyV1, WebSiteCrawlV1};
-use web_fetch_contracts::WebPublicPageFetchV1;
+use web_fetch_contracts::site_crawl::{
+    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, WebSiteCrawlV1,
+};
+use web_fetch_contracts::{
+    WebOwnerLifecycleFailureV1 as Lifecycle, WebPageFetchFailureV1, WebPublicPageFetchV1,
+};
 
 const QUEUE: &str = "alegria-web-owner-v1";
 
@@ -112,15 +116,27 @@ fn export_catalog(build: &str) -> Result<String> {
     })?)
 }
 
-fn terminal(code: &str) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        code.to_owned(),
-    )))
+// Temporal's application failure message carries the stable code and the
+// exact typed Failure JSON. Never forward provider/SQL error text or secrets.
+fn failure_message<T: Serialize>(code: &str, failure: &T) -> String {
+    match serde_json::to_string(failure) {
+        Ok(value) => format!("{code} {value}"),
+        Err(_) => "web.owner.failure_encoding_failed".to_owned(),
+    }
+}
+
+fn terminal(failure: Lifecycle) -> ActivityError {
+    let message = failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure));
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(message)))
 }
 
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
+    let failure = Lifecycle::InvalidRequest;
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other("web.owner.invalid_request"),
+        std::io::Error::other(failure_message(
+            failure.code(),
+            &WebPageFetchFailureV1::Owner(failure),
+        )),
     ))
 }
 
@@ -129,11 +145,12 @@ fn read_error(error: sqlx::Error) -> ActivityError {
     if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
+        let failure = Lifecycle::GovernanceOrReadPending;
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            "web.owner.governance_or_read_pending",
+            failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure)),
         )))
     } else {
-        terminal("web.owner.admission_denied")
+        terminal(Lifecycle::AdmissionDenied)
     }
 }
 
@@ -261,7 +278,7 @@ impl WebActivities {
             .bind(bytes)
             .fetch_one(&self.pool)
             .await
-            .map_err(|_| terminal("web.owner.receipt_read_failed"))
+            .map_err(|_| terminal(Lifecycle::ReceiptReadFailed))
     }
 
     async fn result(
@@ -272,27 +289,27 @@ impl WebActivities {
         sha: &str,
     ) -> Result<OwnerResultV1, ActivityError> {
         let output = decode_web_result_bytes(request, &payload)
-            .map_err(|_| terminal("web.owner.result_invalid"))?;
+            .map_err(|_| terminal(Lifecycle::ResultInvalid))?;
         let root = self.archive_root.clone();
         tokio::task::spawn_blocking(move || archive::verify_archived_output_v1(&root, &output))
             .await
-            .map_err(|_| terminal("web.owner.archive_readback_failed"))?
-            .map_err(|_| terminal("web.owner.archive_readback_failed"))?;
+            .map_err(|_| terminal(Lifecycle::ArchiveReadbackFailed))?
+            .map_err(|_| terminal(Lifecycle::ArchiveReadbackFailed))?;
         let checked = &invocation.checked_dispatch;
         let contract =
-            contract(&checked.operation).map_err(|_| terminal("web.owner.result_invalid"))?;
+            contract(&checked.operation).map_err(|_| terminal(Lifecycle::ResultInvalid))?;
         let (port, schema) = contract
             .outputs
             .into_iter()
             .next()
-            .ok_or_else(|| terminal("web.owner.result_invalid"))?;
+            .ok_or_else(|| terminal(Lifecycle::ResultInvalid))?;
         let receipt_bytes = serde_json::to_vec(&Receipt {
             dispatch_execution_key: &checked.execution_key,
             operation: &checked.operation,
             result_sha256: sha,
             result_content_hash: owner_content_hash(&payload),
         })
-        .map_err(|_| terminal("web.owner.receipt_invalid"))?;
+        .map_err(|_| terminal(Lifecycle::ReceiptInvalid))?;
         let result = OwnerResultV1 {
             dispatch_execution_key: checked.execution_key.clone(),
             outputs: BTreeMap::from([(
@@ -307,10 +324,10 @@ impl WebActivities {
             receipt_bytes,
         };
         enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Web owner result")
-            .map_err(|_| terminal("web.owner.result_too_large"))?;
+            .map_err(|_| terminal(Lifecycle::ResultTooLarge))?;
         result
             .verify_integrity(checked, &self.routes)
-            .map_err(|_| terminal("web.owner.result_invalid"))?;
+            .map_err(|_| terminal(Lifecycle::ResultInvalid))?;
         Ok(result)
     }
 
@@ -323,17 +340,17 @@ impl WebActivities {
         if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
             || info.task_queue != QUEUE
         {
-            return Err(terminal("web.owner.history_unverified"));
+            return Err(terminal(Lifecycle::HistoryUnverified));
         }
         let execution = TemporalExecutionIdentityV4 {
             workflow_id: info
                 .workflow_id
                 .clone()
-                .ok_or_else(|| terminal("web.owner.history_unverified"))?,
+                .ok_or_else(|| terminal(Lifecycle::HistoryUnverified))?,
             run_id: info
                 .workflow_run_id
                 .clone()
-                .ok_or_else(|| terminal("web.owner.history_unverified"))?,
+                .ok_or_else(|| terminal(Lifecycle::HistoryUnverified))?,
         };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
             &self.client,
@@ -344,18 +361,18 @@ impl WebActivities {
             &[],
         )
         .await
-        .map_err(|_| terminal("web.owner.history_unverified"))?;
+        .map_err(|_| terminal(Lifecycle::HistoryUnverified))?;
         let (source, request) =
-            prepare_invocation(invocation).map_err(|_| terminal("web.owner.invalid_request"))?;
+            prepare_invocation(invocation).map_err(|_| terminal(Lifecycle::InvalidRequest))?;
         let checked = &invocation.checked_dispatch;
         let run = Uuid::parse_str(&checked.scope.run_id)
-            .map_err(|_| terminal("web.owner.invalid_scope"))?;
+            .map_err(|_| terminal(Lifecycle::InvalidScope))?;
         // A missing/untrusted archive is rejected before the one-use permit.
         let root = self.archive_root.clone();
         tokio::task::spawn_blocking(move || archive::check_archive_root(&root))
             .await
-            .map_err(|_| terminal("web.owner.archive_unavailable"))?
-            .map_err(|_| terminal("web.owner.archive_unavailable"))?;
+            .map_err(|_| terminal(Lifecycle::ArchiveUnavailable))?
+            .map_err(|_| terminal(Lifecycle::ArchiveUnavailable))?;
         let mut preclaim = self.pool.begin().await.map_err(read_error)?;
         let begin: BeginResult = sqlx::query_as(
             "SELECT * FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
@@ -376,13 +393,13 @@ impl WebActivities {
         // request drops the transaction without ever issuing a network call.
         let decision = begin
             .decide(&checked.scope.tenant_id, &request)
-            .map_err(|_| terminal("web.owner.policy_denied"))?;
+            .map_err(|_| terminal(Lifecycle::PolicyDenied))?;
         preclaim.commit().await.map_err(read_error)?;
         match decision {
-            Decision::Uncertain => Err(terminal("web.owner.outcome_unknown")),
+            Decision::Uncertain => Err(terminal(Lifecycle::OutcomeUnknown)),
             Decision::Confirmed(bytes, sha) => {
                 if sha != self.result_sha(&bytes).await? {
-                    return Err(terminal("web.owner.receipt_conflict"));
+                    return Err(terminal(Lifecycle::ReceiptConflict));
                 }
                 self.result(invocation, &request, bytes, &sha).await
             }
@@ -394,8 +411,8 @@ impl WebActivities {
                 let payload =
                     tokio::task::spawn_blocking(move || capture(&owned_request, &policy, &root))
                         .await
-                        .map_err(|_| terminal("web.owner.outcome_unknown"))?
-                        .map_err(|_| terminal("web.owner.capture_or_archive_failed"))?;
+                        .map_err(|_| terminal(Lifecycle::OutcomeUnknown))?
+                        .map_err(CaptureFailure::activity_error)?;
                 let sha = self.result_sha(&payload).await?;
                 let result = self
                     .result(invocation, &request, payload.clone(), &sha)
@@ -410,7 +427,7 @@ impl WebActivities {
                         .await
                         .map_err(read_error)?;
                 if stored != sha {
-                    return Err(terminal("web.owner.receipt_conflict"));
+                    return Err(terminal(Lifecycle::ReceiptConflict));
                 }
                 confirmation.commit().await.map_err(read_error)?;
                 Ok(result)
@@ -419,18 +436,45 @@ impl WebActivities {
     }
 }
 
+enum CaptureFailure {
+    Page(WebPageFetchFailureV1),
+    Crawl(SiteCrawlFailureV1),
+}
+
+impl CaptureFailure {
+    fn activity_error(self) -> ActivityError {
+        let message = match self {
+            Self::Page(error) => failure_message("web.owner.page_capture_failed", &error),
+            Self::Crawl(error) => failure_message("web.owner.site_crawl_failed", &error),
+        };
+        ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+            message,
+        )))
+    }
+}
+
 fn capture(
     request: &WebRequestV1,
     policy: &OperatorSiteCrawlPolicyV1,
     root: &Path,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>, CaptureFailure> {
     match request {
-        WebRequestV1::Page(input) => Ok(serde_json::to_vec(
-            &page::capture_admitted_public_page_and_persist_v1(input, &policy.fetch, root)?,
-        )?),
-        WebRequestV1::Crawl(input) => Ok(serde_json::to_vec(
-            &crawl::capture_admitted_site_and_persist_v1(input.clone(), policy, root)?,
-        )?),
+        WebRequestV1::Page(input) => {
+            let result = page::capture_admitted_public_page_and_persist_v1(
+                input,
+                &policy.fetch,
+                root,
+            )
+            .map_err(CaptureFailure::Page)?;
+            serde_json::to_vec(&result)
+                .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))
+        }
+        WebRequestV1::Crawl(input) => {
+            let result = crawl::capture_admitted_site_and_persist_v1(input.clone(), policy, root)
+                .map_err(CaptureFailure::Crawl)?;
+            serde_json::to_vec(&result)
+                .map_err(|_| CaptureFailure::Crawl(SiteCrawlFailureV1::ResultTooLarge))
+        }
     }
 }
 
@@ -603,6 +647,21 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_failure_wire_is_shared_and_retry_is_explicit() {
+        let failure = Lifecycle::OutcomeUnknown;
+        assert_eq!(
+            serde_json::to_vec(&WebPageFetchFailureV1::Owner(failure)).unwrap(),
+            serde_json::to_vec(&SiteCrawlFailureV1::Owner(failure)).unwrap()
+        );
+        assert_eq!(
+            failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure)),
+            "web.owner.outcome_unknown {\"owner\":\"outcome_unknown\"}"
+        );
+        assert!(!failure.retryable());
+        assert!(Lifecycle::GovernanceOrReadPending.retryable());
+    }
 
     #[test]
     fn two_independent_routes_share_the_queue_but_not_effects() {

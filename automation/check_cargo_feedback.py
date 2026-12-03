@@ -579,12 +579,18 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 editorial = runtime / "temporal_editorial_provider"
                 editorial.write_bytes(b"exact editorial provider owner")
                 editorial.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_web_fetch"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                web = runtime / "temporal_web_fetch"
+                web.write_bytes(b"exact Web owner runtime")
+                web.chmod(0o755)
                 with patch("sys.stdout", new_callable=io.StringIO):
                     env = suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
                 self.assertEqual(env["INTEGRATION_PG_EFFECT_WORKER_BIN"], str(pg))
                 self.assertEqual(env["INTEGRATION_EFFECT_DAG_WORKER_BIN"], str(pure))
                 self.assertEqual(env["INTEGRATION_ACQUISITION_PURE_OWNER_BIN"], str(acquisition))
                 self.assertEqual(env["INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN"], str(editorial))
+                self.assertEqual(env["INTEGRATION_WEB_OWNER_BIN"], str(web))
 
     def test_full_workspace_tests_delegated_only_to_parallel_verify_owner(self) -> None:
         suites = ["cms_review_revision", "knowledge_a13", "temporal_restart"]

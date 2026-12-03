@@ -151,6 +151,8 @@ pub struct SiteCrawlResultV1 {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SiteCrawlFailureV1 {
     #[error(transparent)]
+    Owner(#[from] crate::WebOwnerLifecycleFailureV1),
+    #[error(transparent)]
     Policy(#[from] SiteCrawlPolicyErrorV1),
     #[error("page capture failed")]
     Capture {
