@@ -5578,6 +5578,7 @@ dependencies = [
  "operation_protocol",
  "postgres_store",
  "projection_contracts",
+ "seo_steps",
  "serde",
  "serde_json",
  "sqlx",

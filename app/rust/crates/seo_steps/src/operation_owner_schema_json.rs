@@ -411,6 +411,30 @@ pub fn prepare_manual_editorial_completion(
     encode_editorial_draft_result(&draft)
 }
 
+/// Exact durable SQL receipt plus canonical owner content hash.
+#[derive(Serialize)]
+struct ManualCompletionReceiptV1<'a> {
+    grant_id: &'a str,
+    dispatch_execution_key: &'a str,
+    result_sha256: &'a str,
+    result_content_hash: &'a str,
+}
+
+pub fn encode_manual_completion_receipt(
+    grant_id: &str,
+    dispatch_execution_key: &str,
+    result_sha256: &str,
+    result_content_hash: &str,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    serde_json::to_vec(&ManualCompletionReceiptV1 {
+        grant_id,
+        dispatch_execution_key,
+        result_sha256,
+        result_content_hash,
+    })
+    .map_err(|_| EditorialEffectFailureV1::InvalidDraft)
+}
+
 /// Persist the exact complete artifact bytes with the admitted receipt,
 /// rather than identifying a full revision by its body hash alone.
 pub fn encode_editorial_draft_result(

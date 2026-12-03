@@ -48,6 +48,21 @@ pub fn catalog_document(build_id: &str) -> Result<serde_json::Value> {
     }))
 }
 
+/// Existing PG catalog export boundary, not a second catalog authority.
+pub fn manual_editorial_catalog_document(build_id: &str) -> Result<serde_json::Value> {
+    let contract = seo_steps::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
+    let schemas = seo_steps::operation_owner_schema_json::editorial_effect_owner_schemas()?;
+    Ok(serde_json::json!({
+        "schema_revision": 3,
+        "entries": [{
+            "contract": contract,
+            "route": super::manual_editorial_owner::compiled_route(build_id)?,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": schemas[&contract.reference],
+        }],
+    }))
+}
+
 pub(crate) struct TruthSourceReader {
     pool: PgPool,
     client: Client,
