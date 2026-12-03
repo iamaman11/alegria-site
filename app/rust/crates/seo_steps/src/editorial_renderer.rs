@@ -325,8 +325,8 @@ pub fn overlay_typed_claims(
     request: &LlmDraftRequest,
     mut generated: GeneratedSections,
 ) -> Result<LlmDraftCandidate, DomainError> {
-    use contracts::generated::alegria::temporal::v1::EditorialClaimProposal;
     use crate::editorial_wire::{claim_view, support_views};
+    use contracts::generated::alegria::temporal::v1::EditorialClaimProposal;
     use seo_domain::editorial::{
         editorial_cta, render_editorial_claim, render_verified_source_list,
         validate_editorial_claim,
@@ -348,10 +348,10 @@ pub fn overlay_typed_claims(
         let role = &section.section_role;
         if !factual_role(role) {
             section.body_markdown = match role.as_str() {
-                "cta_disclaimer" => {
-                    editorial_cta(&brief.locale_code).to_string()
+                "cta_disclaimer" => editorial_cta(&brief.locale_code).to_string(),
+                "related_pages" => {
+                    render_verified_source_list(&verified_support, &brief.locale_code)
                 }
-                "related_pages" => render_verified_source_list(&verified_support, &brief.locale_code),
                 _ => return Err(fail(format!("unsupported non-factual section {role}"))),
             };
             continue;
@@ -450,8 +450,8 @@ pub fn overlay_typed_claims(
             .collect::<Vec<_>>()
             .join("\n")
     );
-    candidate.faq_json = crate::operation_owner_schema_json::encode_typed_editorial_faq(&candidate.claim_ledger)?;
+    candidate.faq_json =
+        crate::operation_owner_schema_json::encode_typed_editorial_faq(&candidate.claim_ledger)?;
     candidate.schema_markup_json.clear();
     Ok(candidate)
 }
-
