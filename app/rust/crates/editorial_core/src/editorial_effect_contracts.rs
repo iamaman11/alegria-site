@@ -55,6 +55,8 @@ pub struct EditorialEffectScopeV1 {
 pub struct GenerateEditorialDraftInputV1 {
     pub scope: EditorialEffectScopeV1,
     pub request_id: String,
+    /// Explicit reference; only independent admission may establish provenance.
+    pub truth_snapshot_ref: String,
     pub assembly: EditorialAssemblyOutputV1,
     pub provider: EditorialProviderV1,
     pub model: String,
@@ -218,7 +220,10 @@ pub fn validate_generation_parameters(
     if !valid_scope(&input.scope, expected) {
         return Err(EditorialEffectFailureV1::InvalidScope);
     }
-    if !bounded_text(&input.request_id, 256) || !bounded_text(&input.model, 128) {
+    if !bounded_text(&input.request_id, 256)
+        || !bounded_text(&input.model, 128)
+        || !bounded_text(&input.truth_snapshot_ref, 256)
+    {
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
     // Static input bounds, not a quotation or actual budget admission.
@@ -356,6 +361,7 @@ mod tests {
         let mut input = GenerateEditorialDraftInputV1 {
             scope: locator(),
             request_id: "request-1".into(),
+            truth_snapshot_ref: "snapshot-1".into(),
             assembly,
             provider: EditorialProviderV1::Openai,
             model: "configured-model".into(),
@@ -363,6 +369,13 @@ mod tests {
             max_cost_usd_micros: 10_000,
         };
         assert_eq!(validate_generation_parameters(&input, &scope()), Ok(()));
+        let saved = input.truth_snapshot_ref.clone();
+        input.truth_snapshot_ref.clear();
+        assert_eq!(
+            validate_generation_parameters(&input, &scope()),
+            Err(EditorialEffectFailureV1::InvalidRequest)
+        );
+        input.truth_snapshot_ref = saved;
         input.assembly.blocks[0].candidate_support_refs.clear();
         assert_eq!(
             validate_generation_parameters(&input, &scope()),

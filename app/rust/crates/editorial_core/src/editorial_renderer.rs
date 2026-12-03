@@ -251,6 +251,17 @@ pub fn candidate_from_typed_manual_response(
     model_key: &str,
     response: &TypedEditorialResponse,
 ) -> Result<LlmDraftCandidate, DomainError> {
+    candidate_from_typed_provider_response(input, "chat_manual", model_key, response)
+}
+
+/// The same strict candidate renderer for both admitted native effects.
+/// Provider/model are explicit owner identities, not response-supplied data.
+pub fn candidate_from_typed_provider_response(
+    input: &EditorialDraftGenerateInputPayload,
+    provider_key: &str,
+    model_key: &str,
+    response: &TypedEditorialResponse,
+) -> Result<LlmDraftCandidate, DomainError> {
     let request = input
         .request
         .as_ref()
@@ -272,7 +283,7 @@ pub fn candidate_from_typed_manual_response(
         )?,
         claims: Some(response.claims.clone()),
     };
-    let candidate = build_deterministic_candidate(input, "chat_manual", model_key)?;
+    let candidate = build_deterministic_candidate(input, provider_key, model_key)?;
     overlay_typed_claims(candidate, request, generated)
 }
 

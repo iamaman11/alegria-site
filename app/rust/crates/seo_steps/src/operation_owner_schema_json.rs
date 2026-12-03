@@ -241,7 +241,8 @@ pub fn seo_steps_owner_schemas(
 }
 
 pub use editorial_core::operation_owner_schema_json::{
-    decode_editorial_draft_result, decode_editorial_generation_request,
+    decode_editorial_draft_result, decode_editorial_generation_request, editorial_allowed_support,
+    prompt_from_input,
     decode_manual_editorial_submission, editorial_effect_owner_schemas,
     encode_editorial_draft_result, encode_manual_completion_receipt,
     prepare_manual_editorial_completion,
