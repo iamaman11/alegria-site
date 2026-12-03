@@ -745,8 +745,8 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use acquisition::operations::{
-        ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, ParsePdf, PrepareEntitySpanInput,
-        SectionHtml,
+        ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, ParsePdf,
+        PrepareEntitySpanInput, SectionHtml,
     };
     use acquisition::source_relevance::{DomBlockRelevanceOutput, PageUtilityClassifierOutput};
     use operation_protocol::{

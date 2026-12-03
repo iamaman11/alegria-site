@@ -386,11 +386,15 @@ mod tests {
         let changed = serde_json::to_vec(&input).unwrap();
         assert_eq!(
             validate_acquisition_pure_input(&op, &changed),
-            Err(AcquisitionPureWireError::PdfRejected(PdfParseFailureV1::InvalidDigest))
+            Err(AcquisitionPureWireError::PdfRejected(
+                PdfParseFailureV1::InvalidDigest
+            ))
         );
         assert_eq!(
             execute_acquisition_pure(&op, &changed),
-            Err(AcquisitionPureWireError::PdfRejected(PdfParseFailureV1::InvalidDigest))
+            Err(AcquisitionPureWireError::PdfRejected(
+                PdfParseFailureV1::InvalidDigest
+            ))
         );
     }
 

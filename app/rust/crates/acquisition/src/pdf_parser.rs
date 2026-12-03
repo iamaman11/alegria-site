@@ -244,13 +244,15 @@ pub fn parse_pdf_sections_v1(
                 .map_err(|_| PdfParseFailureV1::UnreadablePage { page })?;
             let remaining = (MAX_PDF_STREAM_BYTES_V1 - page_bytes)
                 .min(MAX_PDF_TOTAL_PAGE_BYTES_V1 - total_page_bytes);
-            let decoded = stream.decompressed_content_with_limit(remaining).map_err(|error| {
-                if decompression_limit(&error) {
-                    PdfParseFailureV1::PageStreamLimitExceeded { page }
-                } else {
-                    PdfParseFailureV1::UnreadablePage { page }
-                }
-            })?;
+            let decoded = stream
+                .decompressed_content_with_limit(remaining)
+                .map_err(|error| {
+                    if decompression_limit(&error) {
+                        PdfParseFailureV1::PageStreamLimitExceeded { page }
+                    } else {
+                        PdfParseFailureV1::UnreadablePage { page }
+                    }
+                })?;
             page_bytes += decoded.len();
             total_page_bytes += decoded.len();
         }
