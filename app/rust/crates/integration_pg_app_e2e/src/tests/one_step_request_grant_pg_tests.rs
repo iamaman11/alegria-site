@@ -21,6 +21,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("generic context", include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql")),
         ("manual task ownership", include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql")),
         ("manual completion", include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql")),
+        ("manual completion input", include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -583,6 +584,8 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
          GRANT EXECUTE ON FUNCTION pipeline.issue_manual_editorial_task_v1(uuid,text,text,jsonb) TO {task_issuer};
          GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
          GRANT EXECUTE ON FUNCTION pipeline.complete_manual_editorial_task_v1(uuid,text,bytea,text,bytea,bytea)
+             TO {completion},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_manual_editorial_completion_input_v1(uuid,text,bytea,bytea)
              TO {completion},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
     for role in [&task_issuer, &governance, &completion] {
@@ -689,6 +692,20 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     assert!(sqlx::query_scalar::<_,Vec<u8>>(complete)
         .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
         .bind(&submission_bytes).bind(&result_bytes).fetch_one(&foreign_pool).await.is_err());
+    let read = "SELECT * FROM pipeline.read_manual_editorial_completion_input_v1($1,$2,$3,$4)";
+    let loaded: (Uuid, Vec<u8>, String, String) = sqlx::query_as(read)
+        .bind(submission_run).bind(&parent_run).bind(&parent_bytes).bind(&submission_bytes)
+        .fetch_one(&completion_pool).await.unwrap();
+    assert_eq!(loaded.0,manual_request);
+    assert_eq!(loaded.2,operation_protocol::owner_content_hash(&submission_bytes));
+    assert_eq!(loaded.3,operation_protocol::owner_content_hash(b"{}"));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&loaded.1).unwrap()["run_id"],origin_run.to_string());
+    for (pool, bytes) in [(&foreign_pool,&submission_bytes),(&completion_pool,&changed_bytes)] {
+        assert!(sqlx::query(read).bind(submission_run).bind(&parent_run).bind(&parent_bytes)
+            .bind(bytes).fetch_one(pool).await.is_err());
+    }
+    assert!(sqlx::query(read).bind(submission_run).bind("wrong-parent-run").bind(&parent_bytes)
+        .bind(&submission_bytes).fetch_one(&completion_pool).await.is_err());
     let result: Vec<u8> = sqlx::query_scalar(complete)
         .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
         .bind(&submission_bytes).bind(&result_bytes).fetch_one(&completion_pool).await.unwrap();
@@ -699,6 +716,10 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         .bind(manual_request).bind(&parent_run).bind(&parent_bytes).bind(&dispatch)
         .bind(&submission_bytes).bind(&result_bytes).fetch_one(&restarted).await.unwrap();
     assert_eq!(retry,result_bytes);
+    let retry_input: (Uuid, Vec<u8>, String, String) = sqlx::query_as(read)
+        .bind(submission_run).bind(&parent_run).bind(&parent_bytes).bind(&submission_bytes)
+        .fetch_one(&restarted).await.unwrap();
+    assert_eq!(retry_input,loaded);
     let changed_result = serde_json::to_vec(&serde_json::json!({
         "page_node_key":"kitchen","draft_key":"changed-draft","draft":{"body_markdown":"other"}
     })).unwrap();

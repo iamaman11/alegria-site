@@ -340,8 +340,10 @@ pub fn decode_manual_editorial_submission(
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(EditorialEffectFailureV1::InvalidSubmission);
     }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
     let input =
-        serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
+        serde_json::from_value(value).map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
     validate_manual_parameters(&input, scope)?;
     Ok(input)
 }
@@ -353,8 +355,10 @@ pub fn decode_editorial_generation_request(
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
     let input =
-        serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+        serde_json::from_value(value).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
     validate_generation_parameters(&input, scope)?;
     Ok(input)
 }
@@ -518,6 +522,11 @@ mod tests {
             decode_manual_editorial_submission(&bytes, &foreign_scope),
             Err(EditorialEffectFailureV1::InvalidScope)
         );
+        let duplicate = String::from_utf8(bytes).unwrap().replace(
+            "\"overview\":[",
+            "\"overview\":[],\"overview\":[",
+        );
+        assert!(decode_manual_editorial_submission(duplicate.as_bytes(), &scope).is_err());
         let mut forged = input;
         forged["approved"] = serde_json::json!(true);
         assert!(

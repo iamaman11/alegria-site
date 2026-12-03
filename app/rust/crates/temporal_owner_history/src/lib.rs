@@ -377,9 +377,16 @@ struct ObservedProducer {
 /// authorization receipt; business owners must still check domain semantics.
 pub struct ObservedProducers {
     by_consumer_port: BTreeMap<PortId, ObservedProducer>,
+    parent_start_bytes: Vec<u8>,
 }
 
 impl ObservedProducers {
+    /// Exact server Start bytes from the same attested History read. These
+    /// bind a durable SQL receipt; reserialization is not a substitute.
+    pub fn parent_start_bytes(&self) -> &[u8] {
+        &self.parent_start_bytes
+    }
+
     /// Verify that one observed producer actually consumed the other observed
     /// producer's output, not merely an equal-looking independently supplied
     /// artifact. Both direct producers were observed under the same parent.
@@ -705,6 +712,7 @@ pub async fn attest_owner_invocation_with_producers(
     }
     Ok(ObservedProducers {
         by_consumer_port: observed,
+        parent_start_bytes: parent_bytes.to_vec(),
     })
 }
 
