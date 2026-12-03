@@ -38,6 +38,42 @@ impl PreparedEditorialGeneration {
         owner_content_hash(self.prompt.as_bytes())
     }
 
+    /// Build a pinned single-request OpenAI envelope. Tariff and maximum
+    /// context size must come from an independent operator configuration,
+    /// not from the untrusted generation DTO or the response.
+    pub fn prepare_openai_chat(
+        &self,
+        tariff: &OpenAiEditorialTariffV1,
+    ) -> Result<PreparedOpenAiEditorialRequest, Failure> {
+        if self.input.provider != EditorialProviderV1::Openai
+            || self.input.model != tariff.model
+            || tariff.max_context_tokens == 0
+            || tariff.max_context_tokens > 10_000_000
+            || tariff.input_usd_micros_per_million_tokens == 0
+            || tariff.output_usd_micros_per_million_tokens == 0
+        {
+            return Err(Failure::InvalidBudget);
+        }
+        let quote = EditorialBillingQuoteV1 {
+            provider: self.input.provider,
+            model: self.input.model.clone(),
+            prompt_hash: self.prompt_hash(),
+            // The independently pinned model context limit is a conservative
+            // ceiling on the entire billable input, including API framing.
+            // Do not infer token counts from characters or prompt bytes.
+            max_billable_input_tokens: tariff.max_context_tokens,
+            max_billable_output_tokens: self.input.max_output_tokens,
+            input_usd_micros_per_million_tokens: tariff.input_usd_micros_per_million_tokens,
+            output_usd_micros_per_million_tokens: tariff.output_usd_micros_per_million_tokens,
+            fixed_charge_usd_micros: 0,
+        };
+        let maximum_cost = quote.maximum_cost(self)?;
+        let body = crate::operation_owner_schema_json::encode_openai_editorial_request(
+            self.prompt(), &self.input.model, self.input.max_output_tokens,
+        )?;
+        Ok(PreparedOpenAiEditorialRequest { quote, body, maximum_cost })
+    }
+
     pub fn prepare(
         input: GenerateEditorialDraftInputV1,
         scope: &RunScope,
@@ -215,6 +251,86 @@ impl EditorialBillingQuoteV1 {
     }
 }
 
+/// Only standard, single-choice Chat Completions without tools, images,
+/// audio, priority processing or service-tier fallback is supported here.
+/// Cached input is conservatively priced at the full input rate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAiEditorialTariffV1 {
+    pub model: String,
+    pub max_context_tokens: u64,
+    pub input_usd_micros_per_million_tokens: u64,
+    pub output_usd_micros_per_million_tokens: u64,
+}
+
+/// Immutable exact request and maximum cost. Creating this value is NOT
+/// permission to send; the native owner must compare these bytes and
+/// independently issued quote before the durable SQL send preclaim.
+pub struct PreparedOpenAiEditorialRequest {
+    quote: EditorialBillingQuoteV1,
+    body: Vec<u8>,
+    maximum_cost: u64,
+}
+
+pub const OPENAI_EDITORIAL_CHAT_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
+
+impl PreparedOpenAiEditorialRequest {
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    pub fn body_hash(&self) -> String {
+        owner_content_hash(&self.body)
+    }
+
+    pub fn quote(&self) -> &EditorialBillingQuoteV1 {
+        &self.quote
+    }
+
+    pub fn maximum_cost(&self) -> u64 {
+        self.maximum_cost
+    }
+
+    pub fn validate_response(
+        &self,
+        prepared: &PreparedEditorialGeneration,
+        raw: &[u8],
+    ) -> Result<ValidatedOpenAiEditorialResult, Failure> {
+        let expected_body = crate::operation_owner_schema_json::encode_openai_editorial_request(
+            prepared.prompt(), &prepared.input().model, prepared.input().max_output_tokens,
+        )?;
+        if expected_body != self.body || self.quote.maximum_cost(prepared)? != self.maximum_cost {
+            return Err(Failure::AdmissionRequired);
+        }
+        let (response_id, content, usage) =
+            crate::operation_owner_schema_json::decode_openai_editorial_response(
+                raw, &self.quote.model,
+            )?;
+        let actual_cost_usd_micros = self.quote.reconcile(prepared, usage)?;
+        let (draft_bytes, draft_content_hash) = prepared.render_response(content.as_bytes())?;
+        Ok(ValidatedOpenAiEditorialResult {
+            response_id,
+            response_content_hash: owner_content_hash(raw),
+            usage,
+            actual_cost_usd_micros,
+            draft_bytes,
+            draft_content_hash,
+        })
+    }
+}
+
+/// Usage is a conservative computed charge from the authoritative provider
+/// report, not a claim that the actual invoice has been read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedOpenAiEditorialResult {
+    pub response_id: String,
+    pub response_content_hash: String,
+    pub usage: EditorialUsageV1,
+    pub actual_cost_usd_micros: u64,
+    pub draft_bytes: Vec<u8>,
+    pub draft_content_hash: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +469,48 @@ mod tests {
         invalid.input_usd_micros_per_million_tokens = u64::MAX;
         assert_eq!(invalid.maximum_cost(&prepared), Err(Failure::InvalidBudget));
         assert_eq!(rounded_charge(1, 1), Ok(1));
+    }
+
+    #[test]
+    fn openai_request_pins_model_body_and_conservative_budget() {
+        let prepared = prepared();
+        let tariff = OpenAiEditorialTariffV1 {
+            model: prepared.input().model.clone(),
+            max_context_tokens: 2000,
+            input_usd_micros_per_million_tokens: 1_000_000,
+            output_usd_micros_per_million_tokens: 2_000_000,
+        };
+        let request = prepared.prepare_openai_chat(&tariff).unwrap();
+        assert_eq!(request.maximum_cost(), 4000);
+        assert_eq!(request.body_hash(), owner_content_hash(request.body()));
+        assert_eq!(request.quote().max_billable_output_tokens, 1000);
+        let mut unbounded = tariff.clone();
+        unbounded.max_context_tokens = 20_000;
+        assert!(prepared.prepare_openai_chat(&unbounded).is_err());
+        let mut wrong = tariff.clone();
+        wrong.model = "not-the-approved-model".into();
+        assert!(prepared.prepare_openai_chat(&wrong).is_err());
+
+        let response = r#"{"id":"chatcmpl-fixture","object":"chat.completion","model":"configured-model","service_tier":"default","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"claims\":{\"timing\":[{\"support_ref\":\"rule1\",\"text\":\"Обычно решение принимается за 15 дней.\"}]},\"metadata\":{\"title\":\"Сроки рассмотрения заявления\",\"description\":\"Официальные сведения о порядке и сроках рассмотрения заявлений.\"}}"}}],"usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}}"#;
+        let result = request.validate_response(&prepared, response.as_bytes()).unwrap();
+        assert_eq!(result.actual_cost_usd_micros, 1035);
+        assert_eq!(result.response_content_hash, owner_content_hash(response.as_bytes()));
+        assert_eq!(
+            decode_editorial_draft_result(&result.draft_bytes, &result.draft_content_hash)
+                .unwrap().draft.truth_snapshot_ref,
+            "snapshot-1"
+        );
+        for (old, bad) in [
+            ("configured-model", "other-model"),
+            ("\"default\"", "\"priority\""),
+            ("\"stop\"", "\"length\""),
+            ("\"prompt_tokens\":123", "\"prompt_tokens\":2001"),
+            ("\"total_tokens\":579", "\"total_tokens\":580"),
+            ("\"completion_tokens\":456", "\"completion_tokens\":456,\"completion_tokens\":1"),
+            ("15 дней", "16 дней"),
+        ] {
+            let altered = response.replace(old, bad);
+            assert!(request.validate_response(&prepared, altered.as_bytes()).is_err());
+        }
     }
 }

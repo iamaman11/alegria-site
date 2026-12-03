@@ -456,3 +456,162 @@ pub fn decode_native_editorial_response(
         .map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
     serde_json::from_value(value).map_err(|_| EditorialEffectFailureV1::InvalidDraft)
 }
+
+// Native OpenAI wire contract: one text-only, bounded non-streaming request.
+// Do not use the historical retry/fallback clients for this paid effect.
+#[derive(Serialize)]
+struct OpenAiEditorialChatRequest<'a> {
+    model: &'a str,
+    max_completion_tokens: u32,
+    n: u8,
+    stream: bool,
+    store: bool,
+    service_tier: &'static str,
+    response_format: OpenAiEditorialResponseFormat,
+    messages: [OpenAiEditorialMessage<'a>; 2],
+}
+
+#[derive(Serialize)]
+struct OpenAiEditorialResponseFormat {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+struct OpenAiEditorialMessage<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+pub(crate) fn encode_openai_editorial_request(
+    prompt: &str,
+    model: &str,
+    max_completion_tokens: u32,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    if prompt.is_empty() || prompt.len() > DAG_MAX_INPUT_BYTES
+        || model.is_empty() || !(1..=16_384).contains(&max_completion_tokens)
+    {
+        return Err(EditorialEffectFailureV1::InvalidRequest);
+    }
+    let body = serde_json::to_vec(&OpenAiEditorialChatRequest {
+        model, max_completion_tokens, n: 1, stream: false, store: false,
+        service_tier: "default",
+        response_format: OpenAiEditorialResponseFormat { kind: "json_object" },
+        messages: [
+            OpenAiEditorialMessage {
+                role: "system",
+                content: "Use only the supplied support. Never invent facts. Return the required JSON object.",
+            },
+            OpenAiEditorialMessage { role: "user", content: prompt },
+        ],
+    }).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    if body.len() > 1_048_576 {
+        return Err(EditorialEffectFailureV1::InvalidRequest);
+    }
+    Ok(body)
+}
+
+/// Strict required fields. Provider metadata may evolve; duplicate keys,
+/// another model/tier, incomplete choice, tool calls, refusal and missing
+/// usage are never accepted as a completed typed draft.
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialChatResponse {
+    id: String,
+    object: String,
+    model: String,
+    service_tier: String,
+    choices: Vec<OpenAiEditorialChoice>,
+    usage: OpenAiEditorialTokenUsage,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialChoice {
+    index: u32,
+    finish_reason: String,
+    message: OpenAiEditorialResponseMessage,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialResponseMessage {
+    role: String,
+    content: String,
+    #[serde(default)]
+    refusal: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    function_call: Option<serde_json::Value>,
+    #[serde(default)]
+    audio: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialTokenUsage {
+    prompt_tokens: u64,
+    completion_tokens: u32,
+    total_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<OpenAiEditorialInputDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<OpenAiEditorialOutputDetails>,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialInputDetails {
+    #[serde(default)]
+    audio_tokens: u64,
+    #[serde(default)]
+    cached_tokens: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialOutputDetails {
+    #[serde(default)]
+    audio_tokens: u32,
+    #[serde(default)]
+    reasoning_tokens: u32,
+    #[serde(default)]
+    accepted_prediction_tokens: u32,
+    #[serde(default)]
+    rejected_prediction_tokens: u32,
+}
+
+pub(crate) fn decode_openai_editorial_response(
+    raw: &[u8],
+    model: &str,
+) -> Result<(String, String, crate::generation::EditorialUsageV1), EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    if raw.is_empty() || raw.len() > 4_194_304 {
+        return Err(Failure::OutcomeUnknown);
+    }
+    let value = operation_protocol::decode_unique_schema_json(raw)
+        .map_err(|_| Failure::OutcomeUnknown)?;
+    let response: OpenAiEditorialChatResponse =
+        serde_json::from_value(value).map_err(|_| Failure::OutcomeUnknown)?;
+    let usage = response.usage;
+    if response.id.is_empty() || response.id.len() > 256
+        || response.id.chars().any(|c| c.is_control() || c.is_whitespace())
+        || response.object != "chat.completion" || response.model != model
+        || response.service_tier != "default" || response.choices.len() != 1
+        || usage.prompt_tokens == 0
+        || usage.prompt_tokens.checked_add(u64::from(usage.completion_tokens)) != Some(usage.total_tokens)
+        || usage.prompt_tokens_details.is_some_and(|d| d.audio_tokens != 0 || d.cached_tokens > usage.prompt_tokens)
+        || usage.completion_tokens_details.is_some_and(|d|
+            d.audio_tokens != 0 || d.reasoning_tokens > usage.completion_tokens
+            || d.accepted_prediction_tokens != 0 || d.rejected_prediction_tokens != 0)
+    {
+        return Err(Failure::OutcomeUnknown);
+    }
+    let choice = response.choices.into_iter().next().ok_or(Failure::OutcomeUnknown)?;
+    if choice.index != 0 || choice.finish_reason != "stop" || choice.message.role != "assistant"
+        || choice.message.refusal.is_some() || choice.message.tool_calls.is_some()
+        || choice.message.function_call.is_some() || choice.message.audio.is_some()
+        || choice.message.content.is_empty() || choice.message.content.len() > DAG_MAX_RESULT_BYTES
+    {
+        return Err(Failure::OutcomeUnknown);
+    }
+    Ok((response.id, choice.message.content, crate::generation::EditorialUsageV1 {
+        billable_input_tokens: usage.prompt_tokens,
+        billable_output_tokens: usage.completion_tokens,
+    }))
+}
