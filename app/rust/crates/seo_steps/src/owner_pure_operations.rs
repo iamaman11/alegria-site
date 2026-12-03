@@ -1368,10 +1368,22 @@ mod tests {
 
     #[test]
     fn editorial_quality_is_conditional_and_retains_domain_diagnostics() {
-        let mut input: EditorialQualityInputV1 = serde_json::from_str(
-            r#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#,
-        )
-        .unwrap();
+        let mut input = EditorialQualityInputV1 {
+            policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+            draft: seo_domain::draft_quality::operations::DraftQualityInput {
+                body_markdown: String::new(),
+                locale: "en".into(),
+                truth_snapshot_ref: String::new(),
+                schema_markup_json: String::new(),
+                sections: Vec::new(),
+                expected_required_sections: vec!["warranty".into()],
+                blocks: Vec::new(),
+                claims: Vec::new(),
+                traceability: Vec::new(),
+                verified_support: Vec::new(),
+                supported_fragments: Vec::new(),
+            },
+        };
         let result = AssessEditorialDraftQuality::evaluate(&input).unwrap();
         assert_eq!(result.status, EditorialQualityStatusV1::NeedsRevision);
         assert_eq!(
