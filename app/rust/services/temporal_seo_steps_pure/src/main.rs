@@ -25,6 +25,7 @@ use seo_steps::operation_owner_schema_json::{
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildInformationArchitecture, BuildSeoOpportunities,
     ExtractProceduralRules, NormalizeSerpQueries, PrepareOpportunityInput, RecommendInternalLinks,
+    RedactEditorialPii,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
@@ -356,18 +357,11 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     );
     let schemas = seo_steps_owner_schemas()?;
     ensure!(
-        schemas.len() == 6,
+        schemas.len() == owner_pure_contracts()?.contracts().count(),
         "all SEO steps owner schemas are required"
     );
     let mut trusted = TrustedRouteCatalog::default();
-    for operation in [
-        ExtractProceduralRules::contract().reference,
-        NormalizeSerpQueries::contract().reference,
-        BuildSeoOpportunities::contract().reference,
-        PrepareOpportunityInput::contract().reference,
-        BuildInformationArchitecture::contract().reference,
-        RecommendInternalLinks::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = contract(&operation)?;
         schemas
             .get(&operation)
@@ -395,14 +389,7 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
     let routes = trusted_owner_catalog(build_id)?;
     let schemas = seo_steps_owner_schemas()?;
     let mut entries = Vec::with_capacity(schemas.len());
-    for operation in [
-        ExtractProceduralRules::contract().reference,
-        NormalizeSerpQueries::contract().reference,
-        BuildSeoOpportunities::contract().reference,
-        PrepareOpportunityInput::contract().reference,
-        BuildInformationArchitecture::contract().reference,
-        RecommendInternalLinks::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = routes
             .catalog()
             .contract(&operation)
@@ -544,7 +531,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 6] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 7] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -564,6 +551,10 @@ mod tests {
             ),
             (BuildInformationArchitecture::contract().reference, br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#),
             (RecommendInternalLinks::contract().reference, br#"{"tree":{"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},"max_optional_per_page":2}"#),
+            (
+                RedactEditorialPii::contract().reference,
+                br#"{"text":"Kitchen warranty. Email test@example.test"}"#,
+            ),
         ]
     }
 
@@ -807,7 +798,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), sample_operations().len());
         for (operation, _) in sample_operations() {
             let contract = contract(&operation).unwrap();
             assert_eq!(

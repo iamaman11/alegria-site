@@ -17,9 +17,10 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules,
+    BuildInformationArchitecture, BuildSeoOpportunities, EditorialPiiFailureV1, ExtractProceduralRules,
     NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
     PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
+    RedactEditorialPii,
     SerpNormalizeFailureV1,
 };
 
@@ -72,6 +73,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &RecommendInternalLinks::contract().reference {
         return evaluate::<RecommendInternalLinks>(payload);
+    }
+    if operation == &RedactEditorialPii::contract().reference {
+        return evaluate::<RedactEditorialPii>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -230,6 +234,13 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<RedactEditorialPii>(descriptor::<EditorialPiiFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.pii_redaction_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -245,7 +256,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 6);
+        assert_eq!(schemas.len(), 7);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -254,6 +265,7 @@ mod tests {
                 PrepareOpportunityInput::contract(),
                 BuildInformationArchitecture::contract(),
                 RecommendInternalLinks::contract(),
+                RedactEditorialPii::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -286,6 +298,7 @@ mod tests {
             PrepareOpportunityInput::contract().reference,
             BuildInformationArchitecture::contract().reference,
             RecommendInternalLinks::contract().reference,
+            RedactEditorialPii::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -295,6 +308,32 @@ mod tests {
                 "https://json-schema.org/draft/2020-12/schema"
             );
             assert_ne!(schema, Value::Bool(false));
+        }
+    }
+
+    #[test]
+    fn pii_wire_accepts_only_text_and_reports_bounded_coverage() {
+        use crate::owner_pure_operations::{EditorialPiiCoverageV1, EditorialPiiOutputV1};
+
+        let op = RedactEditorialPii::contract().reference;
+        let output: EditorialPiiOutputV1 = serde_json::from_slice(
+            &execute_seo_steps_pure(&op, br#"{"text":"Email test@example.test"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(output.text, "Email [redacted:email]");
+        assert_eq!(
+            output.coverage,
+            EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns
+        );
+        for malformed in [
+            br#"{"text":"x","verified":true}"#.as_slice(),
+            br#"{"text":"x","text":"y"}"#.as_slice(),
+            br#"{"text":123}"#.as_slice(),
+        ] {
+            assert_eq!(
+                validate_seo_steps_pure_input(&op, malformed),
+                Err(SeoStepsPureWireError::InvalidInput)
+            );
         }
     }
 

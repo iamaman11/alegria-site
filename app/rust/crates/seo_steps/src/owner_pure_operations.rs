@@ -72,6 +72,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<PrepareOpportunityInput>()?;
     catalog.register::<BuildInformationArchitecture>()?;
     catalog.register::<RecommendInternalLinks>()?;
+    catalog.register::<RedactEditorialPii>()?;
     Ok(catalog)
 }
 
@@ -987,6 +988,71 @@ impl OwnerPureOperation for RecommendInternalLinks {
     }
 }
 
+/// ED-05: bounded, deterministic text redaction. This is not a PII
+/// completeness certificate, anonymization guarantee or publication approval.
+/// It uses the existing owner algorithm, independent of site/topic/Truth.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPiiInputV1 {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPiiOutputV1 {
+    pub text: String,
+    pub changed: bool,
+    pub coverage: EditorialPiiCoverageV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPiiCoverageV1 {
+    EmailPhoneAndLabeledPassportPatterns,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPiiFailureV1 {
+    InputTooLarge,
+    OutputTooLarge,
+}
+
+pub const MAX_EDITORIAL_PII_TEXT_BYTES: usize = 64 * 1024;
+
+pub struct RedactEditorialPii;
+
+impl Operation for RedactEditorialPii {
+    type Input = EditorialPiiInputV1;
+    type Output = EditorialPiiOutputV1;
+    type Failure = EditorialPiiFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.pii.redact",
+            "editorial.content_for_redaction",
+            "editorial.redacted_content",
+        )
+    }
+}
+
+impl OwnerPureOperation for RedactEditorialPii {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        if input.text.len() > MAX_EDITORIAL_PII_TEXT_BYTES {
+            return Err(EditorialPiiFailureV1::InputTooLarge);
+        }
+        let text = crate::pii_redaction_prepass_step::sanitize_text(&input.text);
+        if text.len() > MAX_EDITORIAL_PII_TEXT_BYTES {
+            return Err(EditorialPiiFailureV1::OutputTooLarge);
+        }
+        Ok(EditorialPiiOutputV1 {
+            changed: text != input.text,
+            text,
+            coverage: EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,6 +1078,9 @@ mod tests {
         typed_schema::<LinkPlanInputV1>();
         typed_schema::<LinkPlanOutputV1>();
         typed_schema::<PlanningFailureV1>();
+        typed_schema::<EditorialPiiInputV1>();
+        typed_schema::<EditorialPiiOutputV1>();
+        typed_schema::<EditorialPiiFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
@@ -1019,6 +1088,7 @@ mod tests {
             PrepareOpportunityInput::contract(),
             BuildInformationArchitecture::contract(),
             RecommendInternalLinks::contract(),
+            RedactEditorialPii::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -1027,7 +1097,42 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 6);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 7);
+    }
+
+    #[test]
+    fn pii_redaction_is_independent_bounded_and_not_a_privacy_certificate() {
+        let input = EditorialPiiInputV1 {
+            text: "Kitchen warranty: 5 years. Email demo@example.test; passport no AB123456."
+                .into(),
+        };
+        let output = RedactEditorialPii::evaluate(&input).unwrap();
+        assert!(output.changed);
+        assert!(output.text.contains("Kitchen warranty: 5 years."));
+        assert!(output.text.contains("[redacted:email]"));
+        assert!(output.text.contains("[redacted:passport]"));
+        assert!(!output.text.contains("AB123456"));
+        assert_eq!(
+            output.coverage,
+            EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns
+        );
+        let again = RedactEditorialPii::evaluate(&EditorialPiiInputV1 {
+            text: output.text.clone(),
+        })
+        .unwrap();
+        assert!(!again.changed);
+        assert_eq!(again.text, output.text);
+        let empty = RedactEditorialPii::evaluate(&EditorialPiiInputV1 {
+            text: String::new(),
+        })
+        .unwrap();
+        assert!(!empty.changed);
+        assert_eq!(
+            RedactEditorialPii::evaluate(&EditorialPiiInputV1 {
+                text: "x".repeat(MAX_EDITORIAL_PII_TEXT_BYTES + 1),
+            }),
+            Err(EditorialPiiFailureV1::InputTooLarge)
+        );
     }
 
     #[test]

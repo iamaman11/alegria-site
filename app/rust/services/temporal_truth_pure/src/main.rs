@@ -2,9 +2,9 @@
 //!
 //! Implements the frozen OwnerValidateV1 and OwnerOperationV1 child ABI on a
 //! distinct queue. No SQL, crawler or provider SDK is reachable. The generic
-//! V2 parent owns RunScope and route pins; the reviewed TR-01 -> TR-06
-//! Produced port additionally requires read-only native History attestation.
-//! External evidence and policy remain unauthenticated.
+//! V2 parent owns RunScope and route pins. The conditional adjudication
+//! preview accepts typed independent inputs or an attested compatible
+//! Produced assertions port. External evidence and policy remain unauthenticated.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -332,15 +332,15 @@ impl TruthHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        temporal_owner_history::attest_owner_invocation_from(
+        // This is a conditional preview, not authoritative adjudication.
+        // The installed contract and observed producer result establish type
+        // and lineage; a fixed TR-01 predecessor is not a semantic requirement.
+        temporal_owner_history::attest_owner_invocation(
             &self.client,
             &self.namespace,
             invocation,
             &execution,
             catalog,
-            &PortId::from("assertions"),
-            &BuildFactAssertionsV1::contract().reference,
-            &PortId::from("output"),
         )
         .await
     }

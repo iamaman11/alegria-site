@@ -110,7 +110,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     use seo_steps::owner_pure_operations::{
         BuildInformationArchitecture, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
         IaBuildInputV1, IaBuildOutputV1, LinkPlanInputV1, LinkPlanOutputV1,
-        OwnerPureOperation, RecommendInternalLinks,
+        OwnerPureOperation, RecommendInternalLinks, RedactEditorialPii, EditorialPiiOutputV1,
+        EditorialPiiCoverageV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -118,7 +119,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 6);
+    assert_eq!(schemas.len(), 7);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     let tree = BuildInformationArchitecture::evaluate(
         &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
@@ -151,6 +152,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_case(BuildInformationArchitecture::contract(), ia_input.to_vec(), &build_id),
         seo_steps_native_v2_case(RecommendInternalLinks::contract(), link_input, &build_id),
+        seo_steps_native_v2_case(
+            RedactEditorialPii::contract(),
+            br#"{"text":"Kitchen warranty: 5 years. Email demo@example.test"}"#.to_vec(),
+            &build_id,
+        ),
     ];
     let entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
@@ -168,7 +174,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 6);
+    assert_eq!(installed.routes.catalog().contracts().count(), cases.len());
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");
@@ -265,6 +271,12 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 let links: LinkPlanOutputV1 = serde_json::from_slice(payload).unwrap();
                 assert_eq!(links.links.len(), 2);
                 assert!(links.links.iter().all(|l| l.required && l.status == "candidate"));
+            },
+            6 => {
+                let output: EditorialPiiOutputV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.text, "Kitchen warranty: 5 years. Email [redacted:email]");
+                assert!(output.changed);
+                assert_eq!(output.coverage, EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns);
             },
             _ => unreachable!(),
         }
