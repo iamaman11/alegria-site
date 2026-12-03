@@ -23,9 +23,7 @@ use seo_steps::operation_owner_schema_json::{
     execute_seo_steps_pure, seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
-    owner_pure_contracts, BuildInformationArchitecture, BuildSeoOpportunities,
-    ExtractProceduralRules, NormalizeSerpQueries, PrepareOpportunityInput, RecommendInternalLinks,
-    RedactEditorialPii,
+    owner_pure_contracts, BuildSeoOpportunities, PrepareOpportunityInput,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
@@ -523,6 +521,10 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seo_steps::owner_pure_operations::{
+        BuildInformationArchitecture, ExtractProceduralRules, NormalizeSerpQueries,
+        RecommendInternalLinks, RedactEditorialPii,
+    };
     use operation_protocol::{
         canonical_owner_dispatch_input_bytes, checked_execution_key, owner_child_workflow_id_v2,
         ArtifactId, BoundArtifactV1, CheckedDispatch, OperationInstanceId, OperationOwnerId,

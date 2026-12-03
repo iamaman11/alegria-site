@@ -17,11 +17,10 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    BuildInformationArchitecture, BuildSeoOpportunities, EditorialPiiFailureV1, ExtractProceduralRules,
-    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
-    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
-    RedactEditorialPii,
-    SerpNormalizeFailureV1,
+    BuildInformationArchitecture, BuildSeoOpportunities, EditorialPiiFailureV1,
+    ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation,
+    PlanningFailureV1, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
+    RecommendInternalLinks, RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
