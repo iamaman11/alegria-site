@@ -87,6 +87,22 @@ typed editorial QA. Произвольный Markdown, не соответств
 отклоняется, а не молча переписывается. Проверка качества, PII и CMS —
 отдельные действия; исторические replay-контракты не меняются.
 
+ED-02 — **source declarations only** (исполняемые владельцы ещё не
+подключены): `editorial.draft.generate@1` — явный LLM provider/model,
+scope, assembly и ограничения запроса, эффект `editorial.provider.generate`,
+AtMostOnce; `editorial.draft.submit_manual@1` — типизированный ответ,
+локатор конкретного задания и исходного SHA-256, PostgreSQL owner,
+Idempotent. Оба контракта возвращают тот же строгий `editorial.draft@1`,
+что ED-03 принимает. Параметрический preflight проверяет scope, bounds,
+согласованность assembly, форму ответа; не аутентифицирует ни tenant, ни
+источники, ни исполнителя. Локальный бюджет — граница входа, не допуск
+расходов. Исторический provider adapter пока допускает retries/fallback;
+его нельзя подключать к AtMostOnce без отдельной нативной защиты и
+реального контроля стоимости/лимита. Существующий manual_llm_queue
+требует привязки к авторизованному tenant, History и доказуемому receipt.
+Нет route, ValidateOnly Child, Start, paid calls, PG writes или приёмки
+ED-02 на основании этих объявлений. Не регистрировать в pure owner.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid
