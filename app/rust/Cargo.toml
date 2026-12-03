@@ -57,6 +57,7 @@ members = [
   "services/temporal_pg_effects",
   "services/temporal_qdrant_effects",
   "services/temporal_dataforseo",
+  "services/temporal_editorial_provider",
   "services/outbox_worker",
   "services/reconcile",
   "services/cli_tools",

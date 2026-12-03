@@ -68,6 +68,9 @@ ACQUISITION_PURE_OWNER_TEMPORAL_SDKS = frozenset({
 SEO_STEPS_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_seo_steps_pure" / "Cargo.toml").resolve()
 TRUTH_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_truth_pure" / "Cargo.toml").resolve()
 SEMANTIC_PURE_OWNER_MANIFEST = TEMPORAL_SEMANTIC_PURE_SRC.parent / "Cargo.toml"
+EDITORIAL_PROVIDER_MANIFEST = (RUST_ROOT / "services" / "temporal_editorial_provider" / "Cargo.toml").resolve()
+EDITORIAL_PROVIDER_SOURCE = (EDITORIAL_PROVIDER_MANIFEST.parent / "src" / "main.rs").resolve()
+EDITORIAL_PROVIDER_SDKS = frozenset({"sqlx", "temporalio-client", "temporalio-common", "temporalio-macros", "temporalio-sdk"})
 OWNER_HISTORY_MANIFEST = (RUST_ROOT / "crates" / "temporal_owner_history" / "Cargo.toml").resolve()
 OWNER_HISTORY_SOURCE = (OWNER_HISTORY_MANIFEST.parent / "src" / "lib.rs").resolve()
 OWNER_HISTORY_SDKS = frozenset({"temporalio-client", "temporalio-common"})
@@ -213,6 +216,7 @@ MANIFEST_DEP_EXCEPTIONS = {
     TRUTH_PURE_OWNER_MANIFEST: ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     SEMANTIC_PURE_OWNER_MANIFEST.resolve(): ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     OWNER_HISTORY_MANIFEST: OWNER_HISTORY_SDKS,
+    EDITORIAL_PROVIDER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     WEB_FETCH_OWNER_MANIFEST: frozenset({"reqwest"}),
     (INTEGRATION_HARNESS_DIR / "Cargo.toml").resolve(): {
         "neo4rs",
@@ -629,6 +633,9 @@ def acquisition_pure_owner_direct_sdk_allowed(file_path: Path, pattern: re.Patte
 
 def new_site_architect_owner_sdk_allowed(file_path: Path, pattern: re.Pattern[str]) -> bool:
     return exact_temporal_sdk_source_allowed(
+        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE}),
+        sdk_set=EDITORIAL_PROVIDER_SDKS,
+    ) or exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=PURE_OWNER_RUNTIME_SOURCE_FILES,
         sdk_set=ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     ) or exact_temporal_sdk_source_allowed(
@@ -797,6 +804,17 @@ def main() -> int:
             violations.append(
                 f"native DataForSEO effect owner links unrelated `{dependency}`"
             )
+        editorial_closure, editorial_direct = workspace_dependency_closure(EDITORIAL_PROVIDER_MANIFEST)
+        for dependency in sorted(editorial_closure & (
+            DAG_PROVIDER_CRATES | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"temporal_worker", "temporal_gateway", "temporal_orchestrator", "postgres_store"}
+        )):
+            violations.append(f"editorial provider owner links unrelated `{dependency}`")
+        for dependency in sorted(editorial_direct - {
+            "editorial_core", "http_client", "operation_protocol", "temporal_owner_history",
+            "trusted_owner_catalog",
+        }):
+            violations.append(f"editorial provider owner links unexpected local crate `{dependency}`")
         for manifest in (SEO_STEPS_PURE_OWNER_MANIFEST, TRUTH_PURE_OWNER_MANIFEST):
             pure_closure, _ = workspace_dependency_closure(manifest)
             for dependency in sorted(pure_closure & (

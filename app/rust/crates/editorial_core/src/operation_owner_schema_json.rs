@@ -644,3 +644,55 @@ pub(crate) fn decode_openai_editorial_response(
         },
     ))
 }
+
+/// The generation owner emits the same central typed DTO descriptor and
+/// a receipt containing exact provider response/result identity.
+pub fn encode_editorial_generation_catalog(
+    route: &operation_protocol::PinnedOwnerRouteV1,
+) -> Result<String, EditorialEffectFailureV1> {
+    let contract = GenerateEditorialDraft::contract();
+    let schemas = editorial_effect_owner_schemas().map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    serde_json::to_string(&serde_json::json!({
+        "schema_revision": 3,
+        "entries": [{
+            "contract": contract,
+            "route": route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": schemas[&contract.reference],
+        }],
+    })).map_err(|_| EditorialEffectFailureV1::InvalidRequest)
+}
+
+#[derive(Serialize)]
+struct EditorialGenerationReceipt<'a> {
+    grant_id: &'a str,
+    dispatch_execution_key: &'a str,
+    provider: &'static str,
+    model: &'a str,
+    response_id: &'a str,
+    response_content_hash: &'a str,
+    result_sha256: &'a str,
+    result_content_hash: &'a str,
+    billable_input_tokens: u64,
+    billable_output_tokens: u32,
+    calculated_cost_usd_micros: u64,
+}
+
+pub fn encode_editorial_generation_receipt(
+    grant_id: &str,
+    dispatch_execution_key: &str,
+    model: &str,
+    result_sha256: &str,
+    result: &crate::generation::ValidatedOpenAiEditorialResult,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    serde_json::to_vec(&EditorialGenerationReceipt {
+        grant_id, dispatch_execution_key, provider: "openai", model,
+        response_id: &result.response_id,
+        response_content_hash: &result.response_content_hash,
+        result_sha256,
+        result_content_hash: &result.draft_content_hash,
+        billable_input_tokens: result.usage.billable_input_tokens,
+        billable_output_tokens: result.usage.billable_output_tokens,
+        calculated_cost_usd_micros: result.actual_cost_usd_micros,
+    }).map_err(|_| EditorialEffectFailureV1::InvalidDraft)
+}

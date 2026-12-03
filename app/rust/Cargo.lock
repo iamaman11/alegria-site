@@ -5579,6 +5579,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "temporal_editorial_provider"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editorial_core",
+ "http_client",
+ "operation_protocol",
+ "sqlx",
+ "temporal_owner_history",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-macros",
+ "temporalio-sdk",
+ "temporalio-workflow",
+ "tokio",
+ "trusted_owner_catalog",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "temporal_owner_history"
 version = "0.1.0"
 dependencies = [
