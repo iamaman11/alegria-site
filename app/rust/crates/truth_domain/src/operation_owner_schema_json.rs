@@ -705,10 +705,7 @@ mod wire_tests {
         let mut external_artifacts = BTreeMap::new();
         let mut admitted = BTreeMap::new();
         let mut inputs = BTreeMap::new();
-        for (port, payload) in [
-            ("task", task.as_bytes()),
-            ("decision", decision.as_slice()),
-        ] {
+        for (port, payload) in [("task", task.as_bytes()), ("decision", decision.as_slice())] {
             let port = PortId::from(port);
             let artifact = ArtifactId::from(port.as_str());
             let schema = contract.inputs[&port].clone();

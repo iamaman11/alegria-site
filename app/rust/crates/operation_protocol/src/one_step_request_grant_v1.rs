@@ -552,7 +552,13 @@ mod tests {
         .is_err());
 
         let mut changed = run.clone();
-        changed.admitted.values_mut().next().unwrap().payload.push(32);
+        changed
+            .admitted
+            .values_mut()
+            .next()
+            .unwrap()
+            .payload
+            .push(32);
         assert!(verify_confirmed_one_step_request_for_effect_v1(
             &grant, &changed, &routes, &policy, NOW
         )
@@ -561,7 +567,11 @@ mod tests {
         wrong_policy.principal_id = "another-user".into();
         assert!(matches!(
             verify_confirmed_one_step_request_for_effect_v1(
-                &grant, &run, &routes, &wrong_policy, NOW
+                &grant,
+                &run,
+                &routes,
+                &wrong_policy,
+                NOW
             ),
             Err(OneStepRequestGrantErrorV1::UnauthorizedPrincipal)
         ));
@@ -577,9 +587,7 @@ mod tests {
         ));
         grant.revoked_at_unix_seconds = Some(NOW);
         assert!(matches!(
-            verify_confirmed_one_step_request_for_effect_v1(
-                &grant, &run, &routes, &policy, NOW
-            ),
+            verify_confirmed_one_step_request_for_effect_v1(&grant, &run, &routes, &policy, NOW),
             Err(OneStepRequestGrantErrorV1::Revoked)
         ));
     }
