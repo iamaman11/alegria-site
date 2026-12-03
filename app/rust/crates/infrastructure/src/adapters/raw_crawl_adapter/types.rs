@@ -20,7 +20,7 @@ use truth_domain::persisted_candidates::{
 };
 use primitives::hash::blake3_hex;
 use primitives::hash::content_hash_v1;
-use acquisition::html_sections::{bounded_raw_sections, extract_meta_typed, extract_sections_typed, HtmlSection};
+use acquisition::html_sections::{bounded_raw_sections, extract_meta_typed, extract_sections_typed, MAX_RAW_SECTION_BYTES};
 use primitives::qdrant_point_id::qdrant_point_id_v1;
 use truth_domain::truth_candidates::{
     validate_truth_candidate, TruthCandidateRuntime, TruthParamValue,

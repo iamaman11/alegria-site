@@ -702,7 +702,13 @@ def check() -> None:
     pg_runner = runner_blocks["rust-pg-e2e"]
     assert pg_runner.count("name: rust-e2e-v3-${{ github.sha }}") == 1
     assert pg_runner.count('--kind v3 --source-sha "$GITHUB_SHA"') == 1
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 3
+    # The reviewed PG-to-Acquisition composition also installs the same
+    # independently compiled Acquisition artifact for verify_d only.
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 4
+    assert pg_runner.count('name: rust-e2e-acquisition-pure-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind acquisition_pure --source-sha "$GITHUB_SHA"') == 1
+    assert "if: matrix.shard == 'verify_d'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
+    assert "name: Authenticate exact Acquisition executable for PG Truth composition\n        if: matrix.shard == 'verify_d'" in pg_runner
     assert "if: matrix.shard == 'pg_temporal'\n        with:\n          name: rust-e2e-v3-" not in pg_runner
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "outbox", "truth"):

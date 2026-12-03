@@ -208,7 +208,7 @@ class ImpactFixtures(unittest.TestCase):
 
         The separate pure-owner binary is an isolated leaf; the exact known
         JSON policy/checker and operator README must not turn it into a global
-        Cargo rebuild, but all three real Temporal E2E suites stay mandatory.
+        Cargo rebuild, but all dependent live suites (including PG to Acquisition) stay mandatory.
         """
         leaf = "temporal_acquisition_pure"
         owners = {**self.owners, "app/rust/services/temporal_acquisition_pure": leaf}
@@ -237,6 +237,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(report["affected_crates"], [leaf])
         self.assertEqual(set(report["selected_suites"]), {
             "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",
+            "pg_effect_v3",
         })
         self.assertEqual(set(report["selected_ci_jobs"]), {
             "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e",
