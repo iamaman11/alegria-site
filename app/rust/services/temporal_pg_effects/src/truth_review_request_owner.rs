@@ -5,9 +5,9 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
-    OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
-    DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
+    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::truth_review_effect_v3::{
     assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
@@ -416,9 +416,26 @@ impl ReviewRequestOwner {
         let run = Uuid::parse_str(&checked.scope.run_id)
             .map_err(|_| terminal(Failure::InvalidEnvelope))?;
         let mut tx = self.pool.begin().await.map_err(sql_error)?;
-        let (receipt, task_key, context_key, candidate_id, source_snapshot_hash,
-            claim_digest, decision, queue_state, recording): (
-            Uuid, String, String, String, String, String, String, String, String,
+        let (
+            receipt,
+            task_key,
+            context_key,
+            candidate_id,
+            source_snapshot_hash,
+            claim_digest,
+            decision,
+            queue_state,
+            recording,
+        ): (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
         ) = sqlx::query_as(
             "SELECT * FROM pipeline.execute_truth_review_submit_v1($1,$2,$3,$4,$5,$6,$7)",
         )
@@ -450,9 +467,11 @@ impl ReviewRequestOwner {
                 _ => return Err(terminal(Failure::ReceiptConflict)),
             },
         };
-        let (port, payload) =
-            encode_pg_truth_review_write_output(&input, &TruthReviewWriteOutputV1::Recorded(output))
-                .map_err(terminal)?;
+        let (port, payload) = encode_pg_truth_review_write_output(
+            &input,
+            &TruthReviewWriteOutputV1::Recorded(output),
+        )
+        .map_err(terminal)?;
         let receipt_bytes = serde_json::to_vec(&SubmitReceipt {
             receipt_id: receipt,
             dispatch_execution_key: &checked.execution_key,

@@ -469,13 +469,16 @@ impl AlegriaOwnerOperationV1Workflow {
                 )
                 .await?);
         }
-        if invocation.checked_dispatch.operation.id.as_str() == truth_review_request_owner::SUBMIT_ID
+        if invocation.checked_dispatch.operation.id.as_str()
+            == truth_review_request_owner::SUBMIT_ID
         {
-            truth_review_request_owner::prepare_submit_invocation(&invocation).map_err(|failure| {
-                temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
-                )
-            })?;
+            truth_review_request_owner::prepare_submit_invocation(&invocation).map_err(
+                |failure| {
+                    temporalio_sdk::WorkflowTermination::failed_application(
+                        ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                    )
+                },
+            )?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
             options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
             options.retry_policy = Some(
@@ -1147,9 +1150,12 @@ async fn main() -> Result<()> {
         review_request.is_none() || generic_enabled,
         "Truth review request requires the existing generic PG owner queue"
     );
-    let review_submit =
-        truth_review_request_owner::ReviewRequestOwner::submit_from_env(&pool, client.clone(), &namespace)
-            .await?;
+    let review_submit = truth_review_request_owner::ReviewRequestOwner::submit_from_env(
+        &pool,
+        client.clone(),
+        &namespace,
+    )
+    .await?;
     anyhow::ensure!(
         review_submit.is_none() || generic_enabled,
         "Truth review submit requires the existing generic PG owner queue"
