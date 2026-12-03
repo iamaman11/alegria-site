@@ -77,6 +77,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<AssessEditorialDraftQuality>()?;
     catalog.register::<AssessEditorialPageAdmissibility>()?;
     catalog.register::<AssembleEditorialDraft>()?;
+    catalog.register::<NormalizeEditorialDraft>()?;
     Ok(catalog)
 }
 
@@ -1772,6 +1773,166 @@ impl OwnerPureOperation for AssembleEditorialDraft {
     }
 }
 
+/// ED-03: canonicalize the form of an existing draft without supplying
+/// missing prose or references, authenticating evidence, or changing CMS state.
+/// The original source quotations and claim ledger remain byte-for-byte intact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialDraftInputV1 {
+    pub page_node_key: String,
+    pub draft_key: String,
+    pub title: String,
+    pub meta_description: String,
+    pub draft: seo_domain::draft_quality::operations::DraftQualityInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialNormalizedRevisionV1 {
+    pub normalized: EditorialDraftInputV1,
+    pub body_blake3: String,
+    pub evidence_basis: EditorialContractEvidenceV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialNormalizationFailureV1 {
+    InvalidIdentity,
+    InvalidSection,
+    DuplicateRole,
+    InconsistentContent,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialNormalizationFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidIdentity => write!(f, "invalid draft identity, title or locale"),
+            Self::InvalidSection => write!(f, "invalid section role, heading or required roles"),
+            Self::DuplicateRole => write!(f, "duplicate draft section or block role"),
+            Self::InconsistentContent => write!(f, "draft body, sections and blocks disagree"),
+            Self::InputLimitExceeded => write!(f, "draft exceeds collection limits"),
+        }
+    }
+}
+
+impl Error for EditorialNormalizationFailureV1 {}
+
+pub struct NormalizeEditorialDraft;
+
+impl Operation for NormalizeEditorialDraft {
+    type Input = EditorialDraftInputV1;
+    type Output = EditorialNormalizedRevisionV1;
+    type Failure = EditorialNormalizationFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.draft.normalize",
+            "editorial.draft",
+            "editorial.revision",
+        )
+    }
+}
+
+fn canonical_editorial_newlines(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+impl OwnerPureOperation for NormalizeEditorialDraft {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::editorial::block_type_for_role;
+
+        let mut normalized = input.clone();
+        let draft = &mut normalized.draft;
+        if draft.sections.len() > 128
+            || draft.blocks.len() > 128
+            || draft.expected_required_sections.len() > 64
+            || draft.claims.len() > 256
+            || draft.traceability.len() > 256
+            || draft.verified_support.len() > 256
+            || draft.supported_fragments.len() > 256
+        {
+            return Err(EditorialNormalizationFailureV1::InputLimitExceeded);
+        }
+        let identity = |value: &str| {
+            !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+        };
+        if !identity(&normalized.page_node_key)
+            || !identity(&normalized.draft_key)
+            || !identity(&normalized.title)
+            || !identity(&draft.locale)
+        {
+            return Err(EditorialNormalizationFailureV1::InvalidIdentity);
+        }
+        let mut required = BTreeSet::new();
+        if draft.expected_required_sections.is_empty()
+            || draft
+                .expected_required_sections
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !required.insert(role.as_str()))
+        {
+            return Err(EditorialNormalizationFailureV1::InvalidSection);
+        }
+        let mut roles = BTreeSet::new();
+        for section in &mut draft.sections {
+            if !canonical_editorial_role(&section.role) || !identity(&section.heading) {
+                return Err(EditorialNormalizationFailureV1::InvalidSection);
+            }
+            if !roles.insert(section.role.clone()) {
+                return Err(EditorialNormalizationFailureV1::DuplicateRole);
+            }
+            section.body_markdown = canonical_editorial_newlines(&section.body_markdown);
+        }
+        let mut blocks_by_role = BTreeMap::new();
+        for mut block in std::mem::take(&mut draft.blocks) {
+            if !canonical_editorial_role(&block.role) {
+                return Err(EditorialNormalizationFailureV1::InvalidSection);
+            }
+            block.markdown = canonical_editorial_newlines(&block.markdown);
+            block.block_type = block_type_for_role(&block.role).to_owned();
+            let role = block.role.clone();
+            if blocks_by_role.insert(role, block).is_some() {
+                return Err(EditorialNormalizationFailureV1::DuplicateRole);
+            }
+        }
+        // Match the existing canonical typed editorial body rule. Never
+        // discard arbitrary prose or fill in missing sections from evidence.
+        for section in &draft.sections {
+            let block = blocks_by_role
+                .remove(&section.role)
+                .ok_or(EditorialNormalizationFailureV1::InconsistentContent)?;
+            if block.heading != section.heading
+                || block.markdown != section.body_markdown
+                || block.support_refs != section.support_refs
+                || block.required != section.required
+            {
+                return Err(EditorialNormalizationFailureV1::InconsistentContent);
+            }
+            draft.blocks.push(block);
+        }
+        if !blocks_by_role.is_empty() || draft.sections.is_empty() {
+            return Err(EditorialNormalizationFailureV1::InconsistentContent);
+        }
+        let sections_body = draft
+            .sections
+            .iter()
+            .map(|section| format!("## {}\n\n{}\n", section.heading, section.body_markdown))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = format!("# {}\n\n{}", normalized.title, sections_body);
+        if canonical_editorial_newlines(&draft.body_markdown) != body {
+            return Err(EditorialNormalizationFailureV1::InconsistentContent);
+        }
+        draft.body_markdown = body;
+        let body_blake3 = primitives::hash::content_hash_v1(&draft.body_markdown);
+        Ok(EditorialNormalizedRevisionV1 {
+            normalized,
+            body_blake3,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1812,6 +1973,9 @@ mod tests {
         typed_schema::<EditorialAssemblyInputV1>();
         typed_schema::<EditorialAssemblyOutputV1>();
         typed_schema::<EditorialAssemblyFailureV1>();
+        typed_schema::<EditorialDraftInputV1>();
+        typed_schema::<EditorialNormalizedRevisionV1>();
+        typed_schema::<EditorialNormalizationFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
@@ -1824,6 +1988,7 @@ mod tests {
             AssessEditorialDraftQuality::contract(),
             AssessEditorialPageAdmissibility::contract(),
             AssembleEditorialDraft::contract(),
+            NormalizeEditorialDraft::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -1832,7 +1997,73 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 11);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 12);
+    }
+
+    #[test]
+    fn draft_normalization_preserves_content_and_is_idempotent() {
+        use seo_domain::content_contract::operations::ContentBlockInput;
+        use seo_domain::draft_quality::operations::{DraftQualityInput, DraftSectionInput};
+
+        let mut input = EditorialDraftInputV1 {
+            page_node_key: "kitchen".into(),
+            draft_key: "draft-1".into(),
+            title: "Kitchen warranty".into(),
+            meta_description: "Warranty terms".into(),
+            draft: DraftQualityInput {
+                body_markdown: "# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n"
+                    .into(),
+                locale: "en".into(),
+                truth_snapshot_ref: "snapshot-1".into(),
+                schema_markup_json: String::new(),
+                sections: vec![DraftSectionInput {
+                    role: "overview".into(),
+                    heading: "Coverage".into(),
+                    body_markdown: "Five years".into(),
+                    support_refs: vec!["source-1".into()],
+                    required: true,
+                }],
+                expected_required_sections: vec!["overview".into()],
+                blocks: vec![ContentBlockInput {
+                    role: "overview".into(),
+                    block_type: "incorrect".into(),
+                    heading: "Coverage".into(),
+                    markdown: "Five years".into(),
+                    support_refs: vec!["source-1".into()],
+                    required: true,
+                }],
+                claims: Vec::new(),
+                traceability: Vec::new(),
+                verified_support: Vec::new(),
+                supported_fragments: Vec::new(),
+            },
+        };
+        let output = NormalizeEditorialDraft::evaluate(&input).unwrap();
+        assert_eq!(output.normalized.draft.blocks[0].block_type, "prose");
+        assert_eq!(
+            output.normalized.draft.body_markdown,
+            "# Kitchen warranty\n\n## Coverage\n\nFive years\n"
+        );
+        assert_eq!(output.normalized.draft.claims, input.draft.claims);
+        assert_eq!(
+            output.normalized.draft.sections[0].support_refs,
+            input.draft.sections[0].support_refs
+        );
+        assert_eq!(
+            NormalizeEditorialDraft::evaluate(&output.normalized).unwrap(),
+            output
+        );
+        input.draft.blocks[0].markdown = "Ten years".into();
+        assert_eq!(
+            NormalizeEditorialDraft::evaluate(&input),
+            Err(EditorialNormalizationFailureV1::InconsistentContent)
+        );
+        input.draft.blocks[0].markdown = "Five years".into();
+        input.draft.body_markdown.push_str("Undeclared content");
+        assert_eq!(
+            NormalizeEditorialDraft::evaluate(&input),
+            Err(EditorialNormalizationFailureV1::InconsistentContent)
+        );
     }
 
     #[test]

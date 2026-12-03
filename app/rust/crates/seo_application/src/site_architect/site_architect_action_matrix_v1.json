@@ -86,7 +86,8 @@
     "editorial.content_contract.validate@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
     "editorial.draft_quality.validate@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
     "editorial.page_admissibility.check@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
-    "editorial.draft.assemble@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs"
+    "editorial.draft.assemble@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
+    "editorial.draft.normalize@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs"
   },
   "proposed_ports": {
     "acquisition.pdf.parse@1": {"inputs": {"source": {"id": "evidence.pdf_snapshot", "revision": 1}}, "outputs": {"sections": {"id": "acquisition.document_sections", "revision": 1}}},
@@ -103,7 +104,6 @@
     "planning.site_plan.commit@1": {"inputs": {"changes": {"id": "planning.site_changes", "revision": 1}}, "outputs": {"receipt": {"id": "planning.plan_receipt", "revision": 1}}},
     "editorial.draft.generate@1": {"inputs": {"assembly": {"id": "editorial.draft_assembly", "revision": 1}}, "outputs": {"draft": {"id": "editorial.draft", "revision": 1}}},
     "editorial.draft.submit_manual@1": {"inputs": {"assembly": {"id": "editorial.draft_assembly", "revision": 1}, "submission": {"id": "editorial.manual_submission", "revision": 1}}, "outputs": {"draft": {"id": "editorial.draft", "revision": 1}}},
-    "editorial.draft.normalize@1": {"inputs": {"draft": {"id": "editorial.draft", "revision": 1}}, "outputs": {"revision": {"id": "editorial.revision", "revision": 1}}},
     "cms.review.request@1": {"inputs": {"revision": {"id": "editorial.revision", "revision": 1}, "assessment": {"id": "editorial.admissibility", "revision": 1}}, "outputs": {"request": {"id": "cms.review_request", "revision": 1}}},
     "cms.review.decision.check@1": {"inputs": {"request": {"id": "cms.review_request", "revision": 1}, "decision": {"id": "cms.editor_decision", "revision": 1}}, "outputs": {"decision": {"id": "cms.checked_decision", "revision": 1}}},
     "cms.review.decision.commit@1": {"inputs": {"decision": {"id": "cms.checked_decision", "revision": 1}}, "outputs": {"receipt": {"id": "cms.decision_receipt", "revision": 1}}},

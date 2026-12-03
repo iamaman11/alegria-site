@@ -19,11 +19,11 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
-    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialPageAdmissibilityFailureV1,
-    EditorialPiiFailureV1, EditorialQualityFailureV1, ExtractProceduralRules, NormalizeSerpQueries,
-    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
-    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
-    SerpNormalizeFailureV1,
+    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialNormalizationFailureV1,
+    EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1, EditorialQualityFailureV1,
+    ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries, OpportunityBuildFailureV1,
+    OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
+    RecommendInternalLinks, RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &AssembleEditorialDraft::contract().reference {
         return evaluate::<AssembleEditorialDraft>(payload);
+    }
+    if operation == &NormalizeEditorialDraft::contract().reference {
+        return evaluate::<NormalizeEditorialDraft>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -285,6 +288,13 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<NormalizeEditorialDraft>(descriptor::<EditorialNormalizationFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.draft_normalization_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -300,7 +310,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 11);
+        assert_eq!(schemas.len(), 12);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -314,6 +324,7 @@ mod tests {
                 AssessEditorialDraftQuality::contract(),
                 AssessEditorialPageAdmissibility::contract(),
                 AssembleEditorialDraft::contract(),
+                NormalizeEditorialDraft::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -351,6 +362,7 @@ mod tests {
             AssessEditorialDraftQuality::contract().reference,
             AssessEditorialPageAdmissibility::contract().reference,
             AssembleEditorialDraft::contract().reference,
+            NormalizeEditorialDraft::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -361,6 +373,24 @@ mod tests {
             );
             assert_ne!(schema, Value::Bool(false));
         }
+    }
+
+    #[test]
+    fn draft_normalization_wire_rejects_inconsistent_content_and_authority() {
+        let op = NormalizeEditorialDraft::contract().reference;
+        let input = br#"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Warranty terms","draft":{"body_markdown":"# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"incorrect","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#;
+        assert!(execute_seo_steps_pure(&op, input).is_ok());
+        let invalid = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"markdown\":\"Five years\"", "\"markdown\":\"Ten years\"");
+        assert!(validate_seo_steps_pure_input(&op, invalid.as_bytes()).is_err());
+        let forged = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"draft_key\":\"draft-1\"", "\"draft_key\":\"draft-1\",\"approved\":true");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
     }
 
     #[test]

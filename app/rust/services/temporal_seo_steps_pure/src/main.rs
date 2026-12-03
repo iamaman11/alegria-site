@@ -530,11 +530,11 @@ mod tests {
     use seo_steps::owner_pure_operations::{
         AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
         AssessEditorialPageAdmissibility, BuildInformationArchitecture, ExtractProceduralRules,
-        NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
+        NormalizeEditorialDraft, NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 11] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 12] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -573,6 +573,10 @@ mod tests {
             (
                 AssembleEditorialDraft::contract().reference,
                 br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#,
+            ),
+            (
+                NormalizeEditorialDraft::contract().reference,
+                br#"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Warranty terms","draft":{"body_markdown":"# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"incorrect","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#,
             ),
         ]
     }

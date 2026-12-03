@@ -116,6 +116,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         EditorialQualityAssessmentV1, EditorialQualityStatusV1, AssessEditorialPageAdmissibility,
         EditorialPageAdmissibilityOutputV1, EditorialPageAdmissibilityStatusV1,
         AssembleEditorialDraft, EditorialAssemblyOutputV1, EditorialAssemblyStatusV1,
+        NormalizeEditorialDraft, EditorialNormalizedRevisionV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -123,7 +124,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 11);
+    assert_eq!(schemas.len(), 12);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     let tree = BuildInformationArchitecture::evaluate(
         &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
@@ -179,6 +180,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             AssembleEditorialDraft::contract(),
             br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            NormalizeEditorialDraft::contract(),
+            br#"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Warranty terms","draft":{"body_markdown":"# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"incorrect","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -328,6 +334,14 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.status, EditorialAssemblyStatusV1::MissingRequiredSupport);
                 assert_eq!(output.blocks.len(), 1);
                 assert_eq!(output.missing_required_roles, vec!["overview"]);
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+            },
+            11 => {
+                let output: EditorialNormalizedRevisionV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.normalized.draft_key, "draft-1");
+                assert_eq!(output.normalized.draft.blocks[0].block_type, "prose");
+                assert_eq!(output.normalized.draft.body_markdown, "# Kitchen warranty\n\n## Coverage\n\nFive years\n");
+                assert_eq!(output.body_blake3.len(), 64);
                 assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
             },
             _ => unreachable!(),
