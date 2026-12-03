@@ -16,6 +16,7 @@ e2e = [
   "dep:integration_data_fixtures",
   "integration_data_fixtures/pg",
   "dep:integration_harness",
+  "dep:operation_protocol",
   "dep:pg_runtime_ports",
   "dep:reqwest",
   "dep:seo_application",
@@ -36,6 +37,7 @@ contracts = { path = "../contracts", optional = true }
 infrastructure = { path = "../infrastructure", optional = true }
 integration_data_fixtures = { path = "../integration_data_fixtures", optional = true }
 integration_harness = { path = "../integration_harness", default-features = false, optional = true }
+operation_protocol = { path = "../operation_protocol", optional = true }
 pg_runtime_ports = { path = "../pg_runtime_ports", optional = true }
 reqwest = { workspace = true, optional = true, features = ["json", "rustls"] }
 seo_application = { path = "../seo_application", optional = true }

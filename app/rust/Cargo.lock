@@ -2286,6 +2286,7 @@ dependencies = [
  "infrastructure",
  "integration_data_fixtures",
  "integration_harness",
+ "operation_protocol",
  "pg_runtime_ports",
  "reqwest 0.13.5",
  "seo_application",
