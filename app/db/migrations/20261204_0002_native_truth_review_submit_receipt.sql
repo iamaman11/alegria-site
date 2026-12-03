@@ -41,7 +41,8 @@ CREATE FUNCTION pipeline.execute_truth_review_submit_v1(
     p_run UUID,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,
     p_parent BYTEA,p_task BYTEA,p_decision BYTEA)
 RETURNS TABLE(receipt_id UUID,task_key TEXT,context_key TEXT,candidate_id TEXT,
-    source_snapshot_hash TEXT,claim_digest TEXT,decision TEXT,queue_state TEXT,recording TEXT)
+    source_snapshot_hash TEXT,claim_digest TEXT,decision TEXT,queue_state TEXT,recording TEXT,
+    expected_task_hash TEXT,expected_decision_hash TEXT,expected_command_hash TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
@@ -178,9 +179,12 @@ BEGIN
        OR v_parent->'owner_commands'->v_instance->>'owner' IS DISTINCT FROM 'postgres_store'
        OR v_parent->'owner_commands'->v_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->v_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR g.expected_start->'command_hashes'->>v_instance IS DISTINCT FROM encode(public.digest('{}','sha256'),'hex')
-       OR g.expected_start->'source_payload_hashes' IS DISTINCT FROM
-            jsonb_build_object(v_task_artifact,v_task_sha,v_decision_artifact,v_decision_sha)
+       -- Protocol hashes are BLAKE3, not the database's SHA-256 receipts.
+       -- The owner validates the returned sealed hashes before COMMIT.
+       OR NOT (g.expected_start->'command_hashes' ? v_instance)
+       OR (SELECT count(*) FROM jsonb_object_keys(g.expected_start->'command_hashes'))<>1
+       OR NOT (g.expected_start->'source_payload_hashes' ?& ARRAY[v_task_artifact,v_decision_artifact])
+       OR (SELECT count(*) FROM jsonb_object_keys(g.expected_start->'source_payload_hashes'))<>2
        OR v_parent->'admitted'->v_task_artifact->'schema' IS DISTINCT FROM '{"id":"truth.review_task","revision":1}'::jsonb
        OR v_parent->'admitted'->v_decision_artifact->'schema' IS DISTINCT FROM '{"id":"truth.reviewer_decision","revision":1}'::jsonb
        OR v_parent->'admitted'->v_task_artifact->'scope' IS DISTINCT FROM v_parent #> '{plan,scope}'
@@ -217,7 +221,10 @@ BEGIN
         RETURNING rr.* INTO r;
     END IF;
     RETURN QUERY SELECT r.receipt_id,r.task_key,r.context_key,r.candidate_id,r.source_snapshot_hash,
-        r.claim_digest,r.decision,r.queue_state,r.recording;
+        r.claim_digest,r.decision,r.queue_state,r.recording,
+        g.expected_start->'source_payload_hashes'->>v_task_artifact,
+        g.expected_start->'source_payload_hashes'->>v_decision_artifact,
+        g.expected_start->'command_hashes'->>v_instance;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.execute_truth_review_submit_v1(UUID,TEXT,TEXT,TEXT,BYTEA,BYTEA,BYTEA) FROM PUBLIC;

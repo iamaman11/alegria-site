@@ -426,8 +426,14 @@ impl ReviewRequestOwner {
             decision,
             queue_state,
             recording,
+            expected_task_hash,
+            expected_decision_hash,
+            expected_command_hash,
         ): (
             Uuid,
+            String,
+            String,
+            String,
             String,
             String,
             String,
@@ -449,6 +455,12 @@ impl ReviewRequestOwner {
         .fetch_one(&mut *tx)
         .await
         .map_err(sql_error)?;
+        if expected_task_hash != owner_content_hash(task_bytes)
+            || expected_decision_hash != owner_content_hash(decision_bytes)
+            || expected_command_hash != owner_content_hash(&invocation.command_bytes)
+        {
+            return Err(terminal(Failure::AdmissionDenied));
+        }
         let output = TruthReviewRecordedV1 {
             task: TruthReviewTaskIdentityV1 {
                 task_key,
