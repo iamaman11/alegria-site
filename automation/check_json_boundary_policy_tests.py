@@ -253,13 +253,14 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertFalse(is_allowed_json_boundary(ROOT / relative))
 
-    def test_only_five_reviewed_pg_wire_test_files_are_exempt(self) -> None:
+    def test_only_six_reviewed_pg_wire_test_files_are_exempt(self) -> None:
         self.assertEqual(PG_V3_E2E_HISTORY_TEST_BOUNDARIES, {
             "app/rust/crates/integration_pg_v3_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_temporal_cross_queue_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v5_ordered_children_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
         })
         for relative in PG_V3_E2E_HISTORY_TEST_BOUNDARIES:
             with self.subTest(relative=relative):
