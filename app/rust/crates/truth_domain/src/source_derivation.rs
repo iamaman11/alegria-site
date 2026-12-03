@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use source_section_contracts::{raw_section_chunks, DocumentSectionsV1, MAX_RAW_SECTION_BYTES};
 
 use crate::operations::{
-    BuildFactAssertionsInputV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
-    FactSourceV1, PureTruthOperation,
+    BuildFactAssertionsInputV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1, FactSourceV1,
+    PureTruthOperation,
 };
 use crate::source_observation_contract::TruthSourceObservationV1;
 
@@ -178,7 +178,10 @@ mod tests {
             Ok(()),
         );
         assert_eq!(
-            match_section_derivation(&observation("Last section", "Warranty", usize::MAX), &derived),
+            match_section_derivation(
+                &observation("Last section", "Warranty", usize::MAX),
+                &derived
+            ),
             Err(SourceDerivationErrorV1::MissingSection),
         );
     }
@@ -195,17 +198,32 @@ mod tests {
         let observed = observation("Furniture warranty is 5 years.", "Furniture", 0);
         assert_eq!(match_section_derivation(&observed, &derived), Ok(()));
         let forged = observation("Furniture warranty is 99 years.", "Furniture", 0);
-        assert_eq!(match_section_derivation(&forged, &derived), Err(Error::TextMismatch));
+        assert_eq!(
+            match_section_derivation(&forged, &derived),
+            Err(Error::TextMismatch)
+        );
         let mut wrong = observed.clone();
         wrong.section_order = 1;
-        assert_eq!(match_section_derivation(&wrong, &derived), Err(Error::LocationMismatch));
+        assert_eq!(
+            match_section_derivation(&wrong, &derived),
+            Err(Error::LocationMismatch)
+        );
         wrong = observed.clone();
         wrong.section_hash = "bad".into();
-        assert_eq!(match_section_derivation(&wrong, &derived), Err(Error::InvalidObservation));
+        assert_eq!(
+            match_section_derivation(&wrong, &derived),
+            Err(Error::InvalidObservation)
+        );
         wrong = observed.clone();
         wrong.section_type = DocumentSectionTypeV1::Fees;
-        assert_eq!(match_section_derivation(&wrong, &derived), Err(Error::LocationMismatch));
+        assert_eq!(
+            match_section_derivation(&wrong, &derived),
+            Err(Error::LocationMismatch)
+        );
         derived.sections[1].content_hash = "bad".into();
-        assert_eq!(match_section_derivation(&observed, &derived), Err(Error::InvalidDerivedSection));
+        assert_eq!(
+            match_section_derivation(&observed, &derived),
+            Err(Error::InvalidDerivedSection)
+        );
     }
 }

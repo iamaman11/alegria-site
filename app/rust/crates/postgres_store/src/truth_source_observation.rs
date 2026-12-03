@@ -16,8 +16,7 @@ use truth_domain::operations::{
 };
 use truth_domain::source_observation_contract::{
     DocumentSectionTypeV1, HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1,
-    TruthSourceObservationV1,
-    TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
+    TruthSourceObservationV1, TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
 };
 use uuid::Uuid;
 
@@ -291,8 +290,8 @@ fn decode_observation(
     let heading_level: i16 = row.try_get("heading_level").map_err(database_error)?;
     let heading_path: String = row.try_get("heading_path").map_err(database_error)?;
     let section_type: String = row.try_get("section_type").map_err(database_error)?;
-    let section_type = DocumentSectionTypeV1::from_storage_label(&section_type)
-        .ok_or(Error::SourceUnavailable)?;
+    let section_type =
+        DocumentSectionTypeV1::from_storage_label(&section_type).ok_or(Error::SourceUnavailable)?;
     if section_order < 0 || !(0..=4).contains(&heading_level) || heading_path.trim().is_empty() {
         return Err(Error::SourceUnavailable);
     }
