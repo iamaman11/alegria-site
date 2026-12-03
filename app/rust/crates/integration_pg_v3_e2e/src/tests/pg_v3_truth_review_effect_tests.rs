@@ -1250,5 +1250,237 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
         .unwrap();
     assert_eq!(registered, 0, "raw persistence must not mint source authority");
     eprintln!("CI_PG_RAW_SNAPSHOT_TRANSACTION_BOUNDARY=PASS");
+    pg_v3_native_exact_review_request(&postgres).await;
     eprintln!("CI_PG_V3_POSTGRES_E2E=PASS");
+}
+
+#[cfg(unix)]
+async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1,
+        ArtifactBinding, ContractCatalog, ExecutionPlan, ExternalArtifact, Operation,
+        OperationDagReceiptV1, OperationDagRunV6, OperationNode, OwnerCommandWireV1,
+        PinnedOwnerRouteV1, PlanHash, RunScope, OPERATION_DAG_PARENT_QUEUE_V2,
+        OPERATION_DAG_PARENT_TYPE_V2, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
+    };
+    use std::{collections::{BTreeMap,BTreeSet},io::Write,os::unix::fs::OpenOptionsExt};
+    use temporalio_client::WorkflowDescribeOptions;
+    use temporalio_common::data_converters::{PayloadConverter,RawValue};
+    use truth_domain::{
+        operation_owner_schema_json::pg_truth_review_write_schemas,
+        review_decisions::{TruthReviewRequestInputV1,TruthReviewTaskIdentityV1},
+        review_write_contract::RequestTruthReviewV1,
+    };
+
+    for migration in [
+        include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261125_0018_pg_generic_owner_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0019_qdrant_generic_owner_v3.sql"),
+        include_str!("../../../../../db/migrations/20261125_0020_operation_dag_run_governance_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0021_pg_vector_projection_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0022_pg_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
+        include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
+        include_str!("../../../../../db/migrations/20261203_0013_native_truth_review_request_receipt.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+    let fixture=pg_v3_seed_review_fixture(&pg.pool).await;
+    let tenant=&fixture.command.scope.tenant_id;
+    let context=&fixture.command.context_key;
+    let marker=Uuid::new_v4().simple().to_string();
+    let business=format!("rr_business_{marker}");
+    let governance=format!("rr_governance_{marker}");
+    let owner=format!("rr_owner_{marker}");
+    let password="disposable_exact_review_request";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {business} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {owner} LOGIN NOINHERIT PASSWORD '{password}';
+         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{owner};
+         GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
+         GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
+         GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {governance};
+         GRANT EXECUTE ON FUNCTION pipeline.execute_truth_review_request_v1(
+            uuid,text,text,text,text,text,bytea,bytea) TO {owner};"
+    ))).execute(&pg.pool).await.unwrap();
+    for role in [&business,&governance,&owner] {
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(role).bind(tenant).execute(&pg.pool).await.unwrap();
+    }
+    let dsn=|role:&str|pg.database_url.replacen("postgres://postgres:postgres_password@",
+        &format!("postgres://{role}:{password}@"),1);
+    let business_pool=sqlx::PgPool::connect(&dsn(&business)).await.unwrap();
+    let governance_pool=sqlx::PgPool::connect(&dsn(&governance)).await.unwrap();
+    let owner_dsn=dsn(&owner);
+    let owner_pool=sqlx::PgPool::connect(&owner_dsn).await.unwrap();
+    assert!(sqlx::query("SELECT * FROM site.seo_hitl_tasks").fetch_all(&owner_pool).await.is_err());
+    assert!(sqlx::query("SELECT * FROM pipeline.truth_review_request_receipts_v1")
+        .fetch_all(&owner_pool).await.is_err());
+    let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(pg).await;
+
+    let build=env::var("GITHUB_SHA").expect("exact-source CI binary");
+    assert_eq!(env::var("ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK").as_deref(),Ok("true"));
+    let worker_bin=pg_v3_effect_worker_binary();
+    let parent_bin=PathBuf::from(env::var_os("INTEGRATION_EFFECT_DAG_WORKER_BIN").unwrap());
+    let export=Command::new(&worker_bin).arg("--export-truth-review-request-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(export.status.success(),"exact review catalog export failed");
+    let document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
+    let entries=document["entries"].as_array().unwrap();
+    assert_eq!(entries.len(),1);
+    let contract=RequestTruthReviewV1::contract();
+    assert_eq!(entries[0]["contract"],serde_json::to_value(&contract).unwrap());
+    let schemas=pg_truth_review_write_schemas().unwrap();
+    assert_eq!(entries[0]["owner_schema"],serde_json::to_value(&schemas[&contract.reference]).unwrap());
+    let route:PinnedOwnerRouteV1=serde_json::from_value(entries[0]["route"].clone()).unwrap();
+    assert_eq!(route.build_id,build);
+    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,history:PathBuf}
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
+            for path in [&self.source,&self.dsn,&self.history] { let _=fs::remove_file(path); }
+        }
+    }
+    let files=Files {
+        catalog:PathBuf::from(format!("/etc/alegria/ci-review-request-{marker}.json")),
+        source:env::temp_dir().join(format!("ci-review-request-{marker}.json")),
+        dsn:env::temp_dir().join(format!("ci-review-request-{marker}.dsn")),
+        history:env::temp_dir().join(format!("ci-review-request-{marker}.history")),
+    };
+    fs::write(&files.source,&export.stdout).unwrap();
+    assert!(Command::new("sudo").args(["install","-o","root","-g","root","-m","0644"])
+        .arg(&files.source).arg(&files.catalog).status().unwrap().success());
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.dsn)
+        .unwrap().write_all(owner_dsn.as_bytes()).unwrap();
+    let temporal=TemporalHarness::start().await.unwrap();
+    let _parent=ChildGuard {child:Command::new(&parent_bin)
+        .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
+        .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
+    let _owner=ChildGuard {child:Command::new(&worker_bin)
+        .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
+        .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
+        .env("PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE",&files.dsn)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
+    let client=connect_client(&temporal.temporal_url,format!("ci-review-request-{marker}"),&temporal.namespace)
+        .await.unwrap();
+
+    let run_id=Uuid::new_v4();
+    let scope=RunScope {tenant_id:tenant.clone(),run_id:run_id.to_string()};
+    let parent_id=operation_dag_parent_workflow_id_v2(&scope.run_id);
+    let input=TruthReviewRequestInputV1 {
+        context_key:context.clone(),candidate_id:fixture.candidate_id.clone(),
+        source_snapshot_hash:"pg-v3-immutable-source".into(),
+    };
+    let source_bytes=serde_json::to_vec(&input).unwrap();
+    let mut catalog=ContractCatalog::default();
+    catalog.register_contract(contract.clone()).unwrap();
+    let source=ExternalArtifact {
+        schema:contract.inputs[&"case".into()].clone(),scope:scope.clone(),
+        provenance:"ci:independent-existing-review-candidate".into(),
+    };
+    let plan=ExecutionPlan {
+        schema_revision:PLAN_SCHEMA_REVISION,scope:scope.clone(),
+        allowed_effects:contract.effects.clone(),
+        external_artifacts:BTreeMap::from([("source".into(),source.clone())]),
+        pinned_contracts:Vec::new(),
+        nodes:vec![OperationNode{
+            instance:"one_step".into(),operation:contract.reference.clone(),
+            inputs:BTreeMap::from([("case".into(),ArtifactBinding::External{artifact:"source".into()})]),
+            outputs:BTreeMap::from([("task".into(),"result".into())]),
+            after:BTreeSet::new(),permitted_effects:contract.effects.clone(),
+        }],hash:PlanHash(String::new()),
+    }.seal(&catalog).unwrap();
+    let run=OperationDagRunV6 {
+        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan,
+        admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
+            schema:source.schema,scope:scope.clone(),provenance:source.provenance,
+            payload:source_bytes.clone(),
+        })]),
+        owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
+            operation:contract.reference.clone(),owner:contract.owner.clone(),
+            contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+        })]),pinned_routes:vec![route],
+    };
+    sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+        (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+        VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+        .bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent_id)
+        .execute(&business_pool).await.unwrap();
+    let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&run,&PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&parent_id).build())
+        .await.unwrap();
+    let parent_run=parent.describe(WorkflowDescribeOptions::builder().build())
+        .await.unwrap().run_id().to_owned();
+    let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+    let start=events.iter().find_map(|e|match &e.attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+    }).unwrap();
+    let payloads=&start.input.as_ref().unwrap().payloads;
+    assert_eq!(payloads.len(),1);
+    let parent_bytes=&payloads[0].data;
+    assert_eq!(*parent_bytes,serde_json::to_vec(&run).unwrap());
+    let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+        .bind(parent_bytes).fetch_one(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+        (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+        .bind(run_id).bind(tenant).bind(context).bind(&parent_id).bind(&parent_run)
+        .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+        .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pool).await.unwrap();
+    let result=timeout(Duration::from_secs(90),parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("native exact review request timeout").expect("native exact review request failed");
+    let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+    assert_eq!(receipt.order,vec!["one_step".into()]);
+    let output=&receipt.artifacts[&"result".into()];
+    assert_eq!(output.schema,contract.outputs[&"task".into()]);
+    assert_eq!(output.scope,scope);
+    let task:TruthReviewTaskIdentityV1=serde_json::from_slice(&output.payload).unwrap();
+    assert_eq!(task.context_key,*context);
+    assert_eq!(task.candidate_id,fixture.candidate_id);
+    assert_eq!(task,postgres_store::sqlx_hitl_adapter::read_truth_review_identity(&pg.pool,&task.task_key).await.unwrap());
+    let owner_result=&receipt.owner_results[&"one_step".into()];
+    let evidence=&receipt.produced_evidence[&"result".into()];
+    let wire_receipt:serde_json::Value=serde_json::from_slice(&owner_result.receipt_bytes).unwrap();
+    assert_eq!(wire_receipt["task_payload_hash"],owner_content_hash(&output.payload));
+    let (receipt_id,child_run):(Uuid,String)=sqlx::query_as(
+        "SELECT receipt_id,child_run FROM pipeline.truth_review_request_receipts_v1 WHERE run_id=$1")
+        .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(wire_receipt["receipt_id"],receipt_id.to_string());
+    type Stored=(Uuid,String,String,String,String,String);
+    let replay=|bytes:Vec<u8>|sqlx::query_as::<_,Stored>(
+        "SELECT * FROM pipeline.execute_truth_review_request_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(run_id).bind("one_step").bind(tenant.clone()).bind(parent_run.clone())
+        .bind(child_run.clone()).bind(owner_result.dispatch_execution_key.clone())
+        .bind(parent_bytes.clone()).bind(bytes);
+    let stored=replay(source_bytes.clone()).fetch_one(&owner_pool).await.unwrap();
+    assert_eq!(stored.0,receipt_id);
+    assert_eq!(stored.1,task.task_key);
+    assert_eq!(stored.5,task.claim_digest);
+    assert!(replay(b"{}".to_vec()).fetch_one(&owner_pool).await.is_err());
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.truth_review_request_receipts_v1 WHERE run_id=$1")
+        .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(count,1);
+    let child=client.get_workflow_handle::<UntypedWorkflow>(evidence.child_workflow_id.clone());
+    let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+    assert_eq!(scheduled_temporal_activities(&history),vec!["execute_truth_review_request_owner_v1".to_string()]);
+    fs::write(&files.history,history).unwrap();
+    let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+        .env_remove("PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+    assert!(replay.status.success(),"native request SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    eprintln!("CI_TEMPORAL_PG_EXACT_TRUTH_REVIEW_REQUEST=PASS");
+}
+
+#[cfg(not(unix))]
+async fn pg_v3_native_exact_review_request(_pg: &PostgresHarness) {
+    panic!("native Review request requires existing trusted catalog Unix fence");
 }
