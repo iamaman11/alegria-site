@@ -973,8 +973,9 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     // supersede another candidate's review. This is a physical transaction
     // proof using the fixture's DBA pool, not native owner admission.
     use postgres_store::sqlx_hitl_adapter::{
-        decide_truth_candidate_review_exact, read_truth_review_identity,
-        request_truth_candidate_review_exact,
+        decide_truth_candidate_review_exact, decide_truth_candidate_review_exact_in_tx,
+        read_truth_review_identity, request_truth_candidate_review_exact,
+        request_truth_candidate_review_exact_in_tx,
     };
     use truth_domain::review_decisions::{
         TruthHumanReviewDecisionV1, TruthReviewQueueStateV1, TruthReviewRecordingV1,
@@ -1012,6 +1013,15 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     assert!(request_truth_candidate_review_exact(&postgres.pool, "foreign", &run_id, &request)
         .await
         .is_err());
+    let mut tx = postgres.pool.begin().await.unwrap();
+    let staged = request_truth_candidate_review_exact_in_tx(&mut tx, tenant, &run_id, &request)
+        .await
+        .unwrap();
+    assert!(staged.created);
+    tx.rollback().await.unwrap();
+    assert!(read_truth_review_identity(&postgres.pool, &staged.task.task_key)
+        .await
+        .is_err(), "review request must not commit before its owner receipt");
     let created = request_truth_candidate_review_exact(&postgres.pool, tenant, &run_id, &request)
         .await
         .unwrap();
@@ -1039,6 +1049,12 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     assert!(decide_truth_candidate_review_exact(&postgres.pool, &wrong, "truth_reviewer", &decision)
         .await
         .is_err());
+    let mut tx = postgres.pool.begin().await.unwrap();
+    let staged = decide_truth_candidate_review_exact_in_tx(
+        &mut tx, &created.task, "truth_reviewer", &decision,
+    ).await.unwrap();
+    assert_eq!(staged.recording, TruthReviewRecordingV1::Recorded);
+    tx.rollback().await.unwrap();
     let recorded = decide_truth_candidate_review_exact(
         &postgres.pool,
         &created.task,
@@ -1073,6 +1089,7 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     .unwrap();
     assert_eq!(status, "needs_hitl", "human vote must never grant Verified");
     eprintln!("CI_PG_EXACT_TRUTH_REVIEW_REQUEST_AND_SUBMIT=PASS");
+    eprintln!("CI_PG_EXACT_REVIEW_CALLER_OWNS_COMMIT=PASS");
 
     // Shared raw insertion path: the caller owns COMMIT, so source bytes
     // and section IDs can later be bound to an exact native receipt.

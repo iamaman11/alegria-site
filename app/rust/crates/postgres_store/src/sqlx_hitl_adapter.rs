@@ -329,6 +329,27 @@ pub async fn request_truth_candidate_review_exact(
     run_id: &str,
     request: &TruthReviewRequestInputV1,
 ) -> std::result::Result<TruthReviewRequestedV1, DomainError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    let result = request_truth_candidate_review_exact_in_tx(&mut tx, tenant_id, run_id, request)
+        .await?;
+    tx.commit()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    Ok(result)
+}
+
+/// Caller-owned mutation boundary. Authorization and durable receipt must
+/// be checked/written by the native owner in this SAME transaction.
+/// An error requires rollback by the caller.
+pub async fn request_truth_candidate_review_exact_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: &str,
+    run_id: &str,
+    request: &TruthReviewRequestInputV1,
+) -> std::result::Result<TruthReviewRequestedV1, DomainError> {
     if !request.is_well_formed()
         || tenant_id.is_empty()
         || run_id.is_empty()
@@ -338,14 +359,10 @@ pub async fn request_truth_candidate_review_exact(
     {
         return Err(contract_violation("invalid exact truth review request"));
     }
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| infra_unavailable(e.to_string()))?;
     // Use the canonical context lock BEFORE locking candidate/task rows.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('truth-context|' || $1, 0))")
         .bind(&request.context_key)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| infra_unavailable(e.to_string()))?;
     let candidate = sqlx::query(
@@ -363,7 +380,7 @@ pub async fn request_truth_candidate_review_exact(
     .bind(&request.candidate_id)
     .bind(&request.context_key)
     .bind(tenant_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| infra_unavailable(e.to_string()))?
     .ok_or_else(|| contract_violation("unresolved exact tenant candidate not found"))?;
@@ -387,7 +404,7 @@ pub async fn request_truth_candidate_review_exact(
             .bind(&request.context_key)
             .bind(run_id)
             .bind(&request.candidate_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|e| infra_unavailable(e.to_string()))?;
     if !(0..=1).contains(&created) {
@@ -409,7 +426,7 @@ pub async fn request_truth_candidate_review_exact(
     .bind(&task_key)
     .bind(tenant_id)
     .bind(&request.context_key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| infra_unavailable(e.to_string()))?
     .ok_or_else(|| contract_violation("exact review task missing after reconciliation"))?;
@@ -424,9 +441,6 @@ pub async fn request_truth_candidate_review_exact(
     {
         return Err(contract_violation("exact review task no longer actionable"));
     }
-    tx.commit()
-        .await
-        .map_err(|e| infra_unavailable(e.to_string()))?;
     Ok(TruthReviewRequestedV1 {
         task,
         queue_state,
@@ -497,8 +511,34 @@ pub async fn decide_truth_candidate_review_exact(
             "invalid typed truth review identity or decision",
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    let result =
+        decide_truth_candidate_review_exact_in_tx(&mut tx, expected, actor_role, input).await?;
+    tx.commit()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    Ok(result)
+}
+
+/// Caller-owned exact vote mutation. The authenticated reviewer identity
+/// and tenant-scoped SQL role are checked by the owner; an error requires
+/// rollback. No receipt is minted here and no independent commit occurs.
+pub async fn decide_truth_candidate_review_exact_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    expected: &TruthReviewTaskIdentityV1,
+    actor_role: &str,
+    input: &TruthReviewerDecisionInputV1,
+) -> std::result::Result<TruthReviewRecordedV1, DomainError> {
+    if !expected.is_well_formed() || !input.is_well_formed() {
+        return Err(contract_violation(
+            "invalid typed truth review identity or decision",
+        ));
+    }
     decide_truth_candidate_review_inner(
-        pool,
+        tx,
         &expected.task_key,
         actor_role,
         input.decision,
@@ -517,16 +557,23 @@ pub async fn decide_truth_candidate_review(
 ) -> std::result::Result<String, DomainError> {
     let decision = TruthHumanReviewDecisionV1::from_storage_label(decision)
         .ok_or_else(|| contract_violation("unknown truth review decision"))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
     let result =
-        decide_truth_candidate_review_inner(pool, task_key, actor_role, decision, reason, None)
+        decide_truth_candidate_review_inner(&mut tx, task_key, actor_role, decision, reason, None)
             .await?;
+    tx.commit()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
     Ok(result.queue_state.storage_label().to_owned())
 }
 
 // Existing application and exact native preparation share this single
 // transaction and all existing current-candidate/quote/audit fences.
 async fn decide_truth_candidate_review_inner(
-    pool: &PgPool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     task_key: &str,
     actor_role: &str,
     typed_decision: TruthHumanReviewDecisionV1,
@@ -548,8 +595,21 @@ async fn decide_truth_candidate_review_inner(
         return Err(invalid_review());
     }
     let decision = typed_decision.storage_label();
-    let mut tx = pool
-        .begin()
+    // Acquire the same context advisory lock before taking the task row
+    // lock. Legacy callers read the scope without locking, then verify the
+    // authoritative scope again under FOR UPDATE.
+    let context: String = sqlx::query_scalar(
+        "SELECT scope_signature FROM site.seo_hitl_tasks
+         WHERE task_key = $1 AND task_type = 'truth_candidate_review'",
+    )
+    .bind(task_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| infra_unavailable(e.to_string()))?
+    .ok_or_else(|| contract_violation("truth review task not found"))?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('truth-context|' || $1, 0))")
+        .bind(&context)
+        .execute(&mut **tx)
         .await
         .map_err(|e| infra_unavailable(e.to_string()))?;
     let row = sqlx::query(
@@ -561,7 +621,7 @@ async fn decide_truth_candidate_review_inner(
          FOR UPDATE",
     )
     .bind(task_key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| infra_unavailable(e.to_string()))?
     .ok_or_else(|| contract_violation("truth review task not found"))?;
@@ -570,7 +630,8 @@ async fn decide_truth_candidate_review_inner(
         .ok_or_else(|| contract_violation("unknown truth review queue state"))?;
     let payload: Value = row.get::<Json<Value>, _>("decision_payload").0;
     let identity = review_identity_from_row(&row, &payload)?;
-    if expected.is_some_and(|expected| expected != &identity) {
+    if context != identity.context_key || expected.is_some_and(|expected| expected != &identity)
+    {
         return Err(contract_violation(
             "truth review claim changed; reload exact task",
         ));
@@ -595,7 +656,7 @@ async fn decide_truth_candidate_review_inner(
     )
     .bind(candidate_id)
     .bind(&identity.context_key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| infra_unavailable(e.to_string()))?
     .ok_or_else(|| contract_violation("review source candidate no longer exists"))?;
@@ -646,9 +707,6 @@ async fn decide_truth_candidate_review_inner(
             && review.get("decision").and_then(Value::as_str) == Some(decision)
             && review.get("reason").and_then(Value::as_str) == Some(reason)
     }) {
-        tx.commit()
-            .await
-            .map_err(|e| infra_unavailable(e.to_string()))?;
         return Ok(TruthReviewRecordedV1 {
             task: identity,
             decision: typed_decision,
@@ -700,12 +758,9 @@ async fn decide_truth_candidate_review_inner(
     .bind(Json(recorded))
     .bind(decision)
     .bind(reason)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|e| infra_unavailable(e.to_string()))?;
-    tx.commit()
-        .await
-        .map_err(|e| infra_unavailable(e.to_string()))?;
     Ok(TruthReviewRecordedV1 {
         task: identity,
         decision: typed_decision,

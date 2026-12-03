@@ -43,11 +43,22 @@ class PgTruthReviewOwnerBoundaryTests(unittest.TestCase):
         original = boundary.TRUTH_WRITE.read_text(encoding="utf-8")
         self.assertEqual([], boundary.check_atomic_v1_truth_write(original))
         altered = original.replace(
-            "reconcile_truth_candidate_reviews_in_tx(&mut tx, context_key, run_id)",
+            "reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id)",
             "reconcile_truth_candidate_reviews(&pool, context_key, run_id)",
             1,
         )
         self.assertTrue(boundary.check_atomic_v1_truth_write(altered))
+        for old, new in [
+            ("apply_verified_truth_state_in_tx(\n        &mut tx,",
+             "apply_verified_truth_state_in_tx(\n        &mut other_tx,"),
+            ("complete_step_execution_with_output_in_tx(\n        &mut tx,",
+             "complete_step_execution_with_output_in_tx(\n        &mut other_tx,"),
+            ("async fn apply_verified_truth_state_in_tx(",
+             "async fn apply_verified_truth_state_in_tx_disabled("),
+            ("    Ok(AppliedTruthState {", "    tx.commit().await?;\n    Ok(AppliedTruthState {"),
+        ]:
+            self.assertIn(old, original)
+            self.assertTrue(boundary.check_atomic_v1_truth_write(original.replace(old, new, 1)))
 
     def test_canonical_reconcile_cannot_verify_truth_or_remove_snapshot_fence(self) -> None:
         original = boundary.RECONCILE_MIGRATION.read_text(encoding="utf-8")

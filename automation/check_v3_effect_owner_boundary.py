@@ -57,14 +57,38 @@ def check_disabled_cli_diagnostic(text: str) -> list[str]:
 
 
 def check_atomic_v1_truth_write(text: str) -> list[str]:
-    # The V1 Truth transaction must include queue reconciliation, not launch
-    # an independent Activity after the extracted/verified candidate commit.
-    if not re.search(
-        r"reconcile_truth_candidate_reviews_in_tx\s*\(\s*&mut\s+tx\s*,\s*"
-        r"context_key\s*,\s*run_id\s*\)", text,
+    # The legacy journal and the extracted mutation core MUST use the same
+    # transaction. Verify both sides and ordering, not merely a token anywhere.
+    start = text.find("pub async fn commit_verified_truth_write")
+    split = text.find("async fn apply_verified_truth_state_in_tx(", start)
+    if start < 0 or split < 0:
+        return ["V1 Truth write lost shared transaction boundary"]
+    wrapper, core = text[start:split], text[split:]
+    errors = []
+    calls = [
+        r"lock_truth_context_in_tx\(\s*&mut\s+tx\s*,",
+        r"reject_stale_truth_run_in_tx\(\s*&mut\s+tx\s*,",
+        r"apply_verified_truth_state_in_tx\(\s*&mut\s+tx\s*,",
+        r"complete_step_execution_with_output_in_tx\(\s*&mut\s+tx\s*,",
+        r"tx\.commit\(\)",
+    ]
+    positions = [re.search(pattern, wrapper) for pattern in calls]
+    if any(match is None for match in positions) or any(
+        left.start() >= right.start()
+        for left, right in zip(positions, positions[1:])
+        if left is not None and right is not None
     ):
-        return ["V1 Truth write lost in-transaction HITL reconciliation"]
-    return []
+        errors.append("V1 Truth write lost shared transaction/journal ordering")
+    if not re.search(
+        r"reconcile_truth_candidate_reviews_in_tx\s*\(\s*tx\s*,\s*"
+        r"context_key\s*,\s*run_id\s*\)\s*\.await\?", core,
+    ):
+        errors.append("V1 Truth write lost in-transaction HITL reconciliation")
+    if not re.search(r"tx:\s*&mut\s+Transaction<'_,\s*Postgres>", core):
+        errors.append("Truth mutation must borrow the enclosing transaction")
+    if re.search(r"\.(?:begin|commit|rollback)\s*\(", core):
+        errors.append("Truth mutation cannot own a separate transaction")
+    return errors
 
 
 def check_direct_pg_owner_routing(root: Path) -> list[str]:
