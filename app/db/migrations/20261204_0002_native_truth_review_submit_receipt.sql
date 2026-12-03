@@ -227,7 +227,7 @@ REVOKE ALL ON FUNCTION pipeline.execute_truth_review_submit_v1(UUID,TEXT,TEXT,TE
 CREATE OR REPLACE FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
     p_request_id UUID,p_run_id UUID,p_tenant_id TEXT,p_principal_id TEXT,
     p_policy_id TEXT,p_context_key TEXT,p_plan_hash TEXT,p_reservation_nonce UUID
-) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $
+) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE g RECORD; a RECORD; b RECORD; v_now TIMESTAMPTZ;
 BEGIN
   IF current_setting('transaction_isolation') <> 'read committed'
@@ -398,7 +398,7 @@ BEGIN
     WHERE request_id=p_request_id AND state='unclaimed';
   RETURN FOUND;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
     UUID,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,UUID) FROM PUBLIC;
 
