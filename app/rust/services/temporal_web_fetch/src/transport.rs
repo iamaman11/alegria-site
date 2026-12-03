@@ -65,7 +65,30 @@ pub fn capture_admitted_public_page_v1(
 ) -> Result<NativePageCaptureV1, RuntimeWebFetchError> {
     let mut native =
         NativeHttpsTransportV1::new(Duration::from_secs(u64::from(request.timeout_seconds)));
-    let checked_transport = drive_owner_web_fetch_v1(request, operator, &mut native)?;
+    capture_checked(request, operator, &mut native)
+}
+
+/// The crawl's budget includes all body bytes, including robots, not just
+/// the final HTML. No caller-supplied transport or endpoint is accepted.
+pub(crate) fn capture_admitted_crawl_page_v1(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+) -> Result<(NativePageCaptureV1, u32), RuntimeWebFetchError> {
+    let mut native =
+        NativeHttpsTransportV1::new(Duration::from_secs(u64::from(request.timeout_seconds)));
+    native.total_body_budget = Some(u64::from(request.max_response_bytes));
+    let capture = capture_checked(request, operator, &mut native)?;
+    let observed_bytes = u32::try_from(native.total_body_bytes)
+        .map_err(|_| RuntimeWebFetchError::RuntimeBudgetExceeded)?;
+    Ok((capture, observed_bytes))
+}
+
+fn capture_checked(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    native: &mut NativeHttpsTransportV1,
+) -> Result<NativePageCaptureV1, RuntimeWebFetchError> {
+    let checked_transport = drive_owner_web_fetch_v1(request, operator, native)?;
     let html_bytes = native
         .final_html_bytes
         .take()
@@ -91,7 +114,7 @@ pub fn capture_admitted_public_page_v1(
     Ok(NativePageCaptureV1 {
         checked_transport,
         html_bytes,
-        robots_by_url: native.robots_by_url,
+        robots_by_url: std::mem::take(&mut native.robots_by_url),
     })
 }
 
@@ -99,6 +122,8 @@ pub struct NativeHttpsTransportV1 {
     started: Instant,
     total_timeout: Duration,
     total_robots_bytes: u64,
+    total_body_budget: Option<u64>,
+    total_body_bytes: u64,
     final_html_bytes: Option<Vec<u8>>,
     robots_by_url: BTreeMap<String, RobotsResponseEvidenceV1>,
 }
@@ -109,6 +134,8 @@ impl NativeHttpsTransportV1 {
             started: Instant::now(),
             total_timeout,
             total_robots_bytes: 0,
+            total_body_budget: None,
+            total_body_bytes: 0,
             final_html_bytes: None,
             robots_by_url: BTreeMap::new(),
         }
@@ -164,11 +191,14 @@ impl NativeHttpsTransportV1 {
     }
 
     fn read_bounded(
-        &self,
+        &mut self,
         mut response: Response,
         budget: u64,
     ) -> Result<Vec<u8>, RuntimeWebFetchError> {
-        if response.content_length().is_some_and(|len| len > budget) {
+        let budget = self.total_body_budget.map_or(budget, |total| {
+            budget.min(total.saturating_sub(self.total_body_bytes))
+        });
+        if budget == 0 || response.content_length().is_some_and(|len| len > budget) {
             return Err(RuntimeWebFetchError::RuntimeBudgetExceeded);
         }
         if response
@@ -178,13 +208,30 @@ impl NativeHttpsTransportV1 {
         {
             return Err(RuntimeWebFetchError::TransportFailed);
         }
+        let known_length = response.content_length();
         let mut bytes = Vec::new();
+        // On the crawl path never read a sentinel byte beyond the total
+        // admitted budget. An exact-length chunked response at the limit is
+        // conservatively rejected because EOF cannot be established.
+        let limit = if self.total_body_budget.is_some() {
+            budget
+        } else {
+            budget.saturating_add(1)
+        };
         response
             .by_ref()
-            .take(budget.saturating_add(1))
+            .take(limit)
             .read_to_end(&mut bytes)
             .map_err(|_| RuntimeWebFetchError::TransportFailed)?;
-        if bytes.len() as u64 > budget {
+        self.total_body_bytes = self
+            .total_body_bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or(RuntimeWebFetchError::RuntimeBudgetExceeded)?;
+        if bytes.len() as u64 > budget
+            || (self.total_body_budget.is_some()
+                && bytes.len() as u64 == budget
+                && known_length != Some(budget))
+        {
             return Err(RuntimeWebFetchError::RuntimeBudgetExceeded);
         }
         Ok(bytes)

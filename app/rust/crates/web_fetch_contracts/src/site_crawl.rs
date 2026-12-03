@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+use crate::runtime_policy::{check_operator_admission, OperatorFetchPolicyV1, RuntimeWebFetchError};
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1, MAX_URL_LENGTH_V1,
 };
@@ -25,6 +26,35 @@ pub struct SiteCrawlRequestV1 {
     pub max_depth: u8,
     pub max_total_bytes: u32,
     pub max_total_seconds: u16,
+}
+
+/// Trusted configuration from the owner/issuer, not a request DTO.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorSiteCrawlPolicyV1 {
+    pub fetch: OperatorFetchPolicyV1,
+    pub max_pages: u16,
+    pub max_depth: u8,
+    pub max_total_bytes: u32,
+    pub max_total_seconds: u16,
+}
+
+impl OperatorSiteCrawlPolicyV1 {
+    pub fn authorize(
+        &self,
+        request: &SiteCrawlRequestV1,
+    ) -> Result<(), SiteCrawlPolicyErrorV1> {
+        let operator_hosts = check_operator_admission(&request.seed, &self.fetch)?;
+        let requested_hosts = crate::checked_allowed_hosts(&request.seed.allowed_hosts)?;
+        if !requested_hosts.is_subset(&operator_hosts)
+            || request.max_pages > self.max_pages
+            || request.max_depth > self.max_depth
+            || request.max_total_bytes > self.max_total_bytes
+            || request.max_total_seconds > self.max_total_seconds
+        {
+            return Err(SiteCrawlPolicyErrorV1::OperatorBudgetOrHostDenied);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +81,10 @@ pub enum SiteCrawlPolicyErrorV1 {
     InvalidBudget,
     #[error("invalid seed request")]
     InvalidSeed(#[from] WebFetchPolicyError),
+    #[error("independent operator crawl budget or host set denied")]
+    OperatorBudgetOrHostDenied,
+    #[error("independent fetch policy denied the crawl")]
+    FetchPolicy(#[from] RuntimeWebFetchError),
     #[error("previous target has not been completed")]
     TargetOutstanding,
     #[error("completion does not match the outstanding target")]
@@ -145,7 +179,9 @@ impl CrawlFrontierV1 {
         let mut request = self.request.seed.clone();
         request.source_url = target.url.clone();
         request.max_response_bytes = request.max_response_bytes.min(remaining);
-        request.timeout_seconds = request.timeout_seconds.min((remaining_millis / 1000).min(255) as u8);
+        request.timeout_seconds = request
+            .timeout_seconds
+            .min((remaining_millis / 1000).min(255) as u8);
         self.attempted_pages += 1;
         self.outstanding = Some(target.clone());
         Ok(Some((target, request)))
@@ -219,7 +255,8 @@ impl CrawlFrontierV1 {
             }
         }
         for url in candidates {
-            if self.attempted_pages as usize + self.queued.len() >= self.request.max_pages as usize {
+            if self.attempted_pages as usize + self.queued.len() >= self.request.max_pages as usize
+            {
                 break;
             }
             if self.seen.insert(url.clone()) {
@@ -324,6 +361,44 @@ mod tests {
     }
 
     #[test]
+    fn caller_limits_cannot_expand_independent_operator_authority() {
+        let mut request = request();
+        let operator = OperatorSiteCrawlPolicyV1 {
+            fetch: OperatorFetchPolicyV1 {
+                authorized_tenant_id: "tenant-1".into(),
+                allowed_hosts: BTreeSet::from(["example.org".into()]),
+                max_response_bytes: 100,
+                max_redirects: 2,
+                timeout_seconds: 10,
+            },
+            max_pages: 3,
+            max_depth: 1,
+            max_total_bytes: 150,
+            max_total_seconds: 12,
+        };
+        operator.authorize(&request).unwrap();
+        request.seed.allowed_hosts.insert("foreign.org".into());
+        assert_eq!(
+            operator.authorize(&request),
+            Err(SiteCrawlPolicyErrorV1::OperatorBudgetOrHostDenied)
+        );
+        request.seed.allowed_hosts.remove("foreign.org");
+        request.max_total_seconds = 13;
+        assert_eq!(
+            operator.authorize(&request),
+            Err(SiteCrawlPolicyErrorV1::OperatorBudgetOrHostDenied)
+        );
+        request.max_total_seconds = 12;
+        request.seed.tenant_id = "foreign".into();
+        assert_eq!(
+            operator.authorize(&request),
+            Err(SiteCrawlPolicyErrorV1::FetchPolicy(
+                RuntimeWebFetchError::TenantNotAdmitted
+            ))
+        );
+    }
+
+    #[test]
     fn invalid_budget_and_cross_host_redirect_are_denied() {
         let mut bad = request();
         bad.max_pages = MAX_CRAWL_PAGES_V1 + 1;
@@ -343,7 +418,9 @@ mod tests {
                     links: Vec::new(),
                 }
             ),
-            Err(SiteCrawlPolicyErrorV1::InvalidSeed(WebFetchPolicyError::HostNotAllowed))
+            Err(SiteCrawlPolicyErrorV1::InvalidSeed(
+                WebFetchPolicyError::HostNotAllowed
+            ))
         ));
     }
 }

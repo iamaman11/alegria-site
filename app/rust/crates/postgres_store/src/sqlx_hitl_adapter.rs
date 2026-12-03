@@ -324,7 +324,9 @@ pub async fn decide_truth_candidate_review(
     let actor_role = actor_role.trim();
     let reason = reason.trim();
     let invalid_review = || {
-        contract_violation("truth review needs a task, human actor, valid decision and explicit reason")
+        contract_violation(
+            "truth review needs a task, human actor, valid decision and explicit reason",
+        )
     };
     let typed_decision =
         TruthHumanReviewDecisionV1::from_storage_label(decision).ok_or_else(invalid_review)?;
@@ -442,7 +444,9 @@ pub async fn decide_truth_candidate_review(
     }
     if !matches!(state.as_str(), "open" | "in_review" | "reopened")
         || previous.is_some_and(|review| {
-            review.get("decision").and_then(Value::as_str)
+            review
+                .get("decision")
+                .and_then(Value::as_str)
                 .and_then(TruthHumanReviewDecisionV1::from_storage_label)
                 .is_some_and(TruthHumanReviewDecisionV1::is_final_vote)
         })

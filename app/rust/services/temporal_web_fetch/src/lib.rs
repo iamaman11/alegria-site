@@ -7,4 +7,5 @@
 //! path, so this package is deliberately not a deployable public MCP server.
 
 pub mod archive;
+pub mod crawl;
 pub mod transport;

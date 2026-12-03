@@ -5741,6 +5741,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "reqwest 0.13.5",
+ "scraper",
  "serde",
  "serde_json",
  "url",

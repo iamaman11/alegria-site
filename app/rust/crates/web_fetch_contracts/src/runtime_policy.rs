@@ -193,7 +193,7 @@ fn public_ipv6(ip: Ipv6Addr) -> bool {
     true
 }
 
-fn check_operator_admission(
+pub(crate) fn check_operator_admission(
     request: &WebFetchRequestV1,
     operator: &OperatorFetchPolicyV1,
 ) -> Result<BTreeSet<String>, RuntimeWebFetchError> {
