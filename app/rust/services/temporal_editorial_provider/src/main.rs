@@ -21,10 +21,11 @@ use operation_protocol::{
     DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use sqlx::PgPool;
-use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions};
+use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_macros::{activities, workflow, workflow_methods};
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
+use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
     ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
@@ -215,14 +216,16 @@ impl EditorialActivities {
         let transport=SingleJsonPost::prepare_bearer(
             OPENAI_EDITORIAL_CHAT_ENDPOINT,&self.api_key,request.body().to_vec(),4_194_304,Duration::from_secs(90))
             .map_err(|_|terminal("editorial.generation.transport_unavailable"))?;
-        // fetch_one is an autocommit SQL statement. No network effect can
-        // happen until its successful completion returns the original nonce.
+        // Explicit transaction commit is the send fence. Merely receiving
+        // the first returned row is not evidence that PostgreSQL committed.
+        let mut preclaim=self.pool.begin().await.map_err(read_error)?;
         let begin:BeginResult=sqlx::query_as(
             "SELECT * FROM pipeline.begin_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(admission.grant_id).bind(&invocation.parent.run_id).bind(&execution.run_id)
             .bind(&checked.execution_key).bind(proof.parent_start_bytes()).bind(source)
             .bind(request.body()).bind(&admission.source_hash).bind(&admission.command_hash).bind(&admission.prompt_hash)
-            .fetch_one(&self.pool).await.map_err(read_error)?;
+            .fetch_one(&mut *preclaim).await.map_err(read_error)?;
+        preclaim.commit().await.map_err(read_error)?;
         match begin.decide().map_err(|_|terminal("editorial.generation.invalid_send_decision"))? {
             SendDecision::Uncertain=>Err(terminal("editorial.generation.outcome_unknown")),
             SendDecision::Confirmed(bytes,sha)=>{
@@ -249,6 +252,7 @@ impl EditorialActivities {
                     .map_err(|_|terminal("editorial.generation.response_or_usage_invalid"))?;
                 let sha=self.result_sha(&validated.draft_bytes).await?;
                 let result=self.result(invocation,&admission,&validated,&sha)?;
+                let mut confirmation=self.pool.begin().await.map_err(read_error)?;
                 let stored:String=sqlx::query_scalar(
                     "SELECT pipeline.confirm_editorial_generation_v1($1,$2,$3,$4,$5,$6,$7,$8)")
                     .bind(admission.grant_id).bind(permit).bind(&checked.execution_key)
@@ -256,8 +260,9 @@ impl EditorialActivities {
                     .bind(i64::try_from(validated.usage.billable_input_tokens).map_err(|_|terminal("editorial.generation.usage_invalid"))?)
                     .bind(i32::try_from(validated.usage.billable_output_tokens).map_err(|_|terminal("editorial.generation.usage_invalid"))?)
                     .bind(i64::try_from(validated.actual_cost_usd_micros).map_err(|_|terminal("editorial.generation.usage_invalid"))?)
-                    .fetch_one(&self.pool).await.map_err(|_|terminal("editorial.generation.persistence_outcome_unknown"))?;
+                    .fetch_one(&mut *confirmation).await.map_err(read_error)?;
                 if stored!=sha {return Err(terminal("editorial.generation.receipt_conflict"));}
+                confirmation.commit().await.map_err(read_error)?;
                 Ok(result)
             }
         }
@@ -351,8 +356,22 @@ async fn run_worker()->Result<()>{
 async fn main()->Result<()>{
     let mut args=std::env::args_os().skip(1);
     if let Some(argument)=args.next(){
-        ensure!(argument=="--export-trusted-catalog-v3" && args.next().is_none(),"unknown editorial owner command");
-        println!("{}",encode_editorial_generation_catalog(&route(&std::env::var("WORKER_BUILD_ID")?)?)?);
+        if argument=="--export-trusted-catalog-v3" {
+            ensure!(args.next().is_none(),"unexpected catalog export argument");
+            println!("{}",encode_editorial_generation_catalog(&route(&std::env::var("WORKER_BUILD_ID")?)?)?);
+            return Ok(());
+        }
+        ensure!(argument=="--replay-history","unknown editorial owner command");
+        let path=args.next().context("missing History file")?;
+        ensure!(args.next().is_none(),"unexpected replay argument");
+        let history=WorkflowHistory::from_json(&std::fs::read(path)?).map_err(|e|anyhow::anyhow!("{e}"))?;
+        let mut options=WorkflowReplayerOptions::new().namespace("default".to_owned())
+            .task_queue(QUEUE.to_owned()).build();
+        options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
+        options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+        WorkflowReplayer::new(options).map_err(|e|anyhow::anyhow!("{e}"))?
+            .replay_workflow(history).await.map_err(|e|anyhow::anyhow!("{e}"))?;
+        println!("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS");
         return Ok(());
     }
     run_worker().await
