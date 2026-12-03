@@ -24,6 +24,8 @@ PG_V3_E2E_HISTORY_TEST_BOUNDARIES = frozenset({
     # Exact disposable PG Truth fixture decodes the native owner catalog,
     # typed observation output and real server History for SDK replay.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
+    # Disposable SQL JSONB wire fixture only, not a production DTO exemption.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
 })
 
 # The V3 operator's separately credentialed CLI decodes a strictly typed
