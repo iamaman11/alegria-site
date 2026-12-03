@@ -161,9 +161,8 @@ mod tests {
             b"<h1>Page</h1>"
         );
         assert!(root.join(&saved.evidence_key).is_file());
-        let output = web_fetch_contracts::operation_owner_schema_json::WebResultV1::Page(
-            saved.clone(),
-        );
+        let output =
+            web_fetch_contracts::operation_owner_schema_json::WebResultV1::Page(saved.clone());
         crate::archive::verify_archived_output_v1(&root, &output).unwrap();
         assert_eq!(saved.tenant_id, request.tenant_id);
         assert!(!serde_json::to_string(&saved).unwrap().contains("<h1>"));
