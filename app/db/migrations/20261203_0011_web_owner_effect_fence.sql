@@ -79,7 +79,7 @@ $$;
 -- governance issuer. Even a mistaken relation GRANT must not permit an
 -- ordinary LOGIN to provision or expand its own egress authority.
 CREATE FUNCTION pipeline.guard_web_owner_policy_v1()
-RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname=session_user
         AND (r.rolsuper OR r.rolcreaterole)) THEN
@@ -97,7 +97,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 CREATE TRIGGER web_owner_policy_dba BEFORE INSERT OR UPDATE OR DELETE
     ON pipeline.web_owner_policies_v1 FOR EACH ROW EXECUTE FUNCTION pipeline.guard_web_owner_policy_v1();
 CREATE TRIGGER web_owner_policy_no_truncate BEFORE TRUNCATE

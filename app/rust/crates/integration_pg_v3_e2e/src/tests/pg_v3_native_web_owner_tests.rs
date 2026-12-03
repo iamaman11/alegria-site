@@ -40,7 +40,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
     }
 
     let pg=PostgresHarness::start().await.unwrap();
-    for migration in [
+    for (index, migration) in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
         include_str!("../../../../../db/migrations/20261125_0018_pg_generic_owner_v1.sql"),
         include_str!("../../../../../db/migrations/20261125_0019_qdrant_generic_owner_v3.sql"),
@@ -50,8 +50,9 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
         include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
         include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
-    ] {
-        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    ].into_iter().enumerate() {
+        sqlx::raw_sql(migration).execute(&pg.pool).await
+            .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
     }
     let marker=Uuid::new_v4().simple().to_string();
     let tenant=format!("web-tenant-{marker}");
