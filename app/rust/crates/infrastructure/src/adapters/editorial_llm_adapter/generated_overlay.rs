@@ -111,6 +111,76 @@ fn candidate_from_generated_text(
     ))
 }
 
+/// Direct typed response adapter; the same overlay and metadata policy as
+/// provider JSON, without serializing an already decoded response to JSON.
+pub(super) fn candidate_from_typed_manual_response(
+    input: &EditorialDraftGenerateInputPayload,
+    model_key: &str,
+    response: &TypedEditorialResponse,
+) -> Result<LlmDraftCandidate, DomainError> {
+    let request = input
+        .request
+        .as_ref()
+        .filter(|request| request.output_contract == "llm_draft_candidate@2")
+        .ok_or_else(|| DomainError::ValidationFailure {
+            message: "typed claims require explicit editorial contract v2".to_string(),
+        })?;
+    if response.claims.is_empty() || response.claims.values().any(Vec::is_empty) {
+        return Err(DomainError::ValidationFailure {
+            message: "typed claims must cover non-empty factual sections".to_string(),
+        });
+    }
+    let generated = GeneratedSections {
+        sections: BTreeMap::new(),
+        seo_title: validated_metadata_field("title", &response.metadata.title)?,
+        seo_meta_description: validated_metadata_field(
+            "description",
+            &response.metadata.description,
+        )?,
+        claims: Some(response.claims.clone()),
+    };
+    let candidate = build_deterministic_candidate(input, "chat_manual", model_key)?;
+    overlay_typed_claims(candidate, request, generated)
+}
+
+/// Bridge a typed native ED-02 manual response to the existing renderer.
+/// It does not read a task or authorize submission. The eventual owner must
+/// load the exact task from its admitted transaction before calling this.
+pub fn render_native_manual_draft(
+    stored_input: &EditorialDraftGenerateInputPayload,
+    model_key: &str,
+    response: &seo_steps::editorial_effect_contracts::ManualEditorialResponseV1,
+) -> Result<seo_steps::owner_pure_operations::EditorialDraftInputV1, DomainError> {
+    let response = TypedEditorialResponse {
+        metadata: EditorialMetadata {
+            title: response.title.clone(),
+            description: response.description.clone(),
+        },
+        claims: response
+            .claims
+            .iter()
+            .map(|(role, claims)| {
+                let claims = claims
+                    .iter()
+                    .map(|claim| GeneratedEditorialClaim {
+                        support_ref: claim.support_ref.clone(),
+                        text: claim.text.clone(),
+                        question: claim.question.clone(),
+                        evidence_spans: claim.evidence_spans.clone(),
+                    })
+                    .collect();
+                (role.clone(), claims)
+            })
+            .collect(),
+    };
+    let candidate = candidate_from_typed_manual_response(stored_input, model_key, &response)?;
+    seo_steps::editorial_wire::native_draft_from_candidate(stored_input, &candidate).map_err(
+        |error| DomainError::ValidationFailure {
+            message: error.to_string(),
+        },
+    )
+}
+
 fn overlay_typed_claims(
     mut candidate: LlmDraftCandidate,
     request: &LlmDraftRequest,
@@ -319,6 +389,58 @@ mod typed_claim_overlay_tests {
         assert!(out.content_blocks[0]
             .markdown
             .contains("https://example.org/official"));
+    }
+
+    #[test]
+    fn native_manual_response_produces_ed03_input_without_fabricated_schema() {
+        use seo_steps::editorial_effect_contracts::{
+            ManualEditorialClaimV1, ManualEditorialResponseV1,
+        };
+
+        let mut input = input();
+        input.run_id = "run-1".into();
+        let request = input.request.as_mut().unwrap();
+        request.run_id = "run-1".into();
+        request.request_key = "request-1".into();
+        request.editorial_brief.as_mut().unwrap().truth_snapshot_ref = "snapshot-1".into();
+        let mut response = ManualEditorialResponseV1 {
+            title: "Сроки рассмотрения заявления".into(),
+            description: "Официальные сведения о порядке и сроках рассмотрения заявлений.".into(),
+            claims: BTreeMap::from([(
+                "timing".into(),
+                vec![ManualEditorialClaimV1 {
+                    support_ref: "rule1".into(),
+                    text: "Обычно решение принимается за 15 дней.".into(),
+                    question: String::new(),
+                    evidence_spans: Vec::new(),
+                }],
+            )]),
+        };
+        let output = render_native_manual_draft(&input, "test", &response).unwrap();
+        assert_eq!(output.page_node_key, "test-page");
+        assert_eq!(output.draft.truth_snapshot_ref, "snapshot-1");
+        assert!(output.draft.schema_markup_json.is_empty());
+        assert_eq!(
+            output.draft.claims[0].fragment_text,
+            "The decision normally takes 15 days."
+        );
+        assert_eq!(output.draft.claims[0].support_refs, vec!["rule1"]);
+        response.claims.get_mut("timing").unwrap()[0].text =
+            "Обычно решение принимается за 3 дня.".into();
+        assert!(render_native_manual_draft(&input, "test", &response).is_err());
+    }
+
+    #[test]
+    fn typed_manual_and_provider_wire_share_the_same_renderer() {
+        let input = input();
+        let raw = envelope("Обычно решение принимается за 15 дней.", "rule1");
+        let typed: TypedEditorialResponse = serde_json::from_str(&raw).unwrap();
+        let from_wire = candidate_from_generated_text(&input, "chat_manual", "test", &raw).unwrap();
+        let direct = candidate_from_typed_manual_response(&input, "test", &typed).unwrap();
+        assert_eq!(direct, from_wire);
+        let mut bad = typed;
+        bad.metadata.title = "short".into();
+        assert!(candidate_from_typed_manual_response(&input, "test", &bad).is_err());
     }
 
     #[test]

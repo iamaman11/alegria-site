@@ -78,6 +78,162 @@ pub fn block_plan(
     )
 }
 
+/// Convert the existing, exact typed candidate to the ED-03 input DTO.
+/// This is a data adapter, not an admission. No support record is invented,
+/// no schema markup is manufactured, and no QA result is inferred.
+pub fn native_draft_from_candidate(
+    input: &contracts::generated::alegria::temporal::v1::EditorialDraftGenerateInputPayload,
+    candidate: &contracts::generated::alegria::temporal::v1::LlmDraftCandidate,
+) -> Result<
+    crate::owner_pure_operations::EditorialDraftInputV1,
+    crate::editorial_effect_contracts::EditorialEffectFailureV1,
+> {
+    use crate::editorial_effect_contracts::EditorialEffectFailureV1 as Failure;
+    use crate::owner_pure_operations::{
+        EditorialDraftInputV1, NormalizeEditorialDraft, OwnerPureOperation,
+    };
+    use seo_domain::content_contract::operations::ContentBlockInput;
+    use seo_domain::draft_quality::operations::{
+        DraftQualityInput, DraftSectionInput, EditorialClaimInput, EditorialProposalInput,
+        TraceabilityInput, VerifiedSupportInput,
+    };
+
+    let request = input.request.as_ref().ok_or(Failure::InvalidRequest)?;
+    let brief = request
+        .editorial_brief
+        .as_ref()
+        .ok_or(Failure::InvalidRequest)?;
+    if input.run_id.trim().is_empty()
+        || request.run_id != input.run_id
+        || request.request_key.trim().is_empty()
+        || request.output_contract != "llm_draft_candidate@2"
+        || candidate.request_key != request.request_key
+        || candidate.status != "ready"
+        || candidate.prompt_version != "seo_editorial_prompt@2"
+        || candidate.provider_key.trim().is_empty()
+        || candidate.model_key.trim().is_empty()
+        || candidate.candidate_key
+            != seo_domain::artifact_identity::seo_artifact_key(
+                "llm_draft_candidate",
+                &[&request.request_key, &candidate.provider_key, &candidate.model_key],
+            )
+    {
+        return Err(Failure::InvalidDraft);
+    }
+    let plan = block_plan(
+        &brief.section_templates,
+        &brief.verified_support,
+        &brief.required_links,
+    );
+    if plan.len() != candidate.sections.len()
+        || plan.iter().zip(&candidate.sections).any(|(planned, section)| {
+            planned.section_role != section.section_role
+                || planned.heading != section.heading
+                || planned.required != section.required
+        })
+    {
+        return Err(Failure::InvalidDraft);
+    }
+    let support = support_views(&brief.verified_support);
+    for claim in &candidate.claim_ledger {
+        seo_domain::editorial::validate_editorial_claim(claim_view(claim), &support)
+            .map_err(|_| Failure::InvalidDraft)?;
+    }
+    let draft = EditorialDraftInputV1 {
+        page_node_key: brief.page_node_key.clone(),
+        draft_key: candidate.candidate_key.clone(),
+        title: candidate.seo_title.clone(),
+        meta_description: candidate.seo_meta_description.clone(),
+        draft: DraftQualityInput {
+            body_markdown: candidate.body_markdown.clone(),
+            locale: brief.locale_code.clone(),
+            truth_snapshot_ref: brief.truth_snapshot_ref.clone(),
+            schema_markup_json: candidate.schema_markup_json.clone(),
+            sections: candidate
+                .sections
+                .iter()
+                .map(|section| DraftSectionInput {
+                    role: section.section_role.clone(),
+                    heading: section.heading.clone(),
+                    body_markdown: section.body_markdown.clone(),
+                    support_refs: section.support_refs.clone(),
+                    required: section.required,
+                })
+                .collect(),
+            expected_required_sections: brief
+                .section_templates
+                .iter()
+                .filter(|section| section.required)
+                .map(|section| section.section_role.clone())
+                .collect(),
+            blocks: candidate
+                .content_blocks
+                .iter()
+                .map(|block| ContentBlockInput {
+                    role: block.section_role.clone(),
+                    block_type: block.block_type.clone(),
+                    heading: block.heading.clone(),
+                    markdown: block.markdown.clone(),
+                    required: block.required,
+                    support_refs: block.support_refs.clone(),
+                })
+                .collect(),
+            claims: candidate
+                .claim_ledger
+                .iter()
+                .map(|claim| EditorialClaimInput {
+                    source_section_key: claim.source_section_key.clone(),
+                    claim_kind: claim.claim_kind.clone(),
+                    validation_verdict: claim.validation_verdict.clone(),
+                    traceability_label: claim.traceability_label.clone(),
+                    fragment_text: claim.fragment_text.clone(),
+                    support_refs: claim.support_refs.clone(),
+                    proposal: claim.editorial_proposal.as_ref().map(|proposal| {
+                        EditorialProposalInput {
+                            text: proposal.text.clone(),
+                            question: proposal.question.clone(),
+                            source_url: proposal.source_url.clone(),
+                            evidence_spans: proposal.evidence_spans.clone(),
+                        }
+                    }),
+                })
+                .collect(),
+            traceability: candidate
+                .claim_ledger
+                .iter()
+                .map(|claim| TraceabilityInput {
+                    fragment_kind: claim.claim_kind.clone(),
+                    fragment_text: claim.fragment_text.clone(),
+                    traceability_label: claim.traceability_label.clone(),
+                    validation_verdict: claim.validation_verdict.clone(),
+                    support_refs: claim.support_refs.clone(),
+                })
+                .collect(),
+            verified_support: brief
+                .verified_support
+                .iter()
+                .map(|entry| VerifiedSupportInput {
+                    support_ref: entry.support_ref.clone(),
+                    fragment_text: entry.fragment_text.clone(),
+                    role_type: entry.role_type.clone(),
+                    freshness_class: entry.freshness_class.clone(),
+                    source_url: entry.source_url.clone(),
+                })
+                .collect(),
+            supported_fragments: brief
+                .verified_support
+                .iter()
+                .map(|entry| entry.fragment_text.clone())
+                .collect(),
+        },
+    };
+    // This verifies the structural contract without running another Temporal
+    // operation or substituting a legacy fallback for missing content.
+    NormalizeEditorialDraft::evaluate(&draft)
+        .map(|result| result.normalized)
+        .map_err(|_| Failure::InvalidDraft)
+}
+
 #[cfg(test)]
 mod required_link_plan_tests {
     use super::*;

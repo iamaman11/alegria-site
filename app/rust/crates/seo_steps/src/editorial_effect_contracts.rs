@@ -101,6 +101,7 @@ pub enum EditorialEffectFailureV1 {
     InvalidAssembly,
     InvalidBudget,
     InvalidSubmission,
+    InvalidDraft,
     AdmissionRequired,
     ProviderUnavailable,
     OutcomeUnknown,

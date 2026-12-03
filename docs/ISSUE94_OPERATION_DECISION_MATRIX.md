@@ -103,6 +103,19 @@ Idempotent. Оба контракта возвращают тот же стро�
 Нет route, ValidateOnly Child, Start, paid calls, PG writes или приёмки
 ED-02 на основании этих объявлений. Не регистрировать в pure owner.
 
+ED-02 adapter preparation: общий renderer для typed manual response и
+provider wire, без повторного JSON-декодирования уже типизированного ответа.
+Конвертер существующего candidate в точный `editorial.draft@1` проверяет
+request/run identity, план секций, ссылки и цитаты по существующей
+предметной политике, затем каноническую форму. Не создаёт недостающую
+schema markup или доказательство authority. В существующей ручной очереди
+повторный submit и readback проверяют сохранённый completion envelope;
+UPDATE обязан затронуть ровно одну pending-запись. Новый native bridge
+не предоставляет доступ к SQL или LLM; задача, tenant, History, admission
+и receipt ещё должны быть связаны исполняемым владельцем. Исторический
+manual_llm_jobs не имеет собственного tenant_id; нельзя считать его
+автоматически готовым для нового effect owner.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid
