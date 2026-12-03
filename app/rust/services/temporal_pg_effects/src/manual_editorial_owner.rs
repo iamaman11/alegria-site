@@ -146,7 +146,10 @@ impl ManualEditorialOwner {
         )
         .fetch_one(&pool)
         .await?;
-        ensure!(rights, "manual editorial owner rights not separately provisioned");
+        ensure!(
+            rights,
+            "manual editorial owner rights not separately provisioned"
+        );
         let build_id = std::env::var("WORKER_BUILD_ID")?;
         let catalog_path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("manual editorial owner requires installed route catalog")?;
@@ -177,18 +180,19 @@ impl ManualEditorialOwner {
         if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
             || info.task_queue != PG_EFFECT_TASK_QUEUE
         {
-            return Err(super::activity_terminal("editorial.manual.history_unverified"));
+            return Err(super::activity_terminal(
+                "editorial.manual.history_unverified",
+            ));
         }
-        let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info
-                .workflow_id
-                .clone()
-                .ok_or_else(|| super::activity_terminal("editorial.manual.history_unverified"))?,
-            run_id: info
-                .workflow_run_id
-                .clone()
-                .ok_or_else(|| super::activity_terminal("editorial.manual.history_unverified"))?,
-        };
+        let execution =
+            TemporalExecutionIdentityV4 {
+                workflow_id: info.workflow_id.clone().ok_or_else(|| {
+                    super::activity_terminal("editorial.manual.history_unverified")
+                })?,
+                run_id: info.workflow_run_id.clone().ok_or_else(|| {
+                    super::activity_terminal("editorial.manual.history_unverified")
+                })?,
+            };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
             &self.client,
             &self.namespace,
@@ -271,7 +275,9 @@ impl ManualEditorialOwner {
         .await
         .map_err(write_error)?;
         if stored != bytes || stored_sha != sha {
-            return Err(super::activity_terminal("editorial.manual.receipt_conflict"));
+            return Err(super::activity_terminal(
+                "editorial.manual.receipt_conflict",
+            ));
         }
         decode_editorial_draft_result(&stored, &hash)
             .map_err(|error| super::activity_terminal(&error.to_string()))?;

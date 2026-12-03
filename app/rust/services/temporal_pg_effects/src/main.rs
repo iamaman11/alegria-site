@@ -44,6 +44,7 @@ use temporalio_sdk::{
 };
 use url::Url;
 
+mod manual_editorial_owner;
 mod operator;
 mod operator_business_run_v1;
 mod operator_dag_governance;
@@ -55,7 +56,6 @@ mod operator_single_step_start_v2;
 mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
-mod manual_editorial_owner;
 mod truth_source_owner;
 
 // Operator and worker connect directly through the already-linked Temporal SDK.
@@ -412,7 +412,8 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
-        if invocation.checked_dispatch.operation.id.as_str() == manual_editorial_owner::OPERATION_ID {
+        if invocation.checked_dispatch.operation.id.as_str() == manual_editorial_owner::OPERATION_ID
+        {
             manual_editorial_owner::validate_invocation(&invocation).map_err(|error| {
                 temporalio_sdk::WorkflowTermination::failed_application(
                     ApplicationFailure::non_retryable(std::io::Error::other(error.to_string())),
@@ -726,7 +727,10 @@ async fn main() -> Result<()> {
         if argument == std::ffi::OsStr::new("--export-manual-editorial-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
-            println!("{}", truth_source_owner::manual_editorial_catalog_document(&build_id)?);
+            println!(
+                "{}",
+                truth_source_owner::manual_editorial_catalog_document(&build_id)?
+            );
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--export-truth-source-catalog") {
