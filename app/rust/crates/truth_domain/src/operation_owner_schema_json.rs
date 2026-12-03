@@ -287,10 +287,9 @@ pub fn decode_pg_truth_review_write(
         if !task.is_well_formed() || !decision.is_well_formed() {
             return Err(Failure::InvalidInput);
         }
-        return Ok(PreparedTruthReviewWriteV1::Submit(TruthReviewSubmitPortsV1 {
-            task,
-            decision,
-        }));
+        return Ok(PreparedTruthReviewWriteV1::Submit(
+            TruthReviewSubmitPortsV1 { task, decision },
+        ));
     }
     Err(Failure::InvalidInput)
 }
@@ -356,10 +355,13 @@ pub fn validate_pg_truth_review_write_request(
     request
         .validate_shape()
         .map_err(|_| Failure::InvalidEnvelope)?;
-    let contract = [RequestTruthReviewV1::contract(), SubmitTruthReviewV1::contract()]
-        .into_iter()
-        .find(|contract| contract.reference == request.operation)
-        .ok_or(Failure::InvalidEnvelope)?;
+    let contract = [
+        RequestTruthReviewV1::contract(),
+        SubmitTruthReviewV1::contract(),
+    ]
+    .into_iter()
+    .find(|contract| contract.reference == request.operation)
+    .ok_or(Failure::InvalidEnvelope)?;
     if request.owner != contract.owner
         || request.contract_hash
             != contract
