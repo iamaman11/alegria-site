@@ -280,6 +280,7 @@ PURE_OWNER_LOCAL_JSON_BOUNDARIES = frozenset({
     # Temporal wire fixtures. No sibling business policy or protocol modules
     # gain permission to parse untrusted JSON.
     "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
+    "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_seo_steps_pure/src/main.rs",
     "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_truth_pure/src/main.rs",

@@ -59,6 +59,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/synthetic_one_step_json.rs",
             "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
+            "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_seo_steps_pure/src/main.rs",
             "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_truth_pure/src/main.rs",

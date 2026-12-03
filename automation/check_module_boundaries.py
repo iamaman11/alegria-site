@@ -29,12 +29,16 @@ CAPABILITY_FORBIDDEN_DIRECT = {
     "acquisition": {"contracts", "infrastructure", "truth_domain", "seo_domain", "seo_steps", "seo_application"},
     "truth_domain": {"contracts", "infrastructure", "policies", "primitives", "seo_domain", "seo_steps", "temporal_worker"},
     "seo_domain": {"contracts", "infrastructure", "runtime_models", "seo_ports", "seo_steps", "temporal_worker"},
+    "editorial_domain": {"contracts", "infrastructure", "runtime_models", "seo_domain", "seo_steps", "editorial_core"},
+    "editorial_core": {"infrastructure", "runtime_models", "seo_domain", "seo_steps", "postgres_store", "temporal_worker"},
     "policies": {"truth_domain"},
 }
 CAPABILITY_FORBIDDEN_IMPORTS = {
     "acquisition": ("contracts::", "infrastructure::", "truth_domain::", "seo_domain::", "temporalio_sdk::"),
     "truth_domain": ("contracts::", "infrastructure::", "seo_domain::", "sqlx::", "temporalio_sdk::"),
     "seo_domain": ("contracts::", "infrastructure::", "runtime_models::", "sqlx::", "temporalio_sdk::"),
+    "editorial_domain": ("contracts::", "infrastructure::", "sqlx::", "temporalio_sdk::"),
+    "editorial_core": ("infrastructure::", "sqlx::", "temporalio_sdk::", "seo_domain::", "seo_steps::"),
 }
 FORBIDDEN_TRANSITIVE = {
     "gsc_sync": {
@@ -47,6 +51,8 @@ FORBIDDEN_TRANSITIVE = {
     },
     "truth_domain": {"contracts", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "prost", "tonic"},
     "seo_domain": {"contracts", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "prost", "tonic"},
+    "editorial_domain": {"contracts", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "prost", "tonic"},
+    "editorial_core": {"seo_domain", "seo_steps", "infrastructure", "postgres_store", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "reqwest"},
 }
 
 

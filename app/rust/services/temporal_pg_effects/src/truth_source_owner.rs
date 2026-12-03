@@ -50,8 +50,8 @@ pub fn catalog_document(build_id: &str) -> Result<serde_json::Value> {
 
 /// Existing PG catalog export boundary, not a second catalog authority.
 pub fn manual_editorial_catalog_document(build_id: &str) -> Result<serde_json::Value> {
-    let contract = seo_steps::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
-    let schemas = seo_steps::operation_owner_schema_json::editorial_effect_owner_schemas()?;
+    let contract = editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
+    let schemas = editorial_core::operation_owner_schema_json::editorial_effect_owner_schemas()?;
     Ok(serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -199,8 +199,8 @@ mod tests {
         let document = manual_editorial_catalog_document(&build_id).unwrap();
         let entries = document["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 1);
-        let contract = seo_steps::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
-        let schemas = seo_steps::operation_owner_schema_json::editorial_effect_owner_schemas()
+        let contract = editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft::contract();
+        let schemas = editorial_core::operation_owner_schema_json::editorial_effect_owner_schemas()
             .unwrap();
         assert_eq!(
             entries[0]["contract"],

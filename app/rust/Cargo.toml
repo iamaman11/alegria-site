@@ -30,6 +30,8 @@ members = [
   "crates/postgres_store",
   "crates/pg_runtime_ports",
   "crates/policies",
+  "crates/editorial_domain",
+  "crates/editorial_core",
   "crates/seo_domain",
   "crates/seo_ports",
   "crates/seo_application",

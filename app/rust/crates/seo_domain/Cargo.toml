@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+editorial_domain = { path = "../editorial_domain" }
 source_section_contracts = { path = "../source_section_contracts" }
 primitives = { path = "../primitives" }
 operation_protocol = { path = "../operation_protocol" }

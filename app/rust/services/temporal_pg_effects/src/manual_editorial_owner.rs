@@ -11,8 +11,8 @@ use operation_protocol::{
 use postgres_store::truth_review_effect_v3::{
     assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
 };
-use seo_steps::editorial_effect_contracts::SubmitManualEditorialDraft;
-use seo_steps::operation_owner_schema_json::{
+use editorial_core::editorial_effect_contracts::SubmitManualEditorialDraft;
+use editorial_core::operation_owner_schema_json::{
     decode_editorial_draft_result, decode_manual_editorial_submission,
     editorial_effect_owner_schemas, encode_manual_completion_receipt,
     prepare_manual_editorial_completion,

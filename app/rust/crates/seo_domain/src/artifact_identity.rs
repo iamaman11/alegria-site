@@ -27,12 +27,7 @@ pub fn scope_signature(parts: &[(&str, &str)]) -> String {
     blake3_hex(canonical_scope_tuple(parts).as_bytes())
 }
 
-pub fn seo_artifact_key(prefix: &str, parts: &[&str]) -> String {
-    let mut material = Vec::with_capacity(parts.len() + 1);
-    material.push(prefix);
-    material.extend_from_slice(parts);
-    blake3_hex(material.join("|").as_bytes())
-}
+pub use primitives::hash::artifact_key as seo_artifact_key;
 
 /// A gap identifies one detector finding for one scope or page and topic.
 /// Its reason code is already present in the protobuf contract; translate it

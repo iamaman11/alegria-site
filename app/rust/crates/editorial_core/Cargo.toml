@@ -1,0 +1,13 @@
+[package]
+name = "editorial_core"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+contracts = { path = "../contracts" }
+editorial_domain = { path = "../editorial_domain" }
+operation_protocol = { path = "../operation_protocol" }
+primitives = { path = "../primitives" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { version = "1.2.3" }

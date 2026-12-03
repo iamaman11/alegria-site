@@ -86,10 +86,10 @@
     "editorial.content_contract.validate@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
     "editorial.draft_quality.validate@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
     "editorial.page_admissibility.check@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
-    "editorial.draft.assemble@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
-    "editorial.draft.normalize@1": "app/rust/crates/seo_steps/src/owner_pure_operations.rs",
-    "editorial.draft.generate@1": "app/rust/crates/seo_steps/src/editorial_effect_contracts.rs",
-    "editorial.draft.submit_manual@1": "app/rust/crates/seo_steps/src/editorial_effect_contracts.rs"
+    "editorial.draft.assemble@1": "app/rust/crates/editorial_core/src/owner_pure_operations.rs",
+    "editorial.draft.normalize@1": "app/rust/crates/editorial_core/src/owner_pure_operations.rs",
+    "editorial.draft.generate@1": "app/rust/crates/editorial_core/src/editorial_effect_contracts.rs",
+    "editorial.draft.submit_manual@1": "app/rust/crates/editorial_core/src/editorial_effect_contracts.rs"
   },
   "proposed_ports": {
     "acquisition.pdf.parse@1": {"inputs": {"source": {"id": "evidence.pdf_snapshot", "revision": 1}}, "outputs": {"sections": {"id": "acquisition.document_sections", "revision": 1}}},

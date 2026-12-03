@@ -1209,6 +1209,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "editorial_core"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "editorial_domain",
+ "operation_protocol",
+ "primitives",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "editorial_domain"
+version = "0.1.0"
+dependencies = [
+ "operation_protocol",
+ "schemars 1.2.3",
+ "serde",
+]
+
+[[package]]
 name = "ego-tree"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4755,6 +4777,7 @@ dependencies = [
 name = "seo_domain"
 version = "0.1.0"
 dependencies = [
+ "editorial_domain",
  "operation_protocol",
  "primitives",
  "schemars 1.2.3",
@@ -4783,6 +4806,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "contracts",
+ "editorial_core",
  "operation_protocol",
  "primitives",
  "prost",
@@ -5572,13 +5596,13 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "editorial_core",
  "futures",
  "futures-util",
  "libc",
  "operation_protocol",
  "postgres_store",
  "projection_contracts",
- "seo_steps",
  "serde",
  "serde_json",
  "sqlx",

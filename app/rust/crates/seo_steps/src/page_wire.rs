@@ -2,7 +2,6 @@ use contracts::generated::alegria::temporal::v1::{
     ContentGapState, LinkRecommendationState, PageBlueprintState, PageNodeState,
     SeoVerifiedFactSupportState,
 };
-use seo_domain::editorial::role_matches_section;
 use seo_domain::page_readiness::{
     self, ContentGap, LinkRecommendation, PageAdmissibility, PageNode,
 };
@@ -10,16 +9,7 @@ use std::collections::BTreeSet;
 
 use crate::editorial_wire::support_views;
 
-/// Select transport records using the one domain-owned applicability rule.
-pub fn supports_for_role<'a>(
-    support: &'a [SeoVerifiedFactSupportState],
-    section_role: &str,
-) -> Vec<&'a SeoVerifiedFactSupportState> {
-    support
-        .iter()
-        .filter(|entry| role_matches_section(&entry.role_type, section_role))
-        .collect()
-}
+pub use editorial_core::editorial_wire::supports_for_role;
 
 pub fn missing_required_factual_roles(
     blueprint: &PageBlueprintState,
