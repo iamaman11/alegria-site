@@ -111,152 +111,6 @@ fn candidate_from_generated_text(
     ))
 }
 
-fn overlay_typed_claims(
-    mut candidate: LlmDraftCandidate,
-    request: &LlmDraftRequest,
-    mut generated: GeneratedSections,
-) -> Result<LlmDraftCandidate, DomainError> {
-    use contracts::generated::alegria::temporal::v1::EditorialClaimProposal;
-    use seo_steps::editorial_wire::{claim_view, support_views};
-    use seo_domain::editorial::{
-        editorial_cta, render_editorial_claim, render_verified_source_list,
-        validate_editorial_claim,
-    };
-    use std::collections::BTreeSet;
-
-    let fail = |message: String| DomainError::ValidationFailure { message };
-    let brief = request
-        .editorial_brief
-        .as_ref()
-        .ok_or_else(|| fail("missing brief".into()))?;
-    let verified_support = support_views(&brief.verified_support);
-    let mut claims = generated
-        .claims
-        .take()
-        .ok_or_else(|| fail("missing claims".into()))?;
-    let mut ledger = Vec::new();
-    for section in &mut candidate.sections {
-        let role = &section.section_role;
-        if !factual_role(role) {
-            section.body_markdown = match role.as_str() {
-                "cta_disclaimer" => {
-                    editorial_cta(&brief.locale_code).to_string()
-                }
-                "related_pages" => render_verified_source_list(&verified_support, &brief.locale_code),
-                _ => return Err(fail(format!("unsupported non-factual section {role}"))),
-            };
-            continue;
-        }
-        let proposed = claims
-            .remove(role)
-            .ok_or_else(|| fail(format!("missing factual claims for {role}")))?;
-        let supports = supports_for_role(&brief.verified_support, role);
-        let expected = supports
-            .iter()
-            .map(|s| s.support_ref.as_str())
-            .collect::<BTreeSet<_>>();
-        let mut seen = BTreeSet::new();
-        let mut text = Vec::new();
-        let mut refs = Vec::new();
-        for item in proposed {
-            if !seen.insert(item.support_ref.clone()) {
-                return Err(fail(format!(
-                    "duplicate editorial support reference for {role}"
-                )));
-            }
-            let source = supports
-                .iter()
-                .find(|s| s.support_ref == item.support_ref)
-                .ok_or_else(|| {
-                    fail(format!(
-                        "unknown or inapplicable support reference for {role}"
-                    ))
-                })?;
-            let claim = ClaimLedgerEntry {
-                claim_key: seo_domain::artifact_identity::seo_artifact_key(
-                    "claim",
-                    &[&brief.page_node_key, role, &source.support_ref],
-                ),
-                fragment_text: source.fragment_text.clone(),
-                claim_kind: "factual".to_string(),
-                traceability_label: support_traceability_label(role).to_string(),
-                support_refs: vec![source.support_ref.clone()],
-                validation_verdict: "supported".to_string(),
-                source_section_key: role.clone(),
-                editorial_proposal: Some(EditorialClaimProposal {
-                    text: item.text,
-                    question: item.question,
-                    source_url: source.source_url.clone(),
-                    evidence_spans: item.evidence_spans,
-                }),
-            };
-            validate_editorial_claim(claim_view(&claim), &verified_support).map_err(|err| {
-                fail(format!(
-                    "editorial claim {role} failed evidence binding: {err:?}"
-                ))
-            })?;
-            text.push(
-                render_editorial_claim(claim_view(&claim), &brief.locale_code).map_err(|err| {
-                    fail(format!("editorial claim {role} failed rendering: {err:?}"))
-                })?,
-            );
-            refs.push(source.support_ref.clone());
-            ledger.push(claim);
-        }
-        if !matches!(role.as_str(), "overview" | "faq")
-            && seen.iter().map(String::as_str).collect::<BTreeSet<_>>() != expected
-        {
-            return Err(fail(format!(
-                "incomplete verified support coverage for {role}"
-            )));
-        }
-        section.body_markdown = text.join("\n\n");
-        section.support_refs = refs;
-    }
-    if !claims.is_empty() {
-        return Err(fail(
-            "unexpected or non-factual section in claim envelope".into(),
-        ));
-    }
-    for block in &mut candidate.content_blocks {
-        let section = candidate
-            .sections
-            .iter()
-            .find(|s| s.section_role == block.section_role)
-            .ok_or_else(|| fail("content block without section".into()))?;
-        block.markdown = section.body_markdown.clone();
-        block.support_refs = section.support_refs.clone();
-    }
-    candidate.claim_ledger = ledger;
-    candidate.prompt_version = "seo_editorial_prompt@2".to_string();
-    candidate.seo_title = generated.seo_title;
-    candidate.seo_meta_description = generated.seo_meta_description;
-    candidate.body_markdown = format!(
-        "# {}\n\n{}",
-        candidate.seo_title,
-        candidate
-            .sections
-            .iter()
-            .map(|s| format!("## {}\n\n{}\n", s.heading, s.body_markdown))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    let faq = candidate
-        .claim_ledger
-        .iter()
-        .filter(|claim| claim.source_section_key == "faq")
-        .filter_map(|claim| claim.editorial_proposal.as_ref())
-        .map(|proposal| {
-            json!({"@type": "Question", "name": proposal.question,
-            "acceptedAnswer": {"@type": "Answer", "text": proposal.text}})
-        })
-        .collect::<Vec<_>>();
-    candidate.faq_json = serde_json::to_string(&faq)
-        .map_err(|err| fail(format!("FAQ serialization failed: {err}")))?;
-    candidate.schema_markup_json.clear();
-    Ok(candidate)
-}
-
 #[cfg(test)]
 mod typed_claim_overlay_tests {
     use super::*;
@@ -319,6 +173,74 @@ mod typed_claim_overlay_tests {
         assert!(out.content_blocks[0]
             .markdown
             .contains("https://example.org/official"));
+    }
+
+    #[test]
+    fn native_manual_response_produces_ed03_input_without_fabricated_schema() {
+        use seo_steps::editorial_effect_contracts::{
+            ManualEditorialClaimV1, ManualEditorialResponseV1,
+        };
+
+        let mut input = input();
+        input.run_id = "run-1".into();
+        let request = input.request.as_mut().unwrap();
+        request.run_id = "run-1".into();
+        request.request_key = "request-1".into();
+        request.editorial_brief.as_mut().unwrap().truth_snapshot_ref = "snapshot-1".into();
+        let mut response = ManualEditorialResponseV1 {
+            title: "Сроки рассмотрения заявления".into(),
+            description: "Официальные сведения о порядке и сроках рассмотрения заявлений.".into(),
+            claims: BTreeMap::from([(
+                "timing".into(),
+                vec![ManualEditorialClaimV1 {
+                    support_ref: "rule1".into(),
+                    text: "Обычно решение принимается за 15 дней.".into(),
+                    question: String::new(),
+                    evidence_spans: Vec::new(),
+                }],
+            )]),
+        };
+        let output = render_native_manual_draft(&input, "test", &response).unwrap();
+        assert_eq!(output.page_node_key, "test-page");
+        assert_eq!(output.draft.truth_snapshot_ref, "snapshot-1");
+        assert!(output.draft.schema_markup_json.is_empty());
+        assert_eq!(
+            output.draft.claims[0].fragment_text,
+            "The decision normally takes 15 days."
+        );
+        assert_eq!(output.draft.claims[0].support_refs, vec!["rule1"]);
+        let raw = envelope("Обычно решение принимается за 15 дней.", "rule1");
+        let mut candidate =
+            candidate_from_generated_text(&input, "chat_manual", "test", &raw).unwrap();
+        assert!(seo_steps::editorial_wire::native_draft_from_candidate(
+            &input, &candidate, "chat_manual", "other-model",
+        )
+        .is_err());
+        let original = candidate.sections[0].body_markdown.clone();
+        let forged = original.replace("15", "3");
+        candidate.sections[0].body_markdown = forged.clone();
+        candidate.content_blocks[0].markdown = forged.clone();
+        candidate.body_markdown = candidate.body_markdown.replace(&original, &forged);
+        assert!(seo_steps::editorial_wire::native_draft_from_candidate(
+            &input, &candidate, "chat_manual", "test",
+        )
+        .is_err());
+        response.claims.get_mut("timing").unwrap()[0].text =
+            "Обычно решение принимается за 3 дня.".into();
+        assert!(render_native_manual_draft(&input, "test", &response).is_err());
+    }
+
+    #[test]
+    fn typed_manual_and_provider_wire_share_the_same_renderer() {
+        let input = input();
+        let raw = envelope("Обычно решение принимается за 15 дней.", "rule1");
+        let typed: TypedEditorialResponse = serde_json::from_str(&raw).unwrap();
+        let from_wire = candidate_from_generated_text(&input, "chat_manual", "test", &raw).unwrap();
+        let direct = candidate_from_typed_manual_response(&input, "test", &typed).unwrap();
+        assert_eq!(direct, from_wire);
+        let mut bad = typed;
+        bad.metadata.title = "short".into();
+        assert!(candidate_from_typed_manual_response(&input, "test", &bad).is_err());
     }
 
     #[test]

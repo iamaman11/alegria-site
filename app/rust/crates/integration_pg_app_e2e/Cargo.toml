@@ -12,10 +12,12 @@ e2e = [
   "dep:async-trait",
   "dep:axum",
   "dep:contracts",
+  "dep:editorial_core",
   "dep:infrastructure",
   "dep:integration_data_fixtures",
   "integration_data_fixtures/pg",
   "dep:integration_harness",
+  "dep:operation_protocol",
   "dep:pg_runtime_ports",
   "dep:reqwest",
   "dep:seo_application",
@@ -33,9 +35,11 @@ e2e = [
 async-trait = { version = "0.1", optional = true }
 axum = { version = "0.8.8", features = ["json"], optional = true }
 contracts = { path = "../contracts", optional = true }
+editorial_core = { path = "../editorial_core", optional = true }
 infrastructure = { path = "../infrastructure", optional = true }
 integration_data_fixtures = { path = "../integration_data_fixtures", optional = true }
 integration_harness = { path = "../integration_harness", default-features = false, optional = true }
+operation_protocol = { path = "../operation_protocol", optional = true }
 pg_runtime_ports = { path = "../pg_runtime_ports", optional = true }
 reqwest = { workspace = true, optional = true, features = ["json", "rustls"] }
 seo_application = { path = "../seo_application", optional = true }

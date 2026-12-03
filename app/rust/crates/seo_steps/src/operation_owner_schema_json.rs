@@ -9,17 +9,25 @@ use std::convert::Infallible;
 
 use operation_protocol::{
     ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
-    PlanError, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    OwnerDtoDescriptorV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, DAG_MAX_INPUT_BYTES,
+    DAG_MAX_RESULT_BYTES,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
+#[cfg(test)]
+use crate::editorial_effect_contracts::{
+    EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
+    SubmitManualEditorialDraftInputV1,
+};
 use crate::owner_pure_operations::{
-    BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1,
-    OwnerPureOperation, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
-    SerpNormalizeFailureV1,
+    AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
+    AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
+    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialDraftInputV1,
+    EditorialNormalizationFailureV1, EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1,
+    EditorialQualityFailureV1, ExtractProceduralRules, NormalizeEditorialDraft,
+    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
+    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
+    RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +74,30 @@ pub fn execute_seo_steps_pure(
     if operation == &PrepareOpportunityInput::contract().reference {
         return evaluate::<PrepareOpportunityInput>(payload);
     }
+    if operation == &BuildInformationArchitecture::contract().reference {
+        return evaluate::<BuildInformationArchitecture>(payload);
+    }
+    if operation == &RecommendInternalLinks::contract().reference {
+        return evaluate::<RecommendInternalLinks>(payload);
+    }
+    if operation == &RedactEditorialPii::contract().reference {
+        return evaluate::<RedactEditorialPii>(payload);
+    }
+    if operation == &AssessEditorialContentContract::contract().reference {
+        return evaluate::<AssessEditorialContentContract>(payload);
+    }
+    if operation == &AssessEditorialDraftQuality::contract().reference {
+        return evaluate::<AssessEditorialDraftQuality>(payload);
+    }
+    if operation == &AssessEditorialPageAdmissibility::contract().reference {
+        return evaluate::<AssessEditorialPageAdmissibility>(payload);
+    }
+    if operation == &AssembleEditorialDraft::contract().reference {
+        return evaluate::<AssembleEditorialDraft>(payload);
+    }
+    if operation == &NormalizeEditorialDraft::contract().reference {
+        return evaluate::<NormalizeEditorialDraft>(payload);
+    }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
 
@@ -111,73 +143,7 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
     Ok(bytes)
 }
 
-#[derive(Debug, Clone, Copy)]
-enum WireRole {
-    DeserializeInput,
-    SerializeOutput,
-    SerializeFailure,
-}
-
-fn descriptor<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    role: WireRole,
-) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    let settings = SchemaSettings::draft2020_12();
-    let generator = match role {
-        WireRole::DeserializeInput => settings.for_deserialize(),
-        WireRole::SerializeOutput | WireRole::SerializeFailure => settings.for_serialize(),
-    };
-    let schema = generator.into_generator().into_root_schema_for::<T>();
-    let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
-        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-    })?;
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes,
-    })
-}
-
-fn owner_schema<O>(
-    failure: OwnerDtoDescriptorV3,
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-where
-    O: OwnerPureOperation,
-    O::Input: JsonSchema,
-    O::Output: JsonSchema,
-{
-    let contract = O::contract();
-    if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
-        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-    }
-    let (input_port, input_schema) = contract
-        .inputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    let (output_port, output_schema) = contract
-        .outputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            input_port.clone(),
-            descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            output_port.clone(),
-            descriptor::<O::Output>(output_schema, WireRole::SerializeOutput)?,
-        )]),
-        failure,
-    }
-    .seal(&contract)
-}
+use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
@@ -209,6 +175,64 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<BuildInformationArchitecture>(descriptor::<PlanningFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("planning.failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<RecommendInternalLinks>(descriptor::<PlanningFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("planning.failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<RedactEditorialPii>(descriptor::<EditorialPiiFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.pii_redaction_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<AssessEditorialContentContract>(descriptor::<EditorialContractFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.contract_assessment_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<AssessEditorialDraftQuality>(descriptor::<EditorialQualityFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.quality_assessment_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<AssessEditorialPageAdmissibility>(descriptor::<
+            EditorialPageAdmissibilityFailureV1,
+        >(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.page_admissibility_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<AssembleEditorialDraft>(descriptor::<EditorialAssemblyFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.draft_assembly_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
+        owner_schema::<NormalizeEditorialDraft>(descriptor::<EditorialNormalizationFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.draft_normalization_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -216,21 +240,213 @@ pub fn seo_steps_owner_schemas(
         .collect())
 }
 
+pub use editorial_core::operation_owner_schema_json::{
+    decode_editorial_draft_result, decode_editorial_generation_request,
+    decode_manual_editorial_submission, editorial_allowed_support, editorial_effect_owner_schemas,
+    encode_editorial_draft_result, encode_manual_completion_receipt,
+    prepare_manual_editorial_completion, prompt_from_input,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
 
     #[test]
+    fn editorial_effect_schemas_do_not_install_pure_routes() {
+        let effects = editorial_effect_owner_schemas().unwrap();
+        let pure = seo_steps_owner_schemas().unwrap();
+        assert_eq!(effects.len(), 2);
+        for contract in [
+            GenerateEditorialDraft::contract(),
+            SubmitManualEditorialDraft::contract(),
+        ] {
+            let entry = &effects[&contract.reference];
+            entry.validate(&contract).unwrap();
+            assert!(!pure.contains_key(&contract.reference));
+            assert_eq!(
+                execute_seo_steps_pure(&contract.reference, b"{}"),
+                Err(SeoStepsPureWireError::UnknownOperation)
+            );
+        }
+        let generation = &effects[&GenerateEditorialDraft::contract().reference];
+        let manual = &effects[&SubmitManualEditorialDraft::contract().reference];
+        assert_eq!(generation.schema.outputs, manual.schema.outputs);
+    }
+
+    #[test]
+    fn manual_completion_preparation_binds_sealed_hashes_and_origin() {
+        use crate::editorial_effect_contracts::{
+            EditorialEffectScopeV1, ManualEditorialClaimV1, ManualEditorialResponseV1,
+        };
+        use contracts::generated::alegria::temporal::v1::{
+            EditorialBrief, EditorialDraftGenerateInputPayload, LlmDraftRequest,
+            SectionTemplateBinding, SeoVerifiedFactSupportState,
+        };
+
+        let mut task = EditorialDraftGenerateInputPayload {
+            run_id: "origin-run".into(),
+            provider_policy: "chat_manual".into(),
+            request: Some(LlmDraftRequest {
+                run_id: "origin-run".into(),
+                request_key: "request-1".into(),
+                provider_policy: "chat_manual".into(),
+                output_contract: "llm_draft_candidate@2".into(),
+                editorial_brief: Some(EditorialBrief {
+                    locale_code: "ru".into(),
+                    page_node_key: "test-page".into(),
+                    truth_snapshot_ref: "snapshot-1".into(),
+                    section_templates: vec![SectionTemplateBinding {
+                        section_role: "timing".into(),
+                        heading: "Сроки".into(),
+                        required: true,
+                        ..Default::default()
+                    }],
+                    verified_support: vec![SeoVerifiedFactSupportState {
+                        support_ref: "rule1".into(),
+                        role_type: "timeline_item".into(),
+                        freshness_class: "fresh".into(),
+                        fragment_text: "The decision normally takes 15 days.".into(),
+                        source_url: "https://example.org/official".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let scope = operation_protocol::RunScope {
+            tenant_id: "tenant-1".into(),
+            run_id: "submission-run".into(),
+        };
+        let submission = SubmitManualEditorialDraftInputV1 {
+            scope: EditorialEffectScopeV1 {
+                tenant_id: scope.tenant_id.clone(),
+                run_id: scope.run_id.clone(),
+            },
+            task_id: "a".repeat(64),
+            input_sha256: "b".repeat(64),
+            model: "test".into(),
+            response: ManualEditorialResponseV1 {
+                title: "Сроки рассмотрения заявления".into(),
+                description: "Официальные сведения о порядке и сроках рассмотрения заявлений."
+                    .into(),
+                claims: BTreeMap::from([(
+                    "timing".into(),
+                    vec![ManualEditorialClaimV1 {
+                        support_ref: "rule1".into(),
+                        text: "Обычно решение принимается за 15 дней.".into(),
+                        question: String::new(),
+                        evidence_spans: Vec::new(),
+                    }],
+                )]),
+            },
+        };
+        let submission_bytes = serde_json::to_vec(&submission).unwrap();
+        let source_hash = operation_protocol::owner_content_hash(&submission_bytes);
+        let command_hash = operation_protocol::owner_content_hash(b"{}");
+        let prepare = |task_bytes: &[u8], sealed_source_hash: &str| {
+            prepare_manual_editorial_completion(
+                task_bytes,
+                &submission_bytes,
+                b"{}",
+                sealed_source_hash,
+                &command_hash,
+                &scope,
+            )
+        };
+        let task_bytes = serde_json::to_vec(&task).unwrap();
+        let (bytes, hash) = prepare(&task_bytes, &source_hash).unwrap();
+        let output = decode_editorial_draft_result(&bytes, &hash).unwrap();
+        assert_eq!(output.page_node_key, "test-page");
+        assert_eq!(output.draft.truth_snapshot_ref, "snapshot-1");
+        assert_eq!(
+            prepare(&task_bytes, &"0".repeat(64)),
+            Err(EditorialEffectFailureV1::AdmissionRequired)
+        );
+        task.run_id = scope.run_id.clone();
+        task.request.as_mut().unwrap().run_id = scope.run_id.clone();
+        assert_eq!(
+            prepare(&serde_json::to_vec(&task).unwrap(), &source_hash),
+            Err(EditorialEffectFailureV1::TaskConflict)
+        );
+    }
+
+    #[test]
+    fn full_draft_result_hash_binds_metadata_and_exact_bytes() {
+        let input = br###"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Coverage","draft":{"body_markdown":"# Kitchen warranty\n\n## Coverage\n\nFive years\n","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###;
+        let draft: EditorialDraftInputV1 = serde_json::from_slice(input).unwrap();
+        let (bytes, hash) = encode_editorial_draft_result(&draft).unwrap();
+        assert_eq!(decode_editorial_draft_result(&bytes, &hash).unwrap(), draft);
+        let mut changed = draft.clone();
+        changed.meta_description = "Other coverage".into();
+        let (changed_bytes, changed_hash) = encode_editorial_draft_result(&changed).unwrap();
+        assert_ne!(hash, changed_hash);
+        assert!(decode_editorial_draft_result(&changed_bytes, &hash).is_err());
+        changed = draft.clone();
+        changed.draft.sections[0].support_refs.clear();
+        let (_, changed_hash) = encode_editorial_draft_result(&changed).unwrap();
+        assert_ne!(hash, changed_hash);
+        let mut noncanonical = bytes;
+        noncanonical.push(b' ');
+        let noncanonical_hash = operation_protocol::owner_content_hash(&noncanonical);
+        assert!(decode_editorial_draft_result(&noncanonical, &noncanonical_hash).is_err());
+    }
+
+    #[test]
+    fn manual_wire_preflight_uses_execution_scope_not_task_origin() {
+        let scope = operation_protocol::RunScope {
+            tenant_id: "tenant-1".into(),
+            run_id: "submission-run".into(),
+        };
+        let input = serde_json::json!({
+            "scope":{"tenant_id":"tenant-1","run_id":"submission-run"},
+            "task_id":"a".repeat(64),
+            "input_sha256":"b".repeat(64),
+            "model":"manual-model",
+            "response":{"title":"Kitchen warranty","description":"Coverage",
+                "claims":{"overview":[{"support_ref":"source-1","text":"Five years",
+                    "question":"","evidence_spans":[]}]}}
+        });
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(decode_manual_editorial_submission(&bytes, &scope).is_ok());
+        let mut foreign_scope = scope.clone();
+        foreign_scope.run_id = "task-issuance-run".into();
+        assert_eq!(
+            decode_manual_editorial_submission(&bytes, &foreign_scope),
+            Err(EditorialEffectFailureV1::InvalidScope)
+        );
+        let duplicate = String::from_utf8(bytes)
+            .unwrap()
+            .replace("\"overview\":[", "\"overview\":[],\"overview\":[");
+        assert!(decode_manual_editorial_submission(duplicate.as_bytes(), &scope).is_err());
+        let mut forged = input;
+        forged["approved"] = serde_json::json!(true);
+        assert!(
+            decode_manual_editorial_submission(&serde_json::to_vec(&forged).unwrap(), &scope)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 4);
+        assert_eq!(schemas.len(), 12);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
                 NormalizeSerpQueries::contract(),
                 BuildSeoOpportunities::contract(),
                 PrepareOpportunityInput::contract(),
+                BuildInformationArchitecture::contract(),
+                RecommendInternalLinks::contract(),
+                RedactEditorialPii::contract(),
+                AssessEditorialContentContract::contract(),
+                AssessEditorialDraftQuality::contract(),
+                AssessEditorialPageAdmissibility::contract(),
+                AssembleEditorialDraft::contract(),
+                NormalizeEditorialDraft::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -261,6 +477,14 @@ mod tests {
             NormalizeSerpQueries::contract().reference,
             BuildSeoOpportunities::contract().reference,
             PrepareOpportunityInput::contract().reference,
+            BuildInformationArchitecture::contract().reference,
+            RecommendInternalLinks::contract().reference,
+            RedactEditorialPii::contract().reference,
+            AssessEditorialContentContract::contract().reference,
+            AssessEditorialDraftQuality::contract().reference,
+            AssessEditorialPageAdmissibility::contract().reference,
+            AssembleEditorialDraft::contract().reference,
+            NormalizeEditorialDraft::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -270,6 +494,126 @@ mod tests {
                 "https://json-schema.org/draft/2020-12/schema"
             );
             assert_ne!(schema, Value::Bool(false));
+        }
+    }
+
+    #[test]
+    fn draft_normalization_wire_rejects_inconsistent_content_and_authority() {
+        let op = NormalizeEditorialDraft::contract().reference;
+        let input = br###"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Warranty terms","draft":{"body_markdown":"# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"incorrect","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###;
+        assert!(execute_seo_steps_pure(&op, input).is_ok());
+        let invalid = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"markdown\":\"Five years\"", "\"markdown\":\"Ten years\"");
+        assert!(validate_seo_steps_pure_input(&op, invalid.as_bytes()).is_err());
+        let forged = String::from_utf8(input.to_vec()).unwrap().replace(
+            "\"draft_key\":\"draft-1\"",
+            "\"draft_key\":\"draft-1\",\"approved\":true",
+        );
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn draft_assembly_wire_rejects_missing_brief_and_extra_authority() {
+        let op = AssembleEditorialDraft::contract().reference;
+        let input = br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#;
+        assert!(execute_seo_steps_pure(&op, input).is_ok());
+        let invalid = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"required\":true", "\"required\":false");
+        assert!(validate_seo_steps_pure_input(&op, invalid.as_bytes()).is_err());
+        let forged = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"locale\":\"en\"", "\"locale\":\"en\",\"verified\":true");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn page_admissibility_wire_rejects_forged_authority_and_unknown_lifecycle() {
+        let op = AssessEditorialPageAdmissibility::contract().reference;
+        let payload = br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#;
+        assert!(execute_seo_steps_pure(&op, payload).is_ok());
+        let invalid = String::from_utf8(payload.to_vec())
+            .unwrap()
+            .replace("\"planned\"", "\"ready_to_publish\"");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, invalid.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+        let forged = String::from_utf8(payload.to_vec())
+            .unwrap()
+            .replace("\"caller_supplied\"", "\"verified\"");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn editorial_quality_wire_requires_known_policy_and_rejects_authority() {
+        let op = AssessEditorialDraftQuality::contract().reference;
+        let input = br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#;
+        assert!(execute_seo_steps_pure(&op, input).is_ok());
+        let invalid = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("existing_typed_editorial", "publish_ready");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, invalid.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+        let forged = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"locale\":\"en\"", "\"locale\":\"en\",\"verified\":true");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn editorial_contract_wire_rejects_authority_claim_and_implicit_brief() {
+        let op = AssessEditorialContentContract::contract().reference;
+        let empty = br#"{"required_roles":[],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#;
+        assert!(matches!(
+            validate_seo_steps_pure_input(&op, empty),
+            Err(SeoStepsPureWireError::DomainFailure { .. })
+        ));
+        let forged = br#"{"required_roles":["warranty"],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null,"verified":true}}"#;
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn pii_wire_accepts_only_text_and_reports_bounded_coverage() {
+        use crate::owner_pure_operations::{EditorialPiiCoverageV1, EditorialPiiOutputV1};
+
+        let op = RedactEditorialPii::contract().reference;
+        let output: EditorialPiiOutputV1 = serde_json::from_slice(
+            &execute_seo_steps_pure(&op, br#"{"text":"Email test@example.test"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(output.text, "Email [redacted:email]");
+        assert_eq!(
+            output.coverage,
+            EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns
+        );
+        for malformed in [
+            br#"{"text":"x","verified":true}"#.as_slice(),
+            br#"{"text":"x","text":"y"}"#.as_slice(),
+            br#"{"text":123}"#.as_slice(),
+        ] {
+            assert_eq!(
+                validate_seo_steps_pure_input(&op, malformed),
+                Err(SeoStepsPureWireError::InvalidInput)
+            );
         }
     }
 

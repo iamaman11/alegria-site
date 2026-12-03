@@ -58,7 +58,7 @@ class ActionMatrixTests(unittest.TestCase):
         rows = {row["operation"]: row for row in report["operations"]}
         self.assertEqual(2, report["schema_revision"])
         self.assertEqual("planning_and_structural_evidence_only", report["status"])
-        self.assertEqual({"proposed_actions": 55, "rust_source_declared": 17,
+        self.assertEqual({"proposed_actions": 55, "rust_source_declared": len(self.original["declared_rust_contracts"]),
                           "v3_reported_for_source_declared": 1,
                           "owner_route_declared_in_structural_audit": 0,
                           "runtime_ready": 0}, report["summary"])

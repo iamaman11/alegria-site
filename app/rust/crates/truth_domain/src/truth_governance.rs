@@ -34,80 +34,42 @@ pub fn adjudicate_truth_candidates_with_governance(
         };
     }
 
-    // A scoped or otherwise unresolved claim for the same semantic fact
-    // cannot be ignored while independent sources verify a global variant.
-    // The caller groups one role/concept identity before calling this policy.
-    // Preserve rejected claims as rejected; all other claims need review.
-    if candidates
-        .iter()
-        .any(|candidate| candidate.epistemic_status == "needs_hitl")
-    {
-        let decisions = candidates
-            .iter()
-            .map(|candidate| {
-                let rejected = !matches!(
-                    candidate.epistemic_status.as_str(),
-                    "structured" | "needs_hitl"
-                );
-                TruthAdjudicationDecision {
-                    rule_candidate_id: candidate.rule_candidate_id.clone(),
-                    decision: if rejected { "rejected" } else { "needs_hitl" }.to_string(),
-                    publish_admissibility: if rejected {
-                        "not_admissible"
-                    } else {
-                        "needs_hitl"
-                    }
-                    .to_string(),
-                    verification_method: "truth_governance@1".to_string(),
-                    adjudication_reason: "unresolved_semantic_identity_requires_hitl".to_string(),
-                }
-            })
-            .collect::<Vec<_>>();
-        let needs_hitl_count = decisions
-            .iter()
-            .filter(|decision| decision.decision == "needs_hitl")
-            .count();
-        let rejected_count = decisions.len() - needs_hitl_count;
-        return TruthAdjudicationResult {
-            overall_status: "needs_hitl".to_string(),
-            verified_count: 0,
-            needs_hitl_count,
-            rejected_count,
-            contradiction_count: 0,
-            decisions,
-        };
-    }
-
+    // The caller supplies one semantic identity and a separately loaded registry.
+    // Unknown independence never becomes a new group just because a URL differs.
     let mut decisions = Vec::new();
     let mut structured = Vec::new();
-    let mut rejected_count = 0usize;
+    let unresolved_identity = candidates
+        .iter()
+        .any(|candidate| candidate.epistemic_status == "needs_hitl");
 
     for candidate in candidates {
-        if candidate.epistemic_status != "structured" {
-            rejected_count += 1;
-            decisions.push(TruthAdjudicationDecision {
-                rule_candidate_id: candidate.rule_candidate_id.clone(),
-                decision: "rejected".to_string(),
-                publish_admissibility: "not_admissible".to_string(),
-                verification_method: "truth_governance@1".to_string(),
-                adjudication_reason: "non_structured_input".to_string(),
-            });
-            continue;
-        }
-        if let Some(reason) = freshness_or_completeness_block_reason(
+        let status = candidate.epistemic_status.as_str();
+        if !matches!(status, "structured" | "needs_hitl") {
+            decisions.push(governance_decision(
+                candidate,
+                "rejected",
+                "non_structured_input".to_string(),
+            ));
+        } else if unresolved_identity {
+            decisions.push(governance_decision(
+                candidate,
+                "needs_hitl",
+                "unresolved_semantic_identity_requires_hitl".to_string(),
+            ));
+        } else if let Some(reason) = freshness_or_completeness_block_reason(
             candidate.freshness_class.as_str(),
             candidate.completeness_class.as_str(),
         ) {
-            decisions.push(TruthAdjudicationDecision {
-                rule_candidate_id: candidate.rule_candidate_id.clone(),
-                decision: "needs_hitl".to_string(),
-                publish_admissibility: "needs_hitl".to_string(),
-                verification_method: "truth_governance@1".to_string(),
-                adjudication_reason: reason,
-            });
-            continue;
+            decisions.push(governance_decision(candidate, "needs_hitl", reason));
+        } else if !candidate.params.decimals_are_finite() {
+            decisions.push(governance_decision(
+                candidate,
+                "needs_hitl",
+                "nonfinite_candidate_values".to_string(),
+            ));
+        } else {
+            structured.push(candidate);
         }
-        structured.push(candidate);
     }
 
     let signal_tiers = BTreeSet::from_iter(
@@ -123,203 +85,166 @@ pub fn adjudicate_truth_candidates_with_governance(
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "unknown".to_string())
     }));
+    let context = format!(
+        "source_tiers={}; authority_classes={}",
+        join_set(&signal_tiers),
+        join_set(&authority_classes)
+    );
 
     let contradiction_count = contradiction_count(structured.as_slice());
-    if contradiction_count > 0 {
-        for candidate in structured {
-            decisions.push(TruthAdjudicationDecision {
-                rule_candidate_id: candidate.rule_candidate_id.clone(),
-                decision: "needs_hitl".to_string(),
-                publish_admissibility: "needs_hitl".to_string(),
-                verification_method: "truth_governance@1".to_string(),
-                adjudication_reason: format!(
-                    "contradictory_structured_candidates; source_tiers={}; authority_classes={}",
-                    join_set(&signal_tiers),
-                    join_set(&authority_classes),
-                ),
-            });
-        }
-        let needs_hitl_count = decisions
-            .iter()
-            .filter(|decision| decision.decision == "needs_hitl")
-            .count();
-        return TruthAdjudicationResult {
-            overall_status: "needs_hitl".to_string(),
-            verified_count: 0,
-            needs_hitl_count,
-            rejected_count,
-            contradiction_count,
-            decisions,
-        };
-    }
-
-    let unique_independence_groups = BTreeSet::from_iter(
-        structured
-            .iter()
-            .map(|candidate| independence_group(candidate, source_registry)),
-    );
-    let has_independent_corroboration = unique_independence_groups.len() >= 2;
+    let unique_independence_groups = structured
+        .iter()
+        .filter_map(|candidate| independence_group(candidate, source_registry))
+        .collect::<BTreeSet<_>>();
+    let missing_independence = structured
+        .iter()
+        .any(|candidate| independence_group(candidate, source_registry).is_none());
     let has_authoritative_support = structured.iter().any(|candidate| {
         source_registry
             .get(&candidate.source_key)
-            .map(is_trusted_authority)
-            .unwrap_or(false)
+            .is_some_and(is_trusted_authority)
     });
+    let existing_hold = decisions
+        .iter()
+        .any(|decision| decision.decision == "needs_hitl");
 
-    if has_independent_corroboration {
-        if !has_authoritative_support {
-            for candidate in structured {
-                decisions.push(TruthAdjudicationDecision {
-                    rule_candidate_id: candidate.rule_candidate_id.clone(),
-                    decision: "needs_hitl".to_string(),
-                    publish_admissibility: "needs_hitl".to_string(),
-                    verification_method: "truth_governance@1".to_string(),
-                    adjudication_reason: format!(
-                        "weak_source_corroboration; independence_groups={}; source_tiers={}; authority_classes={}",
-                        join_set(&unique_independence_groups),
-                        join_set(&signal_tiers),
-                        join_set(&authority_classes),
-                    ),
-                });
-            }
-            let needs_hitl_count = decisions
-                .iter()
-                .filter(|decision| decision.decision == "needs_hitl")
-                .count();
-            return TruthAdjudicationResult {
-                overall_status: "needs_hitl".to_string(),
-                verified_count: 0,
-                needs_hitl_count,
-                rejected_count,
-                contradiction_count: 0,
-                decisions,
-            };
-        }
-        for candidate in structured {
-            decisions.push(TruthAdjudicationDecision {
-                rule_candidate_id: candidate.rule_candidate_id.clone(),
-                decision: "verified".to_string(),
-                publish_admissibility: "admissible".to_string(),
-                verification_method: "truth_governance@1".to_string(),
-                adjudication_reason: format!(
-                    "independent_corroboration; independence_groups={}; source_tiers={}; authority_classes={}",
-                    join_set(&unique_independence_groups),
-                    join_set(&signal_tiers),
-                    join_set(&authority_classes),
-                ),
-            });
-        }
-        let verified_count = decisions
-            .iter()
-            .filter(|decision| decision.decision == "verified")
-            .count();
-        return TruthAdjudicationResult {
-            overall_status: "verified".to_string(),
-            verified_count,
-            needs_hitl_count: 0,
-            rejected_count,
-            contradiction_count: 0,
-            decisions,
+    let (status, reason, authority_override) = if contradiction_count > 0 {
+        (
+            "needs_hitl",
+            format!("contradictory_structured_candidates; {context}"),
+            false,
+        )
+    } else if existing_hold {
+        (
+            "needs_hitl",
+            "unresolved_candidate_in_semantic_identity".to_string(),
+            false,
+        )
+    } else if structured.len() > 1 && missing_independence {
+        (
+            "needs_hitl",
+            format!("source_independence_not_attested; {context}"),
+            false,
+        )
+    } else if unique_independence_groups.len() >= 2 {
+        let reason = if has_authoritative_support {
+            "independent_corroboration"
+        } else {
+            "weak_source_corroboration"
         };
-    }
-
-    if structured.len() == 1 {
-        let candidate = structured[0];
+        (
+            if has_authoritative_support {
+                "verified"
+            } else {
+                "needs_hitl"
+            },
+            format!(
+                "{reason}; independence_groups={}; {context}",
+                join_set(&unique_independence_groups)
+            ),
+            false,
+        )
+    } else if let [candidate] = structured.as_slice() {
         let governance = source_registry
             .get(&candidate.source_key)
             .cloned()
             .unwrap_or_default();
         if governance.override_eligible && is_trusted_authority(&governance) {
-            return TruthAdjudicationResult {
-                overall_status: "verified".to_string(),
-                verified_count: 1,
-                needs_hitl_count: 0,
-                rejected_count,
-                contradiction_count: 0,
-                decisions: vec![TruthAdjudicationDecision {
-                    rule_candidate_id: candidate.rule_candidate_id.clone(),
-                    decision: "verified".to_string(),
-                    publish_admissibility: "admissible".to_string(),
-                    verification_method: "authority_override@1".to_string(),
-                    adjudication_reason: format!(
-                        "single_authoritative_source_override; authority_class={}; freshness_ttl_days={}",
-                        governance.authority_class,
-                        governance.freshness_ttl_days,
-                    ),
-                }],
-            };
-        }
-        if governance.override_eligible && !is_trusted_authority(&governance) {
-            let reason = if matches!(
-                governance.authority_class.as_str(),
-                "primary_authority" | "delegated_authority" | "official_publisher"
-            ) {
+            (
+                "verified",
                 format!(
-                    "override_not_allowed_for_authority_tier; authority_class={}; trust_level={}",
-                    governance.authority_class, governance.trust_level
-                )
+                    "single_authoritative_source_override; authority_class={}; freshness_ttl_days={}",
+                    governance.authority_class, governance.freshness_ttl_days,
+                ),
+                true,
+            )
+        } else {
+            let reason = if governance.override_eligible {
+                if matches!(
+                    governance.authority_class.as_str(),
+                    "primary_authority" | "delegated_authority" | "official_publisher"
+                ) {
+                    format!(
+                        "override_not_allowed_for_authority_tier; authority_class={}; trust_level={}",
+                        governance.authority_class, governance.trust_level
+                    )
+                } else {
+                    format!(
+                        "override_not_allowed_for_authority_class; authority_class={}",
+                        governance.authority_class
+                    )
+                }
             } else {
-                // Preserve the existing rejected-agency contract reason.
-                format!(
-                    "override_not_allowed_for_authority_class; authority_class={}",
-                    governance.authority_class
-                )
+                format!("single_source_requires_corroboration; {context}")
             };
-            return TruthAdjudicationResult {
-                overall_status: "needs_hitl".to_string(),
-                verified_count: 0,
-                needs_hitl_count: 1,
-                rejected_count,
-                contradiction_count: 0,
-                decisions: vec![TruthAdjudicationDecision {
-                    rule_candidate_id: candidate.rule_candidate_id.clone(),
-                    decision: "needs_hitl".to_string(),
-                    publish_admissibility: "needs_hitl".to_string(),
-                    verification_method: "truth_governance@1".to_string(),
-                    adjudication_reason: reason,
-                }],
-            };
+            ("needs_hitl", reason, false)
         }
-    }
-
-    let reason = if !structured.is_empty()
-        && unique_independence_groups.len() == 1
-        && structured.len() >= 2
-    {
-        format!(
-            "non_independent_corroboration; independence_group={}; source_tiers={}; authority_classes={}",
-            join_set(&unique_independence_groups),
-            join_set(&signal_tiers),
-            join_set(&authority_classes),
-        )
     } else {
-        format!(
-            "single_source_requires_corroboration; source_tiers={}; authority_classes={}",
-            join_set(&signal_tiers),
-            join_set(&authority_classes),
+        (
+            "needs_hitl",
+            format!(
+                "non_independent_corroboration; independence_group={}; {context}",
+                join_set(&unique_independence_groups)
+            ),
+            false,
         )
     };
 
     for candidate in structured {
-        decisions.push(TruthAdjudicationDecision {
-            rule_candidate_id: candidate.rule_candidate_id.clone(),
-            decision: "needs_hitl".to_string(),
-            publish_admissibility: "needs_hitl".to_string(),
-            verification_method: "truth_governance@1".to_string(),
-            adjudication_reason: reason.clone(),
-        });
+        let mut decision = governance_decision(candidate, status, reason.clone());
+        if authority_override {
+            decision.verification_method = "authority_override@1".to_string();
+        }
+        decisions.push(decision);
     }
+    summarize_governance(decisions, contradiction_count)
+}
 
+fn governance_decision(
+    candidate: &TruthStructuredCandidate,
+    status: &str,
+    reason: String,
+) -> TruthAdjudicationDecision {
+    TruthAdjudicationDecision {
+        rule_candidate_id: candidate.rule_candidate_id.clone(),
+        decision: status.to_string(),
+        publish_admissibility: match status {
+            "verified" => "admissible",
+            "needs_hitl" => "needs_hitl",
+            _ => "not_admissible",
+        }
+        .to_string(),
+        verification_method: "truth_governance@1".to_string(),
+        adjudication_reason: reason,
+    }
+}
+
+fn summarize_governance(
+    decisions: Vec<TruthAdjudicationDecision>,
+    contradiction_count: usize,
+) -> TruthAdjudicationResult {
+    let verified_count = decisions
+        .iter()
+        .filter(|decision| decision.decision == "verified")
+        .count();
     let needs_hitl_count = decisions
         .iter()
         .filter(|decision| decision.decision == "needs_hitl")
         .count();
+    let rejected_count = decisions.len() - verified_count - needs_hitl_count;
     TruthAdjudicationResult {
-        overall_status: "needs_hitl".to_string(),
-        verified_count: 0,
+        overall_status: if needs_hitl_count > 0 {
+            "needs_hitl"
+        } else if verified_count > 0 {
+            "verified"
+        } else {
+            "rejected"
+        }
+        .to_string(),
+        verified_count,
         needs_hitl_count,
         rejected_count,
-        contradiction_count: 0,
+        contradiction_count,
         decisions,
     }
 }
@@ -327,18 +252,12 @@ pub fn adjudicate_truth_candidates_with_governance(
 fn independence_group(
     candidate: &TruthStructuredCandidate,
     registry: &BTreeMap<String, SourceGovernanceRecord>,
-) -> String {
+) -> Option<String> {
     registry
         .get(&candidate.source_key)
-        .map(|record| record.independence_group_key.clone())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| {
-            if candidate.source_key.trim().is_empty() {
-                "unknown".to_string()
-            } else {
-                candidate.source_key.clone()
-            }
-        })
+        .map(|record| record.independence_group_key.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn is_trusted_authority(source: &SourceGovernanceRecord) -> bool {
@@ -748,5 +667,77 @@ mod tests {
         assert!(result.decisions[0]
             .adjudication_reason
             .contains("override_not_allowed_for_authority_class"));
+    }
+    #[test]
+    fn missing_independence_never_becomes_an_independent_source() {
+        let mut registry = BTreeMap::from([(
+            "a".to_string(),
+            SourceGovernanceRecord {
+                authority_class: "primary_authority".to_string(),
+                trust_level: 5,
+                independence_group_key: "registered-group".to_string(),
+                ..SourceGovernanceRecord::default()
+            },
+        )]);
+        let candidates = [candidate("1", "a", 80), candidate("2", "b", 80)];
+        for missing_record in [true, false] {
+            if !missing_record {
+                registry.insert(
+                    "b".to_string(),
+                    SourceGovernanceRecord {
+                        authority_class: "official_publisher".to_string(),
+                        trust_level: 4,
+                        ..SourceGovernanceRecord::default()
+                    },
+                );
+            }
+            let result = adjudicate_truth_candidates_with_governance(&candidates, &registry);
+            assert_eq!(result.verified_count, 0);
+            assert_eq!(result.needs_hitl_count, 2);
+            assert!(result.decisions.iter().all(|decision| decision
+                .adjudication_reason
+                .contains("source_independence_not_attested")));
+        }
+    }
+
+    #[test]
+    fn held_candidate_blocks_group_and_override_preserves_every_decision() {
+        let registry = BTreeMap::from([
+            (
+                "a".to_string(),
+                SourceGovernanceRecord {
+                    authority_class: "primary_authority".to_string(),
+                    trust_level: 5,
+                    independence_group_key: "a".to_string(),
+                    override_eligible: true,
+                    ..SourceGovernanceRecord::default()
+                },
+            ),
+            (
+                "b".to_string(),
+                SourceGovernanceRecord {
+                    authority_class: "official_publisher".to_string(),
+                    trust_level: 4,
+                    independence_group_key: "b".to_string(),
+                    ..SourceGovernanceRecord::default()
+                },
+            ),
+        ]);
+        let a = candidate("a", "a", 80);
+        let b = candidate("b", "b", 80);
+        let mut held = candidate("held", "c", 120);
+        held.freshness_class = "stale".to_string();
+        let result = adjudicate_truth_candidates_with_governance(&[a.clone(), b, held], &registry);
+        assert_eq!(result.verified_count, 0);
+        assert_eq!(result.needs_hitl_count, 3);
+        assert_eq!(result.decisions.len(), 3);
+
+        let mut rejected = candidate("rejected", "c", 120);
+        rejected.epistemic_status = "rejected".to_string();
+        let result = adjudicate_truth_candidates_with_governance(&[a, rejected], &registry);
+        assert_eq!(result.overall_status, "verified");
+        assert_eq!(result.verified_count, 1);
+        assert_eq!(result.rejected_count, 1);
+        assert_eq!(result.decisions.len(), 2);
     }
 }

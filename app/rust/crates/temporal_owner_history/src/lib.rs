@@ -6,12 +6,13 @@ use anyhow::{bail, ensure, Context, Result};
 use futures::StreamExt;
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2,
-    owner_validation_child_workflow_id_v1, ArtifactBinding, OperationDagRunV6, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
-    OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
+    owner_validation_child_workflow_id_v1, ArtifactBinding, OperationDagRunV6, OperationRef,
+    OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PortId,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
 };
 use prost::Message;
+use std::collections::{BTreeMap, BTreeSet};
 use temporalio_client::{WorkflowExecutionInfo, WorkflowFetchHistoryOptions};
 use temporalio_common::protos::temporal::api::{
     common::v1::Payloads,
@@ -355,6 +356,100 @@ fn verify_plan_invocation(
     Ok(())
 }
 
+/// An exact direct edge required by the consuming business owner.
+/// This is a local policy, not a caller-controlled wire DTO.
+pub struct RequiredProducer<'a> {
+    pub consumer_port: &'a PortId,
+    pub operation: &'a OperationRef,
+    pub output_port: &'a PortId,
+}
+
+/// A producer read from reciprocal native Temporal Histories. The private
+/// fields prevent callers from manufacturing an observed producer from JSON.
+struct ObservedProducer {
+    invocation: OwnerInvocationV1,
+    result: OwnerResultV1,
+    initiated_event_id: i64,
+    completed_event_id: i64,
+}
+
+/// Observations from one consumer's parent History. Never serialized as an
+/// authorization receipt; business owners must still check domain semantics.
+pub struct ObservedProducers {
+    by_consumer_port: BTreeMap<PortId, ObservedProducer>,
+    parent_start_bytes: Vec<u8>,
+}
+
+impl ObservedProducers {
+    /// Exact server Start bytes from the same attested History read. These
+    /// bind a durable SQL receipt; reserialization is not a substitute.
+    pub fn parent_start_bytes(&self) -> &[u8] {
+        &self.parent_start_bytes
+    }
+
+    /// Verify that one observed producer actually consumed the other observed
+    /// producer's output, not merely an equal-looking independently supplied
+    /// artifact. Both direct producers were observed under the same parent.
+    pub fn verify_link(
+        &self,
+        downstream_port: &PortId,
+        downstream_input: &PortId,
+        upstream_port: &PortId,
+        upstream_output: &PortId,
+    ) -> Result<()> {
+        let downstream = self
+            .by_consumer_port
+            .get(downstream_port)
+            .context("downstream producer not observed")?;
+        let upstream = self
+            .by_consumer_port
+            .get(upstream_port)
+            .context("upstream producer not observed")?;
+        ensure!(
+            upstream.completed_event_id < downstream.initiated_event_id,
+            "upstream completion must precede downstream initiation"
+        );
+        let bound = downstream
+            .invocation
+            .bound_inputs
+            .get(downstream_input)
+            .context("downstream input missing")?;
+        ensure!(
+            matches!(
+                &bound.source,
+                ArtifactBinding::Produced { port, .. } if port == upstream_output
+            ),
+            "downstream input is not bound to the required upstream output"
+        );
+        downstream
+            .invocation
+            .verify_produced_input_from_observed_completion(
+                downstream_input,
+                &upstream.invocation,
+                &upstream.result,
+            )?;
+        Ok(())
+    }
+}
+
+fn verify_required_ports(
+    required: &[RequiredProducer<'_>],
+    produced_ports: &BTreeSet<&PortId>,
+) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for edge in required {
+        ensure!(
+            seen.insert(edge.consumer_port),
+            "duplicate required producer port"
+        );
+        ensure!(
+            produced_ports.contains(edge.consumer_port),
+            "required independently observed producer missing"
+        );
+    }
+    Ok(())
+}
+
 /// Prove native V2 child identity and corroborate each Produced binding against
 /// actual prior sibling completion. The supplied route catalog is installed
 /// worker configuration, never a route snapshot supplied by the caller.
@@ -365,6 +460,66 @@ pub async fn attest_owner_invocation(
     consumer_execution: &TemporalExecutionIdentityV4,
     routes: &TrustedRouteCatalog,
 ) -> Result<()> {
+    attest_owner_invocation_with_producers(
+        client,
+        namespace,
+        invocation,
+        consumer_execution,
+        routes,
+        &[],
+    )
+    .await
+    .map(|_| ())
+}
+
+/// As above, and additionally require one exact producer operation and output
+/// port. A compatible artifact schema alone does not establish provenance.
+pub async fn attest_owner_invocation_from(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    invocation: &OwnerInvocationV1,
+    consumer_execution: &TemporalExecutionIdentityV4,
+    routes: &TrustedRouteCatalog,
+    consumer_port: &PortId,
+    producer_operation: &OperationRef,
+    producer_port: &PortId,
+) -> Result<()> {
+    attest_owner_invocation_with_producers(
+        client,
+        namespace,
+        invocation,
+        consumer_execution,
+        routes,
+        &[RequiredProducer {
+            consumer_port,
+            operation: producer_operation,
+            output_port: producer_port,
+        }],
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Observe several exact direct producers in a single bounded parent read.
+/// Callers may then verify links between those observed producers, without
+/// fetching a different parent or trusting producer DTOs supplied externally.
+pub async fn attest_owner_invocation_with_producers(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    invocation: &OwnerInvocationV1,
+    consumer_execution: &TemporalExecutionIdentityV4,
+    routes: &TrustedRouteCatalog,
+    required: &[RequiredProducer<'_>],
+) -> Result<ObservedProducers> {
+    let produced_ports = invocation
+        .bound_inputs
+        .iter()
+        .filter_map(|(port, bound)| {
+            matches!(&bound.source, ArtifactBinding::Produced { .. }).then_some(port)
+        })
+        .collect();
+    verify_required_ports(required, &produced_ports)?;
+    let mut observed = BTreeMap::new();
     let parent = history(client, namespace, &invocation.parent).await?;
     let (_, parent_bytes) = start(
         &parent,
@@ -434,6 +589,12 @@ pub async fn attest_owner_invocation(
                 && artifact == &bound.artifact_id,
             "producer missing from plan"
         );
+        if let Some(edge) = required.iter().find(|edge| edge.consumer_port == port) {
+            ensure!(
+                &nodes[0].operation == edge.operation && producer_port == edge.output_port,
+                "producer operation or output port is not authorized for this input"
+            );
+        }
         let starts: Vec<_> = parent
             .events
             .iter()
@@ -537,9 +698,22 @@ pub async fn attest_owner_invocation(
             serde_json::to_vec(&result)? == result_bytes,
             "noncanonical producer result"
         );
+        result.verify_integrity(&upstream.checked_dispatch, routes)?;
         invocation.verify_produced_input_from_observed_completion(port, &upstream, &result)?;
+        observed.insert(
+            port.clone(),
+            ObservedProducer {
+                invocation: upstream,
+                result,
+                initiated_event_id: started.initiated_event_id,
+                completed_event_id: completed[0].0,
+            },
+        );
     }
-    Ok(())
+    Ok(ObservedProducers {
+        by_consumer_port: observed,
+        parent_start_bytes: parent_bytes.to_vec(),
+    })
 }
 
 #[cfg(test)]
@@ -554,6 +728,47 @@ mod tests {
         },
         taskqueue::v1::TaskQueue,
     };
+
+    #[test]
+    fn requires_every_exact_producer_port_without_duplicates() {
+        let observation = PortId::from("observation");
+        let sections = PortId::from("sections");
+        let output = PortId::from("output");
+        let operation = OperationRef {
+            id: "test.producer".into(),
+            revision: 1,
+        };
+        let edge = |consumer_port| RequiredProducer {
+            consumer_port,
+            operation: &operation,
+            output_port: &output,
+        };
+        let both = BTreeSet::from([&observation, &sections]);
+        assert!(verify_required_ports(&[edge(&observation), edge(&sections)], &both).is_ok());
+        assert!(verify_required_ports(&[edge(&observation), edge(&observation)], &both).is_err());
+        assert!(verify_required_ports(
+            &[edge(&observation), edge(&sections)],
+            &BTreeSet::from([&observation]),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_links_without_observed_producers() {
+        let proof = ObservedProducers {
+            by_consumer_port: BTreeMap::new(),
+            parent_start_bytes: b"{}".to_vec(),
+        };
+        assert_eq!(proof.parent_start_bytes(), b"{}");
+        assert!(proof
+            .verify_link(
+                &PortId::from("sections"),
+                &PortId::from("source"),
+                &PortId::from("observation"),
+                &PortId::from("html_snapshot"),
+            )
+            .is_err());
+    }
 
     #[test]
     fn rejects_forged_reciprocal_parent() {

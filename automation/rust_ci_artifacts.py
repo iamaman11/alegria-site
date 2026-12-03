@@ -45,6 +45,7 @@ KINDS = {
     # Separately attested opt-in stub-only DataForSEO worker executable.
     # Never alias provider code to the provider-neutral parent bundle.
     "dataforseo_effects": ("temporal_dataforseo",),
+    "editorial_provider": ("temporal_editorial_provider",),
     # Two independently privileged Acquisition executables built once in the
     # existing architecture owner job: pure Temporal Child and source-only SQL
     # issuer. Each filename is pinned and hash-verified separately at install.
@@ -55,7 +56,7 @@ KINDS = {
     "seo_steps_pure": ("temporal_seo_steps_pure",),
     "truth_pure": ("temporal_truth_pure",),
     "semantic_pure": ("temporal_semantic_pure",),
-    "one_step_request_issuer": ("one_step_request_issuer",),
+    "one_step_request_issuer": ("one_step_request_issuer", "editorial_generation_issuer"),
 }
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 TARGET = WORKSPACE / "target" / "debug"

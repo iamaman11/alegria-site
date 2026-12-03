@@ -1,40 +1,46 @@
 //! Independently deployable native Temporal pure Truth owner.
 //!
 //! Implements the frozen OwnerValidateV1 and OwnerOperationV1 child ABI on a
-//! distinct queue. No Activity, SQL, crawler, provider SDK or network effect
-//! is reachable from these Workflow bodies. The generic V2 DAG parent owns
-//! the business RunScope and owner route pin; this worker checks the exact
-//! compiled owner DTO and checked-dispatch bytes again. It does NOT attest
-//! parent/producer server History or external-source authenticity. Produced
-//! inputs are denied until an independent History-attestation path exists.
+//! distinct queue. No SQL, crawler or provider SDK is reachable. The generic
+//! V2 parent owns RunScope and route pins. The conditional adjudication
+//! preview accepts typed independent inputs or an attested compatible
+//! Produced assertions port. External evidence and policy remain unauthenticated.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    Operation, OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, PortId,
+    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
+    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
+    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
-use temporalio_macros::{workflow, workflow_methods};
+use temporalio_common::RetryPolicy;
+use temporalio_macros::{activities, workflow, workflow_methods};
+use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
-    ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext, WorkflowContextView,
-    WorkflowResult, WorkflowTermination,
+    ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
+    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use truth_domain::operation_owner_schema_json::{
-    execute_truth_pure, truth_pure_operation_owner_schemas, validate_truth_pure_input,
+    execute_truth_pure_ports, truth_pure_operation_owner_schemas, validate_truth_pure_port,
 };
-use truth_domain::operations::{DetectContradictionsV1, JudgeCompletenessV1};
+use truth_domain::operations::{
+    AdjudicateFactsV1, BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1,
+    ResolveFactConflictV1, ValidateTruthCandidateV1,
+};
 use url::Url;
 
 const OWNER_QUEUE_V1: &str = "alegria-truth-pure-owner-v1";
 const OWNER_LIVE_OPT_IN: &str = "ALEGRIA_ENABLE_TRUTH_PURE_OWNER_V1";
+const PRODUCED_HISTORY_PATCH: &str = "truth-produced-history-v1";
 static TRUSTED_TRUTH: OnceLock<TrustedRouteCatalog> = OnceLock::new();
 
 fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
@@ -43,11 +49,19 @@ fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
     ))
 }
 
-fn contract(operation: &OperationRef) -> Result<OperationContract> {
+fn owner_contracts() -> Result<operation_protocol::ContractCatalog> {
     let mut catalog = operation_protocol::ContractCatalog::default();
     catalog.register::<JudgeCompletenessV1>()?;
     catalog.register::<DetectContradictionsV1>()?;
-    catalog
+    catalog.register::<ValidateTruthCandidateV1>()?;
+    catalog.register::<BuildFactAssertionsV1>()?;
+    catalog.register::<ResolveFactConflictV1>()?;
+    catalog.register::<AdjudicateFactsV1>()?;
+    Ok(catalog)
+}
+
+fn contract(operation: &OperationRef) -> Result<OperationContract> {
+    owner_contracts()?
         .contract(operation)
         .cloned()
         .context("unregistered Truth pure operation")
@@ -56,7 +70,14 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
 /// The command is deliberately *only* an empty owner-authored settings DTO;
 /// all actual operation input is the immutable typed artifact on port input.
 /// No untrusted run can choose another owner, effect, route, or provider URL.
-fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
+fn supports_produced(operation: &OperationRef, port: &PortId) -> bool {
+    operation == &AdjudicateFactsV1::contract().reference && port.as_str() == "assertions"
+}
+
+fn verify_owner_validation_with_produced(
+    request: &OwnerValidationRequestV1,
+    produced_enabled: bool,
+) -> Result<()> {
     request.validate_shape()?;
     let installed = contract(&request.operation)?;
     ensure!(
@@ -66,37 +87,50 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
             && request.command_bytes == b"{}",
         "Truth ValidateOnly rejects foreign contract or settings"
     );
-    // The operation Child deliberately refuses Produced inputs until an
-    // independent reader can attest the producer's actual Temporal History.
-    // ValidateOnly must report the same restriction before the parent starts
-    // any Child: accepting an impossible recipe is misleading and unsafe.
     ensure!(
-        request.produced_input_ports.is_empty(),
+        request
+            .produced_input_ports
+            .iter()
+            .all(|port| produced_enabled && supports_produced(&request.operation, port)),
         "Truth Produced input requires independently attested Temporal History"
     );
+    if !request.produced_input_ports.is_empty() {
+        let catalog = TRUSTED_TRUTH.get().context("Truth owner catalog missing")?;
+        let pinned = catalog.trusted_snapshot_for([&request.operation])?;
+        ensure!(
+            pinned.len() == 1
+                && pinned[0].task_queue == OWNER_QUEUE_V1
+                && request.parent.workflow_id
+                    == operation_dag_parent_workflow_id_v2(&request.scope.run_id),
+            "Truth Produced validation is outside the installed owner route or parent"
+        );
+    }
     for (port, external) in &request.external_inputs {
-        ensure!(port == &PortId::from("input"), "foreign Truth port");
-        validate_truth_pure_input(&request.operation, &external.payload)
+        validate_truth_pure_port(&request.operation, port, &external.payload)
             .map_err(|error| anyhow::anyhow!("invalid Truth typed input: {error:?}"))?;
     }
     Ok(())
 }
 
-fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
+#[cfg(test)]
+fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
+    verify_owner_validation_with_produced(request, false)
+}
+
+fn checked_invocation(
+    invocation: &OwnerInvocationV1,
+    produced_enabled: bool,
+) -> Result<(&'static TrustedRouteCatalog, OperationContract)> {
     let catalog = TRUSTED_TRUTH
         .get()
         .context("Truth owner catalog is not installed")?;
     invocation.verify_integrity(catalog)?;
-    // The generic dispatch hash proves only self-consistency. A Produced
-    // artifact must be attested against the *actual* preceding child result
-    // and owner receipt observed in server History. No such separately
-    // credentialed History reader is installed for this pure owner yet.
-    // Fail closed rather than laundering a caller-provided producer proof.
     ensure!(
-        invocation
-            .bound_inputs
-            .values()
-            .all(|bound| matches!(&bound.source, ArtifactBinding::External { .. })),
+        invocation.bound_inputs.iter().all(|(port, bound)| {
+            matches!(&bound.source, ArtifactBinding::External { .. })
+                || (produced_enabled
+                    && supports_produced(&invocation.checked_dispatch.operation, port))
+        }),
         "Truth Produced input requires independently attested Temporal History"
     );
     let checked = &invocation.checked_dispatch;
@@ -112,11 +146,21 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
             && invocation.command_bytes == b"{}",
         "Truth owner refuses foreign scope, owner or settings"
     );
-    let source = invocation
+    Ok((catalog, installed))
+}
+
+fn execute_checked(
+    invocation: &OwnerInvocationV1,
+    catalog: &TrustedRouteCatalog,
+    installed: &OperationContract,
+) -> Result<OwnerResultV1> {
+    let checked = &invocation.checked_dispatch;
+    let inputs = invocation
         .bound_inputs
-        .get(&PortId::from("input"))
-        .context("Truth owner requires one typed input artifact")?;
-    let output_bytes = execute_truth_pure(&checked.operation, &source.artifact.payload)
+        .iter()
+        .map(|(port, bound)| (port.clone(), bound.artifact.payload.as_slice()))
+        .collect();
+    let output_bytes = execute_truth_pure_ports(&checked.operation, &inputs)
         .map_err(|error| anyhow::anyhow!("Truth pure execution rejected: {error:?}"))?;
     let output_hash = owner_content_hash(&output_bytes);
     // A deterministic *pure* receipt, not a durable provider receipt or
@@ -149,6 +193,12 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
     Ok(result)
 }
 
+#[cfg(test)]
+fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
+    let (catalog, installed) = checked_invocation(invocation, false)?;
+    execute_checked(invocation, catalog, &installed)
+}
+
 #[workflow]
 struct AlegriaOwnerValidateV1Workflow {
     request: OwnerValidationRequestV1,
@@ -164,7 +214,23 @@ impl AlegriaOwnerValidateV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
-        verify_owner_validation(&request).map_err(invalid_input)?;
+        let produced_enabled = !request.produced_input_ports.is_empty()
+            && request
+                .produced_input_ports
+                .iter()
+                .all(|port| supports_produced(&request.operation, port))
+            && ctx.patched(PRODUCED_HISTORY_PATCH);
+        if produced_enabled
+            && ctx.info().workflow_id()
+                != owner_validation_child_workflow_id_v1(
+                    &request.parent,
+                    &request.plan_hash,
+                    &request.instance,
+                )
+        {
+            return Err(invalid_input("unexpected Truth ValidateOnly identity"));
+        }
+        verify_owner_validation_with_produced(&request, produced_enabled).map_err(invalid_input)?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
     }
 }
@@ -186,7 +252,97 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
-        verify_owner_invocation(&invocation).map_err(invalid_input)
+        let produced_enabled = invocation.bound_inputs.iter().any(|(port, bound)| {
+            matches!(&bound.source, ArtifactBinding::Produced { .. })
+                && supports_produced(&invocation.checked_dispatch.operation, port)
+        }) && ctx.patched(PRODUCED_HISTORY_PATCH);
+        let (catalog, installed) =
+            checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
+        if produced_enabled {
+            if ctx.info().workflow_id()
+                != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
+            {
+                return Err(invalid_input("unexpected Truth operation Child identity"));
+            }
+            let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
+            options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: Duration::from_secs(45),
+                start_to_close: Duration::from_secs(15),
+            };
+            options.retry_policy = Some(RetryPolicy::builder().maximum_attempts(3).build());
+            ctx.execute_activity(
+                TruthHistoryActivities::attest_truth_owner_history_v1,
+                invocation.clone(),
+                options,
+            )
+            .await?;
+        }
+        execute_checked(&invocation, catalog, &installed).map_err(invalid_input)
+    }
+}
+
+struct TruthHistoryActivities {
+    client: Client,
+    namespace: String,
+}
+
+#[activities]
+impl TruthHistoryActivities {
+    #[activity(name = "attest_truth_owner_history_v1")]
+    async fn attest_truth_owner_history_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<(), ActivityError> {
+        self.verify_history(&ctx, &invocation).await.map_err(|_| {
+            ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+                "truth_owner_history_unverified",
+            )))
+        })
+    }
+}
+
+impl TruthHistoryActivities {
+    async fn verify_history(
+        &self,
+        ctx: &ActivityContext,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<()> {
+        let (catalog, _) = checked_invocation(invocation, true)?;
+        ensure!(
+            invocation.bound_inputs.iter().any(|(port, bound)| {
+                matches!(&bound.source, ArtifactBinding::Produced { .. })
+                    && supports_produced(&invocation.checked_dispatch.operation, port)
+            }),
+            "Truth History Activity is restricted to the assertions port"
+        );
+        let info = ctx.info();
+        ensure!(
+            info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
+                && info.task_queue == OWNER_QUEUE_V1,
+            "History attestation belongs to the Truth owner Child"
+        );
+        let execution = TemporalExecutionIdentityV4 {
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .context("Child Workflow ID missing")?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .context("Child Run ID missing")?,
+        };
+        // This is a conditional preview, not authoritative adjudication.
+        // The installed contract and observed producer result establish type
+        // and lineage; a fixed TR-01 predecessor is not a semantic requirement.
+        temporal_owner_history::attest_owner_invocation(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            catalog,
+        )
+        .await
     }
 }
 
@@ -204,12 +360,12 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
         "WORKER_BUILD_ID must be 40-hex Git SHA"
     );
     let schemas = truth_pure_operation_owner_schemas()?;
-    ensure!(schemas.len() == 2, "both Truth owner schemas are required");
+    ensure!(
+        schemas.len() == owner_contracts()?.contracts().count(),
+        "all Truth owner schemas are required"
+    );
     let mut trusted = TrustedRouteCatalog::default();
-    for operation in [
-        JudgeCompletenessV1::contract().reference,
-        DetectContradictionsV1::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = contract(&operation)?;
         schemas
             .get(&operation)
@@ -236,11 +392,8 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
 fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
     let routes = trusted_owner_catalog(build_id)?;
     let schemas = truth_pure_operation_owner_schemas()?;
-    let mut entries = Vec::with_capacity(2);
-    for operation in [
-        JudgeCompletenessV1::contract().reference,
-        DetectContradictionsV1::contract().reference,
-    ] {
+    let mut entries = Vec::with_capacity(schemas.len());
+    for operation in schemas.keys().cloned() {
         let installed = routes
             .catalog()
             .contract(&operation)
@@ -310,7 +463,12 @@ async fn run_worker() -> Result<()> {
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
     let client = connect_client(&endpoint, &namespace).await?;
-    let mut options = WorkerOptions::new(OWNER_QUEUE_V1).build();
+    let mut options = WorkerOptions::new(OWNER_QUEUE_V1)
+        .register_activities(TruthHistoryActivities {
+            client: client.clone(),
+            namespace,
+        })
+        .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
     options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
     let mut worker =
@@ -364,14 +522,14 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use operation_protocol::{
-        canonical_owner_dispatch_input_bytes, checked_execution_key, owner_child_workflow_id_v2,
-        ArtifactId, BoundArtifactV1, CheckedDispatch, OperationInstanceId, OperationOwnerId,
-        PlanHash, ProducedArtifactEvidenceV1, RunScope, TemporalExecutionIdentityV4,
-        OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        canonical_owner_dispatch_input_bytes, checked_execution_key, ArtifactId, BoundArtifactV1,
+        CheckedDispatch, OperationInstanceId, OperationOwnerId, PlanHash,
+        ProducedArtifactEvidenceV1, RunScope, OWNER_INVOCATION_SCHEMA_REVISION,
+        OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use std::collections::BTreeSet;
 
-    fn truth_samples() -> [(OperationRef, &'static [u8]); 2] {
+    fn truth_samples() -> [(OperationRef, &'static [u8]); 6] {
         [
             (
                 JudgeCompletenessV1::contract().reference,
@@ -380,6 +538,22 @@ mod tests {
             (
                 DetectContradictionsV1::contract().reference,
                 br#"{"run_id":"run-1","facts":[]}"#,
+            ),
+            (
+                ValidateTruthCandidateV1::contract().reference,
+                br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#,
+            ),
+            (
+                BuildFactAssertionsV1::contract().reference,
+                br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#,
+            ),
+            (
+                ResolveFactConflictV1::contract().reference,
+                br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#,
+            ),
+            (
+                AdjudicateFactsV1::contract().reference,
+                br#"{"assertions":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","source_identity_present":true,"evidence_basis":"caller_supplied","assertions":[{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}],"rejected":[]},"context":{"assertion_freshness":"fresh","assertion_completeness":"complete","additional_candidates":[{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}}"#,
             ),
         ]
     }
@@ -404,7 +578,40 @@ mod tests {
             tenant_id: "tenant-a".into(),
             run_id: "business-run".into(),
         };
-        let artifact_id = ArtifactId::from("truth-external-source");
+        let fields = if installed.inputs.len() == 1 {
+            None
+        } else {
+            Some(serde_json::from_slice::<serde_json::Value>(payload).unwrap())
+        };
+        let bound_inputs = installed
+            .inputs
+            .iter()
+            .map(|(port, schema)| {
+                let artifact_id =
+                    ArtifactId::from(format!("truth-external-{}", port.as_str()).as_str());
+                let payload = if let Some(fields) = &fields {
+                    serde_json::to_vec(&fields[port.as_str()]).unwrap()
+                } else {
+                    payload.to_vec()
+                };
+                (
+                    port.clone(),
+                    BoundArtifactV1 {
+                        artifact_id: artifact_id.clone(),
+                        source: ArtifactBinding::External {
+                            artifact: artifact_id,
+                        },
+                        artifact: AdmittedArtifactV1 {
+                            schema: schema.clone(),
+                            scope: scope.clone(),
+                            provenance: "test-only-unattested-external".into(),
+                            payload,
+                        },
+                        produced_evidence: None,
+                    },
+                )
+            })
+            .collect();
         let mut invocation = OwnerInvocationV1 {
             schema_revision: OWNER_INVOCATION_SCHEMA_REVISION,
             parent: TemporalExecutionIdentityV4 {
@@ -423,22 +630,7 @@ mod tests {
                 execution_key: String::new(),
             },
             command_bytes: b"{}".to_vec(),
-            bound_inputs: BTreeMap::from([(
-                PortId::from("input"),
-                BoundArtifactV1 {
-                    artifact_id: artifact_id.clone(),
-                    source: ArtifactBinding::External {
-                        artifact: artifact_id,
-                    },
-                    artifact: AdmittedArtifactV1 {
-                        schema: installed.inputs[&PortId::from("input")].clone(),
-                        scope,
-                        provenance: "test-only-unattested-external".into(),
-                        payload: payload.to_vec(),
-                    },
-                    produced_evidence: None,
-                },
-            )]),
+            bound_inputs,
         };
         reseal_invocation(&mut invocation);
         invocation
@@ -472,7 +664,8 @@ mod tests {
             let mut malformed = invocation.clone();
             malformed
                 .bound_inputs
-                .get_mut(&PortId::from("input"))
+                .values_mut()
+                .next()
                 .unwrap()
                 .artifact
                 .payload = br#"{"untrusted_extra_field":true}"#.to_vec();
@@ -630,6 +823,34 @@ mod tests {
     }
 
     #[test]
+    fn produced_port_is_restricted_to_adjudication_assertions() {
+        let catalog = TRUSTED_TRUTH.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let (operation, payload) = &truth_samples()[5];
+        let invocation = admitted_one_node_invocation(operation, payload);
+        let installed = catalog.catalog().contract(operation).unwrap();
+        let mut request = valid_owner_validation();
+        request.operation = operation.clone();
+        request.owner = installed.owner.clone();
+        request.contract_hash = installed.fingerprint().unwrap();
+        request.input_schemas = installed.inputs.clone();
+        request.external_inputs = invocation
+            .bound_inputs
+            .iter()
+            .map(|(port, bound)| (port.clone(), bound.artifact.clone()))
+            .collect();
+        request.external_inputs.remove(&PortId::from("assertions"));
+        request
+            .produced_input_ports
+            .insert(PortId::from("assertions"));
+        assert!(verify_owner_validation_with_produced(&request, false).is_err());
+        verify_owner_validation_with_produced(&request, true).unwrap();
+
+        request.external_inputs.clear();
+        request.produced_input_ports.insert(PortId::from("context"));
+        assert!(verify_owner_validation_with_produced(&request, true).is_err());
+    }
+
+    #[test]
     fn owner_route_installation_is_exact_and_rejects_forged_build_id() {
         assert!(trusted_owner_catalog("dev").is_err());
         let installed = trusted_owner_catalog(&"a".repeat(40)).unwrap();
@@ -668,11 +889,11 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 2);
-        for operation in [
-            JudgeCompletenessV1::contract().reference,
-            DetectContradictionsV1::contract().reference,
-        ] {
+        let samples = truth_samples();
+        assert_eq!(entries.len(), samples.len());
+        let schema_count = truth_pure_operation_owner_schemas().unwrap().len();
+        assert_eq!(schema_count, samples.len());
+        for (operation, _) in samples {
             let contract = contract(&operation).unwrap();
             let entry = entries
                 .iter()

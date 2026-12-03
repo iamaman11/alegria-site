@@ -214,13 +214,37 @@ pub async fn next_editorial(
     .transpose()
 }
 
+fn completed_editorial_output(
+    output: Option<Value>,
+    model_key: &str,
+) -> Result<EditorialDraftGenerateOutputPayload, DomainError> {
+    let output = output.ok_or_else(|| validation("completed manual LLM job has no output"))?;
+    let output: EditorialDraftGenerateOutputPayload = serde_json::from_value(output)
+        .map_err(|err| validation(format!("manual LLM stored output failed to decode: {err}")))?;
+    if model_key.trim().is_empty()
+        || output.provider_key != "chat_manual"
+        || output.model_key != model_key
+        || output.status != "done"
+        || output.candidate.as_ref().is_none_or(|candidate| {
+            candidate.provider_key != output.provider_key
+                || candidate.model_key != output.model_key
+                || candidate.status != "ready"
+        })
+    {
+        return Err(validation(
+            "manual LLM result has invalid completion envelope",
+        ));
+    }
+    Ok(output)
+}
+
 pub async fn read_editorial_result(
     pool: &PgPool,
     input: &EditorialDraftGenerateInputPayload,
 ) -> Result<EditorialDraftGenerateOutputPayload, DomainError> {
     let (task_id, sha256, _) = job_fingerprint(pool, input).await?;
     let row = sqlx::query(
-        "SELECT input_sha256, job_status, output_json
+        "SELECT input_sha256, job_status, output_json, model_key
          FROM pipeline.manual_llm_jobs
          WHERE task_id = $1 AND run_id = $2 AND operation = $3",
     )
@@ -242,17 +266,8 @@ pub async fn read_editorial_result(
     if state != "completed" {
         return Err(validation("unknown manual LLM task state"));
     }
-    let output: Option<Value> = row.get("output_json");
-    let output = output.ok_or_else(|| validation("completed manual LLM job has no output"))?;
-    let output: EditorialDraftGenerateOutputPayload = serde_json::from_value(output)
-        .map_err(|err| validation(format!("manual LLM stored output failed to decode: {err}")))?;
-    if output.provider_key != "chat_manual" || output.candidate.is_none() || output.status != "done"
-    {
-        return Err(validation(
-            "manual LLM result has invalid completion envelope",
-        ));
-    }
-    Ok(output)
+    let model_key: Option<String> = row.get("model_key");
+    completed_editorial_output(row.get("output_json"), model_key.as_deref().unwrap_or(""))
 }
 
 /// Atomic validation and submission. Returns the owning workflow ID.
@@ -269,7 +284,7 @@ pub async fn submit_editorial(
     }
     let mut tx = pool.begin().await.map_err(db_error)?;
     let row = sqlx::query(
-        "SELECT run_id, input_sha256, input_json, job_status, response_json, model_key
+        "SELECT run_id, input_sha256, input_json, job_status, response_json, model_key, output_json
          FROM pipeline.manual_llm_jobs
          WHERE task_id = $1 AND operation = $2 AND schema_version = $3 FOR UPDATE",
     )
@@ -301,6 +316,9 @@ pub async fn submit_editorial(
                 "duplicate manual LLM submission changed model_key",
             ));
         }
+        // A duplicate is only successful if the exact durable completion
+        // still exists and agrees with the originally accepted model.
+        completed_editorial_output(row.get("output_json"), model_key)?;
         tx.commit().await.map_err(db_error)?;
         return Ok(run_id); // Caller re-sends the Temporal signal after a crash.
     }
@@ -314,11 +332,20 @@ pub async fn submit_editorial(
     if input.run_id != run_id {
         return Err(validation("manual LLM task run_id mismatch"));
     }
-    let raw = serde_json::to_string(&submission.response)
-        .map_err(|err| validation(format!("serialize manual LLM response: {err}")))?;
-    let candidate = super::editorial_llm_adapter::manual_candidate_from_generated_text(
-        &input, model_key, &raw,
-    )?;
+    let candidate = match &submission.response {
+        ManualEditorialResponse::Typed(response) => {
+            super::editorial_llm_adapter::candidate_from_typed_manual_response(
+                &input, model_key, response,
+            )?
+        }
+        ManualEditorialResponse::Legacy(_) => {
+            let raw = serde_json::to_string(&submission.response)
+                .map_err(|err| validation(format!("serialize manual LLM response: {err}")))?;
+            super::editorial_llm_adapter::manual_candidate_from_generated_text(
+                &input, model_key, &raw,
+            )?
+        }
+    };
     let output = EditorialDraftGenerateOutputPayload {
         candidate: Some(candidate),
         provider_key: "chat_manual".to_string(),
@@ -327,7 +354,7 @@ pub async fn submit_editorial(
     };
     let output_json = serde_json::to_value(output)
         .map_err(|err| validation(format!("encode validated manual LLM output: {err}")))?;
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE pipeline.manual_llm_jobs
          SET response_json = $2, output_json = $3, model_key = $4,
              job_status = 'completed', updated_at = now()
@@ -340,6 +367,9 @@ pub async fn submit_editorial(
     .execute(&mut *tx)
     .await
     .map_err(db_error)?;
+    if updated.rows_affected() != 1 {
+        return Err(validation("manual LLM pending task was not completed"));
+    }
     tx.commit().await.map_err(db_error)?;
     Ok(run_id)
 }
@@ -347,6 +377,31 @@ pub async fn submit_editorial(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_result_requires_matching_provider_model_and_candidate() {
+        use contracts::generated::alegria::temporal::v1::LlmDraftCandidate;
+
+        let mut output = EditorialDraftGenerateOutputPayload {
+            candidate: Some(LlmDraftCandidate {
+                provider_key: "chat_manual".into(),
+                model_key: "manual-model".into(),
+                status: "ready".into(),
+                ..Default::default()
+            }),
+            provider_key: "chat_manual".into(),
+            model_key: "manual-model".into(),
+            status: "done".into(),
+        };
+        let encode = |output: &EditorialDraftGenerateOutputPayload| {
+            Some(serde_json::to_value(output).unwrap())
+        };
+        assert!(completed_editorial_output(encode(&output), "manual-model").is_ok());
+        assert!(completed_editorial_output(encode(&output), "another-model").is_err());
+        output.candidate.as_mut().unwrap().provider_key = "openai".into();
+        assert!(completed_editorial_output(encode(&output), "manual-model").is_err());
+        assert!(completed_editorial_output(None, "manual-model").is_err());
+    }
 
     #[test]
     fn submission_type_rejects_unknown_fields_and_missing_hash() {

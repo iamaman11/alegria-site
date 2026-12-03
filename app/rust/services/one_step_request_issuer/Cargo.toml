@@ -6,6 +6,7 @@ edition = "2021"
 # Independent credential boundary: the CLI does not link Temporal, owner
 # provider implementations, MCP transports, or the execution operator.
 [dependencies]
+editorial_core = { path = "../../crates/editorial_core" }
 operation_protocol = { path = "../../crates/operation_protocol" }
 anyhow = { workspace = true }
 serde = { workspace = true }

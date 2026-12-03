@@ -580,6 +580,10 @@ def check() -> None:
         runner = runner_blocks[owner]
         assert "rust-e2e-legacy-" not in runner and "rust-e2e-v3-" not in runner
         assert "rust-e2e-truth-harness" not in runner
+    pg_app_runner = runner_blocks["rust-pg-app-e2e"]
+    assert "needs.architecture-and-rust.result == 'success'" in pg_app_runner
+    assert "name: rust-e2e-one-step-request-issuer-${{ github.sha }}" in pg_app_runner
+    assert '--kind one_step_request_issuer --source-sha "$GITHUB_SHA"' in pg_app_runner
     for owner, worker in (
         ("rust-temporal-legacy-e2e", "legacy"),
         ("rust-outbox-e2e", "legacy"),
@@ -655,7 +659,7 @@ def check() -> None:
     # The separately compiled DataForSEO provider artifact is published once
     # from an already-required parallel owner. No second Cargo pass may be
     # appended to the generic parent/PG binary chain on the slowest PR path.
-    issuer_build = 'cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer --bins'
+    issuer_build = 'cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider --bins'
     assert issuer_build in architecture
     assert '--kind dataforseo_effects --source-sha "$GITHUB_SHA"' in architecture
     assert 'name: rust-e2e-dataforseo-effects-${{ github.sha }}' in architecture
@@ -702,7 +706,16 @@ def check() -> None:
     pg_runner = runner_blocks["rust-pg-e2e"]
     assert pg_runner.count("name: rust-e2e-v3-${{ github.sha }}") == 1
     assert pg_runner.count('--kind v3 --source-sha "$GITHUB_SHA"') == 1
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 3
+    # The reviewed PG-to-Acquisition composition also installs the same
+    # independently compiled Acquisition artifact for verify_d only.
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 5
+    assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
+    assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in architecture
+    assert pg_runner.count('name: rust-e2e-acquisition-pure-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind acquisition_pure --source-sha "$GITHUB_SHA"') == 1
+    assert "if: matrix.shard == 'verify_d'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
+    assert "name: Authenticate exact Acquisition executable for PG Truth composition\n        if: matrix.shard == 'verify_d'" in pg_runner
     assert "if: matrix.shard == 'pg_temporal'\n        with:\n          name: rust-e2e-v3-" not in pg_runner
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "outbox", "truth"):

@@ -214,44 +214,10 @@ impl PrepareEntitySpanInput {
     }
 }
 
-/// A captured HTML document. Fetching and authenticating the source is a
-/// separate owner responsibility.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HtmlSnapshotV1 {
-    pub url: String,
-    pub html: String,
-}
+// Preserve the existing public name, wire schema and operation fingerprint.
+pub use source_section_contracts::HtmlSnapshotV1;
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocumentSectionV1 {
-    pub heading_path: String,
-    pub heading_level: usize,
-    pub section_order: usize,
-    pub section_type: DocumentSectionTypeV1,
-    pub content_md: String,
-    pub content_hash: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DocumentSectionTypeV1 {
-    Fees,
-    Documents,
-    Timelines,
-    WhereToApply,
-    Appointment,
-    Eligibility,
-    Steps,
-    Other,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocumentSectionsV1 {
-    pub sections: Vec<DocumentSectionV1>,
-}
+pub use source_section_contracts::{DocumentSectionTypeV1, DocumentSectionV1, DocumentSectionsV1};
 
 pub struct SectionHtml;
 
@@ -268,7 +234,7 @@ impl Operation for SectionHtml {
         );
         contract.inputs = BTreeMap::from([(
             PortId::from("source"),
-            artifact_v1("evidence.html_snapshot"),
+            source_section_contracts::html_snapshot_schema(),
         )]);
         contract.outputs = BTreeMap::from([(
             PortId::from("sections"),
@@ -286,17 +252,8 @@ impl PureAcquisitionOperation for SectionHtml {
                 heading_path: section.heading_path,
                 heading_level: section.heading_level,
                 section_order: section.section_order,
-                section_type: match section.section_type.as_str() {
-                    "fees" => DocumentSectionTypeV1::Fees,
-                    "documents" => DocumentSectionTypeV1::Documents,
-                    "timelines" => DocumentSectionTypeV1::Timelines,
-                    "where_to_apply" => DocumentSectionTypeV1::WhereToApply,
-                    "appointment" => DocumentSectionTypeV1::Appointment,
-                    "eligibility" => DocumentSectionTypeV1::Eligibility,
-                    "steps" => DocumentSectionTypeV1::Steps,
-                    "other" => DocumentSectionTypeV1::Other,
-                    _ => unreachable!("HTML extractor emitted an unknown section type"),
-                },
+                section_type: DocumentSectionTypeV1::from_storage_label(&section.section_type)
+                    .expect("HTML extractor emitted an unknown section type"),
                 content_md: section.content_md,
                 content_hash: section.content_hash,
             })

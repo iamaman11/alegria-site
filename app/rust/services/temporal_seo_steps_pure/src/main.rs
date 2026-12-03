@@ -23,8 +23,7 @@ use seo_steps::operation_owner_schema_json::{
     execute_seo_steps_pure, seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
-    owner_pure_contracts, BuildSeoOpportunities, ExtractProceduralRules, NormalizeSerpQueries,
-    PrepareOpportunityInput,
+    owner_pure_contracts, BuildSeoOpportunities, PrepareOpportunityInput,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
@@ -356,16 +355,11 @@ fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
     );
     let schemas = seo_steps_owner_schemas()?;
     ensure!(
-        schemas.len() == 4,
+        schemas.len() == owner_pure_contracts()?.contracts().count(),
         "all SEO steps owner schemas are required"
     );
     let mut trusted = TrustedRouteCatalog::default();
-    for operation in [
-        ExtractProceduralRules::contract().reference,
-        NormalizeSerpQueries::contract().reference,
-        BuildSeoOpportunities::contract().reference,
-        PrepareOpportunityInput::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = contract(&operation)?;
         schemas
             .get(&operation)
@@ -393,12 +387,7 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
     let routes = trusted_owner_catalog(build_id)?;
     let schemas = seo_steps_owner_schemas()?;
     let mut entries = Vec::with_capacity(schemas.len());
-    for operation in [
-        ExtractProceduralRules::contract().reference,
-        NormalizeSerpQueries::contract().reference,
-        BuildSeoOpportunities::contract().reference,
-        PrepareOpportunityInput::contract().reference,
-    ] {
+    for operation in schemas.keys().cloned() {
         let installed = routes
             .catalog()
             .contract(&operation)
@@ -538,9 +527,14 @@ mod tests {
         PlanHash, ProducedArtifactEvidenceV1, RunScope, TemporalExecutionIdentityV4,
         OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
+    use seo_steps::owner_pure_operations::{
+        AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
+        AssessEditorialPageAdmissibility, BuildInformationArchitecture, ExtractProceduralRules,
+        NormalizeEditorialDraft, NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
+    };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 4] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 12] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -557,6 +551,32 @@ mod tests {
             (
                 PrepareOpportunityInput::contract().reference,
                 br#"{"scope_signature":"fixture","normalized_query_count":0,"serp_patterns":[]}"#,
+            ),
+            (BuildInformationArchitecture::contract().reference, br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#),
+            (RecommendInternalLinks::contract().reference, br#"{"tree":{"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},"max_optional_per_page":2}"#),
+            (
+                RedactEditorialPii::contract().reference,
+                br#"{"text":"Kitchen warranty. Email test@example.test"}"#,
+            ),
+            (
+                AssessEditorialContentContract::contract().reference,
+                br#"{"required_roles":["warranty"],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#,
+            ),
+            (
+                AssessEditorialDraftQuality::contract().reference,
+                br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#,
+            ),
+            (
+                AssessEditorialPageAdmissibility::contract().reference,
+                br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#,
+            ),
+            (
+                AssembleEditorialDraft::contract().reference,
+                br#"{"policy":"existing_typed_editorial","brief":{"page_node_key":"kitchen","title":"Kitchen warranty","locale":"en","target_audience":"Homeowners","expertise_goal":"Explain warranty coverage","sections":[{"role":"overview","heading":"Coverage","required":true}],"required_link_targets":[]},"support":[]}"#,
+            ),
+            (
+                NormalizeEditorialDraft::contract().reference,
+                br###"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Warranty terms","draft":{"body_markdown":"# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"incorrect","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
             ),
         ]
     }
@@ -801,7 +821,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), sample_operations().len());
         for (operation, _) in sample_operations() {
             let contract = contract(&operation).unwrap();
             assert_eq!(

@@ -59,6 +59,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/synthetic_one_step_json.rs",
             "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
+            "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_seo_steps_pure/src/main.rs",
             "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_truth_pure/src/main.rs",
@@ -252,11 +253,14 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertFalse(is_allowed_json_boundary(ROOT / relative))
 
-    def test_only_three_actual_temporal_wire_test_files_are_exempt(self) -> None:
+    def test_only_six_reviewed_pg_wire_test_files_are_exempt(self) -> None:
         self.assertEqual(PG_V3_E2E_HISTORY_TEST_BOUNDARIES, {
             "app/rust/crates/integration_pg_v3_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_temporal_cross_queue_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v5_ordered_children_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
         })
         for relative in PG_V3_E2E_HISTORY_TEST_BOUNDARIES:
             with self.subTest(relative=relative):

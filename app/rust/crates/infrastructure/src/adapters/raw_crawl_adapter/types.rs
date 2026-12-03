@@ -20,7 +20,7 @@ use truth_domain::persisted_candidates::{
 };
 use primitives::hash::blake3_hex;
 use primitives::hash::content_hash_v1;
-use acquisition::html_sections::{extract_meta_typed, extract_sections_typed, HtmlSection};
+use acquisition::html_sections::{bounded_raw_sections, extract_meta_typed, extract_sections_typed, MAX_RAW_SECTION_BYTES};
 use primitives::qdrant_point_id::qdrant_point_id_v1;
 use truth_domain::truth_candidates::{
     validate_truth_candidate, TruthCandidateRuntime, TruthParamValue,
@@ -39,7 +39,6 @@ use super::voyage_api_adapter::{
 const CRAWL_USER_AGENT: &str = "AlegriaBot/1.0 (+https://alegria.local/seo-research)";
 const MAX_REDIRECT_HOPS: usize = 10;
 // Byte budgets bound even multilingual text below Voyage context windows.
-const MAX_RAW_SECTION_BYTES: usize = 8 * 1024;
 const MAX_CONTEXTUAL_GROUP_BYTES: usize = 20 * 1024;
 const RAW_CHUNKS_STANDARD_COLLECTION: &str = "raw_chunks_4";
 const RAW_CHUNKS_CONTEXT_COLLECTION: &str = "raw_chunks_ctx";

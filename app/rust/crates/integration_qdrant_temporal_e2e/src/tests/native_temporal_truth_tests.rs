@@ -25,31 +25,47 @@ fn truth_native_v2_case(
         tenant_id: "ci-native-truth-owner".to_owned(),
         run_id: Uuid::new_v4().to_string(),
     };
-    let input_schema = contract.inputs[&"input".into()].clone();
+    let fields = if contract.inputs.len() == 1 {
+        None
+    } else {
+        Some(serde_json::from_slice::<serde_json::Value>(&payload).unwrap())
+    };
+    let mut external_artifacts = BTreeMap::new();
+    let mut admitted = BTreeMap::new();
+    let mut inputs = BTreeMap::new();
+    for (port, schema) in &contract.inputs {
+        let artifact = operation_protocol::ArtifactId::from(format!("source:{}", port.as_str()).as_str());
+        let provenance = "ci-unattested-external-source".to_owned();
+        let bytes = if let Some(fields) = &fields {
+            serde_json::to_vec(&fields[port.as_str()]).unwrap()
+        } else {
+            payload.clone()
+        };
+        external_artifacts.insert(artifact.clone(), ExternalArtifact {
+            schema: schema.clone(),
+            scope: scope.clone(),
+            provenance: provenance.clone(),
+        });
+        admitted.insert(artifact.clone(), AdmittedArtifactV1 {
+            schema: schema.clone(),
+            scope: scope.clone(),
+            provenance,
+            payload: bytes,
+        });
+        inputs.insert(port.clone(), ArtifactBinding::External { artifact });
+    }
     let mut contracts = ContractCatalog::default();
     contracts.register_contract(contract.clone()).unwrap();
     let plan = ExecutionPlan {
         schema_revision: PLAN_SCHEMA_REVISION,
         scope: scope.clone(),
         allowed_effects: BTreeSet::new(),
-        external_artifacts: BTreeMap::from([(
-            "source".into(),
-            ExternalArtifact {
-                schema: input_schema.clone(),
-                scope: scope.clone(),
-                provenance: "ci-unattested-external-source".into(),
-            },
-        )]),
+        external_artifacts,
         pinned_contracts: Vec::new(),
         nodes: vec![OperationNode {
             instance: "one_step".into(),
             operation: contract.reference.clone(),
-            inputs: BTreeMap::from([(
-                "input".into(),
-                ArtifactBinding::External {
-                    artifact: "source".into(),
-                },
-            )]),
+            inputs,
             outputs: BTreeMap::from([("output".into(), "result".into())]),
             after: BTreeSet::new(),
             permitted_effects: BTreeSet::new(),
@@ -74,15 +90,7 @@ fn truth_native_v2_case(
         .unwrap();
     let run = OperationDagRunV6 {
         schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
-        admitted: BTreeMap::from([(
-            "source".into(),
-            AdmittedArtifactV1 {
-                schema: input_schema,
-                scope,
-                provenance: "ci-unattested-external-source".into(),
-                payload,
-            },
-        )]),
+        admitted,
         owner_commands: BTreeMap::from([(
             "one_step".into(),
             OwnerCommandWireV1 {
@@ -106,11 +114,16 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     use truth_domain::operation_owner_schema_json::truth_pure_operation_owner_schemas;
     use truth_domain::operations::{
         CompletenessInputV1, CompletenessOutputV1, ContradictionInputV1, ContradictionOutputV1,
-        DetectContradictionsV1, FactAssertionV1, JudgeCompletenessV1,
+        DetectContradictionsV1, FactAssertionV1, JudgeCompletenessV1, ValidateTruthCandidateV1,
+        CandidateValidationOutputV1, CandidateValidationStatusV1, CandidateEvidenceBasisV1,
+        BuildFactAssertionsV1, BuildFactAssertionsOutputV1, FactApplicabilityV1,
+        ResolveFactConflictV1, ResolveFactConflictOutputV1, FactConflictDispositionV1,
+        AdjudicateFactsV1, AdjudicateFactsOutputV1, FactAdjudicationStatusV1,
     };
     use operation_protocol::{
-        canonical_owner_result_hash, operation_dag_parent_workflow_id_v2,
-        owner_content_hash, Operation, OperationDagReceiptV1,
+        canonical_owner_result_hash, compile_inline_pure_recipe, operation_dag_parent_workflow_id_v2,
+        owner_content_hash, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource, Operation,
+        OperationDagReceiptV1,
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     };
 
@@ -124,7 +137,6 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 2);
     let cases = [
         truth_native_v2_case(
             JudgeCompletenessV1::contract(),
@@ -162,7 +174,28 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             .unwrap(),
             &build_id,
         ),
+        truth_native_v2_case(
+            ValidateTruthCandidateV1::contract(),
+            br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#.to_vec(),
+            &build_id,
+        ),
+        truth_native_v2_case(
+            BuildFactAssertionsV1::contract(),
+            br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#.to_vec(),
+            &build_id,
+        ),
+        truth_native_v2_case(
+            ResolveFactConflictV1::contract(),
+            br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#.to_vec(),
+            &build_id,
+        ),
+        truth_native_v2_case(
+            AdjudicateFactsV1::contract(),
+            br#"{"assertions":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","source_identity_present":true,"evidence_basis":"caller_supplied","assertions":[{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}],"rejected":[]},"context":{"assertion_freshness":"fresh","assertion_completeness":"complete","additional_candidates":[{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}}"#.to_vec(),
+            &build_id,
+        ),
     ];
+    assert_eq!(schemas.len(), cases.len());
     // This production catalog format binds exact owner-issued structural
     // Input/Output/Failure DTO descriptors, not author-supplied JSON schemas.
     let entries = cases
@@ -183,7 +216,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 2);
+    assert_eq!(installed.routes.catalog().contracts().count(), cases.len());
     for (run, _) in &cases {
         let contract = &run.pinned_routes[0].operation;
         installed.verify_caller_schema(contract, &schemas[contract]).unwrap();
@@ -209,6 +242,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     let _owner = ChildGuard(Some(
         Command::new(&truth_bin)
             .env("ALEGRIA_ENABLE_TRUTH_PURE_OWNER_V1", "true")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
             .env("WORKER_BUILD_ID", &build_id)
             .env("TEMPORAL_URL", &temporal.temporal_url)
             .env("TEMPORAL_NAMESPACE", &temporal.namespace)
@@ -280,11 +314,38 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
                 .missing_elements
                 .iter()
                 .any(|missing| missing.loss_type == "number"));
-        } else {
+        } else if index == 1 {
             let assessment: ContradictionOutputV1 = serde_json::from_slice(payload).unwrap();
             assert!(assessment.is_blocked);
             assert!(assessment.needs_hitl);
             assert_eq!(assessment.conflict_count, 1);
+        } else if index == 2 {
+            let assessment: CandidateValidationOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(assessment.status, CandidateValidationStatusV1::Structured);
+            assert_eq!(assessment.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+        } else if index == 3 {
+            let assertions: BuildFactAssertionsOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(assertions.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+            assert!(assertions.rejected.is_empty());
+            assert_eq!(assertions.assertions.len(), 1);
+            assert!(matches!(
+                &assertions.assertions[0].applicability,
+                FactApplicabilityV1::Scoped { .. }
+            ));
+            assert_eq!(assertions.assertions[0].evidence_quote, "Furniture warranty is 5 years.");
+        } else if index == 4 {
+            let resolution: ResolveFactConflictOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(
+                resolution.disposition,
+                FactConflictDispositionV1::DistinctApplicabilityUnderSuppliedPolicy
+            );
+            assert_eq!(resolution.exclusive_dimension.as_deref(), Some("component"));
+            assert_eq!(resolution.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+        } else {
+            let assessment: AdjudicateFactsOutputV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(assessment.status, FactAdjudicationStatusV1::ConditionalSupport);
+            assert_eq!(assessment.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+            assert_eq!(assessment.decisions.len(), 2);
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())
@@ -343,7 +404,113 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         }
     }
 
-    // Both Truth operations must reject unknown fields at their *own*
+    // Native, schema-identical TR-01 -> TR-06 with a separate external
+    // policy context. Prove the consumer executes only after actual server
+    // History confirms the prior child. The result remains conditional.
+    let recipe = InlinePureRecipe {
+        steps: vec![
+            InlinePureRecipeStep {
+                id: "assertions".into(),
+                operation: BuildFactAssertionsV1::contract().reference,
+                inputs: std::collections::BTreeMap::from([(
+                    "input".into(),
+                    InlinePureSource::Literal {
+                        payload: br#"{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#.to_vec(),
+                    },
+                )]),
+                after: Default::default(),
+            },
+            InlinePureRecipeStep {
+                id: "adjudicate".into(),
+                operation: AdjudicateFactsV1::contract().reference,
+                inputs: std::collections::BTreeMap::from([
+                    (
+                        "assertions".into(),
+                        InlinePureSource::Produced {
+                            step: "assertions".into(),
+                            port: "output".into(),
+                        },
+                    ),
+                    (
+                        "context".into(),
+                        InlinePureSource::Literal {
+                            payload: br#"{"assertion_freshness":"fresh","assertion_completeness":"complete","additional_candidates":[{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}"#.to_vec(),
+                        },
+                    ),
+                ]),
+                after: Default::default(),
+            },
+        ],
+    };
+    let run_id = Uuid::new_v4().to_string();
+    let (run, _) = compile_inline_pure_recipe(
+        &installed.routes, "ci-native-truth-owner", &run_id, &recipe,
+    ).expect("two compatible owner-native Truth nodes");
+    let parent = client.start_workflow(
+        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&run, &PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+            operation_dag_parent_workflow_id_v2(&run_id)).build(),
+    ).await.expect("native Truth composed recipe");
+    let completed = timeout(Duration::from_secs(90),
+        parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("Truth Produced recipe timed out")
+        .expect("Truth Produced receipt must be independently attested");
+    let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    assert_eq!(receipt.order, vec!["assertions".into(), "adjudicate".into()]);
+    let assessment: AdjudicateFactsOutputV1 = serde_json::from_slice(
+        &receipt.owner_results[&"adjudicate".into()].outputs[&"output".into()].payload,
+    ).unwrap();
+    assert_eq!(assessment.status, FactAdjudicationStatusV1::ConditionalSupport);
+    assert_eq!(assessment.evidence_basis, CandidateEvidenceBasisV1::CallerSupplied);
+    assert_eq!(assessment.decisions.len(), 2);
+    let proof = &receipt.produced_evidence[&"produced:adjudicate:output".into()];
+    let parent_history = parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.expect("exact parent History for Truth recipe");
+    let starts: Vec<_> = parent_history.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))
+            if a.workflow_execution.as_ref().is_some_and(|id|
+                id.workflow_id == proof.child_workflow_id) => a.workflow_execution.as_ref(),
+        _ => None,
+    }).collect();
+    assert_eq!(starts.len(), 1);
+    let execution = starts[0];
+    assert!(!execution.run_id.is_empty());
+    let child = temporalio_client::WorkflowExecutionInfo::builder()
+        .namespace(temporal.namespace.clone())
+        .workflow_id(execution.workflow_id.clone())
+        .run_id(execution.run_id.clone())
+        .build().bind_untyped(client.clone());
+    let history = child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.expect("actual Truth consumer History");
+    let scheduled: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(a)) =>
+            Some((event.event_id, a.activity_type.as_ref().map(|ty| ty.name.as_str()))),
+        _ => None,
+    }).collect();
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!(scheduled[0].1, Some("attest_truth_owner_history_v1"));
+    let completed: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(a))
+            if a.scheduled_event_id == scheduled[0].0 => Some(event.event_id),
+        _ => None,
+    }).collect();
+    assert_eq!(completed.len(), 1);
+    assert!(history.iter().any(|event| event.event_id > completed[0]
+        && matches!(&event.attributes,
+            Some(Attributes::WorkflowExecutionCompletedEventAttributes(_)))));
+    let replay_file = secret("truth-produced-adjudication-history", "{}");
+    fs::write(&replay_file, child.fetch_history(
+        WorkflowFetchHistoryOptions::builder().build(),
+    ).to_json().await.unwrap()).unwrap();
+    let replay = Command::new(&truth_bin).arg("--replay-history").arg(&replay_file)
+        .env("WORKER_BUILD_ID", &build_id)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+        .env_remove("DATABASE_URL").output().expect("replay produced Truth child");
+    fs::remove_file(&replay_file).unwrap();
+    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+
+    // Every Truth operation must reject unknown fields at its *own*
     // independently executed ValidateOnly boundary. In particular, a nested
     // forged source field cannot reach contradiction classification.
     for (contract, invalid_payload) in [
@@ -354,6 +521,22 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
         (
             DetectContradictionsV1::contract(),
             br#"{"run_id":"r","facts":[{"subject_key":"fee","predicate_key":"amount","value_normalized":"80 EUR","source_key":"official","confidence":0.9,"owner_override":true}]}"#.as_slice(),
+        ),
+        (
+            ValidateTruthCandidateV1::contract(),
+            br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[],"verified":true},"raw_text":"The applicant must submit a valid passport."}"#.as_slice(),
+        ),
+        (
+            BuildFactAssertionsV1::contract(),
+            br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[],"verified":true}]}"#.as_slice(),
+        ),
+        (
+            ResolveFactConflictV1::contract(),
+            br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[],"verified":true}},"single_value_dimensions":["component"]}"#.as_slice(),
+        ),
+        (
+            AdjudicateFactsV1::contract(),
+            br#"{"assertions":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","source_identity_present":true,"evidence_basis":"caller_supplied","assertions":[{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}],"rejected":[]},"context":{"assertion_freshness":"fresh","assertion_completeness":"complete","additional_candidates":[{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"override_eligible":true,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}}"#.as_slice(),
         ),
     ] {
         let (invalid, _) = truth_native_v2_case(

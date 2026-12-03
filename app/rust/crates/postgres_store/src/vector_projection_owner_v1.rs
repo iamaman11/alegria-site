@@ -158,6 +158,9 @@ pub fn validate_pg_owner_v2_preflight(
     request: &OwnerValidationRequestV1,
 ) -> anyhow::Result<OwnerValidationResultV1> {
     request.validate_shape()?;
+    if request.operation.id.as_str() == truth_domain::source_observation_contract::OPERATION_ID {
+        return crate::truth_source_observation::validate_truth_source_preflight(request);
+    }
     if request.operation.id.as_str() == OPERATION_ID {
         let contract = PgReadVectorProjectionV1::contract();
         anyhow::ensure!(

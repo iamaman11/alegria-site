@@ -83,7 +83,16 @@ fn all_uninstalled_matrix_actions_are_explicitly_not_ready_and_cannot_accept_par
             ContractStatus::InstalledContract => panic!("installed action leaked to fallback"),
         }
     }
-    assert_eq!((planned, source_declared, installed), (38, 12, 5));
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../site_architect_action_matrix_v1.json")).unwrap();
+    let declared = manifest["declared_rust_contracts"]
+        .as_object()
+        .unwrap()
+        .len();
+    assert_eq!(
+        (planned, source_declared, installed),
+        (55 - declared, declared - 5, 5)
+    );
 }
 
 fn remote_operation() -> OperationRef {

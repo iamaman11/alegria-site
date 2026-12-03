@@ -96,8 +96,10 @@ pub fn semantic_truth_write_outcome<'a>(
             .first()
             .map(|first| {
                 verified.iter().all(|candidate| {
-                    candidate.params.stable_signature() == first.params.stable_signature()
-                        && candidate.scope.stable_signature() == first.scope.stable_signature()
+                    candidate.params.exact_conflict_signature()
+                        == first.params.exact_conflict_signature()
+                        && candidate.scope.exact_conflict_signature()
+                            == first.scope.exact_conflict_signature()
                 })
             })
             .unwrap_or(false);
@@ -129,8 +131,10 @@ pub fn semantic_truth_write_outcome<'a>(
                     candidate.decision == "needs_hitl"
                         && candidate.publish_admissibility == "needs_hitl"
                         && candidate.adjudication_reason == "candidate_validation_requires_hitl"
-                        && candidate.params.stable_signature() == first.params.stable_signature()
-                        && candidate.scope.stable_signature() == first.scope.stable_signature()
+                        && candidate.params.exact_conflict_signature()
+                            == first.params.exact_conflict_signature()
+                        && candidate.scope.exact_conflict_signature()
+                            == first.scope.exact_conflict_signature()
                         && source_registry
                             .get(&candidate.source_key)
                             .is_some_and(|source| {
@@ -146,7 +150,7 @@ pub fn semantic_truth_write_outcome<'a>(
     if !verified.is_empty() {
         let signatures = verified
             .iter()
-            .map(|candidate| candidate.params.stable_signature())
+            .map(|candidate| candidate.params.exact_conflict_signature())
             .collect::<BTreeSet<_>>();
         if signatures.len() != 1 {
             return Ok(SemanticTruthWriteOutcome::Disputed);
@@ -337,6 +341,20 @@ mod tests {
                 &BTreeMap::new()
             )
             .unwrap(),
+            SemanticTruthWriteOutcome::Disputed
+        ));
+    }
+
+    #[test]
+    fn exact_decimal_difference_blocks_verified_semantic_write() {
+        let mut first = candidate_verdict("first", "verified", 80, 0.98);
+        let mut second = candidate_verdict("second", "verified", 80, 0.97);
+        first.params =
+            TruthParamValue::object([("amount", TruthParamValue::Decimal(35.000000001))]);
+        second.params =
+            TruthParamValue::object([("amount", TruthParamValue::Decimal(35.000000002))]);
+        assert!(matches!(
+            semantic_truth_write_outcome(&[&first, &second], &BTreeMap::new()).unwrap(),
             SemanticTruthWriteOutcome::Disputed
         ));
     }

@@ -16,7 +16,11 @@ use operation_protocol::{
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::operations::{DetectContradictionsV1, JudgeCompletenessV1, PureTruthOperation};
+use crate::operations::{
+    AdjudicateFactsPortsV1, AdjudicateFactsV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
+    CandidateValidationInputV1, DetectContradictionsV1, FactAdjudicationContextV1,
+    JudgeCompletenessV1, PureTruthOperation, ResolveFactConflictV1, ValidateTruthCandidateV1,
+};
 
 fn descriptor<T: JsonSchema>(
     artifact: &ArtifactSchema,
@@ -83,13 +87,96 @@ where
     .seal(&contract)
 }
 
-/// Exact source-of-truth descriptors for TR-02 and TR-03 pure DTOs.
+fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = AdjudicateFactsV1::contract();
+    let assertions = PortId::from("assertions");
+    let context = PortId::from("context");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                assertions.clone(),
+                descriptor::<BuildFactAssertionsOutputV1>(&contract.inputs[&assertions], false)?,
+            ),
+            (
+                context.clone(),
+                descriptor::<FactAdjudicationContextV1>(&contract.inputs[&context], false)?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<<AdjudicateFactsV1 as Operation>::Output>(
+                &contract.outputs[&output],
+                true,
+            )?,
+        )]),
+        failure: OwnerDtoDescriptorV3 {
+            schema_id: ArtifactTypeId::from("truth.infallible_failure"),
+            revision: 1,
+            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+            descriptor_bytes: b"false".to_vec(),
+        },
+    }
+    .seal(&contract)
+}
+
+/// Structural descriptors for the independently installed PG read owner.
+/// This is separate from the pure Truth owner inventory.
+pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    use crate::source_observation_contract::{
+        HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
+        TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
+    };
+
+    let contract = ObserveTruthSourceV1::contract();
+    let input = PortId::from(INPUT_PORT);
+    let output = PortId::from(OUTPUT_PORT);
+    let html = PortId::from(HTML_PORT);
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            input.clone(),
+            descriptor::<TruthSourceLookupV1>(&contract.inputs[&input], false)?,
+        )]),
+        outputs: BTreeMap::from([
+            (
+                output.clone(),
+                descriptor::<TruthSourceObservationV1>(&contract.outputs[&output], true)?,
+            ),
+            (
+                html.clone(),
+                descriptor::<HtmlSnapshotV1>(&contract.outputs[&html], true)?,
+            ),
+        ]),
+        failure: descriptor::<TruthSourceReadFailureV1>(
+            &ArtifactSchema {
+                id: "truth.source_read_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+/// Exact source-of-truth descriptors for pure Truth DTOs.
 /// No effect owner route is created, and no future Truth write is admitted.
 pub fn truth_pure_operation_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let schemas = [
         pinned::<JudgeCompletenessV1>()?,
         pinned::<DetectContradictionsV1>()?,
+        pinned::<ValidateTruthCandidateV1>()?,
+        pinned::<BuildFactAssertionsV1>()?,
+        pinned::<ResolveFactConflictV1>()?,
+        pinned_adjudication()?,
     ];
     Ok(schemas
         .into_iter()
@@ -123,6 +210,17 @@ pub fn validate_truth_pure_input(
     if operation == &DetectContradictionsV1::contract().reference {
         return decode_input::<DetectContradictionsV1>(payload);
     }
+    if operation == &ValidateTruthCandidateV1::contract().reference {
+        return decode_unique_input::<CandidateValidationInputV1>(payload).map(|_| ());
+    }
+    if operation == &BuildFactAssertionsV1::contract().reference {
+        return decode_unique_input::<<BuildFactAssertionsV1 as Operation>::Input>(payload)
+            .map(|_| ());
+    }
+    if operation == &ResolveFactConflictV1::contract().reference {
+        return decode_unique_input::<<ResolveFactConflictV1 as Operation>::Input>(payload)
+            .map(|_| ());
+    }
     Err(TruthPureWireError::UnknownOperation)
 }
 
@@ -136,7 +234,14 @@ where
         .map_err(|_| TruthPureWireError::InvalidInput)
 }
 
-/// Fixed two-operation leaf dispatch, with no caller-selected type names,
+// Reject duplicate keys recursively before decoding domain parameter maps.
+fn decode_unique_input<T: DeserializeOwned>(payload: &[u8]) -> Result<T, TruthPureWireError> {
+    let unique = operation_protocol::decode_unique_schema_json(payload)
+        .map_err(|_| TruthPureWireError::InvalidInput)?;
+    serde_json::from_value(unique).map_err(|_| TruthPureWireError::InvalidInput)
+}
+
+/// Fixed owner leaf dispatch, with no caller-selected type names,
 /// arbitrary SQL, Truth write, HITL mutation or provider client.
 pub fn execute_truth_pure(
     operation: &OperationRef,
@@ -151,7 +256,80 @@ pub fn execute_truth_pure(
     if operation == &DetectContradictionsV1::contract().reference {
         return evaluate::<DetectContradictionsV1>(payload);
     }
+    if operation == &ValidateTruthCandidateV1::contract().reference {
+        return encode_output(&ValidateTruthCandidateV1::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
+    if operation == &BuildFactAssertionsV1::contract().reference {
+        return encode_output(&BuildFactAssertionsV1::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
+    if operation == &ResolveFactConflictV1::contract().reference {
+        return encode_output(&ResolveFactConflictV1::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
     Err(TruthPureWireError::UnknownOperation)
+}
+
+/// Validate the actual owner port, not a JSON wrapper supplied by the caller.
+pub fn validate_truth_pure_port(
+    operation: &OperationRef,
+    port: &PortId,
+    payload: &[u8],
+) -> Result<(), TruthPureWireError> {
+    if payload.len() > DAG_MAX_INPUT_BYTES {
+        return Err(TruthPureWireError::InputTooLarge);
+    }
+    if operation == &AdjudicateFactsV1::contract().reference {
+        return match port.as_str() {
+            "assertions" => decode_unique_input::<BuildFactAssertionsOutputV1>(payload).map(|_| ()),
+            "context" => decode_unique_input::<FactAdjudicationContextV1>(payload).map(|_| ()),
+            _ => Err(TruthPureWireError::InvalidInput),
+        };
+    }
+    if port.as_str() != "input" {
+        return Err(TruthPureWireError::InvalidInput);
+    }
+    validate_truth_pure_input(operation, payload)
+}
+
+pub fn execute_truth_pure_ports(
+    operation: &OperationRef,
+    inputs: &BTreeMap<PortId, &[u8]>,
+) -> Result<Vec<u8>, TruthPureWireError> {
+    let size = inputs
+        .values()
+        .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
+        .ok_or(TruthPureWireError::InputTooLarge)?;
+    if size > DAG_MAX_INPUT_BYTES {
+        return Err(TruthPureWireError::InputTooLarge);
+    }
+    if operation == &AdjudicateFactsV1::contract().reference {
+        if inputs.len() != 2 {
+            return Err(TruthPureWireError::InvalidInput);
+        }
+        let assertions = inputs
+            .get(&PortId::from("assertions"))
+            .ok_or(TruthPureWireError::InvalidInput)?;
+        let context = inputs
+            .get(&PortId::from("context"))
+            .ok_or(TruthPureWireError::InvalidInput)?;
+        let input = AdjudicateFactsPortsV1 {
+            assertions: decode_unique_input(assertions)?,
+            context: decode_unique_input(context)?,
+        };
+        return encode_output(&AdjudicateFactsV1::evaluate(&input));
+    }
+    if inputs.len() != 1 {
+        return Err(TruthPureWireError::InvalidInput);
+    }
+    let input = inputs
+        .get(&PortId::from("input"))
+        .ok_or(TruthPureWireError::InvalidInput)?;
+    execute_truth_pure(operation, input)
 }
 
 fn evaluate<O>(payload: &[u8]) -> Result<Vec<u8>, TruthPureWireError>
@@ -162,8 +340,11 @@ where
 {
     let input: O::Input =
         serde_json::from_slice(payload).map_err(|_| TruthPureWireError::InvalidInput)?;
-    let output = O::evaluate(&input);
-    let bytes = serde_json::to_vec(&output).map_err(|_| TruthPureWireError::InvalidOutput)?;
+    encode_output(&O::evaluate(&input))
+}
+
+fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError> {
+    let bytes = serde_json::to_vec(output).map_err(|_| TruthPureWireError::InvalidOutput)?;
     if bytes.len() > DAG_MAX_RESULT_BYTES {
         return Err(TruthPureWireError::OutputTooLarge);
     }

@@ -203,47 +203,6 @@ pub async fn evaluate_robots_policy(source_url: &str) -> Result<RobotsDecisionTr
     Ok(trace)
 }
 
-// Preserve the complete crawled HTML and all section text, but never send a
-// single unbounded HTML section to the Voyage embedding API. A long section
-// becomes ordered raw.sections with the same heading provenance.
-fn bounded_raw_sections(sections: Vec<HtmlSection>) -> Vec<HtmlSection> {
-    let mut bounded = Vec::new();
-    for section in sections {
-        let text = section.content_md.as_str();
-        if text.is_empty() {
-            let mut part = section.clone();
-            part.section_order = bounded.len();
-            bounded.push(part);
-            continue;
-        }
-        let mut start = 0;
-        while start < text.len() {
-            let mut end = (start + MAX_RAW_SECTION_BYTES).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            if end < text.len() {
-                // Prefer a word boundary without omitting whitespace or text.
-                if let Some((offset, separator)) = text[start..end]
-                    .char_indices()
-                    .rev()
-                    .find(|(offset, ch)| *offset >= MAX_RAW_SECTION_BYTES / 2 && ch.is_whitespace())
-                {
-                    end = start + offset + separator.len_utf8();
-                }
-            }
-            let chunk = &text[start..end];
-            let mut part = section.clone();
-            part.section_order = bounded.len();
-            part.content_md = chunk.to_string();
-            part.content_hash = content_hash_v1(chunk);
-            bounded.push(part);
-            start = end;
-        }
-    }
-    bounded
-}
-
 /// Re-extract only a persisted HTTP snapshot that currently has no semantic
 /// sections. This is a repair of source-derived data, not a new crawl or a
 /// change to the raw HTML, snapshot identity, or verified truth.

@@ -13,6 +13,164 @@ read-only план с исходным Rust/source-аудитом. Это **не
 не решение о допуске эффектов и не утверждение, что 55 действий исполняются.
 Нормативное решение — [Issue #94](https://github.com/iamaman11/alegria-site/issues/94).
 
+## Приоритет индивидуальной приёмки · 03.12.2026
+
+По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):
+сначала **55/55 самостоятельных операций**, затем приёмка произвольной
+совместимой DAG-композиции. Одиночный запуск использует один узел штатного
+Temporal. Типизированные независимые входы либо ранее полученные допустимые
+проверяемые артефакты не требуют повторного запуска других действий.
+Цепочки в тестах не являются обязательными маршрутами; достоверность,
+полномочия и реальные эффекты остаются обязательными.
+
+ED-05 `editorial.pii.redact@1` — самостоятельный pure контракт
+`editorial.content_for_redaction@1` → `editorial.redacted_content@1` на
+обычных owner-портах `input`/ `output`. Он использует существующий
+`sanitize_text`, ограничивает вход и выход 64 KiB, возвращает признак
+изменения и явное ограничение покрытия (email, phone, labeled passport
+patterns). Не гарантирует полную анонимизацию, отсутствие PII или
+пригодность к публикации. Source declaration и E2E fixture не означают
+live acceptance.
+
+ED-04a `editorial.content_contract.validate@1` — самостоятельная проверка
+явного списка обязательных ролей страницы и переданного контентного
+контракта. Использует существующий `seo_domain::content_contract` без
+подмены исторических контрактов. Обязательные роли не могут быть объявлены
+необязательными флагами черновика. Выход — условная структурная оценка,
+недостающие роли и диагностические нарушения; источник доказательств
+`caller_supplied`. Не аутентифицирует ссылки на знания, не разрешает
+CMS/release и не утверждает универсальность всех исторических политик
+контента. Установленный owner и индивидуальная приёмка проверяются отдельно.
+
+ED-04b `editorial.draft_quality.validate@1` — самостоятельная условная
+оценка качества переданного черновика по явному профилю
+`existing_typed_editorial` с существующим `seo_domain::draft_quality`.
+Обязательные роли и локаль задаются явно; проверяются источники,
+рендеринг и полнота по правилам этого профиля. Выход содержит диагностику,
+условный статус и `caller_supplied` evidence basis; не подтверждает
+подлинность источников, универсальность исторических правил или право
+публиковать. Внешний вход допустим без запуска ED-04a либо других действий.
+
+ED-05 `editorial.page_admissibility.check@1` — самостоятельная условная
+оценка страницы с конкретным ключом и идентификатором редакции, явными
+ролями, переданными данными поддержки, состоянием и оценками ED-04a/b.
+Использует существующий `seo_domain::page_readiness` и блокирует отрицательные
+или внутренне противоречивые оценки. Для Gate A это единый строгий owner DTO,
+а не обязательные предшествующие вызовы. Результат `conditionally_eligible`
+или `blocked`/`retired` сохраняет `caller_supplied` evidence basis.
+Идентификатор редакции — указанный клиентом, не доказательство привязки
+оценок к хешу редакции; подлинность/свежесть доказательств, авторизация CMS
+и допуск к выпуску должны проверяться соответствующими владельцами.
+Историческая семантика page_readiness не объявляется универсальной.
+
+ED-01 `editorial.draft.assemble@1` — самостоятельная сборка плана
+черновика из явного брифа, шаблонов, обязательных ссылок и переданной
+поддержки. Переиспользует `seo_domain::editorial::planned_content_blocks`,
+не запускает LLM, не подставляет исторический шаблон страницы вместо
+явного брифа. Недостающие обязательные роли диагностируются; устаревшие,
+пустые и неприменимые записи исключаются, дублирующиеся идентификаторы
+отклоняются. Выход — условный план и кандидатная поддержка, а не
+утверждённый черновик или доверенная выдача знаний. Историческая политика
+сопоставления ролей остаётся явным ограничением. Объединённый строгий DTO
+для индивидуального Gate A; проверка композиции после индивидуальной приёмки.
+
+ED-03 `editorial.draft.normalize@1` — самостоятельная канонизация формы
+существующего типизированного черновика (`editorial.draft@1` →
+`editorial.revision@1`). Нормализует CRLF/CR, порядок блоков по секциям и
+их тип через существующий `block_type_for_role`; проверяет точное
+соответствие тела, секций, блоков, ссылок и обязательности. Не дополняет
+пропущенный текст, не создаёт ссылки на доказательства и не меняет
+исходные цитаты, claims или traceability. Результат несёт BLAKE3 именно
+тела, а не идентификатор утверждённой CMS-редакции; evidence basis —
+`caller_supplied`. Канонический формат тела соответствует существующей
+typed editorial QA. Произвольный Markdown, не соответствующий секциям,
+отклоняется, а не молча переписывается. Проверка качества, PII и CMS —
+отдельные действия; исторические replay-контракты не меняются.
+
+ED-02 — **source declarations only** (исполняемые владельцы ещё не
+подключены): `editorial.draft.generate@1` — явный LLM provider/model,
+scope, assembly и ограничения запроса, эффект `editorial.provider.generate`,
+AtMostOnce; `editorial.draft.submit_manual@1` — типизированный ответ,
+локатор конкретного задания и исходного SHA-256, PostgreSQL owner,
+Idempotent. Оба контракта возвращают тот же строгий `editorial.draft@1`,
+что ED-03 принимает. Параметрический preflight проверяет scope, bounds,
+согласованность assembly, форму ответа; не аутентифицирует ни tenant, ни
+источники, ни исполнителя. Локальный бюджет — граница входа, не допуск
+расходов. Исторический provider adapter пока допускает retries/fallback;
+его нельзя подключать к AtMostOnce без отдельной нативной защиты и
+реального контроля стоимости/лимита. Существующий manual_llm_queue
+требует привязки к авторизованному tenant, History и доказуемому receipt.
+Нет route, ValidateOnly Child, Start, paid calls, PG writes или приёмки
+ED-02 на основании этих объявлений. Не регистрировать в pure owner.
+
+ED-02 adapter preparation: общий renderer для typed manual response и
+provider wire, без повторного JSON-декодирования уже типизированного ответа.
+Конвертер существующего candidate в точный `editorial.draft@1` проверяет
+request/run identity, план секций, ссылки и цитаты по существующей
+предметной политике, затем каноническую форму. Не создаёт недостающую
+schema markup или доказательство authority. В существующей ручной очереди
+повторный submit и readback проверяют сохранённый completion envelope;
+UPDATE обязан затронуть ровно одну pending-запись. Новый native bridge
+не предоставляет доступ к SQL или LLM; задача, tenant, History, admission
+и receipt ещё должны быть связаны исполняемым владельцем. Исторический
+manual_llm_jobs не имеет собственного tenant_id; нельзя считать его
+автоматически готовым для нового effect owner.
+
+ED-02 PostgreSQL task ownership: additive migration
+`20261203_0003_manual_editorial_native_task_ownership.sql` keeps the
+existing manual_llm_jobs inbox and gives native tasks a separate storage
+discriminator (not a new operation ID), tenant/run/context/issuer identity,
+RLS, immutable request, exact PostgreSQL SHA-256 and one task per run/page.
+Independent restricted task issuer checks a live existing business root;
+no historical tenant backfill. Legacy editorial/truth queries retain their
+old discriminator; tenant-bound roles do not inherit unassigned jobs.
+Native mutation/completion is intentionally closed until the real admitted
+ED-02 submission owner is connected. Issuance validates the outer task
+envelope only; not source verification or authenticated user approval.
+Real native LOGIN fixture covers tenant isolation, duplicate issuance,
+changed request, direct mutation, truncate and revoked root.
+No role grants or deployment created by the migration.
+
+ED-02 wire preparation: exact owner descriptors for both effect contracts
+use the same schema generator as pure operations, but are excluded from
+the pure worker catalog. Bounded typed request decoding checks the actual
+execution scope supplied by the future owner, not the task-issuance run.
+Candidate conversion pins expected provider/model and reuses the existing
+QA rendering/ledger policy to reject coherent-but-forged text; absence of
+schema markup or truth snapshot is still a QA blocker, not draft approval.
+Full canonical draft bytes and existing owner BLAKE3 content hash support
+durable exact result readback; not a new identity algorithm or authority.
+Tests check descriptor parity, no pure dispatch, exact whole-artifact hash,
+unknown fields, scope mismatch and forged rendering. Real submission
+transaction/History admission and provider execution remain open.
+
+ED-02 PostgreSQL completion capability (source, pending CI): migration
+`20261203_0004_manual_editorial_native_completion.sql` reuses existing
+one-step grant/approval and independently attested parent. An approved
+single manual input with one PG effect and zero provider/charge budget is
+not an authenticated HTML snapshot. Private transaction checks tenant,
+distinct origin and submission roots, parent SHA-256, exact admitted
+input bytes, active authorization on first write, task fingerprint and
+full result bytes. Existing inbox row stores completion identity and receipt;
+exact replay is readback, altered input/output conflicts. No new table,
+automatic grants or installed route. SQL fixture uses real PG and distinct
+LOGINs with explicitly synthetic parent governance; NOT Temporal child
+History or typed renderer acceptance. Future Activity must independently
+attest child History, compare the actual sealed BLAKE3 grant/input hashes
+and render/verify the typed draft before invoking this capability.
+Origin must remain active on first completion; no expiry bypass.
+
+ED-02 renderer layer extraction: moved the existing deterministic
+candidate builder, typed claim overlay, native manual adapter and metadata
+validation into `seo_steps::editorial_renderer`. Legacy provider/queue
+paths reuse these functions. FAQ and historical schema.org serialization
+remain in the existing owner JSON codec; no additional JSON exemption,
+HTTP client, SQL connection or provider dependency in the shared renderer.
+This prepares the PG owner to use the same typed renderer rather than
+importing the infrastructure/provider crate. No Activity or completion
+authority installed in this extraction. Legacy placeholder markup is
+retained only for historical deterministic output, not native approval.
+
 ## Основа siteArchitect для развития проекта
 
 ```mermaid

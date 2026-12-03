@@ -28,39 +28,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{opportunity_build_step, procedural_extraction_step, serp_normalize_step};
 
-/// A real pure evaluator; its Failure is a type owned by this source crate.
-/// The Temporal adapter must serialize a typed failure, never treat errors as
-/// an empty successful result or retry a provider operation behind this trait.
-pub trait OwnerPureOperation: Operation {
-    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure>;
-}
-
-fn pure_contract(id: &str, input: &str, output: &str) -> OperationContract {
-    OperationContract {
-        reference: OperationRef {
-            id: OperationId::from(id),
-            revision: 1,
-        },
-        owner: OperationOwnerId::from("seo_steps"),
-        inputs: BTreeMap::from([(
-            PortId::from("input"),
-            ArtifactSchema {
-                id: input.into(),
-                revision: 1,
-            },
-        )]),
-        outputs: BTreeMap::from([(
-            PortId::from("output"),
-            ArtifactSchema {
-                id: output.into(),
-                revision: 1,
-            },
-        )]),
-        invalidates: BTreeSet::new(),
-        effects: BTreeSet::new(),
-        idempotency: IdempotencyPolicy::Pure,
-    }
-}
+use editorial_core::owner_pure_operations::{canonical_editorial_role, pure_contract};
+pub use editorial_core::owner_pure_operations::{
+    AssembleEditorialDraft, EditorialAssemblyBlockV1, EditorialAssemblyBriefV1,
+    EditorialAssemblyFailureV1, EditorialAssemblyInputV1, EditorialAssemblyOutputV1,
+    EditorialAssemblySectionV1, EditorialAssemblyStatusV1, EditorialContractEvidenceV1,
+    EditorialDraftInputV1, EditorialNormalizationFailureV1, EditorialNormalizedRevisionV1,
+    EditorialQualityPolicyV1, NormalizeEditorialDraft,
+};
+pub use operation_protocol::OwnerPureOperation;
 
 /// The source owner's explicit, versioned contract list; it is not a
 /// separately installed trusted route catalog or worker readiness proof.
@@ -70,6 +46,14 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<NormalizeSerpQueries>()?;
     catalog.register::<BuildSeoOpportunities>()?;
     catalog.register::<PrepareOpportunityInput>()?;
+    catalog.register::<BuildInformationArchitecture>()?;
+    catalog.register::<RecommendInternalLinks>()?;
+    catalog.register::<RedactEditorialPii>()?;
+    catalog.register::<AssessEditorialContentContract>()?;
+    catalog.register::<AssessEditorialDraftQuality>()?;
+    catalog.register::<AssessEditorialPageAdmissibility>()?;
+    catalog.register::<AssembleEditorialDraft>()?;
+    catalog.register::<NormalizeEditorialDraft>()?;
     Ok(catalog)
 }
 
@@ -664,6 +648,866 @@ impl OwnerPureOperation for BuildSeoOpportunities {
     }
 }
 
+// PL-04 and PL-05 expose the actual existing planning algorithms. These
+// are candidate decisions, not verified support, publication, or graph writes.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IaBuildInputV1 {
+    pub scope: PlanningScopeV1,
+    pub keyword_clusters: Vec<OpportunityKeywordClusterV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedPageV1 {
+    pub page_node_key: String,
+    pub scope_signature: String,
+    pub keyword_cluster_key: String,
+    pub blueprint_key: String,
+    pub page_type_key: String,
+    pub dominant_intent: String,
+    pub canonical_slug: String,
+    pub canonical_url_path: String,
+    pub lifecycle_state: String,
+    pub parent_page_node_key: String,
+    pub hierarchy_depth: u32,
+    pub menu_group: String,
+    pub breadcrumb_policy: String,
+    pub canonical_url_family: String,
+}
+
+impl From<PageNodeState> for PlannedPageV1 {
+    fn from(page: PageNodeState) -> Self {
+        Self {
+            page_node_key: page.page_node_key,
+            scope_signature: page.scope_signature,
+            keyword_cluster_key: page.keyword_cluster_key,
+            blueprint_key: page.blueprint_key,
+            page_type_key: page.page_type_key,
+            dominant_intent: page.dominant_intent,
+            canonical_slug: page.canonical_slug,
+            canonical_url_path: page.canonical_url_path,
+            lifecycle_state: page.lifecycle_state,
+            parent_page_node_key: page.parent_page_node_key,
+            hierarchy_depth: page.hierarchy_depth,
+            menu_group: page.menu_group,
+            breadcrumb_policy: page.breadcrumb_policy,
+            canonical_url_family: page.canonical_url_family,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedBlueprintV1 {
+    pub blueprint_key: String,
+    pub page_type_key: String,
+    pub dominant_intent: String,
+    pub scope_class: String,
+    pub blueprint_version: u32,
+    pub status: String,
+    pub required_sections: Vec<String>,
+    pub title_pattern: String,
+    pub canonical_url_family: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningConflictV1 {
+    pub conflict_key: String,
+    pub scope_signature: String,
+    pub page_key_a: String,
+    pub page_key_b: String,
+    pub conflict_reason: String,
+    pub severity: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IaBuildOutputV1 {
+    pub page_nodes: Vec<PlannedPageV1>,
+    pub page_blueprints: Vec<PlannedBlueprintV1>,
+    pub cannibalization_conflicts: Vec<PlanningConflictV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlanningFailureV1 {
+    InvalidScope,
+    InvalidCluster,
+    InvalidPage,
+    InvalidBudget,
+}
+
+impl fmt::Display for PlanningFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidScope => write!(f, "invalid or inconsistent planning scope"),
+            Self::InvalidCluster => write!(f, "invalid or duplicate keyword cluster"),
+            Self::InvalidPage => write!(f, "invalid or duplicate candidate page"),
+            Self::InvalidBudget => write!(f, "planning input exceeds bounded page or link budget"),
+        }
+    }
+}
+
+impl Error for PlanningFailureV1 {}
+
+const MAX_PLANNING_PAGES: usize = 64;
+const MAX_OPTIONAL_LINKS: u32 = 16;
+
+pub struct BuildInformationArchitecture;
+
+impl Operation for BuildInformationArchitecture {
+    type Input = IaBuildInputV1;
+    type Output = IaBuildOutputV1;
+    type Failure = PlanningFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "planning.ia.build",
+            "planning.ia_input",
+            "planning.site_tree",
+        )
+    }
+}
+
+impl OwnerPureOperation for BuildInformationArchitecture {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        let scope = SeoScopePayload::from(&input.scope);
+        let signature = crate::seo_step_support::scope_signature(Some(&scope))
+            .map_err(|_| PlanningFailureV1::InvalidScope)?;
+        if input.keyword_clusters.len() > MAX_PLANNING_PAGES - 2 {
+            return Err(PlanningFailureV1::InvalidBudget);
+        }
+        let mut keys = BTreeSet::new();
+        let mut clusters = Vec::new();
+        for cluster in &input.keyword_clusters {
+            if cluster.scope_signature != signature {
+                return Err(PlanningFailureV1::InvalidScope);
+            }
+            if cluster.cluster_key.trim().is_empty()
+                || cluster.seed_keyword.trim().is_empty()
+                || !(0.0..=1.0).contains(&cluster.graph_confidence)
+                || !keys.insert(cluster.cluster_key.as_str())
+            {
+                return Err(PlanningFailureV1::InvalidCluster);
+            }
+            clusters.push(KeywordClusterState {
+                cluster_key: cluster.cluster_key.clone(),
+                scope_signature: signature.clone(),
+                seed_keyword: cluster.seed_keyword.clone(),
+                dominant_intent: cluster.dominant_intent.clone(),
+                topic_keys: cluster.topic_keys.clone(),
+                graph_confidence: cluster.graph_confidence,
+                ..Default::default()
+            });
+        }
+        let output = crate::ia_build_step::execute(
+            &contracts::generated::alegria::temporal::v1::IaBuildInputPayload {
+                scope: Some(scope),
+                keyword_clusters: clusters,
+                verified_support: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| PlanningFailureV1::InvalidScope)?;
+        Ok(IaBuildOutputV1 {
+            page_nodes: output
+                .page_nodes
+                .into_iter()
+                .map(PlannedPageV1::from)
+                .collect(),
+            page_blueprints: output
+                .page_blueprints
+                .into_iter()
+                .map(|b| PlannedBlueprintV1 {
+                    blueprint_key: b.blueprint_key,
+                    page_type_key: b.page_type_key,
+                    dominant_intent: b.dominant_intent,
+                    scope_class: b.scope_class,
+                    blueprint_version: b.blueprint_version,
+                    status: b.status,
+                    required_sections: b.required_sections,
+                    title_pattern: b.title_pattern,
+                    canonical_url_family: b.canonical_url_family,
+                })
+                .collect(),
+            cannibalization_conflicts: output
+                .cannibalization_conflicts
+                .into_iter()
+                .map(|c| PlanningConflictV1 {
+                    conflict_key: c.conflict_key,
+                    scope_signature: c.scope_signature,
+                    page_key_a: c.page_key_a,
+                    page_key_b: c.page_key_b,
+                    conflict_reason: c.conflict_reason,
+                    severity: c.severity,
+                    status: c.status,
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPlanInputV1 {
+    pub tree: IaBuildOutputV1,
+    pub max_optional_per_page: u32,
+    #[serde(default)]
+    pub topics_by_cluster: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedLinkV1 {
+    pub key: String,
+    pub scope_signature: String,
+    pub source_key: String,
+    pub target_key: String,
+    pub role: String,
+    pub anchor_strategy: String,
+    pub required: bool,
+    pub score: f64,
+    pub status: String,
+    pub reason: String,
+    pub shared_topics: Vec<String>,
+    pub graph_confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPlanOutputV1 {
+    pub links: Vec<PlannedLinkV1>,
+}
+
+pub struct RecommendInternalLinks;
+
+impl Operation for RecommendInternalLinks {
+    type Input = LinkPlanInputV1;
+    type Output = LinkPlanOutputV1;
+    type Failure = PlanningFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "planning.links.recommend",
+            "planning.link_input",
+            "planning.link_plan",
+        )
+    }
+}
+
+impl OwnerPureOperation for RecommendInternalLinks {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::link_recommendation::{recommend_links, LinkPage};
+
+        if input.tree.page_nodes.len() > MAX_PLANNING_PAGES
+            || input.max_optional_per_page == 0
+            || input.max_optional_per_page > MAX_OPTIONAL_LINKS
+        {
+            return Err(PlanningFailureV1::InvalidBudget);
+        }
+        let mut keys = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        let mut pages = Vec::new();
+        for page in &input.tree.page_nodes {
+            if page.page_node_key.trim().is_empty()
+                || page.scope_signature.trim().is_empty()
+                || !page.canonical_url_path.starts_with('/')
+                || page.canonical_url_path.starts_with("//")
+                || !matches!(
+                    page.lifecycle_state.as_str(),
+                    "planned"
+                        | "blocked"
+                        | "published"
+                        | "active"
+                        | "deprecated"
+                        | "stale"
+                        | "needs_rebuild"
+                )
+                || !keys.insert(page.page_node_key.as_str())
+                || !paths.insert((&page.scope_signature, &page.canonical_url_path))
+            {
+                return Err(PlanningFailureV1::InvalidPage);
+            }
+            pages.push(LinkPage {
+                key: page.page_node_key.clone(),
+                scope: page.scope_signature.clone(),
+                page_type: page.page_type_key.clone(),
+                lifecycle_state: page.lifecycle_state.clone(),
+                canonical_slug: page.canonical_slug.clone(),
+                url_path: page.canonical_url_path.clone(),
+                url_family: page.canonical_url_family.clone(),
+                parent_key: page.parent_page_node_key.clone(),
+                cluster_key: page.keyword_cluster_key.clone(),
+            });
+        }
+        pages.sort_by(|a, b| a.key.cmp(&b.key));
+        let links = recommend_links(
+            &pages,
+            &input.topics_by_cluster,
+            input.max_optional_per_page as usize,
+        )
+        .into_iter()
+        .map(|link| PlannedLinkV1 {
+            key: link.key,
+            scope_signature: link.scope,
+            source_key: link.source_key,
+            target_key: link.target_key,
+            role: link.role.into(),
+            anchor_strategy: link.anchor_strategy.into(),
+            required: link.required,
+            score: link.score,
+            status: link.status.into(),
+            reason: link.reason.into(),
+            shared_topics: link.shared_topics,
+            graph_confidence: link.graph_confidence,
+        })
+        .collect();
+        Ok(LinkPlanOutputV1 { links })
+    }
+}
+
+/// ED-05: bounded, deterministic text redaction. This is not a PII
+/// completeness certificate, anonymization guarantee or publication approval.
+/// It uses the existing owner algorithm, independent of site/topic/Truth.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPiiInputV1 {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPiiOutputV1 {
+    pub text: String,
+    pub changed: bool,
+    pub coverage: EditorialPiiCoverageV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPiiCoverageV1 {
+    EmailPhoneAndLabeledPassportPatterns,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPiiFailureV1 {
+    InputTooLarge,
+    OutputTooLarge,
+}
+
+impl fmt::Display for EditorialPiiFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InputTooLarge => write!(f, "editorial redaction input exceeds byte limit"),
+            Self::OutputTooLarge => write!(f, "editorial redaction output exceeds byte limit"),
+        }
+    }
+}
+
+impl Error for EditorialPiiFailureV1 {}
+
+pub const MAX_EDITORIAL_PII_TEXT_BYTES: usize = 64 * 1024;
+
+pub struct RedactEditorialPii;
+
+impl Operation for RedactEditorialPii {
+    type Input = EditorialPiiInputV1;
+    type Output = EditorialPiiOutputV1;
+    type Failure = EditorialPiiFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.pii.redact",
+            "editorial.content_for_redaction",
+            "editorial.redacted_content",
+        )
+    }
+}
+
+impl OwnerPureOperation for RedactEditorialPii {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        if input.text.len() > MAX_EDITORIAL_PII_TEXT_BYTES {
+            return Err(EditorialPiiFailureV1::InputTooLarge);
+        }
+        let text = crate::pii_redaction_prepass_step::sanitize_text(&input.text);
+        if text.len() > MAX_EDITORIAL_PII_TEXT_BYTES {
+            return Err(EditorialPiiFailureV1::OutputTooLarge);
+        }
+        Ok(EditorialPiiOutputV1 {
+            changed: text != input.text,
+            text,
+            coverage: EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns,
+        })
+    }
+}
+
+/// ED-04a: assess a caller-supplied draft against an explicit brief.
+/// The existing domain rule checks content blocks and reference consistency.
+/// Neither the input labels nor this assessment confer verified evidence.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialContractInputV1 {
+    pub required_roles: Vec<String>,
+    pub content: seo_domain::content_contract::operations::ContentContractInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialContractStatusV1 {
+    StructurallyConsistent,
+    NeedsRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialContractAssessmentV1 {
+    pub status: EditorialContractStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub missing_required_roles: Vec<String>,
+    pub violations: Vec<seo_domain::content_contract::operations::ContentContractViolation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialContractFailureV1 {
+    InvalidBrief,
+    InvalidBlockRole,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialContractFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBrief => write!(f, "required content roles must be explicit and unique"),
+            Self::InvalidBlockRole => {
+                write!(f, "content block role must be nonempty and canonical")
+            }
+            Self::InputLimitExceeded => write!(f, "content assessment exceeds bounded input"),
+        }
+    }
+}
+
+impl Error for EditorialContractFailureV1 {}
+
+pub struct AssessEditorialContentContract;
+
+impl Operation for AssessEditorialContentContract {
+    type Input = EditorialContractInputV1;
+    type Output = EditorialContractAssessmentV1;
+    type Failure = EditorialContractFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.content_contract.validate",
+            "editorial.content_contract_assessment_input",
+            "editorial.contract_assessment",
+        )
+    }
+}
+
+impl OwnerPureOperation for AssessEditorialContentContract {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::content_contract::operations::ValidateContentContract;
+
+        let content = &input.content;
+        if input.required_roles.len() > 64
+            || content.blocks.len() > 128
+            || content.claims.len() > 256
+            || content.traceability.len() > 256
+            || content.links.len() > 256
+        {
+            return Err(EditorialContractFailureV1::InputLimitExceeded);
+        }
+        let mut required = BTreeSet::new();
+        if input.required_roles.is_empty()
+            || input
+                .required_roles
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !required.insert(role.as_str()))
+        {
+            return Err(EditorialContractFailureV1::InvalidBrief);
+        }
+        if content
+            .blocks
+            .iter()
+            .any(|block| !canonical_editorial_role(&block.role))
+        {
+            return Err(EditorialContractFailureV1::InvalidBlockRole);
+        }
+        // The brief, rather than a flag provided by the draft author, owns
+        // mandatory roles. Never let a required block be relabeled optional.
+        let mut normalized = content.clone();
+        let mut present_required = BTreeSet::new();
+        for block in &mut normalized.blocks {
+            if required.contains(block.role.as_str()) {
+                block.required = true;
+                present_required.insert(block.role.clone());
+            }
+        }
+        let missing_required_roles = required
+            .into_iter()
+            .filter(|role| !present_required.contains(*role))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let assessed = ValidateContentContract::evaluate(&normalized);
+        let status = if assessed.valid && missing_required_roles.is_empty() {
+            EditorialContractStatusV1::StructurallyConsistent
+        } else {
+            EditorialContractStatusV1::NeedsRevision
+        };
+        Ok(EditorialContractAssessmentV1 {
+            status,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            missing_required_roles,
+            violations: assessed.violations,
+        })
+    }
+}
+
+/// ED-04b: independent conditional QA, using the existing full domain
+/// policy. The policy's historical role/locale semantics remain explicit;
+/// caller supplied evidence never establishes authenticity or publish rights.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialQualityInputV1 {
+    pub policy: EditorialQualityPolicyV1,
+    pub draft: seo_domain::draft_quality::operations::DraftQualityInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialQualityStatusV1 {
+    ConditionallyConsistent,
+    NeedsRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialQualityAssessmentV1 {
+    pub policy: EditorialQualityPolicyV1,
+    pub status: EditorialQualityStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub supported_claims: u32,
+    pub unsupported_claims: u32,
+    pub diagnostics: Vec<seo_domain::draft_quality::operations::DraftQualityDiagnostic>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialQualityFailureV1 {
+    InvalidBrief,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialQualityFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBrief => {
+                write!(f, "quality check needs explicit locale and required roles")
+            }
+            Self::InputLimitExceeded => write!(f, "draft quality input exceeds collection limits"),
+        }
+    }
+}
+
+impl Error for EditorialQualityFailureV1 {}
+
+pub struct AssessEditorialDraftQuality;
+
+impl Operation for AssessEditorialDraftQuality {
+    type Input = EditorialQualityInputV1;
+    type Output = EditorialQualityAssessmentV1;
+    type Failure = EditorialQualityFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.draft_quality.validate",
+            "editorial.quality_assessment_input",
+            "editorial.quality_assessment",
+        )
+    }
+}
+
+impl OwnerPureOperation for AssessEditorialDraftQuality {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::draft_quality::operations::ValidateDraftQuality;
+
+        let draft = &input.draft;
+        if draft.expected_required_sections.len() > 64
+            || draft.sections.len() > 128
+            || draft.blocks.len() > 128
+            || draft.claims.len() > 256
+            || draft.traceability.len() > 256
+            || draft.verified_support.len() > 256
+            || draft.supported_fragments.len() > 256
+        {
+            return Err(EditorialQualityFailureV1::InputLimitExceeded);
+        }
+        let mut roles = BTreeSet::new();
+        if draft.locale.trim().is_empty()
+            || draft.locale.trim() != draft.locale
+            || draft.expected_required_sections.is_empty()
+            || draft
+                .expected_required_sections
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !roles.insert(role.as_str()))
+        {
+            return Err(EditorialQualityFailureV1::InvalidBrief);
+        }
+        let result = ValidateDraftQuality::evaluate(draft);
+        Ok(EditorialQualityAssessmentV1 {
+            policy: input.policy,
+            status: if result.policy_passed {
+                EditorialQualityStatusV1::ConditionallyConsistent
+            } else {
+                EditorialQualityStatusV1::NeedsRevision
+            },
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            supported_claims: result.supported_claims,
+            unsupported_claims: result.unsupported_claims,
+            diagnostics: result.diagnostics,
+        })
+    }
+}
+
+/// ED-05: conditional page readiness with independent, caller-supplied
+/// facts and assessments. The existing page policy remains the authority
+/// for its historical roles. This check is not a CMS or release admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageLifecycleV1 {
+    Planned,
+    Active,
+    Published,
+    Blocked,
+    Stale,
+    Deprecated,
+    NeedsRebuild,
+}
+
+impl EditorialPageLifecycleV1 {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Active => "active",
+            Self::Published => "published",
+            Self::Blocked => "blocked",
+            Self::Stale => "stale",
+            Self::Deprecated => "deprecated",
+            Self::NeedsRebuild => "needs_rebuild",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageGapV1 {
+    pub page_node_key: String,
+    pub status: String,
+    pub reason_code: String,
+    pub missing_topic: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageAdmissibilityInputV1 {
+    pub page_node_key: String,
+    pub revision_id: String,
+    pub lifecycle: EditorialPageLifecycleV1,
+    pub canonical_slug: String,
+    pub canonical_url_path: String,
+    pub required_roles: Vec<String>,
+    pub support: Vec<seo_domain::draft_quality::operations::VerifiedSupportInput>,
+    pub gaps: Vec<EditorialPageGapV1>,
+    pub contract_assessment: EditorialContractAssessmentV1,
+    pub quality_assessment: EditorialQualityAssessmentV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageAdmissibilityStatusV1 {
+    Retired,
+    Blocked,
+    ConditionallyEligible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditorialPageAdmissibilityIssueV1 {
+    PagePolicyBlocked { detail: String },
+    ContentContractNeedsRevision,
+    DraftQualityNeedsRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageAdmissibilityOutputV1 {
+    pub page_node_key: String,
+    pub revision_id: String,
+    pub status: EditorialPageAdmissibilityStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub issues: Vec<EditorialPageAdmissibilityIssueV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageAdmissibilityFailureV1 {
+    InvalidPage,
+    InvalidBrief,
+    InconsistentAssessment,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialPageAdmissibilityFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPage => write!(f, "invalid page identity or canonical path"),
+            Self::InvalidBrief => write!(f, "required roles must be explicit and unique"),
+            Self::InconsistentAssessment => write!(f, "inconsistent supplied assessment"),
+            Self::InputLimitExceeded => write!(f, "page assessment exceeds collection limits"),
+        }
+    }
+}
+
+impl Error for EditorialPageAdmissibilityFailureV1 {}
+
+pub struct AssessEditorialPageAdmissibility;
+
+impl Operation for AssessEditorialPageAdmissibility {
+    type Input = EditorialPageAdmissibilityInputV1;
+    type Output = EditorialPageAdmissibilityOutputV1;
+    type Failure = EditorialPageAdmissibilityFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.page_admissibility.check",
+            "editorial.page_admissibility_input",
+            "editorial.admissibility",
+        )
+    }
+}
+
+impl OwnerPureOperation for AssessEditorialPageAdmissibility {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::editorial::VerifiedSupport;
+        use seo_domain::page_readiness::{
+            page_admissibility, ContentGap, PageAdmissibility, PageNode,
+        };
+
+        let contract = &input.contract_assessment;
+        let quality = &input.quality_assessment;
+        if input.required_roles.len() > 64
+            || input.support.len() > 256
+            || input.gaps.len() > 256
+            || contract.missing_required_roles.len() > 64
+            || contract.violations.len() > 256
+            || quality.diagnostics.len() > 256
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InputLimitExceeded);
+        }
+        let valid_identity =
+            |value: &str| !value.is_empty() && value.len() <= 256 && value.trim() == value;
+        if !valid_identity(&input.page_node_key)
+            || !valid_identity(&input.revision_id)
+            || !valid_identity(&input.canonical_slug)
+            || input.canonical_slug.contains('/')
+            || !input.canonical_url_path.starts_with('/')
+            || input.canonical_url_path.starts_with("//")
+            || input.canonical_url_path.len() > 2048
+            || input
+                .canonical_url_path
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\'))
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InvalidPage);
+        }
+        let mut roles = BTreeSet::new();
+        if input.required_roles.is_empty()
+            || input
+                .required_roles
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !roles.insert(role.as_str()))
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InvalidBrief);
+        }
+        let contract_pass = contract.status == EditorialContractStatusV1::StructurallyConsistent;
+        let quality_pass = quality.status == EditorialQualityStatusV1::ConditionallyConsistent;
+        if contract_pass
+            != (contract.missing_required_roles.is_empty() && contract.violations.is_empty())
+            || quality_pass != quality.diagnostics.is_empty()
+            || (quality_pass && quality.unsupported_claims != 0)
+            || contract
+                .missing_required_roles
+                .iter()
+                .any(|role| !roles.contains(role.as_str()))
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InconsistentAssessment);
+        }
+        let support = input
+            .support
+            .iter()
+            .map(|entry| VerifiedSupport {
+                role_type: &entry.role_type,
+                support_ref: &entry.support_ref,
+                fragment_text: &entry.fragment_text,
+                freshness_class: &entry.freshness_class,
+                source_url: &entry.source_url,
+            })
+            .collect::<Vec<_>>();
+        let gaps = input
+            .gaps
+            .iter()
+            .map(|gap| ContentGap {
+                page_node_key: &gap.page_node_key,
+                status: &gap.status,
+                reason_code: &gap.reason_code,
+                missing_topic: &gap.missing_topic,
+            })
+            .collect::<Vec<_>>();
+        let page = page_admissibility(
+            PageNode {
+                page_node_key: &input.page_node_key,
+                lifecycle_state: input.lifecycle.as_str(),
+                canonical_slug: &input.canonical_slug,
+                canonical_url_path: &input.canonical_url_path,
+            },
+            &input.required_roles,
+            &support,
+            &gaps,
+            true,
+        );
+        let mut issues = Vec::new();
+        if !contract_pass {
+            issues.push(EditorialPageAdmissibilityIssueV1::ContentContractNeedsRevision);
+        }
+        if !quality_pass {
+            issues.push(EditorialPageAdmissibilityIssueV1::DraftQualityNeedsRevision);
+        }
+        let status = match page {
+            PageAdmissibility::Retired => EditorialPageAdmissibilityStatusV1::Retired,
+            PageAdmissibility::Blocked(detail) => {
+                issues.push(EditorialPageAdmissibilityIssueV1::PagePolicyBlocked { detail });
+                EditorialPageAdmissibilityStatusV1::Blocked
+            }
+            PageAdmissibility::Eligible if issues.is_empty() => {
+                EditorialPageAdmissibilityStatusV1::ConditionallyEligible
+            }
+            PageAdmissibility::Eligible => EditorialPageAdmissibilityStatusV1::Blocked,
+        };
+        Ok(EditorialPageAdmissibilityOutputV1 {
+            page_node_key: input.page_node_key.clone(),
+            revision_id: input.revision_id.clone(),
+            status,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            issues,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,11 +1528,42 @@ mod tests {
         typed_schema::<OpportunityBuildOutputV1>();
         typed_schema::<OpportunityBuildFailureV1>();
         typed_schema::<PrepareOpportunityInputFailureV1>();
+        typed_schema::<IaBuildInputV1>();
+        typed_schema::<IaBuildOutputV1>();
+        typed_schema::<LinkPlanInputV1>();
+        typed_schema::<LinkPlanOutputV1>();
+        typed_schema::<PlanningFailureV1>();
+        typed_schema::<EditorialPiiInputV1>();
+        typed_schema::<EditorialPiiOutputV1>();
+        typed_schema::<EditorialPiiFailureV1>();
+        typed_schema::<EditorialContractInputV1>();
+        typed_schema::<EditorialContractAssessmentV1>();
+        typed_schema::<EditorialContractFailureV1>();
+        typed_schema::<EditorialQualityInputV1>();
+        typed_schema::<EditorialQualityAssessmentV1>();
+        typed_schema::<EditorialQualityFailureV1>();
+        typed_schema::<EditorialPageAdmissibilityInputV1>();
+        typed_schema::<EditorialPageAdmissibilityOutputV1>();
+        typed_schema::<EditorialPageAdmissibilityFailureV1>();
+        typed_schema::<EditorialAssemblyInputV1>();
+        typed_schema::<EditorialAssemblyOutputV1>();
+        typed_schema::<EditorialAssemblyFailureV1>();
+        typed_schema::<EditorialDraftInputV1>();
+        typed_schema::<EditorialNormalizedRevisionV1>();
+        typed_schema::<EditorialNormalizationFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
             BuildSeoOpportunities::contract(),
             PrepareOpportunityInput::contract(),
+            BuildInformationArchitecture::contract(),
+            RecommendInternalLinks::contract(),
+            RedactEditorialPii::contract(),
+            AssessEditorialContentContract::contract(),
+            AssessEditorialDraftQuality::contract(),
+            AssessEditorialPageAdmissibility::contract(),
+            AssembleEditorialDraft::contract(),
+            NormalizeEditorialDraft::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -697,7 +1572,371 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 4);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 12);
+    }
+
+    #[test]
+    fn draft_normalization_preserves_content_and_is_idempotent() {
+        use seo_domain::content_contract::operations::ContentBlockInput;
+        use seo_domain::draft_quality::operations::{DraftQualityInput, DraftSectionInput};
+
+        let mut input = EditorialDraftInputV1 {
+            page_node_key: "kitchen".into(),
+            draft_key: "draft-1".into(),
+            title: "Kitchen warranty".into(),
+            meta_description: "Warranty terms".into(),
+            draft: DraftQualityInput {
+                body_markdown: "# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n".into(),
+                locale: "en".into(),
+                truth_snapshot_ref: "snapshot-1".into(),
+                schema_markup_json: String::new(),
+                sections: vec![DraftSectionInput {
+                    role: "overview".into(),
+                    heading: "Coverage".into(),
+                    body_markdown: "Five years".into(),
+                    support_refs: vec!["source-1".into()],
+                    required: true,
+                }],
+                expected_required_sections: vec!["overview".into()],
+                blocks: vec![ContentBlockInput {
+                    role: "overview".into(),
+                    block_type: "incorrect".into(),
+                    heading: "Coverage".into(),
+                    markdown: "Five years".into(),
+                    support_refs: vec!["source-1".into()],
+                    required: true,
+                }],
+                claims: Vec::new(),
+                traceability: Vec::new(),
+                verified_support: Vec::new(),
+                supported_fragments: Vec::new(),
+            },
+        };
+        let output = NormalizeEditorialDraft::evaluate(&input).unwrap();
+        assert_eq!(output.normalized.draft.blocks[0].block_type, "prose");
+        assert_eq!(
+            output.normalized.draft.body_markdown,
+            "# Kitchen warranty\n\n## Coverage\n\nFive years\n"
+        );
+        assert_eq!(output.normalized.draft.claims, input.draft.claims);
+        assert_eq!(
+            output.normalized.draft.sections[0].support_refs,
+            input.draft.sections[0].support_refs
+        );
+        assert_eq!(
+            NormalizeEditorialDraft::evaluate(&output.normalized).unwrap(),
+            output
+        );
+        input.draft.blocks[0].markdown = "Ten years".into();
+        assert_eq!(
+            NormalizeEditorialDraft::evaluate(&input),
+            Err(EditorialNormalizationFailureV1::InconsistentContent)
+        );
+        input.draft.blocks[0].markdown = "Five years".into();
+        input.draft.body_markdown.push_str("Undeclared content");
+        assert_eq!(
+            NormalizeEditorialDraft::evaluate(&input),
+            Err(EditorialNormalizationFailureV1::InconsistentContent)
+        );
+    }
+
+    #[test]
+    fn draft_assembly_uses_explicit_sections_and_excludes_stale_support() {
+        let mut input = EditorialAssemblyInputV1 {
+            policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+            brief: EditorialAssemblyBriefV1 {
+                page_node_key: "kitchen".into(),
+                title: "Kitchen warranty".into(),
+                locale: "en".into(),
+                target_audience: "Homeowners".into(),
+                expertise_goal: "Explain warranty coverage".into(),
+                sections: vec![EditorialAssemblySectionV1 {
+                    role: "overview".into(),
+                    heading: "Coverage".into(),
+                    required: true,
+                }],
+                required_link_targets: Vec::new(),
+            },
+            support: vec![
+                seo_domain::draft_quality::operations::VerifiedSupportInput {
+                    support_ref: "source-1".into(),
+                    fragment_text: "Five years".into(),
+                    role_type: "warranty".into(),
+                    freshness_class: "fresh".into(),
+                    source_url: "https://example.test/warranty".into(),
+                },
+            ],
+        };
+        let output = AssembleEditorialDraft::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialAssemblyStatusV1::PlanPrepared);
+        assert_eq!(output.blocks.len(), 1);
+        assert_eq!(output.blocks[0].candidate_support_refs, vec!["source-1"]);
+        assert_eq!(
+            output.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        input.support[0].freshness_class = "stale".into();
+        let output = AssembleEditorialDraft::evaluate(&input).unwrap();
+        assert_eq!(
+            output.status,
+            EditorialAssemblyStatusV1::MissingRequiredSupport
+        );
+        assert_eq!(output.missing_required_roles, vec!["overview"]);
+        assert_eq!(output.excluded_support_refs, vec!["source-1"]);
+        assert!(output.candidate_support.is_empty());
+        input.support.push(input.support[0].clone());
+        assert_eq!(
+            AssembleEditorialDraft::evaluate(&input),
+            Err(EditorialAssemblyFailureV1::InvalidSupportIdentity)
+        );
+    }
+
+    #[test]
+    fn page_admissibility_respects_policy_and_untrusted_assessments() {
+        let mut input = EditorialPageAdmissibilityInputV1 {
+            page_node_key: "kitchen".into(),
+            revision_id: "revision-1".into(),
+            lifecycle: EditorialPageLifecycleV1::Planned,
+            canonical_slug: "kitchen".into(),
+            canonical_url_path: "/kitchen/".into(),
+            required_roles: vec!["overview".into()],
+            support: vec![
+                seo_domain::draft_quality::operations::VerifiedSupportInput {
+                    support_ref: "source-1".into(),
+                    fragment_text: "Five years".into(),
+                    role_type: "warranty".into(),
+                    freshness_class: "fresh".into(),
+                    source_url: "https://example.test/warranty".into(),
+                },
+            ],
+            gaps: Vec::new(),
+            contract_assessment: EditorialContractAssessmentV1 {
+                status: EditorialContractStatusV1::StructurallyConsistent,
+                evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+                missing_required_roles: Vec::new(),
+                violations: Vec::new(),
+            },
+            quality_assessment: EditorialQualityAssessmentV1 {
+                policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+                status: EditorialQualityStatusV1::ConditionallyConsistent,
+                evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+                supported_claims: 1,
+                unsupported_claims: 0,
+                diagnostics: Vec::new(),
+            },
+        };
+        let output = AssessEditorialPageAdmissibility::evaluate(&input).unwrap();
+        assert_eq!(
+            output.status,
+            EditorialPageAdmissibilityStatusV1::ConditionallyEligible
+        );
+        assert_eq!(
+            output.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        input.support[0].freshness_class = "stale".into();
+        let output = AssessEditorialPageAdmissibility::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialPageAdmissibilityStatusV1::Blocked);
+        assert!(matches!(
+            &output.issues[0],
+            EditorialPageAdmissibilityIssueV1::PagePolicyBlocked { detail }
+                if detail.contains("page_missing_verified_support")
+        ));
+        input.lifecycle = EditorialPageLifecycleV1::Deprecated;
+        assert_eq!(
+            AssessEditorialPageAdmissibility::evaluate(&input)
+                .unwrap()
+                .status,
+            EditorialPageAdmissibilityStatusV1::Retired
+        );
+        input.quality_assessment.unsupported_claims = 1;
+        assert_eq!(
+            AssessEditorialPageAdmissibility::evaluate(&input),
+            Err(EditorialPageAdmissibilityFailureV1::InconsistentAssessment)
+        );
+    }
+
+    #[test]
+    fn editorial_quality_is_conditional_and_retains_domain_diagnostics() {
+        let mut input = EditorialQualityInputV1 {
+            policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+            draft: seo_domain::draft_quality::operations::DraftQualityInput {
+                body_markdown: String::new(),
+                locale: "en".into(),
+                truth_snapshot_ref: String::new(),
+                schema_markup_json: String::new(),
+                sections: Vec::new(),
+                expected_required_sections: vec!["warranty".into()],
+                blocks: Vec::new(),
+                claims: Vec::new(),
+                traceability: Vec::new(),
+                verified_support: Vec::new(),
+                supported_fragments: Vec::new(),
+            },
+        };
+        let result = AssessEditorialDraftQuality::evaluate(&input).unwrap();
+        assert_eq!(result.status, EditorialQualityStatusV1::NeedsRevision);
+        assert_eq!(
+            result.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "missing_required_sections"));
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "missing_claim_ledger"));
+        input.draft.expected_required_sections.clear();
+        assert_eq!(
+            AssessEditorialDraftQuality::evaluate(&input),
+            Err(EditorialQualityFailureV1::InvalidBrief)
+        );
+    }
+
+    #[test]
+    fn editorial_contract_uses_explicit_brief_and_never_authenticates_evidence() {
+        use seo_domain::content_contract::operations::{
+            ContentBlockInput, ContentContractInput, EvidenceInput,
+        };
+
+        let evidence = EvidenceInput {
+            validation_verdict: "supported".into(),
+            traceability_label: "verified_fact".into(),
+            support_refs: vec!["source-ref".into()],
+        };
+        let mut input = EditorialContractInputV1 {
+            required_roles: vec!["warranty".into()],
+            content: ContentContractInput {
+                blocks: vec![ContentBlockInput {
+                    role: "warranty".into(),
+                    block_type: "prose".into(),
+                    heading: "Kitchen warranty".into(),
+                    markdown: "Five years".into(),
+                    required: false,
+                    support_refs: vec!["source-ref".into()],
+                }],
+                claims: vec![evidence.clone()],
+                traceability: vec![evidence],
+                links: Vec::new(),
+                publish_links: None,
+            },
+        };
+        let output = AssessEditorialContentContract::evaluate(&input).unwrap();
+        assert_eq!(
+            output.status,
+            EditorialContractStatusV1::StructurallyConsistent
+        );
+        assert_eq!(
+            output.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        input.content.traceability.clear();
+        let output = AssessEditorialContentContract::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialContractStatusV1::NeedsRevision);
+        assert!(output
+            .violations
+            .iter()
+            .any(|violation| violation.code == "unmatched_factual_support_ref"));
+        input.required_roles.push("installation".into());
+        let output = AssessEditorialContentContract::evaluate(&input).unwrap();
+        assert_eq!(output.missing_required_roles, vec!["installation"]);
+        input.required_roles.push("warranty".into());
+        assert_eq!(
+            AssessEditorialContentContract::evaluate(&input),
+            Err(EditorialContractFailureV1::InvalidBrief)
+        );
+    }
+
+    #[test]
+    fn pii_redaction_is_independent_bounded_and_not_a_privacy_certificate() {
+        let input = EditorialPiiInputV1 {
+            text: "Kitchen warranty: 5 years. Email demo@example.test; passport no AB123456."
+                .into(),
+        };
+        let output = RedactEditorialPii::evaluate(&input).unwrap();
+        assert!(output.changed);
+        assert!(output.text.contains("Kitchen warranty: 5 years."));
+        assert!(output.text.contains("[redacted:email]"));
+        assert!(output.text.contains("[redacted:passport]"));
+        assert!(!output.text.contains("AB123456"));
+        assert_eq!(
+            output.coverage,
+            EditorialPiiCoverageV1::EmailPhoneAndLabeledPassportPatterns
+        );
+        let again = RedactEditorialPii::evaluate(&EditorialPiiInputV1 {
+            text: output.text.clone(),
+        })
+        .unwrap();
+        assert!(!again.changed);
+        assert_eq!(again.text, output.text);
+        let empty = RedactEditorialPii::evaluate(&EditorialPiiInputV1 {
+            text: String::new(),
+        })
+        .unwrap();
+        assert!(!empty.changed);
+        assert_eq!(
+            RedactEditorialPii::evaluate(&EditorialPiiInputV1 {
+                text: "x".repeat(MAX_EDITORIAL_PII_TEXT_BYTES + 1),
+            }),
+            Err(EditorialPiiFailureV1::InputTooLarge)
+        );
+    }
+
+    #[test]
+    fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
+        let input = IaBuildInputV1 {
+            scope: PlanningScopeV1 {
+                market: "alegria-site".into(),
+                locale: "ru-RU".into(),
+                country_code: "ES".into(),
+                visa_type: "tourist".into(),
+                applicant_profile: "standard".into(),
+                raw_scope_tuple: None,
+                scope_signature: None,
+            },
+            keyword_clusters: Vec::new(),
+        };
+        let tree = BuildInformationArchitecture::evaluate(&input).unwrap();
+        assert_eq!(tree.page_nodes.len(), 2);
+        assert!(tree.cannibalization_conflicts.is_empty());
+        assert_eq!(
+            tree,
+            BuildInformationArchitecture::evaluate(&input).unwrap()
+        );
+        let mut link_input = LinkPlanInputV1 {
+            tree,
+            max_optional_per_page: 2,
+            topics_by_cluster: BTreeMap::new(),
+        };
+        let links = RecommendInternalLinks::evaluate(&link_input).unwrap();
+        assert_eq!(links.links.len(), 2);
+        assert!(links
+            .links
+            .iter()
+            .all(|l| l.required && l.status == "candidate"));
+        link_input.tree.page_nodes.reverse();
+        assert_eq!(
+            links,
+            RecommendInternalLinks::evaluate(&link_input).unwrap()
+        );
+        link_input.tree.page_nodes[0].scope_signature = "foreign".into();
+        assert!(RecommendInternalLinks::evaluate(&link_input)
+            .unwrap()
+            .links
+            .is_empty());
+        link_input.max_optional_per_page = 0;
+        assert!(matches!(
+            RecommendInternalLinks::evaluate(&link_input),
+            Err(PlanningFailureV1::InvalidBudget)
+        ));
+        let mut invalid = input;
+        invalid.scope.scope_signature = Some("forged".into());
+        assert!(matches!(
+            BuildInformationArchitecture::evaluate(&invalid),
+            Err(PlanningFailureV1::InvalidScope)
+        ));
     }
 
     #[test]

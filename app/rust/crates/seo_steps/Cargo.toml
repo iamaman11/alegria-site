@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+editorial_core = { path = "../editorial_core" }
 runtime_models = { path = "../runtime_models" }
 primitives = { path = "../primitives" }
 contracts = { path = "../contracts" }

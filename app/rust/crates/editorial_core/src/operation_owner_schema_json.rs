@@ -1,0 +1,754 @@
+//! Typed editorial owner wire codec and common owner descriptor construction.
+use std::collections::BTreeMap;
+
+use operation_protocol::{
+    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
+    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
+    PlanError, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
+    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+};
+use schemars::{generate::SchemaSettings, JsonSchema};
+use serde::Serialize;
+
+use crate::editorial_effect_contracts::{
+    validate_generation_parameters, validate_manual_parameters, EditorialEffectFailureV1,
+    GenerateEditorialDraft, GenerateEditorialDraftInputV1, SubmitManualEditorialDraft,
+    SubmitManualEditorialDraftInputV1,
+};
+use crate::owner_pure_operations::EditorialDraftInputV1;
+
+#[derive(Debug, Clone, Copy)]
+pub enum WireRole {
+    DeserializeInput,
+    SerializeOutput,
+    SerializeFailure,
+}
+
+pub fn descriptor<T: JsonSchema>(
+    artifact: &ArtifactSchema,
+    role: WireRole,
+) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
+    let settings = SchemaSettings::draft2020_12();
+    let generator = match role {
+        WireRole::DeserializeInput => settings.for_deserialize(),
+        WireRole::SerializeOutput | WireRole::SerializeFailure => settings.for_serialize(),
+    };
+    let schema = generator.into_generator().into_root_schema_for::<T>();
+    let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
+        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
+    })?;
+    Ok(OwnerDtoDescriptorV3 {
+        schema_id: artifact.id.clone(),
+        revision: artifact.revision,
+        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+        descriptor_bytes,
+    })
+}
+
+pub fn owner_schema<O>(
+    failure: OwnerDtoDescriptorV3,
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+where
+    O: Operation,
+    O::Input: JsonSchema,
+    O::Output: JsonSchema,
+{
+    let contract = O::contract();
+    if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
+        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
+    }
+    let (input_port, input_schema) = contract
+        .inputs
+        .iter()
+        .next()
+        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+    let (output_port, output_schema) = contract
+        .outputs
+        .iter()
+        .next()
+        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
+            input_port.clone(),
+            descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?,
+        )]),
+        outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
+            output_port.clone(),
+            descriptor::<O::Output>(output_schema, WireRole::SerializeOutput)?,
+        )]),
+        failure,
+    }
+    .seal(&contract)
+}
+
+/// ED-02 uses the existing descriptor generator. These effect schemas
+/// are never registered by the pure worker and grant no execution authority.
+pub fn editorial_effect_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    let failure = || {
+        descriptor::<EditorialEffectFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.effect_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )
+    };
+    let entries = [
+        owner_schema::<GenerateEditorialDraft>(failure()?)?,
+        owner_schema::<SubmitManualEditorialDraft>(failure()?)?,
+    ];
+    Ok(entries
+        .into_iter()
+        .map(|entry| (entry.schema.operation.clone(), entry))
+        .collect())
+}
+
+/// Preflight only: scope must come from the independently attested execution,
+/// not from the task issuance or from the submitted bytes.
+pub fn decode_manual_editorial_submission(
+    bytes: &[u8],
+    scope: &operation_protocol::RunScope,
+) -> Result<SubmitManualEditorialDraftInputV1, EditorialEffectFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EditorialEffectFailureV1::InvalidSubmission);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
+    let input =
+        serde_json::from_value(value).map_err(|_| EditorialEffectFailureV1::InvalidSubmission)?;
+    validate_manual_parameters(&input, scope)?;
+    Ok(input)
+}
+
+pub fn decode_editorial_generation_request(
+    bytes: &[u8],
+    scope: &operation_protocol::RunScope,
+) -> Result<GenerateEditorialDraftInputV1, EditorialEffectFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EditorialEffectFailureV1::InvalidRequest);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    let input =
+        serde_json::from_value(value).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    validate_generation_parameters(&input, scope)?;
+    Ok(input)
+}
+
+/// Convert the SQL-authenticated task bytes and independently attested
+/// submission into the complete canonical draft. The expected hashes must
+/// come from the sealed SQL grant, never from the user or a recomputed plan.
+/// This function grants no persistence or execution authority.
+pub fn prepare_manual_editorial_completion(
+    stored_task_bytes: &[u8],
+    submission_bytes: &[u8],
+    command_bytes: &[u8],
+    expected_source_hash: &str,
+    expected_command_hash: &str,
+    scope: &operation_protocol::RunScope,
+) -> Result<(Vec<u8>, String), EditorialEffectFailureV1> {
+    use contracts::generated::alegria::temporal::v1::EditorialDraftGenerateInputPayload;
+    use EditorialEffectFailureV1 as Failure;
+
+    if command_bytes != b"{}"
+        || operation_protocol::owner_content_hash(command_bytes) != expected_command_hash
+        || operation_protocol::owner_content_hash(submission_bytes) != expected_source_hash
+    {
+        return Err(Failure::AdmissionRequired);
+    }
+    let submission = decode_manual_editorial_submission(submission_bytes, scope)?;
+    if stored_task_bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::TaskConflict);
+    }
+    let value = operation_protocol::decode_unique_schema_json(stored_task_bytes)
+        .map_err(|_| Failure::TaskConflict)?;
+    let task: EditorialDraftGenerateInputPayload =
+        serde_json::from_value(value).map_err(|_| Failure::TaskConflict)?;
+    let request = task.request.as_ref().ok_or(Failure::TaskConflict)?;
+    if task.run_id.is_empty()
+        || task.run_id == scope.run_id
+        || request.run_id != task.run_id
+        || task.provider_policy != "chat_manual"
+        || request.provider_policy != "chat_manual"
+        || request.output_contract != "llm_draft_candidate@2"
+    {
+        return Err(Failure::TaskConflict);
+    }
+    let draft = crate::editorial_renderer::render_native_manual_draft(
+        &task,
+        &submission.model,
+        &submission.response,
+    )
+    .map_err(|_| Failure::InvalidDraft)?;
+    encode_editorial_draft_result(&draft)
+}
+
+/// Exact durable SQL receipt plus canonical owner content hash.
+#[derive(Serialize)]
+struct ManualCompletionReceiptV1<'a> {
+    grant_id: &'a str,
+    dispatch_execution_key: &'a str,
+    result_sha256: &'a str,
+    result_content_hash: &'a str,
+}
+
+pub fn encode_manual_completion_receipt(
+    grant_id: &str,
+    dispatch_execution_key: &str,
+    result_sha256: &str,
+    result_content_hash: &str,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    serde_json::to_vec(&ManualCompletionReceiptV1 {
+        grant_id,
+        dispatch_execution_key,
+        result_sha256,
+        result_content_hash,
+    })
+    .map_err(|_| EditorialEffectFailureV1::InvalidDraft)
+}
+
+/// Persist the exact complete artifact bytes with the admitted receipt,
+/// rather than identifying a full revision by its body hash alone.
+pub fn encode_editorial_draft_result(
+    draft: &EditorialDraftInputV1,
+) -> Result<(Vec<u8>, String), EditorialEffectFailureV1> {
+    let bytes = serde_json::to_vec(draft).map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(EditorialEffectFailureV1::InvalidDraft);
+    }
+    let hash = operation_protocol::owner_content_hash(&bytes);
+    Ok((bytes, hash))
+}
+
+/// Integrity only, not provenance or execution authority.
+pub fn decode_editorial_draft_result(
+    bytes: &[u8],
+    expected_hash: &str,
+) -> Result<EditorialDraftInputV1, EditorialEffectFailureV1> {
+    if bytes.len() > DAG_MAX_RESULT_BYTES
+        || operation_protocol::owner_content_hash(bytes) != expected_hash
+    {
+        return Err(EditorialEffectFailureV1::InvalidDraft);
+    }
+    let draft =
+        serde_json::from_slice(bytes).map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
+    let (canonical, _) = encode_editorial_draft_result(&draft)?;
+    if canonical != bytes {
+        return Err(EditorialEffectFailureV1::InvalidDraft);
+    }
+    Ok(draft)
+}
+
+/// Historical wire markup retained byte-for-byte; the renderer never
+/// parses JSON. Native typed candidates clear the legacy placeholder.
+pub(crate) fn encode_legacy_editorial_markup(
+    support: &[contracts::generated::alegria::temporal::v1::SeoVerifiedFactSupportState],
+) -> (String, String) {
+    let faq_items = support
+        .iter()
+        .take(6)
+        .map(|support| {
+            serde_json::json!({
+                "@type": "Question",
+                "name": "What does the verified source say?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": support.fragment_text,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let faq_json = serde_json::to_string(&faq_items).unwrap_or_else(|_| "[]".to_string());
+    let schema_markup_json = serde_json::to_string(&serde_json::json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Article",
+                "headline": "Expert travel visa guide",
+            },
+            {
+                "@type": "FAQPage",
+                "mainEntity": faq_items,
+            }
+        ]
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+    (faq_json, schema_markup_json)
+}
+
+/// Typed editorial claims are converted to schema.org FAQ JSON only at
+/// this existing owner wire boundary.
+pub(crate) fn encode_typed_editorial_faq(
+    claims: &[contracts::generated::alegria::temporal::v1::ClaimLedgerEntry],
+) -> Result<String, primitives::errors::DomainError> {
+    use primitives::errors::DomainError;
+    use serde_json::json;
+
+    let faq = claims
+        .iter()
+        .filter(|claim| claim.source_section_key == "faq")
+        .filter_map(|claim| claim.editorial_proposal.as_ref())
+        .map(|proposal| {
+            json!({"@type": "Question", "name": proposal.question,
+            "acceptedAnswer": {"@type": "Answer", "text": proposal.text}})
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&faq).map_err(|err| DomainError::ValidationFailure {
+        message: format!("FAQ serialization failed: {err}"),
+    })
+}
+
+// Shared prompt wire format; the existing infrastructure adapter imports
+// this implementation. No credentials, transport, retry or pricing here.
+use crate::editorial_wire::{block_plan as planned_content_blocks, supports_for_role};
+use contracts::generated::alegria::temporal::v1::EditorialDraftGenerateInputPayload;
+use editorial_domain::editorial::factual_role;
+use primitives::errors::DomainError;
+use serde_json::{json, Value};
+
+pub fn editorial_allowed_support(
+    brief: &contracts::generated::alegria::temporal::v1::EditorialBrief,
+) -> BTreeMap<String, Vec<Value>> {
+    planned_content_blocks(
+        &brief.section_templates,
+        &brief.verified_support,
+        &brief.required_links,
+    )
+    .into_iter()
+    .filter(|block| factual_role(&block.section_role))
+    .map(|block| {
+        let entries = supports_for_role(&brief.verified_support, &block.section_role)
+            .into_iter()
+            .map(|s| json!({"support_ref":s.support_ref,"fragment_text":s.fragment_text}))
+            .collect::<Vec<_>>();
+        (block.section_role, entries)
+    })
+    .collect()
+}
+
+pub fn prompt_from_input(
+    input: &EditorialDraftGenerateInputPayload,
+) -> Result<String, DomainError> {
+    let Some(request) = input.request.as_ref() else {
+        return Err(DomainError::ValidationFailure {
+            message: "editorial draft generation requires LlmDraftRequest".to_string(),
+        });
+    };
+    let Some(brief) = request.editorial_brief.as_ref() else {
+        return Err(DomainError::ValidationFailure {
+            message: "editorial draft generation requires EditorialBrief".to_string(),
+        });
+    };
+    let typed = request.output_contract == "llm_draft_candidate@2";
+    let roles = planned_content_blocks(
+        &brief.section_templates,
+        &brief.verified_support,
+        &brief.required_links,
+    )
+    .into_iter()
+    .filter(|block| {
+        if typed {
+            factual_role(&block.section_role)
+        } else {
+            !block.deterministic_only || block.section_role == "cta_disclaimer"
+        }
+    })
+    .map(|block| {
+        let supports = supports_for_role(&brief.verified_support, &block.section_role);
+        let support_lines = supports
+            .iter()
+            .take(if typed { usize::MAX } else { 8 })
+            .map(|support| {
+                format!(
+                    "- [{}] {}",
+                    support.support_ref,
+                    support.fragment_text.trim()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "SECTION_ROLE: {}\nHEADING: {}\nALLOWED_SUPPORT:\n{}\n",
+            block.section_role,
+            block.heading,
+            if support_lines.is_empty() {
+                "- no direct support lines available; keep this section procedural and cautious"
+            } else {
+                &support_lines
+            }
+        )
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    let source_context =
+        brief
+            .source_context_chunks
+            .iter()
+            .take(12)
+            .map(|chunk| {
+                format!(
+                "- SOURCE_CONTEXT [{} | {} | score={} | policy={}]\n  Heading: {}\n  Excerpt: {}",
+                chunk.chunk_key,
+                chunk.source_domain,
+                chunk.retrieval_score,
+                chunk.usage_policy,
+                chunk.heading_path,
+                chunk.content_md.trim().chars().take(900).collect::<String>()
+            )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+    let instructions = if typed {
+        "Return JSON exactly {claims: {section_role: [{support_ref, text, question?, evidence_spans?}]}, metadata: {title, description}} with quoted JSON keys. Use the requested locale. Each entry paraphrases only its exact allowed support, preserves all scope, conditions, exceptions, and ASCII numeric values. For a composite quote containing tariffs for unrelated countries, optionally provide evidence_spans as non-overlapping, complete verbatim lines or paragraphs from that very support quotation; include all relevant conditions and exceptions, omit unrelated tariff lines. Numeric values in text must exactly equal those in the selected spans. Without evidence_spans all numbers in the full quote remain mandatory. One entry per support ref; cover every support ref in each direct factual section. Overview and FAQ may select a subset. FAQ requires one question ending in '?'; no question in other sections. Text and questions must be plain text, without Markdown, HTML or URLs. Source links are resolved by the application. No invented facts, no external context as proof. Title 15-110 and description 45-190 characters. No prose outside JSON."
+    } else {
+        "Return a JSON object with two top-level keys: sections (role -> markdown) and metadata (title 15-110 chars, description 45-190 chars).\nDo not include any prose outside JSON. Do not invent facts. Paraphrase only the supplied support lines.\nSupplemental source context is for topic coverage and structure only; do not treat it as factual proof.\nDo not mention support refs explicitly in the final text. Keep each section concise and expert."
+    };
+    // One machine-readable representation of the same allowed evidence.
+    // Strings are JSON escaped, so multiline evidence cannot change its role.
+    let allowed = if typed {
+        let map = editorial_allowed_support(brief);
+        format!(
+            "ALLOWED_CLAIMS_JSON: {}\n",
+            serde_json::to_string(&map).map_err(|err| DomainError::ValidationFailure {
+                message: format!("serialize editorial support: {err}")
+            })?
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "{}\nPage node: {}\nEditorial locale: {}\nCanonical URL path: {}\nTarget audience: {}\nExpertise goal: {}\nPrompt version: {}\n{}\n{}",
+        instructions,
+        brief.page_node_key,
+        brief.locale_code,
+        brief.canonical_url_path,
+        brief.target_audience,
+        brief.expertise_goal,
+        request.prompt_version,
+        allowed,
+        format!(
+            "{}\nSUPPLEMENTAL_SOURCE_CONTEXT:\n{}",
+            if typed { "" } else { &roles },
+            if source_context.is_empty() {
+                "- none"
+            } else {
+                &source_context
+            }
+        )
+    ))
+}
+
+/// Strict native provider response: no Markdown envelope, duplicate keys,
+/// legacy free-form sections or additional fields.
+pub fn decode_native_editorial_response(
+    bytes: &[u8],
+) -> Result<crate::editorial_renderer::TypedEditorialResponse, EditorialEffectFailureV1> {
+    if bytes.is_empty() || bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(EditorialEffectFailureV1::InvalidDraft);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| EditorialEffectFailureV1::InvalidDraft)?;
+    serde_json::from_value(value).map_err(|_| EditorialEffectFailureV1::InvalidDraft)
+}
+
+// Native OpenAI wire contract: one text-only, bounded non-streaming request.
+// Do not use the historical retry/fallback clients for this paid effect.
+#[derive(Serialize)]
+struct OpenAiEditorialChatRequest<'a> {
+    model: &'a str,
+    max_completion_tokens: u32,
+    n: u8,
+    stream: bool,
+    store: bool,
+    service_tier: &'static str,
+    response_format: OpenAiEditorialResponseFormat,
+    messages: [OpenAiEditorialMessage<'a>; 2],
+}
+
+#[derive(Serialize)]
+struct OpenAiEditorialResponseFormat {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+struct OpenAiEditorialMessage<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+pub(crate) fn encode_openai_editorial_request(
+    prompt: &str,
+    model: &str,
+    max_completion_tokens: u32,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    if prompt.is_empty()
+        || prompt.len() > DAG_MAX_INPUT_BYTES
+        || model.is_empty()
+        || !(1..=16_384).contains(&max_completion_tokens)
+    {
+        return Err(EditorialEffectFailureV1::InvalidRequest);
+    }
+    let body = serde_json::to_vec(&OpenAiEditorialChatRequest {
+        model, max_completion_tokens, n: 1, stream: false, store: false,
+        service_tier: "default",
+        response_format: OpenAiEditorialResponseFormat { kind: "json_object" },
+        messages: [
+            OpenAiEditorialMessage {
+                role: "system",
+                content: "Use only the supplied support. Never invent facts. Return the required JSON object.",
+            },
+            OpenAiEditorialMessage { role: "user", content: prompt },
+        ],
+    }).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    if body.len() > 1_048_576 {
+        return Err(EditorialEffectFailureV1::InvalidRequest);
+    }
+    Ok(body)
+}
+
+/// Strict required fields. Provider metadata may evolve; duplicate keys,
+/// another model/tier, incomplete choice, tool calls, refusal and missing
+/// usage are never accepted as a completed typed draft.
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialChatResponse {
+    id: String,
+    object: String,
+    model: String,
+    service_tier: String,
+    choices: Vec<OpenAiEditorialChoice>,
+    usage: OpenAiEditorialTokenUsage,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialChoice {
+    index: u32,
+    finish_reason: String,
+    message: OpenAiEditorialResponseMessage,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialResponseMessage {
+    role: String,
+    content: String,
+    #[serde(default)]
+    refusal: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    function_call: Option<serde_json::Value>,
+    #[serde(default)]
+    audio: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialTokenUsage {
+    prompt_tokens: u64,
+    completion_tokens: u32,
+    total_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<OpenAiEditorialInputDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<OpenAiEditorialOutputDetails>,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialInputDetails {
+    #[serde(default)]
+    audio_tokens: u64,
+    #[serde(default)]
+    cached_tokens: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiEditorialOutputDetails {
+    #[serde(default)]
+    audio_tokens: u32,
+    #[serde(default)]
+    reasoning_tokens: u32,
+    #[serde(default)]
+    accepted_prediction_tokens: u32,
+    #[serde(default)]
+    rejected_prediction_tokens: u32,
+}
+
+pub(crate) fn decode_openai_editorial_response(
+    raw: &[u8],
+    model: &str,
+) -> Result<(String, String, crate::generation::EditorialUsageV1), EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    if raw.is_empty() || raw.len() > 4_194_304 {
+        return Err(Failure::OutcomeUnknown);
+    }
+    let value =
+        operation_protocol::decode_unique_schema_json(raw).map_err(|_| Failure::OutcomeUnknown)?;
+    let response: OpenAiEditorialChatResponse =
+        serde_json::from_value(value).map_err(|_| Failure::OutcomeUnknown)?;
+    let usage = response.usage;
+    if response.id.is_empty()
+        || response.id.len() > 256
+        || response
+            .id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || response.object != "chat.completion"
+        || response.model != model
+        || response.service_tier != "default"
+        || response.choices.len() != 1
+        || usage.prompt_tokens == 0
+        || usage
+            .prompt_tokens
+            .checked_add(u64::from(usage.completion_tokens))
+            != Some(usage.total_tokens)
+        || usage
+            .prompt_tokens_details
+            .is_some_and(|d| d.audio_tokens != 0 || d.cached_tokens > usage.prompt_tokens)
+        || usage.completion_tokens_details.is_some_and(|d| {
+            d.audio_tokens != 0
+                || d.reasoning_tokens > usage.completion_tokens
+                || d.accepted_prediction_tokens != 0
+                || d.rejected_prediction_tokens != 0
+        })
+    {
+        return Err(Failure::OutcomeUnknown);
+    }
+    let choice = response
+        .choices
+        .into_iter()
+        .next()
+        .ok_or(Failure::OutcomeUnknown)?;
+    if choice.index != 0
+        || choice.finish_reason != "stop"
+        || choice.message.role != "assistant"
+        || choice.message.refusal.is_some()
+        || choice.message.tool_calls.is_some()
+        || choice.message.function_call.is_some()
+        || choice.message.audio.is_some()
+        || choice.message.content.is_empty()
+        || choice.message.content.len() > DAG_MAX_RESULT_BYTES
+    {
+        return Err(Failure::OutcomeUnknown);
+    }
+    Ok((
+        response.id,
+        choice.message.content,
+        crate::generation::EditorialUsageV1 {
+            billable_input_tokens: usage.prompt_tokens,
+            billable_output_tokens: usage.completion_tokens,
+        },
+    ))
+}
+
+/// The generation owner emits the same central typed DTO descriptor and
+/// a receipt containing exact provider response/result identity.
+pub fn encode_editorial_generation_catalog(
+    route: &operation_protocol::PinnedOwnerRouteV1,
+) -> Result<String, EditorialEffectFailureV1> {
+    let contract = GenerateEditorialDraft::contract();
+    let schemas =
+        editorial_effect_owner_schemas().map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    serde_json::to_string(&serde_json::json!({
+        "schema_revision": 3,
+        "entries": [{
+            "contract": contract,
+            "route": route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": schemas[&contract.reference],
+        }],
+    }))
+    .map_err(|_| EditorialEffectFailureV1::InvalidRequest)
+}
+
+#[derive(Serialize)]
+struct EditorialGenerationReceipt<'a> {
+    grant_id: &'a str,
+    dispatch_execution_key: &'a str,
+    provider: &'static str,
+    model: &'a str,
+    response_id: &'a str,
+    response_content_hash: &'a str,
+    result_sha256: &'a str,
+    result_content_hash: &'a str,
+    billable_input_tokens: u64,
+    billable_output_tokens: u32,
+    calculated_cost_usd_micros: u64,
+}
+
+pub fn encode_editorial_generation_receipt(
+    grant_id: &str,
+    dispatch_execution_key: &str,
+    model: &str,
+    result_sha256: &str,
+    result: &crate::generation::ValidatedOpenAiEditorialResult,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    serde_json::to_vec(&EditorialGenerationReceipt {
+        grant_id,
+        dispatch_execution_key,
+        provider: "openai",
+        model,
+        response_id: &result.response_id,
+        response_content_hash: &result.response_content_hash,
+        result_sha256,
+        result_content_hash: &result.draft_content_hash,
+        billable_input_tokens: result.usage.billable_input_tokens,
+        billable_output_tokens: result.usage.billable_output_tokens,
+        calculated_cost_usd_micros: result.actual_cost_usd_micros,
+    })
+    .map_err(|_| EditorialEffectFailureV1::InvalidDraft)
+}
+
+pub(crate) fn encode_editorial_evidence_snapshot(
+    snapshot: &crate::admission::EditorialEvidenceObservationV1,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    let bytes =
+        serde_json::to_vec(snapshot).map_err(|_| EditorialEffectFailureV1::AdmissionRequired)?;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EditorialEffectFailureV1::AdmissionRequired);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_generation_admission_input(
+    input: &GenerateEditorialDraftInputV1,
+) -> Result<Vec<u8>, EditorialEffectFailureV1> {
+    serde_json::to_vec(input).map_err(|_| EditorialEffectFailureV1::InvalidRequest)
+}
+
+/// Decode the bounded PostgreSQL observation from the restricted reader.
+/// The reader's authenticated connection, not this decoder, establishes
+/// provenance. Do not expose this as a caller authorization API.
+pub fn decode_editorial_evidence_observation(
+    bytes: &[u8],
+) -> Result<crate::admission::EditorialEvidenceObservationV1, EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    if bytes.is_empty() || bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::AdmissionRequired);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| Failure::AdmissionRequired)?;
+    let observation: crate::admission::EditorialEvidenceObservationV1 =
+        serde_json::from_value(value).map_err(|_| Failure::AdmissionRequired)?;
+    observation.snapshot_ref()?;
+    Ok(observation)
+}
+
+/// The tariff is deployment-owned configuration, never a request parameter.
+/// The issuer must read it from its separately provisioned private file.
+pub fn decode_openai_editorial_tariff(
+    bytes: &[u8],
+) -> Result<crate::generation::OpenAiEditorialTariffV1, EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    if bytes.is_empty() || bytes.len() > 4096 {
+        return Err(Failure::InvalidBudget);
+    }
+    let value =
+        operation_protocol::decode_unique_schema_json(bytes).map_err(|_| Failure::InvalidBudget)?;
+    serde_json::from_value(value).map_err(|_| Failure::InvalidBudget)
+}

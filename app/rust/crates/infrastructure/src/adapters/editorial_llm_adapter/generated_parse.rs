@@ -62,27 +62,10 @@ fn parse_generated_sections(text: &str) -> Result<GeneratedSections, DomainError
             .ok_or_else(|| DomainError::ValidationFailure {
                 message: "editorial metadata requires only title and description".to_string(),
             })?;
-        let get = |key| -> Result<String, DomainError> {
-            let value = metadata
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let chars = value.chars().count();
-            let (min, max) = if key == "title" { (15, 110) } else { (45, 190) };
-            if chars < min
-                || chars > max
-                || value
-                    .chars()
-                    .any(|ch| matches!(ch, '<' | '>' | '\n' | '\r' | '\0'))
-            {
-                return Err(DomainError::ValidationFailure {
-                    message: format!("editorial metadata {key} failed length/plain-text checks"),
-                });
-            }
-            Ok(value.to_string())
-        };
-        (get("title")?, get("description")?)
+        (
+            validated_metadata_field("title", metadata.get("title").and_then(Value::as_str).unwrap_or(""))?,
+            validated_metadata_field("description", metadata.get("description").and_then(Value::as_str).unwrap_or(""))?,
+        )
     } else {
         (String::new(), String::new())
     };

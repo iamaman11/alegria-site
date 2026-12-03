@@ -39,7 +39,7 @@ HARNESS_KIND_BY_PACKAGE = {
 RUNTIME_KIND_ORDER = (
     "v3", "acquisition_pure", "seo_steps_pure", "truth_pure",
     "semantic_pure", "one_step_request_issuer", "qdrant_effects",
-    "dataforseo_effects", "legacy", "legacy_qdrant_parent",
+    "dataforseo_effects", "editorial_provider", "legacy", "legacy_qdrant_parent",
 )
 HARNESS_KIND_ORDER = tuple(HARNESS_KIND_BY_PACKAGE.values())
 RUNTIME_KIND_BY_BINARY = {
@@ -69,6 +69,10 @@ RUNTIME_COMMANDS = {
     "dataforseo_effects": (
         "cargo", "build", "--locked", "-p", "temporal_dataforseo",
         "--bin", "temporal_dataforseo",
+    ),
+    "editorial_provider": (
+        "cargo", "build", "--locked", "-p", "temporal_editorial_provider",
+        "--bin", "temporal_editorial_provider",
     ),
     "legacy": (
         "cargo", "build", "--locked", "-p", "temporal_worker", "-p", "outbox_worker",

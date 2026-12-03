@@ -214,6 +214,13 @@ pub trait Operation {
     fn contract() -> OperationContract;
 }
 
+/// A real pure evaluator; its Failure is a type owned by this source crate.
+/// The Temporal adapter must serialize a typed failure, never treat errors as
+/// an empty successful result or retry a provider operation behind this trait.
+pub trait OwnerPureOperation: Operation {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure>;
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ContractCatalog {
     contracts: BTreeMap<OperationRef, OperationContract>,

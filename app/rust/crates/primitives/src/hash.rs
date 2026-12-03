@@ -38,3 +38,10 @@ pub fn compute_conditions_key(conditions_raw: &str) -> String {
     }
     blake3_hex(conditions_raw.trim().as_bytes())
 }
+
+pub fn artifact_key(prefix: &str, parts: &[&str]) -> String {
+    let mut material = Vec::with_capacity(parts.len() + 1);
+    material.push(prefix);
+    material.extend_from_slice(parts);
+    blake3_hex(material.join("|").as_bytes())
+}

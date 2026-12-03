@@ -319,6 +319,9 @@ DRAFT_QA_SCENARIO_PATHS = {
     "app/rust/crates/seo_steps/src/editorial_wire.rs",
     "app/rust/crates/seo_steps/src/page_wire.rs",
     "app/rust/crates/seo_domain/src/editorial.rs",
+    "app/rust/crates/editorial_domain/src/editorial.rs",
+    "app/rust/crates/editorial_core/src/editorial_renderer.rs",
+    "app/rust/crates/editorial_core/src/editorial_wire.rs",
     "app/rust/crates/seo_domain/src/page_readiness.rs",
     "app/rust/crates/seo_domain/src/content_contract.rs",
     "app/rust/crates/seo_domain/src/draft_quality.rs",
@@ -395,7 +398,9 @@ PG_V3_TEMPORAL_RUNTIME_BINARIES = {
 PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
+    "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
+    "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -503,6 +508,8 @@ ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES = {
 PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     **PG_V3_TEMPORAL_RUNTIME_BINARIES,
     "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
+    "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
+    "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
 }
 
 # A13 reads only admissible, unscoped verified facts from disposable PostgreSQL
@@ -607,17 +614,29 @@ SUITE_OWNERS = {
         "paths": {
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
             "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
+            "app/db/migrations/20261203_0004_manual_editorial_native_completion.sql",
+            "app/db/migrations/20261203_0005_manual_editorial_native_read.sql",
+            "app/db/migrations/20261203_0006_editorial_generation_at_most_once.sql",
+            "app/db/migrations/20261203_0007_editorial_generation_native_read.sql",
+            "app/db/migrations/20261203_0008_editorial_evidence_observation.sql",
+            "app/db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql",
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/one_step_request_grant_pg_tests.rs",
         },
         "prefixes": (
             "app/rust/services/one_step_request_issuer/",
+            "app/rust/crates/editorial_core/",
             "app/rust/services/temporal_pg_effects/",
             "app/rust/crates/operation_protocol/",
         ),
         "lock_crates": {"operation_protocol", "one_step_request_issuer",
-                        "temporal_pg_effects", "integration_pg_app_e2e"},
+                        "temporal_pg_effects", "integration_pg_app_e2e", "editorial_core"},
         "on_unknown_global_input": True,
+        "prepare": ("cargo", "build", "--locked", "-p", "one_step_request_issuer",
+                    "--bin", "editorial_generation_issuer"),
+        "runtime_binaries": {
+            "INTEGRATION_EDITORIAL_GENERATION_ISSUER_BIN": "editorial_generation_issuer",
+        },
         "command": (
             "cargo", "test", "-p", "integration_pg_app_e2e", "--features", "e2e",
             "--lib", "one_step_grant_pg_", "--locked", "--", "--nocapture",
@@ -1010,11 +1029,13 @@ SUITE_OWNERS = {
         },
         "prefixes": (
             "app/rust/services/temporal_seo_steps_pure/",
+            "app/rust/crates/editorial_domain/",
+            "app/rust/crates/editorial_core/",
             "app/rust/crates/operation_protocol/",
             "app/rust/crates/trusted_owner_catalog/",
             "app/rust/services/temporal_orchestrator/",
         ),
-        "lock_crates": {"seo_steps", "temporal_seo_steps_pure", "operation_protocol",
+        "lock_crates": {"editorial_core", "editorial_domain", "seo_steps", "temporal_seo_steps_pure", "operation_protocol",
                         "trusted_owner_catalog", "temporal_orchestrator",
                         "integration_qdrant_temporal_e2e"},
         "on_unknown_global_input": True,
@@ -1090,6 +1111,12 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_one_step_grant_tests.rs",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
             "app/db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql",
+            "app/db/migrations/20261203_0004_manual_editorial_native_completion.sql",
+            "app/db/migrations/20261203_0005_manual_editorial_native_read.sql",
+            "app/db/migrations/20261203_0006_editorial_generation_at_most_once.sql",
+            "app/db/migrations/20261203_0007_editorial_generation_native_read.sql",
+            "app/db/migrations/20261203_0008_editorial_evidence_observation.sql",
+            "app/db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql",
             "infra/cloudflare/site-architect-mcp/src/admission.ts",
             "infra/cloudflare/site-architect-mcp/test/loopback-admission.ts",
         },
@@ -1165,6 +1192,9 @@ SUITE_OWNERS = {
             "app/rust/crates/seo_steps/src/editorial_wire.rs",
             "app/rust/crates/seo_steps/src/page_wire.rs",
             "app/rust/crates/seo_domain/src/editorial.rs",
+    "app/rust/crates/editorial_domain/src/editorial.rs",
+    "app/rust/crates/editorial_core/src/editorial_renderer.rs",
+    "app/rust/crates/editorial_core/src/editorial_wire.rs",
             "app/rust/crates/seo_domain/src/page_readiness.rs",
             "app/rust/crates/seo_domain/src/content_contract.rs",
             "app/rust/crates/seo_domain/src/draft_quality.rs",
@@ -1224,6 +1254,26 @@ SUITE_OWNERS = {
     },
     "pg_effect_v3": {
         "paths": {
+            "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
+            "app/db/migrations/20261203_0002_truth_run_context_observation.sql",
+            "app/db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql",
+            "app/db/migrations/20261203_0004_manual_editorial_native_completion.sql",
+            "app/db/migrations/20261203_0005_manual_editorial_native_read.sql",
+            "app/db/migrations/20261203_0006_editorial_generation_at_most_once.sql",
+            "app/db/migrations/20261203_0007_editorial_generation_native_read.sql",
+            "app/db/migrations/20261203_0008_editorial_evidence_observation.sql",
+            "app/db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+            "app/rust/crates/truth_domain/src/source_observation_contract.rs",
+            "app/rust/crates/truth_domain/src/source_derivation.rs",
+            "app/rust/crates/source_section_contracts/src/lib.rs",
+            "app/rust/crates/acquisition/src/operations.rs",
+            "app/rust/crates/acquisition/src/html_sections.rs",
+            "app/rust/services/temporal_acquisition_pure/src/main.rs",
+            "app/rust/crates/temporal_owner_history/src/lib.rs",
+            "app/rust/crates/postgres_store/src/truth_source_observation.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/db/schema.sql",
             "app/db/migrations/20261124_0003_pg_truth_review_v3.sql",
             "app/db/migrations/20261125_0001_raw_truth_source_writer_fence.sql",
@@ -1249,7 +1299,11 @@ SUITE_OWNERS = {
         },
         "prefixes": (
             "app/rust/crates/integration_pg_v3_e2e/",
+            "app/rust/crates/editorial_core/",
+            "app/rust/crates/editorial_domain/",
             "app/rust/services/temporal_pg_effects/",
+            "app/rust/services/temporal_editorial_provider/",
+            "app/rust/crates/http_client/",
             "app/rust/services/temporal_orchestrator/",
             "app/rust/crates/seo_application/src/operation_adapter/",
             "app/rust/crates/truth_domain/src/review_effect_contract",
@@ -1257,7 +1311,8 @@ SUITE_OWNERS = {
         ),
         "lock_crates": {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
-            "truth_domain", "postgres_store", "operation_protocol",
+            "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
+            "temporal_editorial_provider", "http_client",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.
@@ -1756,7 +1811,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 10),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 13),),
 }
 
 

@@ -398,6 +398,27 @@ fn append_titled_headingless_articles(document: &Html, sections: &mut Vec<HtmlSe
     }
 }
 
+// Retain the existing public Acquisition constant for callers.
+pub use source_section_contracts::MAX_RAW_SECTION_BYTES;
+
+// Preserve the exact historical storage order and bytes. The neutral
+// segmentation helper is also used by Truth; HTML parsing stays here.
+pub fn bounded_raw_sections(sections: Vec<HtmlSection>) -> Vec<HtmlSection> {
+    let mut bounded = Vec::new();
+    for section in sections {
+        for chunk in source_section_contracts::raw_section_chunks(&section.content_md) {
+            let mut part = section.clone();
+            part.section_order = bounded.len();
+            if !section.content_md.is_empty() {
+                part.content_md = chunk.to_owned();
+                part.content_hash = content_hash_v1(chunk);
+            }
+            bounded.push(part);
+        }
+    }
+    bounded
+}
+
 /// Extract sections from HTML.
 pub fn extract_sections_typed(html: &str, _url: &str) -> Vec<HtmlSection> {
     let document = Html::parse_document(html);
@@ -492,6 +513,29 @@ pub fn extract_sections_typed(html: &str, _url: &str) -> Vec<HtmlSection> {
 #[cfg(test)]
 mod visible_text_tests {
     use super::*;
+
+    #[test]
+    fn stored_section_segmentation_preserves_exact_utf8_text_and_order() {
+        let content = "мебель гарантия 5 лет. ".repeat(1100);
+        let html = format!("<h1>Warranty</h1><p>{}</p>", content.trim());
+        let original = extract_sections_typed(&html, "https://example.test/");
+        assert_eq!(original.len(), 1);
+        let bounded = bounded_raw_sections(original.clone());
+        assert!(bounded.len() > 1);
+        let joined = bounded
+            .iter()
+            .map(|section| section.content_md.as_str())
+            .collect::<String>();
+        assert_eq!(joined, original[0].content_md);
+        for (index, section) in bounded.iter().enumerate() {
+            assert_eq!(section.section_order, index);
+            assert_eq!(section.heading_path, original[0].heading_path);
+            assert_eq!(section.heading_level, original[0].heading_level);
+            assert_eq!(section.section_type, original[0].section_type);
+            assert!(section.content_md.len() <= MAX_RAW_SECTION_BYTES);
+            assert_eq!(section.content_hash, content_hash_v1(&section.content_md));
+        }
+    }
 
     #[test]
     fn skip_inert_dom_for_heading_sections_and_word_count() {

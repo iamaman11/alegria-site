@@ -303,6 +303,7 @@ pub async fn emit_raw_section_qdrant_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acquisition::html_sections::HtmlSection;
     use crate::adapters::hyper_adapter::{http1, service_fn, TokioIo};
     use anyhow::Result;
     use bytes::Bytes;

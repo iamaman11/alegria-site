@@ -14,13 +14,13 @@ CONTRACT_VALIDATE = (
     / "app"
     / "rust"
     / "crates"
-    / "seo_domain"
+    / "editorial_domain"
     / "src"
     / "content_contract.rs"
 )
 QA_STEP = ROOT / "app" / "rust" / "crates" / "seo_steps" / "src" / "draft_qa_step.rs"
-QA_POLICY = ROOT / "app" / "rust" / "crates" / "seo_domain" / "src" / "draft_quality.rs"
-SEO_BLOCKS = ROOT / "app" / "rust" / "crates" / "seo_domain" / "src" / "editorial.rs"
+QA_POLICY = ROOT / "app" / "rust" / "crates" / "editorial_domain" / "src" / "draft_quality.rs"
+SEO_BLOCKS = ROOT / "app" / "rust" / "crates" / "editorial_domain" / "src" / "editorial.rs"
 
 REQUIRED_RULE_TYPES = {
     "document_required": "documents",

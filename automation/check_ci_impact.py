@@ -208,7 +208,7 @@ class ImpactFixtures(unittest.TestCase):
 
         The separate pure-owner binary is an isolated leaf; the exact known
         JSON policy/checker and operator README must not turn it into a global
-        Cargo rebuild, but all three real Temporal E2E suites stay mandatory.
+        Cargo rebuild, but all dependent live suites (including PG to Acquisition) stay mandatory.
         """
         leaf = "temporal_acquisition_pure"
         owners = {**self.owners, "app/rust/services/temporal_acquisition_pure": leaf}
@@ -237,6 +237,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(report["affected_crates"], [leaf])
         self.assertEqual(set(report["selected_suites"]), {
             "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",
+            "pg_effect_v3",
         })
         self.assertEqual(set(report["selected_ci_jobs"]), {
             "architecture-and-rust", "rust-scoped-cargo-tests", "rust-scoped-native-e2e",
@@ -357,7 +358,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 67)
+                             for _, _, _, count in rows), 70)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -424,7 +425,7 @@ class ImpactFixtures(unittest.TestCase):
         })
         self.assertIn("INTEGRATION_TEMPORAL_WORKER_BIN", SUITE_OWNERS["temporal_restart"]["runtime_binaries"])
 
-    def test_pg_v3_package_is_physically_isolated_and_owns_ten_pg_tests_once(self) -> None:
+    def test_pg_v3_package_is_physically_isolated_and_owns_twelve_pg_tests_once(self) -> None:
         root = Path(__file__).resolve().parents[1]
         owner_root = root / "app/rust/crates/integration_pg_v3_e2e"
         manifest = tomllib.loads((owner_root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -445,6 +446,9 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn('#[cfg(all(test, feature = "e2e"))]', new_lib)
         names = (
             "pg_v3_truth_review_effect_tests.rs",
+            "pg_v3_truth_source_observation_tests.rs",
+            "pg_v3_manual_editorial_task_tests.rs",
+            "pg_v3_automatic_editorial_owner_tests.rs",
             "pg_v3_admission_race_tests.rs",
             "pg_v3_operator_cli_tests.rs",
             "pg_v5_ordered_children_tests.rs",
@@ -459,6 +463,9 @@ class ImpactFixtures(unittest.TestCase):
                 source = (owner_root / "src/tests" / filename).read_text(encoding="utf-8")
                 expected = {
                     "pg_v3_truth_review_effect_tests.rs": 2,
+                    "pg_v3_truth_source_observation_tests.rs": 1,
+                    "pg_v3_manual_editorial_task_tests.rs": 1,
+                    "pg_v3_automatic_editorial_owner_tests.rs": 1,
                     "pg_v3_admission_race_tests.rs": 3,
                     "pg_v3_operator_cli_tests.rs": 3,
                     "pg_v5_ordered_children_tests.rs": 1,
@@ -477,13 +484,16 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_tenant_context_rls_blocks_unprovisioned_cross_tenant_effect", physical_test_names)
         self.assertIn("pg_v3_hitl_concurrent_mutation_fenced", physical_test_names)
         self.assertIn("pg_v3_tenant_ingress_native_login_and_rls_provenance", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 10)
+        self.assertIn("pg_v3_truth_source_observation_independent_policy_and_exact_bytes", physical_test_names)
+        self.assertIn("pg_v3_manual_editorial_task_native_login_and_immutable_identity", physical_test_names)
+        self.assertIn("pg_v3_automatic_editorial_native_owner_denies_unadmitted_start", physical_test_names)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 13)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 11, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), 14, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())
-        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 10))
+        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 13))
         self.assertIn("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql",
                       SUITE_OWNERS["pg_effect_v3"]["paths"])
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
@@ -733,7 +743,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_68_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_71_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -749,7 +759,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 43
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 46
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25
@@ -924,6 +934,8 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["runtime_binaries"], {
             "INTEGRATION_PG_EFFECT_WORKER_BIN": "temporal_pg_effects",
             "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
+            "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
+            "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
         })
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
             "temporal_orchestrator_legacy_qdrant_v1": "temporal_orchestrator",
@@ -1147,9 +1159,13 @@ class ImpactFixtures(unittest.TestCase):
         report = self.impact("app/rust/crates/http_client/src/lib.rs")
         self.assertEqual(report["analysis"], "scoped")
         self.assertEqual(report["affected_crates"], ["gsc_sync", "http_client"])
-        self.assertEqual(report["selected_suites"], [])
+        # The independent editorial provider uses this transport. Even a
+        # shared HTTP client change must select its native negative E2E.
+        self.assertEqual(report["selected_suites"], ["pg_effect_v3"])
         self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [
             ["cargo", "build", "--locked", "--lib", "--package", "http_client"],
+            ["cargo", "build", "--locked", "--package", "integration_harness",
+             "--features", "e2e", "--lib"],
         ])
 
     def test_main_prime_skips_binary_only_change_without_reusable_outputs(self) -> None:
