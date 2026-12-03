@@ -6,10 +6,10 @@ use anyhow::{bail, ensure, Context, Result};
 use futures::StreamExt;
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2,
-    owner_validation_child_workflow_id_v1, ArtifactBinding, OperationDagRunV6, OperationRef, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
-    OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
+    owner_validation_child_workflow_id_v1, ArtifactBinding, OperationDagRunV6, OperationRef,
+    OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PortId,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
 };
 use prost::Message;
 use temporalio_client::{WorkflowExecutionInfo, WorkflowFetchHistoryOptions};
@@ -365,8 +365,15 @@ pub async fn attest_owner_invocation(
     consumer_execution: &TemporalExecutionIdentityV4,
     routes: &TrustedRouteCatalog,
 ) -> Result<()> {
-    attest_owner_invocation_inner(client, namespace, invocation, consumer_execution, routes, None)
-        .await
+    attest_owner_invocation_inner(
+        client,
+        namespace,
+        invocation,
+        consumer_execution,
+        routes,
+        None,
+    )
+    .await
 }
 
 /// As above, and additionally require one exact producer operation and output
@@ -402,9 +409,10 @@ async fn attest_owner_invocation_inner(
 ) -> Result<()> {
     if let Some((port, _, _)) = required {
         ensure!(
-            invocation.bound_inputs.get(port).is_some_and(|bound| {
-                matches!(&bound.source, ArtifactBinding::Produced { .. })
-            }),
+            invocation
+                .bound_inputs
+                .get(port)
+                .is_some_and(|bound| { matches!(&bound.source, ArtifactBinding::Produced { .. }) }),
             "required independently observed producer missing"
         );
     }

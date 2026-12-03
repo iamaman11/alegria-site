@@ -95,7 +95,9 @@ fn verify_owner_validation_with_produced(
         "Acquisition Produced input requires independently attested Temporal History"
     );
     if !request.produced_input_ports.is_empty() {
-        let catalog = TRUSTED_ACQUISITION.get().context("Acquisition catalog missing")?;
+        let catalog = TRUSTED_ACQUISITION
+            .get()
+            .context("Acquisition catalog missing")?;
         let source_operation = OperationRef {
             id: "pg.truth_source.observe".into(),
             revision: 1,
@@ -138,7 +140,8 @@ fn checked_invocation(
     ensure!(
         invocation.bound_inputs.iter().all(|(port, bound)| {
             matches!(&bound.source, ArtifactBinding::External { .. })
-                || (produced_enabled && supports_produced(&invocation.checked_dispatch.operation, port))
+                || (produced_enabled
+                    && supports_produced(&invocation.checked_dispatch.operation, port))
         }),
         "Acquisition Produced input requires independently attested Temporal History"
     );
@@ -250,7 +253,9 @@ impl AlegriaOwnerValidateV1Workflow {
                     &request.instance,
                 )
         {
-            return Err(invalid_input("unexpected Acquisition ValidateOnly identity"));
+            return Err(invalid_input(
+                "unexpected Acquisition ValidateOnly identity",
+            ));
         }
         verify_owner_validation_with_produced(&request, produced_enabled).map_err(invalid_input)?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
@@ -284,7 +289,9 @@ impl AlegriaOwnerOperationV1Workflow {
             if ctx.info().workflow_id()
                 != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
             {
-                return Err(invalid_input("unexpected Acquisition operation Child identity"));
+                return Err(invalid_input(
+                    "unexpected Acquisition operation Child identity",
+                ));
             }
             let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
             options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
@@ -332,7 +339,10 @@ impl AcquisitionHistoryActivities {
     ) -> Result<()> {
         let (catalog, _) = checked_invocation(invocation, true)?;
         ensure!(
-            supports_produced(&invocation.checked_dispatch.operation, &PortId::from("source")),
+            supports_produced(
+                &invocation.checked_dispatch.operation,
+                &PortId::from("source")
+            ),
             "History Activity restricted to the HTML source port"
         );
         let info = ctx.info();
@@ -342,8 +352,14 @@ impl AcquisitionHistoryActivities {
             "History attestation belongs to Acquisition Child"
         );
         let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info.workflow_id.clone().context("Child Workflow ID missing")?,
-            run_id: info.workflow_run_id.clone().context("Child Run ID missing")?,
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .context("Child Workflow ID missing")?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .context("Child Run ID missing")?,
         };
         temporal_owner_history::attest_owner_invocation_from(
             &self.client,
