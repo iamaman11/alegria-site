@@ -21,6 +21,9 @@ PG_V3_E2E_HISTORY_TEST_BOUNDARIES = frozenset({
     # serialized parent Start payload and decodes the real History result.
     # This grants no JSON privileges to the production orchestration code.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v5_ordered_children_tests.rs",
+    # Exact disposable PG Truth fixture decodes the native owner catalog,
+    # typed observation output and real server History for SDK replay.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
 })
 
 # The V3 operator's separately credentialed CLI decodes a strictly typed
@@ -143,6 +146,12 @@ NATIVE_OWNER_V7_JSON_BOUNDARIES = frozenset({
     # PostgreSQL-owned adapter decodes its own trusted typed lookup and the
     # JSONB vector returned by the immutable SQL source admission function.
     "app/rust/crates/postgres_store/src/vector_projection_owner_v1.rs",
+    # PG Truth observer decodes only its bounded typed lookup at the
+    # OwnerInvocation wire boundary and emits an explicit typed observation.
+    "app/rust/crates/postgres_store/src/truth_source_observation.rs",
+    # Native PG reader adapter exports its compiled contract/schema/route.
+    # No arbitrary caller JSON or domain-policy interpretation is added.
+    "app/rust/services/temporal_pg_effects/src/truth_source_owner.rs",
     # Qdrant contract adapter validates typed bytes received exclusively from
     # the Temporal Child Produced binding; no arbitrary domain JSON entrypoint.
     "app/rust/crates/qdrant_contracts/src/qdrant_produced_vector_v1.rs",
