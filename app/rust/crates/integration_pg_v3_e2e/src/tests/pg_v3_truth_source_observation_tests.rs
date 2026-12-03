@@ -777,6 +777,48 @@ async fn pg_v3_truth_source_native_temporal(
     assert_eq!(section.heading_level, output.heading_level);
     assert!(matches!(section.section_type, source_section_contracts::DocumentSectionTypeV1::Other));
     truth_domain::source_derivation::match_section_derivation(&output, &derived).unwrap();
+    // Exercise the pure TR-06 input transform against actual PG/Acquisition
+    // outputs. TR-01 is local in this fixture; this is not a third owner E2E.
+    {
+        use truth_domain::{
+            operations::{
+                BuildFactAssertionsInputV1, BuildFactAssertionsV1, ExtractedFactV1,
+                FactApplicabilityV1, FactCompletenessV1, PureTruthOperation,
+            },
+            source_derivation::{prepare_observed_adjudication, SourceDerivationInput},
+            truth_candidates::TruthParamValue,
+        };
+        let assertions = BuildFactAssertionsV1::evaluate(&BuildFactAssertionsInputV1 {
+            source: output.source.clone(),
+            raw_text: output.section_text.clone(),
+            facts: vec![ExtractedFactV1 {
+                candidate_id: "native-source-warranty".into(),
+                subject_key: "kitchen".into(),
+                predicate_key: "warranty".into(),
+                object: TruthParamValue::Integer(5),
+                applicability: FactApplicabilityV1::Global,
+                evidence_quote: output.section_text.clone(),
+                span_start: 0,
+                span_end: output.section_text.len(),
+                uncertainty_flags: Vec::new(),
+            }],
+        });
+        let prepared = prepare_observed_adjudication(
+            context_key,
+            &[SourceDerivationInput {
+                observation: &output,
+                sections: &derived,
+                assertions: &assertions,
+            }],
+        )
+        .unwrap();
+        assert_eq!(prepared.context.assertion_freshness, output.freshness);
+        assert_eq!(
+            prepared.context.assertion_completeness,
+            FactCompletenessV1::Unknown
+        );
+        assert_eq!(prepared.context.source_policy.len(), 1);
+    }
     let derived_proof = &result.produced_evidence[&"derived".into()];
     let derived_child =
         client.get_workflow_handle::<UntypedWorkflow>(derived_proof.child_workflow_id.clone());

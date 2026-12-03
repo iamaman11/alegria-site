@@ -738,13 +738,11 @@ mod tests {
         let both = BTreeSet::from([&observation, &sections]);
         assert!(verify_required_ports(&[edge(&observation), edge(&sections)], &both).is_ok());
         assert!(verify_required_ports(&[edge(&observation), edge(&observation)], &both).is_err());
-        assert!(
-            verify_required_ports(
-                &[edge(&observation), edge(&sections)],
-                &BTreeSet::from([&observation]),
-            )
-            .is_err()
-        );
+        assert!(verify_required_ports(
+            &[edge(&observation), edge(&sections)],
+            &BTreeSet::from([&observation]),
+        )
+        .is_err());
     }
 
     #[test]
