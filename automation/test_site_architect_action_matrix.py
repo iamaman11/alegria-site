@@ -67,7 +67,7 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertFalse(rows["acquisition.classify_source_page@1"]["owner_route_declared"])
         self.assertEqual("v3_structural_report_only", rows["acquisition.classify_source_page@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["truth.judge_completeness@1"]["evidence_stage"])
-        self.assertEqual("proposed_port_only", rows["web.site.crawl@1"]["evidence_stage"])
+        self.assertEqual("proposed_port_only", rows["publishing.rebuild_impact.detect@1"]["evidence_stage"])
         self.assertTrue(rows["truth.judge_completeness@1"]["rust_declaration"])
         self.assertFalse(rows["truth.judge_completeness@1"]["v3_catalog_evidence"])
         self.assertTrue(all(row["readiness"] == "not_ready" for row in rows.values()))
@@ -133,12 +133,12 @@ class ActionMatrixTests(unittest.TestCase):
 
     def test_caller_audit_cannot_turn_a_proposed_only_port_into_rust_contract(self) -> None:
         report = self.structural_audit()
-        report["operations"][0]["operation"]["id"] = "web.site.crawl"
+        report["operations"][0]["operation"]["id"] = "publishing.rebuild_impact.detect"
         report["operations"][0]["route_declared"] = True
         audited = audit_operations(report)
         result = coverage(self.original, audited, declared_catalog_routes(report))
         row = next(row for row in result["operations"]
-                   if row["operation"] == "web.site.crawl@1")
+                   if row["operation"] == "publishing.rebuild_impact.detect@1")
         self.assertFalse(row["rust_declaration"])
         self.assertFalse(row["v3_catalog_evidence"])
         self.assertFalse(row["owner_route_declared"])
@@ -191,7 +191,7 @@ class ActionMatrixTests(unittest.TestCase):
                                      capture_output=True, text=True, check=False)
             self.assertNotEqual(0, missing.returncode)
             self.assertIn("missing Rust declaration or structural V3 evidence", missing.stderr)
-            proposed = subprocess.run(base + ["--require-v3-for", "web.site.crawl@1"],
+            proposed = subprocess.run(base + ["--require-v3-for", "publishing.rebuild_impact.detect@1"],
                                       capture_output=True, text=True, check=False)
             self.assertNotEqual(0, proposed.returncode)
             unselected = subprocess.run(base + ["--require-v3-for", "unknown.action@1"],

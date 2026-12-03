@@ -48,7 +48,7 @@ pub fn snapshot_schema_v1() -> ArtifactSchema {
 /// Temporal receipt. Caller-listed hosts are untrusted desired constraints,
 /// NOT the operator's independent allowlist; the owner must intersect both.
 /// Hosts are exact DNS names, never wildcard patterns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WebFetchRequestV1 {
     pub tenant_id: String,
@@ -78,7 +78,8 @@ pub struct WebPageSnapshotV1 {
 
 pub struct WebPublicPageFetchV1;
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum WebFetchPolicyError {
     #[error("tenant identity must be present and bounded")]
     InvalidTenant,

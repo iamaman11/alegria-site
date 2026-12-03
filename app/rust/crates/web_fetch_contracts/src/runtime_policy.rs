@@ -61,7 +61,10 @@ pub struct WebFetchResponseProofV1 {
     pub total_elapsed_ms: u64,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(
+    Debug, Error, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum RuntimeWebFetchError {
     #[error(transparent)]
     Static(#[from] WebFetchPolicyError),

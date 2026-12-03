@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::crawl::NativeSiteCaptureV1;
 use crate::transport::NativePageCaptureV1;
+use web_fetch_contracts::site_crawl::{
+    ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
+};
 
 const ARCHIVE_DIRECTORY: &str = "web-page-snapshots-v1";
 
@@ -128,6 +132,48 @@ pub fn persist_captured_html_v1(
         robots_evidence_hash,
         redirect_chain_hash,
     })
+}
+
+/// Only a native traversal can construct this crate-private capture batch.
+/// The archive is evidence storage, not a proof of admission or a Temporal
+/// receipt. Every page is independently checked by the existing writer.
+pub(crate) fn persist_captured_site_v1(
+    trusted_archive_root: &Path,
+    capture: NativeSiteCaptureV1,
+) -> Result<SiteCrawlResultV1, SiteCrawlFailureV1> {
+    let mut pages = Vec::with_capacity(capture.pages.len());
+    for page in capture.pages {
+        let stored = persist_captured_html_v1(
+            trusted_archive_root,
+            &capture.tenant_id,
+            &page.capture,
+        )
+        .map_err(|_| SiteCrawlFailureV1::Archive {
+            target: page.target.clone(),
+        })?;
+        pages.push(ArchivedCrawlPageV1 {
+            target: page.target,
+            final_url: page.capture.checked_transport.final_url,
+            captured_at_unix_millis: page.captured_at_unix_millis,
+            snapshot_key: stored.relative_snapshot_key,
+            evidence_key: stored.relative_evidence_key,
+            content_hash: stored.content_hash,
+            body_bytes: stored.body_bytes,
+            robots_evidence_hash: stored.robots_evidence_hash,
+            redirect_chain_hash: stored.redirect_chain_hash,
+        });
+    }
+    let result = SiteCrawlResultV1 {
+        tenant_id: capture.tenant_id,
+        pages,
+        progress: capture.progress,
+        stop: capture.stop,
+    };
+    let encoded = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
+    if encoded.len() > MAX_CRAWL_RESULT_BYTES_V1 {
+        return Err(SiteCrawlFailureV1::ResultTooLarge);
+    }
+    Ok(result)
 }
 
 fn persist_immutable_bytes(
@@ -294,6 +340,53 @@ mod tests {
         fs::write(&absolute, b"BAD").unwrap();
         assert!(persist_captured_html_v1(&temp, "tenant-a", &page).is_err());
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn crawl_archive_uses_exact_existing_writer_and_returns_small_typed_references() {
+        use crate::crawl::NativeCrawledPageV1;
+        use web_fetch_contracts::site_crawl::{CrawlProgressV1, CrawlStopV1, CrawlTargetV1};
+        let root = std::env::temp_dir().join(format!("crawl-archive-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let batch = |tampered: bool| {
+            let mut page = capture(b"<h1>Fee</h1>");
+            if tampered {
+                page.checked_transport.content_hash = "0".repeat(64);
+            }
+            NativeSiteCaptureV1 {
+                tenant_id: "tenant-a".into(),
+                pages: vec![NativeCrawledPageV1 {
+                    target: CrawlTargetV1 {
+                        url: "https://www.example.com/".into(),
+                        depth: 0,
+                    },
+                    capture: page,
+                    captured_at_unix_millis: 1000,
+                }],
+                progress: CrawlProgressV1 {
+                    attempted_pages: 1,
+                    observed_body_bytes: 12,
+                    elapsed_millis: 20,
+                    queued_pages: 0,
+                },
+                stop: CrawlStopV1::FrontierExhausted,
+            }
+        };
+        assert!(matches!(
+            persist_captured_site_v1(&root, batch(true)),
+            Err(SiteCrawlFailureV1::Archive { .. })
+        ));
+        let saved = persist_captured_site_v1(&root, batch(false)).unwrap();
+        let repeat = persist_captured_site_v1(&root, batch(false)).unwrap();
+        assert_eq!(saved, repeat);
+        assert_eq!(saved.pages.len(), 1);
+        assert_eq!(
+            fs::read(root.join(&saved.pages[0].snapshot_key)).unwrap(),
+            b"<h1>Fee</h1>"
+        );
+        assert!(root.join(&saved.pages[0].evidence_key).is_file());
+        assert!(!serde_json::to_string(&saved).unwrap().contains("<h1>"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

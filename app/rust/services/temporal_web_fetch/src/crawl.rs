@@ -1,42 +1,36 @@
 //! Real native bounded traversal, reusing the pinned HTTPS/robots transport.
 //! This is an owner adapter, not an installed Temporal route, durable
 //! snapshot receipt, or authority to publish acquired bytes.
-use std::time::Instant;
+use std::path::Path;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use scraper::{Html, Selector};
+#[cfg(test)]
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
-    CrawlFrontierV1, CrawlPageOutcomeV1, CrawlProgressV1, CrawlTargetV1, OperatorSiteCrawlPolicyV1,
-    SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
+    CrawlFrontierV1, CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
+    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1,
+    SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
 };
 
 use crate::transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
 
-#[derive(Debug)]
-pub enum NativeSiteCrawlErrorV1 {
-    Policy(SiteCrawlPolicyErrorV1),
-    Capture {
-        target: CrawlTargetV1,
-        cause: RuntimeWebFetchError,
-    },
-    InvalidHtml {
-        target: CrawlTargetV1,
-    },
-    LinkLimit {
-        target: CrawlTargetV1,
-    },
-}
+// The contract owns the complete typed failure vocabulary.
+pub use web_fetch_contracts::site_crawl::SiteCrawlFailureV1 as NativeSiteCrawlErrorV1;
 
-impl From<SiteCrawlPolicyErrorV1> for NativeSiteCrawlErrorV1 {
-    fn from(error: SiteCrawlPolicyErrorV1) -> Self {
-        Self::Policy(error)
-    }
+#[derive(Debug)]
+pub struct NativeCrawledPageV1 {
+    pub(crate) target: CrawlTargetV1,
+    pub(crate) capture: NativePageCaptureV1,
+    pub(crate) captured_at_unix_millis: u64,
 }
 
 #[derive(Debug)]
 pub struct NativeSiteCaptureV1 {
-    pub pages: Vec<(CrawlTargetV1, NativePageCaptureV1)>,
-    pub progress: CrawlProgressV1,
+    pub(crate) tenant_id: String,
+    pub(crate) pages: Vec<NativeCrawledPageV1>,
+    pub(crate) progress: CrawlProgressV1,
+    pub(crate) stop: CrawlStopV1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,9 +68,12 @@ pub fn capture_admitted_site_v1(
 ) -> Result<NativeSiteCaptureV1, NativeSiteCrawlErrorV1> {
     operator.authorize(&request)?;
     let started = Instant::now();
+    let tenant_id = request.seed.tenant_id.clone();
     let mut frontier = CrawlFrontierV1::new(request)?;
     let mut pages = Vec::new();
-    while let Some((target, page_request)) = frontier.next_request()? {
+    while let Some((target, page_request)) = frontier
+        .next_request_at(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))?
+    {
         let (capture, observed_bytes) =
             capture_admitted_crawl_page_v1(&page_request, &operator.fetch).map_err(|cause| {
                 NativeSiteCrawlErrorV1::Capture {
@@ -84,6 +81,11 @@ pub fn capture_admitted_site_v1(
                     cause,
                 }
             })?;
+        let captured_at_unix_millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+            .ok_or(SiteCrawlFailureV1::Clock)?;
         let links = extract_links(&capture.html_bytes).map_err(|error| match error {
             LinkExtractionFailure::LinkLimit => NativeSiteCrawlErrorV1::LinkLimit {
                 target: target.clone(),
@@ -103,12 +105,33 @@ pub fn capture_admitted_site_v1(
                 links,
             },
         )?;
-        pages.push((target, capture));
+        pages.push(NativeCrawledPageV1 {
+            target,
+            capture,
+            captured_at_unix_millis,
+        });
     }
     Ok(NativeSiteCaptureV1 {
+        tenant_id,
         pages,
         progress: frontier.progress(),
+        stop: frontier
+            .stop_reason()
+            .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?,
     })
+}
+
+/// Native capture and immutable storage form one bounded domain operation.
+/// No sibling operation is invoked. This does not grant effect admission,
+/// atomic Temporal receipt or retry permission. Partial archive files after
+/// a storage failure are not a successful crawl result.
+pub fn capture_admitted_site_and_persist_v1(
+    request: SiteCrawlRequestV1,
+    operator: &OperatorSiteCrawlPolicyV1,
+    trusted_archive_root: &Path,
+) -> Result<SiteCrawlResultV1, SiteCrawlFailureV1> {
+    let capture = capture_admitted_site_v1(request, operator)?;
+    crate::archive::persist_captured_site_v1(trusted_archive_root, capture)
 }
 
 #[cfg(test)]

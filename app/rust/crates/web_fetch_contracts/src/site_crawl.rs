@@ -1,7 +1,12 @@
 //! Bounded site-crawl frontier. All network effects remain with the existing
 //! public HTTPS owner. The frontier does not grant DNS, robots, TLS, capture
 //! or persistence authority, and it has no dependency on another operation.
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use operation_protocol::{
+    ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef, PortId,
+};
+use schemars::JsonSchema;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -20,7 +25,7 @@ pub const MAX_CRAWL_TOTAL_BYTES_V1: u32 = 16 * 1024 * 1024;
 pub const MAX_CRAWL_LINKS_PER_PAGE_V1: usize = 1024;
 pub const MAX_CRAWL_TOTAL_SECONDS_V1: u16 = 300;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteCrawlRequestV1 {
     pub seed: WebFetchRequestV1,
@@ -56,7 +61,7 @@ impl OperatorSiteCrawlPolicyV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CrawlTargetV1 {
     pub url: String,
@@ -74,7 +79,8 @@ pub enum CrawlPageOutcomeV1 {
     Failed,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum SiteCrawlPolicyErrorV1 {
     #[error("invalid crawl budget")]
     InvalidBudget,
@@ -96,12 +102,108 @@ pub enum SiteCrawlPolicyErrorV1 {
     LinkBudgetExceeded,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CrawlProgressV1 {
     pub attempted_pages: u16,
     pub observed_body_bytes: u32,
     pub elapsed_millis: u64,
     pub queued_pages: usize,
+}
+
+/// Termination within the explicitly bounded request. Exhausting the
+/// admitted frontier is not proof that every page of the website exists in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlStopV1 {
+    PageLimit,
+    ByteLimit,
+    TimeLimit,
+    FrontierExhausted,
+}
+
+/// Persisted immutable archive references. The native owner still must
+/// bind this value to independent admission and genuine Temporal History.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArchivedCrawlPageV1 {
+    pub target: CrawlTargetV1,
+    pub final_url: String,
+    pub captured_at_unix_millis: u64,
+    pub snapshot_key: String,
+    pub evidence_key: String,
+    pub content_hash: String,
+    pub body_bytes: u32,
+    pub robots_evidence_hash: String,
+    pub redirect_chain_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCrawlResultV1 {
+    pub tenant_id: String,
+    pub pages: Vec<ArchivedCrawlPageV1>,
+    pub progress: CrawlProgressV1,
+    pub stop: CrawlStopV1,
+}
+
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SiteCrawlFailureV1 {
+    #[error(transparent)]
+    Policy(#[from] SiteCrawlPolicyErrorV1),
+    #[error("page capture failed")]
+    Capture {
+        target: CrawlTargetV1,
+        cause: RuntimeWebFetchError,
+    },
+    #[error("page is not valid UTF-8")]
+    InvalidHtml { target: CrawlTargetV1 },
+    #[error("page exceeds discovered link budget")]
+    LinkLimit { target: CrawlTargetV1 },
+    #[error("owner clock is invalid")]
+    Clock,
+    #[error("immutable source archive write failed")]
+    Archive { target: CrawlTargetV1 },
+    #[error("crawl result exceeds the owner artifact envelope")]
+    ResultTooLarge,
+}
+
+pub const MAX_CRAWL_RESULT_BYTES_V1: usize = operation_protocol::DAG_MAX_RESULT_BYTES;
+
+pub struct WebSiteCrawlV1;
+
+impl Operation for WebSiteCrawlV1 {
+    type Input = SiteCrawlRequestV1;
+    type Output = SiteCrawlResultV1;
+    type Failure = SiteCrawlFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "web.site.crawl".into(),
+                revision: 1,
+            },
+            owner: crate::OWNER_ID_V1.into(),
+            inputs: BTreeMap::from([(
+                PortId::from("seed"),
+                ArtifactSchema {
+                    id: "web.crawl_seed".into(),
+                    revision: 1,
+                },
+            )]),
+            outputs: BTreeMap::from([(
+                PortId::from("sources"),
+                ArtifactSchema {
+                    id: "web.crawl_result".into(),
+                    revision: 1,
+                },
+            )]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from([EffectId::from(crate::EFFECT_ID_V1)]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
 }
 
 /// One deterministic breadth-first traversal, with an explicit one-target
@@ -113,7 +215,7 @@ pub struct CrawlFrontierV1 {
     request: SiteCrawlRequestV1,
     queued: VecDeque<CrawlTargetV1>,
     seen: BTreeSet<String>,
-    outstanding: Option<CrawlTargetV1>,
+    outstanding: Option<(CrawlTargetV1, u64)>,
     attempted_pages: u16,
     observed_body_bytes: u32,
     elapsed_millis: u64,
@@ -160,9 +262,24 @@ impl CrawlFrontierV1 {
     pub fn next_request(
         &mut self,
     ) -> Result<Option<(CrawlTargetV1, WebFetchRequestV1)>, SiteCrawlPolicyErrorV1> {
+        self.next_request_at(self.elapsed_millis)
+    }
+
+    /// The actual owner supplies its monotonic elapsed time BEFORE issuing
+    /// the next request, including gaps between completed captures.
+    pub fn next_request_at(
+        &mut self,
+        elapsed_millis: u64,
+    ) -> Result<Option<(CrawlTargetV1, WebFetchRequestV1)>, SiteCrawlPolicyErrorV1> {
         if self.outstanding.is_some() {
             return Err(SiteCrawlPolicyErrorV1::TargetOutstanding);
         }
+        if elapsed_millis < self.elapsed_millis
+            || elapsed_millis > u64::from(self.request.max_total_seconds) * 1000
+        {
+            return Err(SiteCrawlPolicyErrorV1::TimeBudgetExceeded);
+        }
+        self.elapsed_millis = elapsed_millis;
         let remaining = self.request.max_total_bytes - self.observed_body_bytes;
         let remaining_millis =
             u64::from(self.request.max_total_seconds) * 1000 - self.elapsed_millis;
@@ -182,8 +299,26 @@ impl CrawlFrontierV1 {
             .timeout_seconds
             .min((remaining_millis / 1000).min(255) as u8);
         self.attempted_pages += 1;
-        self.outstanding = Some(target.clone());
+        self.outstanding = Some((target.clone(), u64::from(request.timeout_seconds) * 1000));
         Ok(Some((target, request)))
+    }
+
+    /// A stop reason exists only after the outstanding capture is accounted for.
+    pub fn stop_reason(&self) -> Option<CrawlStopV1> {
+        if self.outstanding.is_some() {
+            return None;
+        }
+        if self.attempted_pages >= self.request.max_pages {
+            Some(CrawlStopV1::PageLimit)
+        } else if self.observed_body_bytes >= self.request.max_total_bytes {
+            Some(CrawlStopV1::ByteLimit)
+        } else if u64::from(self.request.max_total_seconds) * 1000 - self.elapsed_millis < 1000 {
+            Some(CrawlStopV1::TimeLimit)
+        } else if self.queued.is_empty() {
+            Some(CrawlStopV1::FrontierExhausted)
+        } else {
+            None
+        }
     }
 
     /// Consume real observed bytes even on a failed page. Failed captures must
@@ -195,7 +330,10 @@ impl CrawlFrontierV1 {
         elapsed_millis: u64,
         outcome: CrawlPageOutcomeV1,
     ) -> Result<(), SiteCrawlPolicyErrorV1> {
-        if self.outstanding.as_ref() != Some(target) {
+        let Some((pending, issued_millis)) = self.outstanding.as_ref() else {
+            return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion);
+        };
+        if pending != target {
             return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion);
         }
         let remaining = self.request.max_total_bytes - self.observed_body_bytes;
@@ -204,7 +342,7 @@ impl CrawlFrontierV1 {
         }
         let remaining_millis =
             u64::from(self.request.max_total_seconds) * 1000 - self.elapsed_millis;
-        if elapsed_millis > remaining_millis {
+        if elapsed_millis > remaining_millis.min(*issued_millis) {
             return Err(SiteCrawlPolicyErrorV1::TimeBudgetExceeded);
         }
         let page = match outcome {
@@ -357,6 +495,42 @@ mod tests {
         assert_eq!(crawl.progress().attempted_pages, 3);
         assert_eq!(crawl.progress().observed_body_bytes, 150);
         assert_eq!(crawl.progress().elapsed_millis, 12_000);
+    }
+
+    #[test]
+    fn exact_contract_and_elapsed_budget_are_independent() {
+        let contract = WebSiteCrawlV1::contract();
+        assert_eq!(contract.reference.id.as_str(), "web.site.crawl");
+        assert_eq!(
+            contract.inputs[&PortId::from("seed")].id.as_str(),
+            "web.crawl_seed"
+        );
+        assert_eq!(
+            contract.outputs[&PortId::from("sources")].id.as_str(),
+            "web.crawl_result"
+        );
+        assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
+        let mut crawl = CrawlFrontierV1::new(request()).unwrap();
+        let (target, issued) = crawl.next_request_at(4000).unwrap().unwrap();
+        assert_eq!(issued.timeout_seconds, 8);
+        assert!(crawl.stop_reason().is_none());
+        assert_eq!(
+            crawl.complete(&target, 1, 8001, CrawlPageOutcomeV1::Failed),
+            Err(SiteCrawlPolicyErrorV1::TimeBudgetExceeded)
+        );
+        crawl
+            .complete(
+                &target,
+                1,
+                7000,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: target.url.clone(),
+                    links: vec!["/next".into()],
+                },
+            )
+            .unwrap();
+        assert!(crawl.next_request_at(11_500).unwrap().is_none());
+        assert_eq!(crawl.stop_reason(), Some(CrawlStopV1::TimeLimit));
     }
 
     #[test]
