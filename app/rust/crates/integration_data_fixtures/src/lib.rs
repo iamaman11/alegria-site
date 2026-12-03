@@ -156,7 +156,9 @@ async fn bootstrap_schema(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await
         .context("apply schema.sql to postgres harness failed")?;
-    sqlx::raw_sql(include_str!("../../../../db/migrations/20261204_0001_canonical_truth_review_vote.sql"))
+    sqlx::raw_sql(include_str!(
+        "../../../../db/migrations/20261204_0001_canonical_truth_review_vote.sql"
+    ))
         .execute(pool)
         .await
         .context("apply canonical Truth review vote migration")?;

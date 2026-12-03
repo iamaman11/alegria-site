@@ -1529,8 +1529,12 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
             tokio::select! {
                 result=&mut result=>break result.expect("native exact review request failed"),
                 _=monitor.tick()=>{
-                    assert!(parent_worker.child.try_wait().unwrap().is_none(),"native Review parent exited");
-                    assert!(owner_worker.child.try_wait().unwrap().is_none(),"native Review owner exited; inspect inherited worker stderr");
+                    if let Some(status)=parent_worker.child.try_wait().unwrap() {
+                        panic!("native Review parent exited: {status}");
+                    }
+                    if let Some(status)=owner_worker.child.try_wait().unwrap() {
+                        panic!("native Review owner exited: {status}; inspect inherited worker stderr");
+                    }
                 }
             }
         }

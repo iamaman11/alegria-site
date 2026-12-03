@@ -147,11 +147,18 @@ impl ReviewRequestOwner {
             login != effect_login,
             "Truth review request needs separate LOGIN"
         );
+        // Inspect relation OIDs, not name lookup through an inaccessible
+        // schema. A restricted owner needs EXECUTE, not USAGE/SELECT on site.
         let rights: bool = sqlx::query_scalar(
             "SELECT has_function_privilege(current_user,
                  'pipeline.execute_truth_review_request_v1(uuid,text,text,text,text,text,bytea,bytea)','EXECUTE')
-             AND NOT has_any_column_privilege(current_user,'pipeline.truth_review_request_receipts_v1','SELECT')
-             AND NOT has_any_column_privilege(current_user,'site.seo_hitl_tasks','SELECT')",
+             AND (SELECT count(*)=2
+                         AND bool_and(NOT has_any_column_privilege(current_user,c.oid,'SELECT'))
+                  FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE (n.nspname,c.relname) IN (
+                      ('pipeline','truth_review_request_receipts_v1'),
+                      ('site','seo_hitl_tasks'))) ",
         )
         .fetch_one(&pool)
         .await?;
