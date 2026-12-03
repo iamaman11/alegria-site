@@ -169,6 +169,10 @@ async fn pg_v3_manual_editorial_native_temporal(
     tenant: &str,
     context: &str,
 ) {
+    use contracts::generated::alegria::temporal::v1::{
+        EditorialBrief, EditorialDraftGenerateInputPayload, LlmDraftRequest,
+        SectionTemplateBinding, SeoVerifiedFactSupportState,
+    };
     use editorial_core::editorial_effect_contracts::{
         EditorialEffectScopeV1, ManualEditorialClaimV1, ManualEditorialResponseV1,
         SubmitManualEditorialDraft, SubmitManualEditorialDraftInputV1,
@@ -275,18 +279,38 @@ async fn pg_v3_manual_editorial_native_temporal(
     sqlx::query(root_sql).bind(origin).bind(tenant).bind(context).bind(&origin_plan)
         .bind(operation_dag_parent_workflow_id_v2(&origin.to_string()))
         .execute(root_pool).await.unwrap();
-    let task_input = serde_json::json!({
-        "run_id":origin.to_string(),"provider_policy":"chat_manual",
-        "request":{"run_id":origin.to_string(),"request_key":"request-1",
-            "output_contract":"llm_draft_candidate@2","provider_policy":"chat_manual",
-            "editorial_brief":{
-                "page_node_key":"test-page","locale_code":"ru","truth_snapshot_ref":"snapshot-1",
-                "section_templates":[{"section_role":"timing","heading":"Сроки","required":true}],
-                "verified_support":[{"support_ref":"rule1","role_type":"timeline_item",
-                    "freshness_class":"fresh","fragment_text":"The decision normally takes 15 days.",
-                    "source_url":"https://example.org/official"}]
-            }}
-    });
+    let task_input = EditorialDraftGenerateInputPayload {
+        run_id: origin.to_string(),
+        provider_policy: "chat_manual".into(),
+        request: Some(LlmDraftRequest {
+            run_id: origin.to_string(),
+            request_key: "request-1".into(),
+            output_contract: "llm_draft_candidate@2".into(),
+            provider_policy: "chat_manual".into(),
+            editorial_brief: Some(EditorialBrief {
+                page_node_key: "test-page".into(),
+                locale_code: "ru".into(),
+                truth_snapshot_ref: "snapshot-1".into(),
+                section_templates: vec![SectionTemplateBinding {
+                    section_role: "timing".into(),
+                    heading: "Сроки".into(),
+                    required: true,
+                    ..Default::default()
+                }],
+                verified_support: vec![SeoVerifiedFactSupportState {
+                    support_ref: "rule1".into(),
+                    role_type: "timeline_item".into(),
+                    freshness_class: "fresh".into(),
+                    fragment_text: "The decision normally takes 15 days.".into(),
+                    source_url: "https://example.org/official".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
     let task = sqlx::query("SELECT task_id,input_sha256 FROM pipeline.issue_manual_editorial_task_v1($1,$2,$3,$4)")
         .bind(origin).bind(context).bind(&origin_plan)
         .bind(sqlx::types::Json(task_input)).fetch_one(task_pool).await.unwrap();
