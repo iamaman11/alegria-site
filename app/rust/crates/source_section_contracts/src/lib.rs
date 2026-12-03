@@ -1,4 +1,6 @@
 //! Shared source-section artifact contract.
+pub mod raw_source_registration;
+
 use operation_protocol::ArtifactSchema;
 use serde::{Deserialize, Serialize};
 

@@ -6,5 +6,6 @@ pub mod html_sections_json;
 pub mod operation_owner_schema_json;
 pub mod operations;
 pub mod pdf_parser;
+pub mod raw_source_registration;
 pub mod source_relevance;
 pub mod trusted_source_transform_v1;
