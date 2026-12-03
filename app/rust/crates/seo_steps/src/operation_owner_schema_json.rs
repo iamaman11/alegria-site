@@ -20,10 +20,10 @@ use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
     EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialPageAdmissibilityFailureV1,
-    EditorialPiiFailureV1, EditorialQualityFailureV1, ExtractProceduralRules,
-    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
-    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
-    RedactEditorialPii, SerpNormalizeFailureV1,
+    EditorialPiiFailureV1, EditorialQualityFailureV1, ExtractProceduralRules, NormalizeSerpQueries,
+    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
+    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
+    SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

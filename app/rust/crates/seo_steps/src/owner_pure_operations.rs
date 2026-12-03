@@ -1748,7 +1748,9 @@ impl OwnerPureOperation for AssembleEditorialDraft {
         let missing_required_roles = blocks
             .iter()
             .filter(|block| {
-                block.required && factual_role(&block.role) && block.candidate_support_refs.is_empty()
+                block.required
+                    && factual_role(&block.role)
+                    && block.candidate_support_refs.is_empty()
             })
             .map(|block| block.role.clone())
             .collect::<Vec<_>>();
