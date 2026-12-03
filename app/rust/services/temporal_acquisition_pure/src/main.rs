@@ -1,28 +1,26 @@
 //! Independently deployable native Temporal pure Acquisition owner.
 //!
 //! Implements the frozen OwnerValidateV1 and OwnerOperationV1 child ABI on a
-//! distinct queue. No Activity, SQL, crawler, provider SDK or network effect
-//! is reachable from these Workflow bodies. The generic V2 DAG parent owns
-//! the business RunScope and owner route pin; this worker checks the exact
-//! compiled owner DTO and checked-dispatch bytes again. It does NOT attest
-//! parent/producer server History or external-source authenticity. Incoming
-//! Produced bindings are denied. A downstream owner can attest this worker's
-//! result directly from Temporal History.
+//! distinct queue. SQL, crawler and provider SDKs are absent. The generic V2
+//! parent owns RunScope and route pins; the reviewed HTML Produced input
+//! additionally requires a read-only native History Activity. Literal source
+//! bytes remain unauthenticated, and no parser result certifies factual truth.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use acquisition::operation_owner_schema_json::{
     acquisition_owner_schemas, execute_acquisition_pure, validate_acquisition_pure_input,
 };
-use acquisition::operations::acquisition_pure_contracts;
+use acquisition::operations::{acquisition_pure_contracts, SectionHtml};
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
+    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
+    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
     OperationContract, OperationDagReceiptV1, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, PortId,
     TemporalExecutionIdentityV4, TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2,
     OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1,
 };
@@ -32,12 +30,14 @@ use temporalio_client::{
     WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowStartOptions,
 };
 use temporalio_common::data_converters::{PayloadConverter, RawValue};
-use temporalio_macros::{workflow, workflow_methods};
+use temporalio_common::RetryPolicy;
+use temporalio_macros::{activities, workflow, workflow_methods};
+use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
-    ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext, WorkflowContextView,
-    WorkflowResult, WorkflowTermination,
+    ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
+    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use tokio::{net::TcpStream, time::timeout};
 use url::Url;
@@ -49,6 +49,11 @@ mod synthetic_one_step_json;
 const OWNER_QUEUE_V1: &str = "alegria-acquisition-pure-owner-v1";
 const OWNER_LIVE_OPT_IN: &str = "ALEGRIA_ENABLE_ACQUISITION_PURE_OWNER_V1";
 static TRUSTED_ACQUISITION: OnceLock<TrustedRouteCatalog> = OnceLock::new();
+const PRODUCED_HISTORY_PATCH: &str = "acquisition-pg-html-history-v1";
+
+fn supports_produced(operation: &OperationRef, port: &PortId) -> bool {
+    operation == &SectionHtml::contract().reference && port.as_str() == "source"
+}
 
 fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
@@ -67,7 +72,10 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
 
 /// Settings are empty. Operation input is the immutable typed artifact on the
 /// input port. The source URL serves only as page-classification data.
-fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
+fn verify_owner_validation_with_produced(
+    request: &OwnerValidationRequestV1,
+    produced_enabled: bool,
+) -> Result<()> {
     request.validate_shape()?;
     let installed = contract(&request.operation)?;
     ensure!(
@@ -77,14 +85,32 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
             && request.command_bytes == b"{}",
         "Acquisition ValidateOnly rejects foreign contract or settings"
     );
-    // The operation Child deliberately refuses Produced inputs until an
-    // independent reader can attest the producer's actual Temporal History.
-    // ValidateOnly must report the same restriction before the parent starts
-    // any Child: accepting an impossible recipe is misleading and unsafe.
+    // Only the exact HTML source port may receive a Produced artifact.
+    // The concrete producer identity is independently checked in History.
     ensure!(
-        request.produced_input_ports.is_empty(),
+        request
+            .produced_input_ports
+            .iter()
+            .all(|port| produced_enabled && supports_produced(&request.operation, port)),
         "Acquisition Produced input requires independently attested Temporal History"
     );
+    if !request.produced_input_ports.is_empty() {
+        let catalog = TRUSTED_ACQUISITION.get().context("Acquisition catalog missing")?;
+        let source_operation = OperationRef {
+            id: "pg.truth_source.observe".into(),
+            revision: 1,
+        };
+        let source = catalog
+            .catalog()
+            .contract(&source_operation)
+            .context("independent PG HTML source route missing")?;
+        ensure!(
+            source.owner.as_str() == "postgres_store"
+                && source.outputs.get(&PortId::from("html_snapshot"))
+                    == installed.inputs.get(&PortId::from("source")),
+            "PG HTML source route schema differs"
+        );
+    }
     for (port, external) in &request.external_inputs {
         ensure!(
             installed.inputs.contains_key(port),
@@ -96,21 +122,24 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
     Ok(())
 }
 
-fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
+#[cfg(test)]
+fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
+    verify_owner_validation_with_produced(request, false)
+}
+
+fn checked_invocation(
+    invocation: &OwnerInvocationV1,
+    produced_enabled: bool,
+) -> Result<(&'static TrustedRouteCatalog, OperationContract)> {
     let catalog = TRUSTED_ACQUISITION
         .get()
         .context("Acquisition owner catalog is not installed")?;
     invocation.verify_integrity(catalog)?;
-    // The generic dispatch hash proves only self-consistency. A Produced
-    // artifact must be attested against the *actual* preceding child result
-    // and owner receipt observed in server History. No such separately
-    // credentialed History reader is installed for this pure owner yet.
-    // Fail closed rather than laundering a caller-provided producer proof.
     ensure!(
-        invocation
-            .bound_inputs
-            .values()
-            .all(|bound| matches!(&bound.source, ArtifactBinding::External { .. })),
+        invocation.bound_inputs.iter().all(|(port, bound)| {
+            matches!(&bound.source, ArtifactBinding::External { .. })
+                || (produced_enabled && supports_produced(&invocation.checked_dispatch.operation, port))
+        }),
         "Acquisition Produced input requires independently attested Temporal History"
     );
     let checked = &invocation.checked_dispatch;
@@ -126,6 +155,15 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
             && invocation.command_bytes == b"{}",
         "Acquisition owner refuses foreign scope, owner or settings"
     );
+    Ok((catalog, installed))
+}
+
+fn execute_checked(
+    invocation: &OwnerInvocationV1,
+    catalog: &TrustedRouteCatalog,
+    installed: &OperationContract,
+) -> Result<OwnerResultV1> {
+    let checked = &invocation.checked_dispatch;
     let input_port = installed
         .inputs
         .keys()
@@ -177,6 +215,12 @@ fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResult
     Ok(result)
 }
 
+#[cfg(test)]
+fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
+    let (catalog, installed) = checked_invocation(invocation, false)?;
+    execute_checked(invocation, catalog, &installed)
+}
+
 #[workflow]
 struct AlegriaOwnerValidateV1Workflow {
     request: OwnerValidationRequestV1,
@@ -192,7 +236,23 @@ impl AlegriaOwnerValidateV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
-        verify_owner_validation(&request).map_err(invalid_input)?;
+        let produced_enabled = !request.produced_input_ports.is_empty()
+            && request
+                .produced_input_ports
+                .iter()
+                .all(|port| supports_produced(&request.operation, port))
+            && ctx.patched(PRODUCED_HISTORY_PATCH);
+        if produced_enabled
+            && ctx.info().workflow_id()
+                != owner_validation_child_workflow_id_v1(
+                    &request.parent,
+                    &request.plan_hash,
+                    &request.instance,
+                )
+        {
+            return Err(invalid_input("unexpected Acquisition ValidateOnly identity"));
+        }
+        verify_owner_validation_with_produced(&request, produced_enabled).map_err(invalid_input)?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
     }
 }
@@ -214,7 +274,91 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
-        verify_owner_invocation(&invocation).map_err(invalid_input)
+        let produced_enabled = invocation.bound_inputs.iter().any(|(port, bound)| {
+            matches!(&bound.source, ArtifactBinding::Produced { .. })
+                && supports_produced(&invocation.checked_dispatch.operation, port)
+        }) && ctx.patched(PRODUCED_HISTORY_PATCH);
+        let (catalog, installed) =
+            checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
+        if produced_enabled {
+            if ctx.info().workflow_id()
+                != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
+            {
+                return Err(invalid_input("unexpected Acquisition operation Child identity"));
+            }
+            let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
+            options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: Duration::from_secs(45),
+                start_to_close: Duration::from_secs(15),
+            };
+            options.retry_policy = Some(RetryPolicy::builder().maximum_attempts(3).build());
+            ctx.execute_activity(
+                AcquisitionHistoryActivities::attest_acquisition_pg_html_history_v1,
+                invocation.clone(),
+                options,
+            )
+            .await?;
+        }
+        execute_checked(&invocation, catalog, &installed).map_err(invalid_input)
+    }
+}
+
+struct AcquisitionHistoryActivities {
+    client: Client,
+    namespace: String,
+}
+
+#[activities]
+impl AcquisitionHistoryActivities {
+    #[activity(name = "attest_acquisition_pg_html_history_v1")]
+    async fn attest_acquisition_pg_html_history_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<(), ActivityError> {
+        self.verify_history(&ctx, &invocation).await.map_err(|_| {
+            ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+                "acquisition_pg_html_history_unverified",
+            )))
+        })
+    }
+}
+
+impl AcquisitionHistoryActivities {
+    async fn verify_history(
+        &self,
+        ctx: &ActivityContext,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<()> {
+        let (catalog, _) = checked_invocation(invocation, true)?;
+        ensure!(
+            supports_produced(&invocation.checked_dispatch.operation, &PortId::from("source")),
+            "History Activity restricted to the HTML source port"
+        );
+        let info = ctx.info();
+        ensure!(
+            info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
+                && info.task_queue == OWNER_QUEUE_V1,
+            "History attestation belongs to Acquisition Child"
+        );
+        let execution = TemporalExecutionIdentityV4 {
+            workflow_id: info.workflow_id.clone().context("Child Workflow ID missing")?,
+            run_id: info.workflow_run_id.clone().context("Child Run ID missing")?,
+        };
+        temporal_owner_history::attest_owner_invocation_from(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            catalog,
+            &PortId::from("source"),
+            &OperationRef {
+                id: "pg.truth_source.observe".into(),
+                revision: 1,
+            },
+            &PortId::from("html_snapshot"),
+        )
+        .await
     }
 }
 
@@ -291,8 +435,16 @@ fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
 
 fn install_catalog() -> Result<()> {
     let build_id = std::env::var("WORKER_BUILD_ID")?;
+    let compiled = trusted_owner_catalog(&build_id)?;
+    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
+        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
+        bundle.verify_compiled_owner_routes(&compiled, &acquisition_owner_schemas()?)?;
+        bundle.routes
+    } else {
+        compiled
+    };
     TRUSTED_ACQUISITION
-        .set(trusted_owner_catalog(&build_id)?)
+        .set(catalog)
         .map_err(|_| anyhow::anyhow!("Acquisition owner catalog already installed"))
 }
 
@@ -469,7 +621,12 @@ async fn run_worker() -> Result<()> {
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
     let client = connect_client(&endpoint, &namespace).await?;
-    let mut options = WorkerOptions::new(OWNER_QUEUE_V1).build();
+    let mut options = WorkerOptions::new(OWNER_QUEUE_V1)
+        .register_activities(AcquisitionHistoryActivities {
+            client: client.clone(),
+            namespace,
+        })
+        .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
     options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
     let mut worker =

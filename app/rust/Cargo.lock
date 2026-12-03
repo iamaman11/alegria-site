@@ -5471,15 +5471,18 @@ version = "0.1.0"
 dependencies = [
  "acquisition",
  "anyhow",
+ "futures",
  "operation_protocol",
  "serde",
  "serde_json",
+ "temporal_owner_history",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
+ "trusted_owner_catalog",
  "url",
  "uuid",
 ]

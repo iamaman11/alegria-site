@@ -6,8 +6,8 @@ use anyhow::{bail, ensure, Context, Result};
 use futures::StreamExt;
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2,
-    owner_validation_child_workflow_id_v1, ArtifactBinding, OperationDagRunV6, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, TemporalExecutionIdentityV4,
+    owner_validation_child_workflow_id_v1, ArtifactBinding, OperationDagRunV6, OperationRef, OwnerInvocationV1,
+    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4,
     TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
 };
@@ -365,6 +365,49 @@ pub async fn attest_owner_invocation(
     consumer_execution: &TemporalExecutionIdentityV4,
     routes: &TrustedRouteCatalog,
 ) -> Result<()> {
+    attest_owner_invocation_inner(client, namespace, invocation, consumer_execution, routes, None)
+        .await
+}
+
+/// As above, and additionally require one exact producer operation and output
+/// port. A compatible artifact schema alone does not establish provenance.
+pub async fn attest_owner_invocation_from(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    invocation: &OwnerInvocationV1,
+    consumer_execution: &TemporalExecutionIdentityV4,
+    routes: &TrustedRouteCatalog,
+    consumer_port: &PortId,
+    producer_operation: &OperationRef,
+    producer_port: &PortId,
+) -> Result<()> {
+    attest_owner_invocation_inner(
+        client,
+        namespace,
+        invocation,
+        consumer_execution,
+        routes,
+        Some((consumer_port, producer_operation, producer_port)),
+    )
+    .await
+}
+
+async fn attest_owner_invocation_inner(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    invocation: &OwnerInvocationV1,
+    consumer_execution: &TemporalExecutionIdentityV4,
+    routes: &TrustedRouteCatalog,
+    required: Option<(&PortId, &OperationRef, &PortId)>,
+) -> Result<()> {
+    if let Some((port, _, _)) = required {
+        ensure!(
+            invocation.bound_inputs.get(port).is_some_and(|bound| {
+                matches!(&bound.source, ArtifactBinding::Produced { .. })
+            }),
+            "required independently observed producer missing"
+        );
+    }
     let parent = history(client, namespace, &invocation.parent).await?;
     let (_, parent_bytes) = start(
         &parent,
@@ -434,6 +477,14 @@ pub async fn attest_owner_invocation(
                 && artifact == &bound.artifact_id,
             "producer missing from plan"
         );
+        if let Some((expected_consumer, expected_operation, expected_output)) = required {
+            if port == expected_consumer {
+                ensure!(
+                    &nodes[0].operation == expected_operation && producer_port == expected_output,
+                    "producer operation or output port is not authorized for this input"
+                );
+            }
+        }
         let starts: Vec<_> = parent
             .events
             .iter()
