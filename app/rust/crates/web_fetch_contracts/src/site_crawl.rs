@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-use crate::runtime_policy::{check_operator_admission, OperatorFetchPolicyV1, RuntimeWebFetchError};
+use crate::runtime_policy::{
+    check_operator_admission, OperatorFetchPolicyV1, RuntimeWebFetchError,
+};
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1, MAX_URL_LENGTH_V1,
 };
@@ -39,10 +41,7 @@ pub struct OperatorSiteCrawlPolicyV1 {
 }
 
 impl OperatorSiteCrawlPolicyV1 {
-    pub fn authorize(
-        &self,
-        request: &SiteCrawlRequestV1,
-    ) -> Result<(), SiteCrawlPolicyErrorV1> {
+    pub fn authorize(&self, request: &SiteCrawlRequestV1) -> Result<(), SiteCrawlPolicyErrorV1> {
         let operator_hosts = check_operator_admission(&request.seed, &self.fetch)?;
         let requested_hosts = crate::checked_allowed_hosts(&request.seed.allowed_hosts)?;
         if !requested_hosts.is_subset(&operator_hosts)

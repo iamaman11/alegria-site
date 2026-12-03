@@ -49,6 +49,115 @@ impl TruthHumanReviewDecisionV1 {
     }
 }
 
+/// Identity of the exact claim displayed to an expert. The digest covers
+/// the stored candidate payload excluding only the subsequently recorded
+/// review. It is an optimistic-concurrency fence, NOT a bearer capability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthReviewTaskIdentityV1 {
+    pub task_key: String,
+    pub context_key: String,
+    pub candidate_id: String,
+    pub source_snapshot_hash: String,
+    pub claim_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthReviewerDecisionInputV1 {
+    pub decision: TruthHumanReviewDecisionV1,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TruthReviewQueueStateV1 {
+    Open,
+    InReview,
+    Resolved,
+    Reopened,
+    Superseded,
+    Cancelled,
+}
+
+impl TruthReviewQueueStateV1 {
+    pub fn from_storage_label(label: &str) -> Option<Self> {
+        Some(match label {
+            "open" => Self::Open,
+            "in_review" => Self::InReview,
+            "resolved" => Self::Resolved,
+            "reopened" => Self::Reopened,
+            "superseded" => Self::Superseded,
+            "cancelled" => Self::Cancelled,
+            _ => return None,
+        })
+    }
+
+    pub fn storage_label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InReview => "in_review",
+            Self::Resolved => "resolved",
+            Self::Reopened => "reopened",
+            Self::Superseded => "superseded",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn permits_vote(self) -> bool {
+        matches!(self, Self::Open | Self::InReview | Self::Reopened)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TruthReviewRecordingV1 {
+    Recorded,
+    AlreadyRecorded,
+}
+
+/// Database adapter result, not a Temporal receipt. Independent Truth
+/// adjudication is still required; no output field can confer Verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthReviewRecordedV1 {
+    pub task: TruthReviewTaskIdentityV1,
+    pub decision: TruthHumanReviewDecisionV1,
+    pub queue_state: TruthReviewQueueStateV1,
+    pub recording: TruthReviewRecordingV1,
+}
+
+impl TruthReviewTaskIdentityV1 {
+    pub fn is_well_formed(&self) -> bool {
+        [
+            self.task_key.as_str(),
+            self.context_key.as_str(),
+            self.candidate_id.as_str(),
+            self.source_snapshot_hash.as_str(),
+        ]
+        .iter()
+        .all(|value| {
+            !value.is_empty()
+                && value.len() <= 512
+                && value.trim() == *value
+                && !value.chars().any(char::is_control)
+        }) && self.claim_digest.len() == 64
+            && self
+                .claim_digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+}
+
+impl TruthReviewerDecisionInputV1 {
+    pub fn is_well_formed(&self) -> bool {
+        !self.reason.is_empty()
+            && self.reason.len() <= 4096
+            && self.reason.trim() == self.reason
+            && !self.reason.chars().any(|c| c.is_control() && c != '\n')
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn human_review_decisions_do_not_grant_verified() {
@@ -64,6 +173,32 @@ fn human_review_decisions_do_not_grant_verified() {
     }
     assert!(TruthHumanReviewDecisionV1::from_storage_label("verified").is_none());
     assert!(TruthHumanReviewDecisionV1::from_storage_label("APPROVE").is_none());
+    assert!(!TruthReviewQueueStateV1::Resolved.permits_vote());
+    assert!(!TruthReviewQueueStateV1::Cancelled.permits_vote());
+    assert!(TruthReviewQueueStateV1::Reopened.permits_vote());
+    assert!(TruthReviewQueueStateV1::from_storage_label("verified").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn exact_review_identity_and_decision_are_bounded() {
+    let mut task = TruthReviewTaskIdentityV1 {
+        task_key: "task-1".into(),
+        context_key: "context-1".into(),
+        candidate_id: "candidate-1".into(),
+        source_snapshot_hash: "source-1".into(),
+        claim_digest: "a".repeat(64),
+    };
+    assert!(task.is_well_formed());
+    task.claim_digest = "A".repeat(64);
+    assert!(!task.is_well_formed());
+    let mut input = TruthReviewerDecisionInputV1 {
+        decision: TruthHumanReviewDecisionV1::RequestChanges,
+        reason: "Recheck the original quotation.".into(),
+    };
+    assert!(input.is_well_formed());
+    input.reason = " ".into();
+    assert!(!input.is_well_formed());
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

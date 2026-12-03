@@ -6,9 +6,8 @@ use std::time::Instant;
 use scraper::{Html, Selector};
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
-    CrawlFrontierV1, CrawlPageOutcomeV1, CrawlProgressV1, CrawlTargetV1,
-    OperatorSiteCrawlPolicyV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1,
-    MAX_CRAWL_LINKS_PER_PAGE_V1,
+    CrawlFrontierV1, CrawlPageOutcomeV1, CrawlProgressV1, CrawlTargetV1, OperatorSiteCrawlPolicyV1,
+    SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
 };
 
 use crate::transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
@@ -122,11 +121,16 @@ mod tests {
     #[test]
     fn extracts_only_html_link_attributes_and_bounds_link_count() {
         assert_eq!(
-            extract_links(b"<script>location='/bad'</script><a href='/fee'>fee</a><area href='/map'>")
-                .unwrap(),
+            extract_links(
+                b"<script>location='/bad'</script><a href='/fee'>fee</a><area href='/map'>"
+            )
+            .unwrap(),
             vec!["/fee".to_owned(), "/map".to_owned()]
         );
-        assert_eq!(extract_links(&[0xff]), Err(LinkExtractionFailure::InvalidUtf8));
+        assert_eq!(
+            extract_links(&[0xff]),
+            Err(LinkExtractionFailure::InvalidUtf8)
+        );
         let html = "<a href='/x'>x</a>".repeat(MAX_CRAWL_LINKS_PER_PAGE_V1 + 1);
         assert_eq!(
             extract_links(html.as_bytes()),
