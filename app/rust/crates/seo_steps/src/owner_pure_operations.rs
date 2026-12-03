@@ -1018,6 +1018,17 @@ pub enum EditorialPiiFailureV1 {
     OutputTooLarge,
 }
 
+impl fmt::Display for EditorialPiiFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InputTooLarge => write!(f, "editorial redaction input exceeds byte limit"),
+            Self::OutputTooLarge => write!(f, "editorial redaction output exceeds byte limit"),
+        }
+    }
+}
+
+impl Error for EditorialPiiFailureV1 {}
+
 pub const MAX_EDITORIAL_PII_TEXT_BYTES: usize = 64 * 1024;
 
 pub struct RedactEditorialPii;
