@@ -1432,7 +1432,9 @@ impl Operation for AssessEditorialPageAdmissibility {
 impl OwnerPureOperation for AssessEditorialPageAdmissibility {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
         use seo_domain::editorial::VerifiedSupport;
-        use seo_domain::page_readiness::{page_admissibility, ContentGap, PageAdmissibility, PageNode};
+        use seo_domain::page_readiness::{
+            page_admissibility, ContentGap, PageAdmissibility, PageNode,
+        };
 
         let contract = &input.contract_assessment;
         let quality = &input.quality_assessment;
@@ -1445,9 +1447,8 @@ impl OwnerPureOperation for AssessEditorialPageAdmissibility {
         {
             return Err(EditorialPageAdmissibilityFailureV1::InputLimitExceeded);
         }
-        let valid_identity = |value: &str| {
-            !value.is_empty() && value.len() <= 256 && value.trim() == value
-        };
+        let valid_identity =
+            |value: &str| !value.is_empty() && value.len() <= 256 && value.trim() == value;
         if !valid_identity(&input.page_node_key)
             || !valid_identity(&input.revision_id)
             || !valid_identity(&input.canonical_slug)
@@ -1613,13 +1614,15 @@ mod tests {
             canonical_slug: "kitchen".into(),
             canonical_url_path: "/kitchen/".into(),
             required_roles: vec!["overview".into()],
-            support: vec![seo_domain::draft_quality::operations::VerifiedSupportInput {
-                support_ref: "source-1".into(),
-                fragment_text: "Five years".into(),
-                role_type: "warranty".into(),
-                freshness_class: "fresh".into(),
-                source_url: "https://example.test/warranty".into(),
-            }],
+            support: vec![
+                seo_domain::draft_quality::operations::VerifiedSupportInput {
+                    support_ref: "source-1".into(),
+                    fragment_text: "Five years".into(),
+                    role_type: "warranty".into(),
+                    freshness_class: "fresh".into(),
+                    source_url: "https://example.test/warranty".into(),
+                },
+            ],
             gaps: Vec::new(),
             contract_assessment: EditorialContractAssessmentV1 {
                 status: EditorialContractStatusV1::StructurallyConsistent,
@@ -1637,8 +1640,14 @@ mod tests {
             },
         };
         let output = AssessEditorialPageAdmissibility::evaluate(&input).unwrap();
-        assert_eq!(output.status, EditorialPageAdmissibilityStatusV1::ConditionallyEligible);
-        assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+        assert_eq!(
+            output.status,
+            EditorialPageAdmissibilityStatusV1::ConditionallyEligible
+        );
+        assert_eq!(
+            output.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
         input.support[0].freshness_class = "stale".into();
         let output = AssessEditorialPageAdmissibility::evaluate(&input).unwrap();
         assert_eq!(output.status, EditorialPageAdmissibilityStatusV1::Blocked);
@@ -1649,7 +1658,9 @@ mod tests {
         ));
         input.lifecycle = EditorialPageLifecycleV1::Deprecated;
         assert_eq!(
-            AssessEditorialPageAdmissibility::evaluate(&input).unwrap().status,
+            AssessEditorialPageAdmissibility::evaluate(&input)
+                .unwrap()
+                .status,
             EditorialPageAdmissibilityStatusV1::Retired
         );
         input.quality_assessment.unsupported_claims = 1;
