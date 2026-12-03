@@ -139,7 +139,7 @@ REVOKE ALL ON FUNCTION pipeline.editorial_evidence_rows_v1(TEXT,TEXT,TEXT,TEXT) 
 CREATE FUNCTION pipeline.observe_editorial_evidence_v1(
     p_tenant TEXT,p_context TEXT,p_page TEXT,p_audience TEXT)
 RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 BEGIN
     PERFORM pipeline.assert_truth_source_observer_v1(p_tenant,p_context);
     IF has_function_privilege(session_user,
@@ -157,7 +157,7 @@ BEGIN
     END IF;
     RETURN pipeline.editorial_evidence_rows_v1(p_tenant,p_context,p_page,p_audience);
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.observe_editorial_evidence_v1(TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
 COMMENT ON FUNCTION pipeline.observe_editorial_evidence_v1(TEXT,TEXT,TEXT,TEXT) IS
     'Read-only existing Truth/link observation for unconditional facts; no approval or execution authority; no automatic role grant';
