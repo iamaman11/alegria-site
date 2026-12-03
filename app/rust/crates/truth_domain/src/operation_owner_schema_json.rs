@@ -166,6 +166,164 @@ pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Ow
     .seal(&contract)
 }
 
+/// Structural descriptors for independent exact review writes. These
+/// descriptors are not installed routes and do not authenticate a reviewer.
+pub fn pg_truth_review_write_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    use crate::review_decisions::{
+        TruthReviewRecordedV1, TruthReviewRequestInputV1, TruthReviewTaskIdentityV1,
+        TruthReviewerDecisionInputV1,
+    };
+    use crate::review_write_contract::{
+        RequestTruthReviewV1, SubmitTruthReviewV1, TruthReviewWriteFailureV1,
+    };
+
+    let request = RequestTruthReviewV1::contract();
+    let submit = SubmitTruthReviewV1::contract();
+    let case = PortId::from("case");
+    let task = PortId::from("task");
+    let decision = PortId::from("decision");
+    let receipt = PortId::from("receipt");
+    let failure = descriptor::<TruthReviewWriteFailureV1>(
+        &ArtifactSchema {
+            id: "truth.review_write_failure".into(),
+            revision: 1,
+        },
+        true,
+    )?;
+    let request_schema = OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: request.reference.clone(),
+        owner: request.owner.clone(),
+        v2_contract_fingerprint: request.fingerprint()?,
+        inputs: BTreeMap::from([(
+            case.clone(),
+            descriptor::<TruthReviewRequestInputV1>(&request.inputs[&case], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            task.clone(),
+            descriptor::<TruthReviewTaskIdentityV1>(&request.outputs[&task], true)?,
+        )]),
+        failure: failure.clone(),
+    }
+    .seal(&request)?;
+    let submit_schema = OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: submit.reference.clone(),
+        owner: submit.owner.clone(),
+        v2_contract_fingerprint: submit.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                task.clone(),
+                descriptor::<TruthReviewTaskIdentityV1>(&submit.inputs[&task], false)?,
+            ),
+            (
+                decision.clone(),
+                descriptor::<TruthReviewerDecisionInputV1>(&submit.inputs[&decision], false)?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            receipt.clone(),
+            descriptor::<TruthReviewRecordedV1>(&submit.outputs[&receipt], true)?,
+        )]),
+        failure,
+    }
+    .seal(&submit)?;
+    Ok(BTreeMap::from([
+        (request.reference, request_schema),
+        (submit.reference, submit_schema),
+    ]))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedTruthReviewWriteV1 {
+    Request(crate::review_decisions::TruthReviewRequestInputV1),
+    Submit(crate::review_write_contract::TruthReviewSubmitPortsV1),
+}
+
+/// The shared owner-native wire boundary. Both actions may be supplied
+/// independently with exact external data; no upstream operation is invoked.
+pub fn decode_pg_truth_review_write(
+    operation: &OperationRef,
+    inputs: &BTreeMap<PortId, &[u8]>,
+) -> Result<PreparedTruthReviewWriteV1, crate::review_write_contract::TruthReviewWriteFailureV1> {
+    use crate::review_decisions::{
+        TruthReviewRequestInputV1, TruthReviewTaskIdentityV1, TruthReviewerDecisionInputV1,
+    };
+    use crate::review_write_contract::{
+        RequestTruthReviewV1, SubmitTruthReviewV1, TruthReviewSubmitPortsV1,
+        TruthReviewWriteFailureV1 as Failure,
+    };
+
+    let size = inputs
+        .values()
+        .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
+        .ok_or(Failure::InvalidInput)?;
+    if size > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidInput);
+    }
+    if operation == &RequestTruthReviewV1::contract().reference && inputs.len() == 1 {
+        let input: TruthReviewRequestInputV1 =
+            decode_unique_input(inputs.get(&PortId::from("case")).ok_or(Failure::InvalidInput)?)
+                .map_err(|_| Failure::InvalidInput)?;
+        if !input.is_well_formed() {
+            return Err(Failure::InvalidInput);
+        }
+        return Ok(PreparedTruthReviewWriteV1::Request(input));
+    }
+    if operation == &SubmitTruthReviewV1::contract().reference && inputs.len() == 2 {
+        let task: TruthReviewTaskIdentityV1 =
+            decode_unique_input(inputs.get(&PortId::from("task")).ok_or(Failure::InvalidInput)?)
+                .map_err(|_| Failure::InvalidInput)?;
+        let decision: TruthReviewerDecisionInputV1 = decode_unique_input(
+            inputs.get(&PortId::from("decision")).ok_or(Failure::InvalidInput)?,
+        )
+        .map_err(|_| Failure::InvalidInput)?;
+        if !task.is_well_formed() || !decision.is_well_formed() {
+            return Err(Failure::InvalidInput);
+        }
+        return Ok(PreparedTruthReviewWriteV1::Submit(TruthReviewSubmitPortsV1 {
+            task,
+            decision,
+        }));
+    }
+    Err(Failure::InvalidInput)
+}
+
+/// Side-effect-free ValidateOnly preparation for the future native PG
+/// owner. Admission and human identity remain independent runtime checks.
+pub fn validate_pg_truth_review_write_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<
+    operation_protocol::OwnerValidationResultV1,
+    crate::review_write_contract::TruthReviewWriteFailureV1,
+> {
+    use crate::review_write_contract::{
+        RequestTruthReviewV1, SubmitTruthReviewV1, TruthReviewWriteFailureV1 as Failure,
+    };
+    request.validate_shape().map_err(|_| Failure::InvalidEnvelope)?;
+    let contract = [RequestTruthReviewV1::contract(), SubmitTruthReviewV1::contract()]
+        .into_iter()
+        .find(|contract| contract.reference == request.operation)
+        .ok_or(Failure::InvalidEnvelope)?;
+    if request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidEnvelope)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+    {
+        return Err(Failure::InvalidEnvelope);
+    }
+    let inputs = request
+        .external_inputs
+        .iter()
+        .map(|(port, artifact)| (port.clone(), artifact.payload.as_slice()))
+        .collect();
+    decode_pg_truth_review_write(&request.operation, &inputs)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidEnvelope)
+}
+
 /// Exact source-of-truth descriptors for pure Truth DTOs.
 /// No effect owner route is created, and no future Truth write is admitted.
 pub fn truth_pure_operation_owner_schemas(
@@ -354,6 +512,50 @@ fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError>
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+
+    #[test]
+    fn review_write_wire_rejects_actor_injection_and_invalid_claim_identity() {
+        use crate::review_write_contract::{RequestTruthReviewV1, SubmitTruthReviewV1};
+        let request = RequestTruthReviewV1::contract();
+        let submit = SubmitTruthReviewV1::contract();
+        let schemas = pg_truth_review_write_schemas().unwrap();
+        schemas[&request.reference].validate(&request).unwrap();
+        schemas[&submit.reference].validate(&submit).unwrap();
+
+        let case = br#"{"context_key":"context","candidate_id":"candidate","source_snapshot_hash":"snapshot"}"#;
+        assert!(matches!(
+            decode_pg_truth_review_write(
+                &request.reference,
+                &BTreeMap::from([(PortId::from("case"), case.as_slice())])
+            ),
+            Ok(PreparedTruthReviewWriteV1::Request(_))
+        ));
+        let task = format!(
+            r#"{{"task_key":"task","context_key":"context","candidate_id":"candidate","source_snapshot_hash":"snapshot","claim_digest":"{}"}}"#,
+            "a".repeat(64)
+        );
+        let decision = br#"{"decision":"approve","reason":"Exact claim reviewed"}"#;
+        let mut inputs = BTreeMap::from([
+            (PortId::from("task"), task.as_bytes()),
+            (PortId::from("decision"), decision.as_slice()),
+        ]);
+        assert!(matches!(
+            decode_pg_truth_review_write(&submit.reference, &inputs),
+            Ok(PreparedTruthReviewWriteV1::Submit(_))
+        ));
+        for forged in [
+            br#"{"decision":"approve","reason":"Reviewed","actor_role":"reviewer"}"#.as_slice(),
+            br#"{"decision":"verified","reason":"Reviewed"}"#.as_slice(),
+            br#"{"decision":"reject","decision":"approve","reason":"Reviewed"}"#.as_slice(),
+            br#"{"decision":"approve","reason":" "}"#.as_slice(),
+        ] {
+            inputs.insert(PortId::from("decision"), forged);
+            assert!(decode_pg_truth_review_write(&submit.reference, &inputs).is_err());
+        }
+        inputs.insert(PortId::from("decision"), decision.as_slice());
+        inputs.remove(&PortId::from("task"));
+        assert!(decode_pg_truth_review_write(&submit.reference, &inputs).is_err());
+    }
 
     #[test]
     fn strict_truth_pure_wire_executes_two_real_dtos() {
