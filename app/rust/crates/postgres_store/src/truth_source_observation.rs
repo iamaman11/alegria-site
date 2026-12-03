@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgRow, PgPool, Row};
 use thiserror::Error;
 use truth_domain::operations::{
-    BuildFactAssertionsInputV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
-    FactAuthorityClassV1, FactFreshnessV1, FactSourcePolicyV1, FactSourceV1, PureTruthOperation,
+    BuildFactAssertionsOutputV1, FactAuthorityClassV1, FactFreshnessV1, FactSourcePolicyV1,
+    FactSourceV1,
 };
 use truth_domain::source_observation_contract::{
-    HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
+    DocumentSectionTypeV1, HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1,
+    TruthSourceObservationV1,
     TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
 };
 use uuid::Uuid;
@@ -54,7 +55,7 @@ pub struct PgTruthSourceObservation {
     section_order: usize,
     heading_path: String,
     heading_level: usize,
-    section_type: String,
+    section_type: DocumentSectionTypeV1,
     raw_html: String,
     confirmation_id: Uuid,
     policy_hash: String,
@@ -106,23 +107,12 @@ impl PgTruthSourceObservation {
         &self,
         assertions: &BuildFactAssertionsOutputV1,
     ) -> Result<(), TruthSourceObservationError> {
-        if assertions.source != self.source
-            || assertions.raw_text != self.section_text
-            || !assertions.source_identity_present
-            || !assertions.rejected.is_empty()
-            || assertions.assertions.is_empty()
-        {
-            return Err(TruthSourceObservationError::AssertionMismatch);
-        }
-        let rebuilt = BuildFactAssertionsV1::evaluate(&BuildFactAssertionsInputV1 {
-            source: self.source.clone(),
-            raw_text: self.section_text.clone(),
-            facts: assertions.assertions.clone(),
-        });
-        if &rebuilt != assertions {
-            return Err(TruthSourceObservationError::AssertionMismatch);
-        }
-        Ok(())
+        truth_domain::source_derivation::match_assertion_set(
+            &self.source,
+            &self.section_text,
+            assertions,
+        )
+        .map_err(|_| TruthSourceObservationError::AssertionMismatch)
     }
 }
 
@@ -301,6 +291,8 @@ fn decode_observation(
     let heading_level: i16 = row.try_get("heading_level").map_err(database_error)?;
     let heading_path: String = row.try_get("heading_path").map_err(database_error)?;
     let section_type: String = row.try_get("section_type").map_err(database_error)?;
+    let section_type = DocumentSectionTypeV1::from_storage_label(&section_type)
+        .ok_or(Error::SourceUnavailable)?;
     if section_order < 0 || !(0..=4).contains(&heading_level) || heading_path.trim().is_empty() {
         return Err(Error::SourceUnavailable);
     }
@@ -454,7 +446,7 @@ pub async fn execute_truth_source_owner(
         section_order: source.section_order,
         heading_path: source.heading_path.clone(),
         heading_level: source.heading_level,
-        section_type: source.section_type.clone(),
+        section_type: source.section_type,
         confirmation_id: source.confirmation_id().to_string(),
         policy_hash: source.policy_hash().to_owned(),
         policy: source.policy().clone(),

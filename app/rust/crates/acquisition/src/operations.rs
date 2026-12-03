@@ -252,17 +252,8 @@ impl PureAcquisitionOperation for SectionHtml {
                 heading_path: section.heading_path,
                 heading_level: section.heading_level,
                 section_order: section.section_order,
-                section_type: match section.section_type.as_str() {
-                    "fees" => DocumentSectionTypeV1::Fees,
-                    "documents" => DocumentSectionTypeV1::Documents,
-                    "timelines" => DocumentSectionTypeV1::Timelines,
-                    "where_to_apply" => DocumentSectionTypeV1::WhereToApply,
-                    "appointment" => DocumentSectionTypeV1::Appointment,
-                    "eligibility" => DocumentSectionTypeV1::Eligibility,
-                    "steps" => DocumentSectionTypeV1::Steps,
-                    "other" => DocumentSectionTypeV1::Other,
-                    _ => unreachable!("HTML extractor emitted an unknown section type"),
-                },
+                section_type: DocumentSectionTypeV1::from_storage_label(&section.section_type)
+                    .expect("HTML extractor emitted an unknown section type"),
                 content_md: section.content_md,
                 content_hash: section.content_hash,
             })

@@ -694,7 +694,7 @@ async fn pg_v3_truth_source_native_temporal(
     assert!(failed.is_err(), "native History alone is not business-root authority");
 
     let run_id = Uuid::new_v4();
-    let run = make_run(run_id, lookup, true);
+    let run = make_run(run_id, lookup.clone(), true);
     let parent_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
     sqlx::query(
         "INSERT INTO pipeline.operation_dag_business_runs_v1
@@ -733,7 +733,7 @@ async fn pg_v3_truth_source_native_temporal(
     assert_eq!(output.section_order, 0);
     assert_eq!(output.heading_path, "root");
     assert_eq!(output.heading_level, 0);
-    assert_eq!(output.section_type, "other");
+    assert_eq!(output.section_type, source_section_contracts::DocumentSectionTypeV1::Other);
     let captured: truth_domain::source_observation_contract::HtmlSnapshotV1 =
         serde_json::from_slice(&result.artifacts[&"html".into()].payload).unwrap();
     assert_eq!(captured.url, output.source.source_key);
@@ -776,6 +776,7 @@ async fn pg_v3_truth_source_native_temporal(
     assert_eq!(section.heading_path, output.heading_path);
     assert_eq!(section.heading_level, output.heading_level);
     assert!(matches!(section.section_type, source_section_contracts::DocumentSectionTypeV1::Other));
+    truth_domain::source_derivation::match_section_derivation(&output, &derived).unwrap();
     let derived_proof = &result.produced_evidence[&"derived".into()];
     let derived_child =
         client.get_workflow_handle::<UntypedWorkflow>(derived_proof.child_workflow_id.clone());
@@ -802,6 +803,70 @@ async fn pg_v3_truth_source_native_temporal(
         "native Acquisition Produced SDK replay failed: {}",
         String::from_utf8_lossy(&acquisition_replay.stderr));
     eprintln!("CI_TEMPORAL_PG_ACQUISITION_HTML_COMPOSITION=PASS");
+
+    // A coherent forged row (new text AND matching hash) can pass the raw
+    // observer's byte-integrity checks. Only the actual Acquisition output
+    // from the same captured HTML can detect this mismatch.
+    let forged_text = "Furniture warranty is 99 years.";
+    sqlx::query("UPDATE raw.sections SET content_md=$2,content_hash=$3 WHERE id=$1")
+        .bind(section_id)
+        .bind(forged_text)
+        .bind(operation_protocol::owner_content_hash(forged_text.as_bytes()))
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+    let forged_id = Uuid::new_v4();
+    let forged_run = make_run(forged_id, lookup, true);
+    let forged_parent_id = operation_dag_parent_workflow_id_v2(&forged_run.plan.scope.run_id);
+    sqlx::query(
+        "INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+         VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')",
+    )
+    .bind(forged_id)
+    .bind(tenant)
+    .bind(context_key)
+    .bind(forged_run.plan.hash.as_str())
+    .bind(&forged_parent_id)
+    .execute(issuer_pool)
+    .await
+    .unwrap();
+    let forged_parent = client.start_workflow(
+        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&forged_run, &PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, forged_parent_id).build(),
+    ).await.unwrap();
+    let forged_completed = timeout(
+        Duration::from_secs(90),
+        forged_parent.get_result(WorkflowGetResultOptions::default()),
+    )
+    .await
+    .expect("coherent-forgery observation timeout")
+    .expect("observation reads stored bytes without claiming derivation");
+    // Restore only the disposable fixture, not runtime state or deployment.
+    sqlx::query("UPDATE raw.sections SET content_md=$2,content_hash=$3 WHERE id=$1")
+        .bind(section_id)
+        .bind(section_text)
+        .bind(operation_protocol::owner_content_hash(section_text.as_bytes()))
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+    let forged_receipt: OperationDagReceiptV1 =
+        forged_completed.to_value(&PayloadConverter::serde_json());
+    let forged_observation: TruthSourceObservationV1 =
+        serde_json::from_slice(&forged_receipt.artifacts[&"result".into()].payload).unwrap();
+    let actual_derived: source_section_contracts::DocumentSectionsV1 =
+        serde_json::from_slice(&forged_receipt.artifacts[&"derived".into()].payload).unwrap();
+    assert_eq!(forged_observation.section_text, forged_text);
+    assert_eq!(actual_derived.sections[0].content_md, section_text);
+    assert_eq!(
+        truth_domain::source_derivation::match_section_derivation(
+            &forged_observation,
+            &actual_derived,
+        ),
+        Err(truth_domain::source_derivation::SourceDerivationErrorV1::TextMismatch),
+    );
+    eprintln!("CI_TRUTH_COHERENT_SECTION_FORGERY_REJECTED=PASS");
 }
 
 #[cfg(not(unix))]

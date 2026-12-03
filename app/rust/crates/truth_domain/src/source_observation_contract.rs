@@ -16,7 +16,7 @@ pub const OWNER_ID: &str = "postgres_store";
 pub const INPUT_PORT: &str = "lookup";
 pub const OUTPUT_PORT: &str = "observation";
 pub const HTML_PORT: &str = "html_snapshot";
-pub use source_section_contracts::HtmlSnapshotV1;
+pub use source_section_contracts::{DocumentSectionTypeV1, HtmlSnapshotV1};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +37,7 @@ pub struct TruthSourceObservationV1 {
     pub section_order: usize,
     pub heading_path: String,
     pub heading_level: usize,
-    pub section_type: String,
+    pub section_type: DocumentSectionTypeV1,
     pub confirmation_id: String,
     pub policy_hash: String,
     pub policy: FactSourcePolicyV1,

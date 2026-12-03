@@ -1230,6 +1230,7 @@ SUITE_OWNERS = {
             "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
             "app/db/migrations/20261203_0002_truth_run_context_observation.sql",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
+            "app/rust/crates/truth_domain/src/source_derivation.rs",
             "app/rust/crates/source_section_contracts/src/lib.rs",
             "app/rust/crates/acquisition/src/operations.rs",
             "app/rust/crates/acquisition/src/html_sections.rs",

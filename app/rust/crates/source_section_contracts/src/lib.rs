@@ -42,7 +42,7 @@ pub struct DocumentSectionV1 {
     pub content_hash: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentSectionTypeV1 {
     Fees,
@@ -59,4 +59,57 @@ pub enum DocumentSectionTypeV1 {
 #[serde(deny_unknown_fields)]
 pub struct DocumentSectionsV1 {
     pub sections: Vec<DocumentSectionV1>,
+}
+
+/// Existing storage labels, shared by Acquisition and the PostgreSQL reader.
+/// Unknown labels are not normalized into trusted evidence.
+impl DocumentSectionTypeV1 {
+    pub fn from_storage_label(label: &str) -> Option<Self> {
+        Some(match label {
+            "fees" => Self::Fees,
+            "documents" => Self::Documents,
+            "timelines" => Self::Timelines,
+            "where_to_apply" => Self::WhereToApply,
+            "appointment" => Self::Appointment,
+            "eligibility" => Self::Eligibility,
+            "steps" => Self::Steps,
+            "other" => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
+/// Frozen raw.sections storage segmentation, including exact whitespace.
+/// Shared by the actual writer and the independent deterministic matcher.
+/// It does not interpret HTML or confer authority on the supplied text.
+pub const MAX_RAW_SECTION_BYTES: usize = 8 * 1024;
+
+pub fn raw_section_chunks(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    let mut empty_pending = text.is_empty();
+    std::iter::from_fn(move || {
+        if empty_pending {
+            empty_pending = false;
+            return Some(text);
+        }
+        if start == text.len() {
+            return None;
+        }
+        let mut end = start.saturating_add(MAX_RAW_SECTION_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < text.len() {
+            if let Some((offset, separator)) = text[start..end]
+                .char_indices()
+                .rev()
+                .find(|(offset, ch)| *offset >= MAX_RAW_SECTION_BYTES / 2 && ch.is_whitespace())
+            {
+                end = start + offset + separator.len_utf8();
+            }
+        }
+        let chunk = &text[start..end];
+        start = end;
+        Some(chunk)
+    })
 }
