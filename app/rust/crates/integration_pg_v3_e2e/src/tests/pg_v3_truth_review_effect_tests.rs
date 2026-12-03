@@ -1140,6 +1140,76 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     eprintln!("CI_PG_EXACT_TRUTH_REVIEW_REQUEST_AND_SUBMIT=PASS");
     eprintln!("CI_PG_EXACT_REVIEW_CALLER_OWNS_COMMIT=PASS");
 
+    // The canonical invoker has no authority of its own. Exercise the
+    // principal audit as the disposable DBA, not as a claimed human/Temporal
+    // proof. The native capability must later authenticate this principal.
+    let second_case = TruthReviewRequestInputV1 {
+        candidate_id: sibling_id.clone(),
+        ..request.clone()
+    };
+    let second = request_truth_candidate_review_exact(
+        &postgres.pool, tenant, &run_id, &second_case,
+    ).await.unwrap().task;
+    let vote = |principal: &str, vote_tenant: &str, claim: &str, decision: &str| {
+        sqlx::query_as::<_, (String,String)>(
+            "SELECT queue_state,recording FROM site.record_truth_review_vote_v1(
+                 $1,'truth_reviewer',$2,$3,$4,$5,$6,$7,$8,'Exact human review')",
+        )
+        .bind(second.task_key.clone())
+        .bind(principal.to_owned())
+        .bind(vote_tenant.to_owned())
+        .bind(second.context_key.clone())
+        .bind(second.candidate_id.clone())
+        .bind(second.source_snapshot_hash.clone())
+        .bind(claim.to_owned())
+        .bind(decision.to_owned())
+    };
+    assert!(vote("reviewer-a",tenant,&second.claim_digest,"approve")
+        .fetch_one(&effect_pool).await.is_err(), "worker must not gain arbitrary vote rights");
+    assert!(vote("reviewer-a","foreign",&second.claim_digest,"approve")
+        .fetch_one(&postgres.pool).await.is_err());
+    assert!(vote("reviewer-a",tenant,&"0".repeat(64),"approve")
+        .fetch_one(&postgres.pool).await.is_err());
+    assert!(vote("reviewer-a",tenant,&second.claim_digest,"verified")
+        .fetch_one(&postgres.pool).await.is_err());
+    let mut tx=postgres.pool.begin().await.unwrap();
+    let staged=vote("reviewer-a",tenant,&second.claim_digest,"request_changes")
+        .fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(staged,("reopened".into(),"recorded".into()));
+    tx.rollback().await.unwrap();
+    let state:String=sqlx::query_scalar("SELECT queue_state FROM site.seo_hitl_tasks WHERE task_key=$1")
+        .bind(&second.task_key).fetch_one(&postgres.pool).await.unwrap();
+    assert_eq!(state,"open");
+    assert_eq!(vote("reviewer-a",tenant,&second.claim_digest,"request_changes")
+        .fetch_one(&postgres.pool).await.unwrap(),("reopened".into(),"recorded".into()));
+    assert_eq!(vote("reviewer-a",tenant,&second.claim_digest,"request_changes")
+        .fetch_one(&postgres.pool).await.unwrap(),("reopened".into(),"already_recorded".into()));
+    assert_eq!(vote("reviewer-b",tenant,&second.claim_digest,"approve")
+        .fetch_one(&postgres.pool).await.unwrap(),("in_review".into(),"recorded".into()));
+    assert_eq!(vote("reviewer-b",tenant,&second.claim_digest,"approve")
+        .fetch_one(&postgres.pool).await.unwrap(),("in_review".into(),"already_recorded".into()));
+    assert!(vote("reviewer-a",tenant,&second.claim_digest,"approve")
+        .fetch_one(&postgres.pool).await.is_err());
+    let legacy = TruthReviewerDecisionInputV1 {
+        decision: TruthHumanReviewDecisionV1::Approve,
+        reason: "Exact human review".into(),
+    };
+    assert!(decide_truth_candidate_review_exact(&postgres.pool,&second,"truth_reviewer",&legacy)
+        .await.is_err(), "legacy role-only invocation cannot claim an authenticated vote");
+    let (principal,events):(String,i64)=sqlx::query_as(
+        "SELECT decision_payload #>> '{review,principal_id}',
+         (SELECT count(*) FROM jsonb_array_elements(audit_log_payload) event
+          WHERE event->>'event'='truth_review_decided' AND event ? 'principal_id')
+         FROM site.seo_hitl_tasks WHERE task_key=$1",
+    ).bind(&second.task_key).fetch_one(&postgres.pool).await.unwrap();
+    assert_eq!(principal,"reviewer-b");
+    assert_eq!(events,2);
+    let status:String=sqlx::query_scalar(
+        "SELECT epistemic_status FROM extracted.rule_candidates WHERE rule_candidate_id=$1",
+    ).bind(&second.candidate_id).fetch_one(&postgres.pool).await.unwrap();
+    assert_eq!(status,"needs_hitl");
+    eprintln!("CI_PG_CANONICAL_REVIEW_PRINCIPAL_AUDIT=PASS");
+
     // Shared raw insertion path: the caller owns COMMIT, so source bytes
     // and section IDs can later be bound to an exact native receipt.
     use postgres_store::raw_snapshot_write::{
