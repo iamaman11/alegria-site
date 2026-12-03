@@ -757,7 +757,9 @@ mod tests {
     fn rejects_links_without_observed_producers() {
         let proof = ObservedProducers {
             by_consumer_port: BTreeMap::new(),
+            parent_start_bytes: b"{}".to_vec(),
         };
+        assert_eq!(proof.parent_start_bytes(), b"{}");
         assert!(proof
             .verify_link(
                 &PortId::from("sections"),
