@@ -18,7 +18,7 @@ use operation_protocol::{
 };
 use serde::Serialize;
 use sqlx::PgPool;
-use temporal_web_fetch::{crawl, page};
+use temporal_web_fetch::{archive, crawl, page};
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_macros::{activities, workflow, workflow_methods};
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
@@ -31,7 +31,7 @@ use temporalio_sdk::{
 use url::Url;
 use uuid::Uuid;
 use web_fetch_contracts::operation_owner_schema_json::{
-    decode_web_request, validate_web_owner_request, verify_web_result_bytes, web_owner_schemas,
+    decode_web_request, decode_web_result_bytes, validate_web_owner_request, web_owner_schemas,
     WebRequestV1,
 };
 use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
@@ -264,15 +264,20 @@ impl WebActivities {
             .map_err(|_| terminal("web.owner.receipt_read_failed"))
     }
 
-    fn result(
+    async fn result(
         &self,
         invocation: &OwnerInvocationV1,
         request: &WebRequestV1,
         payload: Vec<u8>,
         sha: &str,
     ) -> Result<OwnerResultV1, ActivityError> {
-        verify_web_result_bytes(request, &payload)
+        let output = decode_web_result_bytes(request, &payload)
             .map_err(|_| terminal("web.owner.result_invalid"))?;
+        let root = self.archive_root.clone();
+        tokio::task::spawn_blocking(move || archive::verify_archived_output_v1(&root, &output))
+            .await
+            .map_err(|_| terminal("web.owner.archive_readback_failed"))?
+            .map_err(|_| terminal("web.owner.archive_readback_failed"))?;
         let checked = &invocation.checked_dispatch;
         let contract =
             contract(&checked.operation).map_err(|_| terminal("web.owner.result_invalid"))?;
@@ -345,6 +350,12 @@ impl WebActivities {
         let checked = &invocation.checked_dispatch;
         let run = Uuid::parse_str(&checked.scope.run_id)
             .map_err(|_| terminal("web.owner.invalid_scope"))?;
+        // A missing/untrusted archive is rejected before the one-use permit.
+        let root = self.archive_root.clone();
+        tokio::task::spawn_blocking(move || archive::check_archive_root(&root))
+            .await
+            .map_err(|_| terminal("web.owner.archive_unavailable"))?
+            .map_err(|_| terminal("web.owner.archive_unavailable"))?;
         let mut preclaim = self.pool.begin().await.map_err(read_error)?;
         let begin: BeginResult = sqlx::query_as(
             "SELECT * FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
@@ -373,7 +384,7 @@ impl WebActivities {
                 if sha != self.result_sha(&bytes).await? {
                     return Err(terminal("web.owner.receipt_conflict"));
                 }
-                self.result(invocation, &request, bytes, &sha)
+                self.result(invocation, &request, bytes, &sha).await
             }
             Decision::First(permit, policy) => {
                 // All network and archive I/O stays off the async SDK
@@ -386,7 +397,9 @@ impl WebActivities {
                         .map_err(|_| terminal("web.owner.outcome_unknown"))?
                         .map_err(|_| terminal("web.owner.capture_or_archive_failed"))?;
                 let sha = self.result_sha(&payload).await?;
-                let result = self.result(invocation, &request, payload.clone(), &sha)?;
+                let result = self
+                    .result(invocation, &request, payload.clone(), &sha)
+                    .await?;
                 let mut confirmation = self.pool.begin().await.map_err(read_error)?;
                 let stored: String =
                     sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
@@ -503,10 +516,7 @@ async fn run_worker() -> Result<()> {
     let archive_root = PathBuf::from(
         std::env::var_os("WEB_OWNER_ARCHIVE_ROOT").context("private archive root required")?,
     );
-    ensure!(
-        archive_root.is_absolute() && archive_root.is_dir(),
-        "private archive root not provisioned"
-    );
+    archive::check_archive_root(&archive_root).context("private archive root not provisioned")?;
     let dsn = std::env::var("WEB_OWNER_DATABASE_URL").context("independent owner DSN required")?;
     let pool = PgPool::connect(&dsn)
         .await

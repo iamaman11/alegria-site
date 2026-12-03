@@ -15,6 +15,7 @@ use web_fetch_contracts::site_crawl::{
 };
 
 const ARCHIVE_DIRECTORY: &str = "web-page-snapshots-v1";
+const MAX_EVIDENCE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,6 +172,155 @@ pub(crate) fn persist_captured_site_v1(
         return Err(SiteCrawlFailureV1::ResultTooLarge);
     }
     Ok(result)
+}
+
+/// Validate the private archive before admitting a network effect.
+pub fn check_archive_root(root: &Path) -> io::Result<()> {
+    if !root.is_absolute() {
+        return Err(invalid_data("operator archive root must be absolute"));
+    }
+    validate_private_archive_root(root)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadSourceEvidenceV1 {
+    revision: u16,
+    visited_urls: Vec<String>,
+    robots_by_url: std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
+}
+
+struct SnapshotRef<'a> {
+    tenant: &'a str,
+    source_url: &'a str,
+    final_url: &'a str,
+    snapshot_key: &'a str,
+    evidence_key: &'a str,
+    content_hash: &'a str,
+    body_bytes: u32,
+    robots_hash: &'a str,
+    redirect_hash: &'a str,
+}
+
+fn canonical_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Recheck content-addressed paths, raw bytes and the complete source
+/// evidence. No caller path, symlink or network read can substitute for
+/// the originally persisted page. Used before first receipt and readback.
+fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
+    check_archive_root(root)?;
+    if !canonical_digest(snapshot.content_hash)
+        || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
+    {
+        return Err(invalid_data("invalid archived snapshot identity"));
+    }
+    let tenant = blake3::hash(snapshot.tenant.as_bytes()).to_hex().to_string();
+    let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
+    let expected_key = format!("{prefix}{}.html", snapshot.content_hash);
+    if snapshot.snapshot_key != expected_key {
+        return Err(invalid_data("snapshot key differs from tenant and digest"));
+    }
+    let evidence_hash = snapshot
+        .evidence_key
+        .strip_prefix(&prefix)
+        .and_then(|value| value.strip_suffix(".evidence.json"))
+        .filter(|value| canonical_digest(value))
+        .ok_or_else(|| invalid_data("evidence key differs from tenant and digest"))?;
+    validate_private_archive_root(&root.join(ARCHIVE_DIRECTORY))?;
+    validate_private_archive_root(&root.join(ARCHIVE_DIRECTORY).join(&tenant))?;
+    let html = root.join(&expected_key);
+    let evidence_path = root.join(snapshot.evidence_key);
+    if !fs::symlink_metadata(&html)?.file_type().is_file()
+        || !fs::symlink_metadata(&evidence_path)?.file_type().is_file()
+    {
+        return Err(invalid_data("archive entries must be regular files"));
+    }
+    verify_existing(&html, snapshot.content_hash, snapshot.body_bytes as usize)?;
+    let evidence_file = File::open(evidence_path)?;
+    let evidence_size = evidence_file.metadata()?.len();
+    if evidence_size == 0 || evidence_size > MAX_EVIDENCE_BYTES {
+        return Err(invalid_data("invalid archive evidence size"));
+    }
+    let mut bytes = Vec::with_capacity(evidence_size as usize);
+    evidence_file
+        .take(evidence_size + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != evidence_size || blake3::hash(&bytes).to_hex().as_str() != evidence_hash
+    {
+        return Err(invalid_data("archive evidence digest mismatch"));
+    }
+    let evidence: ReadSourceEvidenceV1 =
+        serde_json::from_slice(&bytes).map_err(|_| invalid_data("invalid source evidence"))?;
+    let canonical =
+        serde_json::to_vec(&evidence).map_err(|_| invalid_data("invalid source evidence"))?;
+    let robots = serde_json::to_vec(&evidence.robots_by_url)
+        .map_err(|_| invalid_data("invalid robots evidence"))?;
+    let redirects = serde_json::to_vec(&evidence.visited_urls)
+        .map_err(|_| invalid_data("invalid redirect evidence"))?;
+    if canonical != bytes
+        || evidence.revision != 1
+        || evidence.visited_urls.first().map(String::as_str) != Some(snapshot.source_url)
+        || evidence.visited_urls.last().map(String::as_str) != Some(snapshot.final_url)
+        || evidence.robots_by_url.len() != evidence.visited_urls.len()
+        || evidence
+            .visited_urls
+            .iter()
+            .any(|url| !evidence.robots_by_url.contains_key(url))
+        || blake3::hash(&robots).to_hex().as_str() != snapshot.robots_hash
+        || blake3::hash(&redirects).to_hex().as_str() != snapshot.redirect_hash
+    {
+        return Err(invalid_data("archive source evidence mismatch"));
+    }
+    Ok(())
+}
+
+pub fn verify_archived_output_v1(
+    root: &Path,
+    output: &web_fetch_contracts::operation_owner_schema_json::WebResultV1,
+) -> io::Result<()> {
+    use web_fetch_contracts::operation_owner_schema_json::WebResultV1;
+
+    match output {
+        WebResultV1::Page(page) => verify_snapshot(
+            root,
+            SnapshotRef {
+                tenant: &page.tenant_id,
+                source_url: &page.source_url,
+                final_url: &page.final_url,
+                snapshot_key: &page.snapshot_key,
+                evidence_key: &page.evidence_key,
+                content_hash: &page.content_hash,
+                body_bytes: page.body_bytes,
+                robots_hash: &page.robots_evidence_hash,
+                redirect_hash: &page.redirect_chain_hash,
+            },
+        ),
+        WebResultV1::Crawl(crawl) => {
+            check_archive_root(root)?;
+            for page in &crawl.pages {
+                verify_snapshot(
+                    root,
+                    SnapshotRef {
+                        tenant: &crawl.tenant_id,
+                        source_url: &page.target.url,
+                        final_url: &page.final_url,
+                        snapshot_key: &page.snapshot_key,
+                        evidence_key: &page.evidence_key,
+                        content_hash: &page.content_hash,
+                        body_bytes: page.body_bytes,
+                        robots_hash: &page.robots_evidence_hash,
+                        redirect_hash: &page.redirect_chain_hash,
+                    },
+                )?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn persist_immutable_bytes(

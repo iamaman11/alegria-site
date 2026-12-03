@@ -75,6 +75,8 @@ OWNER_HISTORY_MANIFEST = (RUST_ROOT / "crates" / "temporal_owner_history" / "Car
 OWNER_HISTORY_SOURCE = (OWNER_HISTORY_MANIFEST.parent / "src" / "lib.rs").resolve()
 OWNER_HISTORY_SDKS = frozenset({"temporalio-client", "temporalio-common"})
 WEB_FETCH_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_web_fetch" / "Cargo.toml").resolve()
+WEB_FETCH_OWNER_RUNTIME_SOURCE = (TEMPORAL_WEB_FETCH_SRC / "main.rs").resolve()
+WEB_FETCH_OWNER_RUNTIME_SDKS = EDITORIAL_PROVIDER_SDKS
 PURE_OWNER_RUNTIME_SOURCE_FILES = frozenset({
     (TEMPORAL_SEO_STEPS_PURE_SRC / "main.rs").resolve(),
     (TEMPORAL_TRUTH_PURE_SRC / "main.rs").resolve(),
@@ -217,7 +219,7 @@ MANIFEST_DEP_EXCEPTIONS = {
     SEMANTIC_PURE_OWNER_MANIFEST.resolve(): ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     OWNER_HISTORY_MANIFEST: OWNER_HISTORY_SDKS,
     EDITORIAL_PROVIDER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
-    WEB_FETCH_OWNER_MANIFEST: frozenset({"reqwest"}),
+    WEB_FETCH_OWNER_MANIFEST: WEB_FETCH_OWNER_RUNTIME_SDKS | {"reqwest"},
     (INTEGRATION_HARNESS_DIR / "Cargo.toml").resolve(): {
         "neo4rs",
         "qdrant-client",
@@ -644,6 +646,9 @@ def new_site_architect_owner_sdk_allowed(file_path: Path, pattern: re.Pattern[st
     ) or exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES,
         sdk_set=frozenset({"reqwest"}),
+    ) or exact_temporal_sdk_source_allowed(
+        file_path, pattern, exact_files=frozenset({WEB_FETCH_OWNER_RUNTIME_SOURCE}),
+        sdk_set=WEB_FETCH_OWNER_RUNTIME_SDKS,
     )
 
 
