@@ -12,6 +12,7 @@ web_fetch_contracts = { path = "../../crates/web_fetch_contracts" }
 reqwest = { workspace = true, features = ["blocking"] }
 scraper = { workspace = true }
 blake3 = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }

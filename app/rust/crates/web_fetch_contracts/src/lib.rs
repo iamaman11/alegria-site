@@ -68,6 +68,7 @@ pub struct WebFetchRequestV1 {
 pub struct WebPageSnapshotV1 {
     pub tenant_id: String,
     pub snapshot_key: String,
+    pub evidence_key: String,
     pub source_url: String,
     pub final_url: String,
     pub content_hash: String,

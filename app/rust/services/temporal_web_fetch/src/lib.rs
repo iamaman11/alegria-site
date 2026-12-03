@@ -8,4 +8,5 @@
 
 pub mod archive;
 pub mod crawl;
+pub mod page;
 pub mod transport;
