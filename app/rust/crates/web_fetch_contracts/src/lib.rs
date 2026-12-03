@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Host, Url};
 
+pub mod operation_owner_schema_json;
 pub mod runtime_policy;
 pub mod site_crawl;
 
@@ -62,7 +63,7 @@ pub struct WebFetchRequestV1 {
 /// Small owner output: HTML itself remains in an independently admitted
 /// immutable source store; raw content must not flood Temporal History.
 /// These fields are declarations until corroborated by owner/History proof.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WebPageSnapshotV1 {
     pub tenant_id: String,
@@ -97,10 +98,25 @@ pub enum WebFetchPolicyError {
     RedirectLimit,
 }
 
+/// Complete owner failure vocabulary; static policy checks keep their own
+/// narrower error type. No transport or archive failure becomes success.
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebPageFetchFailureV1 {
+    #[error(transparent)]
+    Transport(#[from] runtime_policy::RuntimeWebFetchError),
+    #[error("immutable source archive write failed")]
+    Archive,
+    #[error("owner clock is invalid")]
+    Clock,
+    #[error("page result exceeds the owner artifact envelope")]
+    ResultTooLarge,
+}
+
 impl Operation for WebPublicPageFetchV1 {
     type Input = WebFetchRequestV1;
     type Output = WebPageSnapshotV1;
-    type Failure = WebFetchPolicyError;
+    type Failure = WebPageFetchFailureV1;
 
     fn contract() -> OperationContract {
         OperationContract {
