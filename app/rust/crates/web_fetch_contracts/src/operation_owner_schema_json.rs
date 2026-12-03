@@ -18,7 +18,8 @@ use crate::site_crawl::{
     CrawlFrontierV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, WebSiteCrawlV1,
 };
 use crate::{
-    validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1, WebPublicPageFetchV1,
+    validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1,
+    WebPublicPageFetchV1,
 };
 
 #[derive(Debug, PartialEq, Eq, Error)]
