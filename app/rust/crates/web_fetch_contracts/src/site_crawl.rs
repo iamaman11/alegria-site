@@ -511,7 +511,9 @@ mod tests {
             "web.crawl_result"
         );
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
-        assert!(contract.effects.contains(&EffectId::from(CRAWL_EFFECT_ID_V1)));
+        assert!(contract
+            .effects
+            .contains(&EffectId::from(CRAWL_EFFECT_ID_V1)));
         assert!(!contract
             .effects
             .contains(&EffectId::from(crate::EFFECT_ID_V1)));
