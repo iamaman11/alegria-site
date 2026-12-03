@@ -75,6 +75,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<RedactEditorialPii>()?;
     catalog.register::<AssessEditorialContentContract>()?;
     catalog.register::<AssessEditorialDraftQuality>()?;
+    catalog.register::<AssessEditorialPageAdmissibility>()?;
     Ok(catalog)
 }
 
@@ -1311,6 +1312,239 @@ impl OwnerPureOperation for AssessEditorialDraftQuality {
     }
 }
 
+/// ED-05: conditional page readiness with independent, caller-supplied
+/// facts and assessments. The existing page policy remains the authority
+/// for its historical roles. This check is not a CMS or release admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageLifecycleV1 {
+    Planned,
+    Active,
+    Published,
+    Blocked,
+    Stale,
+    Deprecated,
+    NeedsRebuild,
+}
+
+impl EditorialPageLifecycleV1 {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Active => "active",
+            Self::Published => "published",
+            Self::Blocked => "blocked",
+            Self::Stale => "stale",
+            Self::Deprecated => "deprecated",
+            Self::NeedsRebuild => "needs_rebuild",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageGapV1 {
+    pub page_node_key: String,
+    pub status: String,
+    pub reason_code: String,
+    pub missing_topic: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageAdmissibilityInputV1 {
+    pub page_node_key: String,
+    pub revision_id: String,
+    pub lifecycle: EditorialPageLifecycleV1,
+    pub canonical_slug: String,
+    pub canonical_url_path: String,
+    pub required_roles: Vec<String>,
+    pub support: Vec<seo_domain::draft_quality::operations::VerifiedSupportInput>,
+    pub gaps: Vec<EditorialPageGapV1>,
+    pub contract_assessment: EditorialContractAssessmentV1,
+    pub quality_assessment: EditorialQualityAssessmentV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageAdmissibilityStatusV1 {
+    Retired,
+    Blocked,
+    ConditionallyEligible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditorialPageAdmissibilityIssueV1 {
+    PagePolicyBlocked { detail: String },
+    ContentContractNeedsRevision,
+    DraftQualityNeedsRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageAdmissibilityOutputV1 {
+    pub page_node_key: String,
+    pub revision_id: String,
+    pub status: EditorialPageAdmissibilityStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub issues: Vec<EditorialPageAdmissibilityIssueV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageAdmissibilityFailureV1 {
+    InvalidPage,
+    InvalidBrief,
+    InconsistentAssessment,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialPageAdmissibilityFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPage => write!(f, "invalid page identity or canonical path"),
+            Self::InvalidBrief => write!(f, "required roles must be explicit and unique"),
+            Self::InconsistentAssessment => write!(f, "inconsistent supplied assessment"),
+            Self::InputLimitExceeded => write!(f, "page assessment exceeds collection limits"),
+        }
+    }
+}
+
+impl Error for EditorialPageAdmissibilityFailureV1 {}
+
+pub struct AssessEditorialPageAdmissibility;
+
+impl Operation for AssessEditorialPageAdmissibility {
+    type Input = EditorialPageAdmissibilityInputV1;
+    type Output = EditorialPageAdmissibilityOutputV1;
+    type Failure = EditorialPageAdmissibilityFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.page_admissibility.check",
+            "editorial.page_admissibility_input",
+            "editorial.admissibility",
+        )
+    }
+}
+
+impl OwnerPureOperation for AssessEditorialPageAdmissibility {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::editorial::VerifiedSupport;
+        use seo_domain::page_readiness::{page_admissibility, ContentGap, PageAdmissibility, PageNode};
+
+        let contract = &input.contract_assessment;
+        let quality = &input.quality_assessment;
+        if input.required_roles.len() > 64
+            || input.support.len() > 256
+            || input.gaps.len() > 256
+            || contract.missing_required_roles.len() > 64
+            || contract.violations.len() > 256
+            || quality.diagnostics.len() > 256
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InputLimitExceeded);
+        }
+        let valid_identity = |value: &str| {
+            !value.is_empty() && value.len() <= 256 && value.trim() == value
+        };
+        if !valid_identity(&input.page_node_key)
+            || !valid_identity(&input.revision_id)
+            || !valid_identity(&input.canonical_slug)
+            || input.canonical_slug.contains('/')
+            || !input.canonical_url_path.starts_with('/')
+            || input.canonical_url_path.starts_with("//")
+            || input.canonical_url_path.len() > 2048
+            || input
+                .canonical_url_path
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\'))
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InvalidPage);
+        }
+        let mut roles = BTreeSet::new();
+        if input.required_roles.is_empty()
+            || input
+                .required_roles
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !roles.insert(role.as_str()))
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InvalidBrief);
+        }
+        let contract_pass = contract.status == EditorialContractStatusV1::StructurallyConsistent;
+        let quality_pass = quality.status == EditorialQualityStatusV1::ConditionallyConsistent;
+        if contract_pass
+            != (contract.missing_required_roles.is_empty() && contract.violations.is_empty())
+            || quality_pass != quality.diagnostics.is_empty()
+            || (quality_pass && quality.unsupported_claims != 0)
+            || contract
+                .missing_required_roles
+                .iter()
+                .any(|role| !roles.contains(role.as_str()))
+        {
+            return Err(EditorialPageAdmissibilityFailureV1::InconsistentAssessment);
+        }
+        let support = input
+            .support
+            .iter()
+            .map(|entry| VerifiedSupport {
+                role_type: &entry.role_type,
+                support_ref: &entry.support_ref,
+                fragment_text: &entry.fragment_text,
+                freshness_class: &entry.freshness_class,
+                source_url: &entry.source_url,
+            })
+            .collect::<Vec<_>>();
+        let gaps = input
+            .gaps
+            .iter()
+            .map(|gap| ContentGap {
+                page_node_key: &gap.page_node_key,
+                status: &gap.status,
+                reason_code: &gap.reason_code,
+                missing_topic: &gap.missing_topic,
+            })
+            .collect::<Vec<_>>();
+        let page = page_admissibility(
+            PageNode {
+                page_node_key: &input.page_node_key,
+                lifecycle_state: input.lifecycle.as_str(),
+                canonical_slug: &input.canonical_slug,
+                canonical_url_path: &input.canonical_url_path,
+            },
+            &input.required_roles,
+            &support,
+            &gaps,
+            true,
+        );
+        let mut issues = Vec::new();
+        if !contract_pass {
+            issues.push(EditorialPageAdmissibilityIssueV1::ContentContractNeedsRevision);
+        }
+        if !quality_pass {
+            issues.push(EditorialPageAdmissibilityIssueV1::DraftQualityNeedsRevision);
+        }
+        let status = match page {
+            PageAdmissibility::Retired => EditorialPageAdmissibilityStatusV1::Retired,
+            PageAdmissibility::Blocked(detail) => {
+                issues.push(EditorialPageAdmissibilityIssueV1::PagePolicyBlocked { detail });
+                EditorialPageAdmissibilityStatusV1::Blocked
+            }
+            PageAdmissibility::Eligible if issues.is_empty() => {
+                EditorialPageAdmissibilityStatusV1::ConditionallyEligible
+            }
+            PageAdmissibility::Eligible => EditorialPageAdmissibilityStatusV1::Blocked,
+        };
+        Ok(EditorialPageAdmissibilityOutputV1 {
+            page_node_key: input.page_node_key.clone(),
+            revision_id: input.revision_id.clone(),
+            status,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            issues,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,6 +1579,9 @@ mod tests {
         typed_schema::<EditorialQualityInputV1>();
         typed_schema::<EditorialQualityAssessmentV1>();
         typed_schema::<EditorialQualityFailureV1>();
+        typed_schema::<EditorialPageAdmissibilityInputV1>();
+        typed_schema::<EditorialPageAdmissibilityOutputV1>();
+        typed_schema::<EditorialPageAdmissibilityFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
@@ -1355,6 +1592,7 @@ mod tests {
             RedactEditorialPii::contract(),
             AssessEditorialContentContract::contract(),
             AssessEditorialDraftQuality::contract(),
+            AssessEditorialPageAdmissibility::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -1363,7 +1601,62 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 9);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 10);
+    }
+
+    #[test]
+    fn page_admissibility_respects_policy_and_untrusted_assessments() {
+        let mut input = EditorialPageAdmissibilityInputV1 {
+            page_node_key: "kitchen".into(),
+            revision_id: "revision-1".into(),
+            lifecycle: EditorialPageLifecycleV1::Planned,
+            canonical_slug: "kitchen".into(),
+            canonical_url_path: "/kitchen/".into(),
+            required_roles: vec!["overview".into()],
+            support: vec![seo_domain::draft_quality::operations::VerifiedSupportInput {
+                support_ref: "source-1".into(),
+                fragment_text: "Five years".into(),
+                role_type: "warranty".into(),
+                freshness_class: "fresh".into(),
+                source_url: "https://example.test/warranty".into(),
+            }],
+            gaps: Vec::new(),
+            contract_assessment: EditorialContractAssessmentV1 {
+                status: EditorialContractStatusV1::StructurallyConsistent,
+                evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+                missing_required_roles: Vec::new(),
+                violations: Vec::new(),
+            },
+            quality_assessment: EditorialQualityAssessmentV1 {
+                policy: EditorialQualityPolicyV1::ExistingTypedEditorial,
+                status: EditorialQualityStatusV1::ConditionallyConsistent,
+                evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+                supported_claims: 1,
+                unsupported_claims: 0,
+                diagnostics: Vec::new(),
+            },
+        };
+        let output = AssessEditorialPageAdmissibility::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialPageAdmissibilityStatusV1::ConditionallyEligible);
+        assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+        input.support[0].freshness_class = "stale".into();
+        let output = AssessEditorialPageAdmissibility::evaluate(&input).unwrap();
+        assert_eq!(output.status, EditorialPageAdmissibilityStatusV1::Blocked);
+        assert!(matches!(
+            &output.issues[0],
+            EditorialPageAdmissibilityIssueV1::PagePolicyBlocked { detail }
+                if detail.contains("page_missing_verified_support")
+        ));
+        input.lifecycle = EditorialPageLifecycleV1::Deprecated;
+        assert_eq!(
+            AssessEditorialPageAdmissibility::evaluate(&input).unwrap().status,
+            EditorialPageAdmissibilityStatusV1::Retired
+        );
+        input.quality_assessment.unsupported_claims = 1;
+        assert_eq!(
+            AssessEditorialPageAdmissibility::evaluate(&input),
+            Err(EditorialPageAdmissibilityFailureV1::InconsistentAssessment)
+        );
     }
 
     #[test]

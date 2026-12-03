@@ -528,12 +528,13 @@ mod tests {
         OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use seo_steps::owner_pure_operations::{
-        AssessEditorialContentContract, AssessEditorialDraftQuality, BuildInformationArchitecture,
-        ExtractProceduralRules, NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
+        AssessEditorialContentContract, AssessEditorialDraftQuality,
+        AssessEditorialPageAdmissibility, BuildInformationArchitecture, ExtractProceduralRules,
+        NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 9] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 10] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -564,6 +565,10 @@ mod tests {
             (
                 AssessEditorialDraftQuality::contract().reference,
                 br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#,
+            ),
+            (
+                AssessEditorialPageAdmissibility::contract().reference,
+                br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#,
             ),
         ]
     }

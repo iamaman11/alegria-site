@@ -113,7 +113,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         OwnerPureOperation, RecommendInternalLinks, RedactEditorialPii, EditorialPiiOutputV1,
         EditorialPiiCoverageV1, AssessEditorialContentContract, EditorialContractAssessmentV1,
         EditorialContractStatusV1, EditorialContractEvidenceV1, AssessEditorialDraftQuality,
-        EditorialQualityAssessmentV1, EditorialQualityStatusV1,
+        EditorialQualityAssessmentV1, EditorialQualityStatusV1, AssessEditorialPageAdmissibility,
+        EditorialPageAdmissibilityOutputV1, EditorialPageAdmissibilityStatusV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -121,7 +122,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 9);
+    assert_eq!(schemas.len(), 10);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     let tree = BuildInformationArchitecture::evaluate(
         &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
@@ -167,6 +168,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             AssessEditorialDraftQuality::contract(),
             br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            AssessEditorialPageAdmissibility::contract(),
+            br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -303,6 +309,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
                 assert!(output.diagnostics.iter().any(|v| v.code == "missing_required_sections"));
                 assert!(output.diagnostics.iter().any(|v| v.code == "missing_claim_ledger"));
+            },
+            9 => {
+                let output: EditorialPageAdmissibilityOutputV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.status, EditorialPageAdmissibilityStatusV1::Blocked);
+                assert_eq!(output.revision_id, "revision-1");
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+                assert!(!output.issues.is_empty());
             },
             _ => unreachable!(),
         }

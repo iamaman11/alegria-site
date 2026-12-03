@@ -17,12 +17,12 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    AssessEditorialContentContract, AssessEditorialDraftQuality, BuildInformationArchitecture,
-    BuildSeoOpportunities, EditorialContractFailureV1, EditorialPiiFailureV1,
-    EditorialQualityFailureV1, ExtractProceduralRules, NormalizeSerpQueries,
-    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
-    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
-    SerpNormalizeFailureV1,
+    AssessEditorialContentContract, AssessEditorialDraftQuality, AssessEditorialPageAdmissibility,
+    BuildInformationArchitecture, BuildSeoOpportunities, EditorialContractFailureV1,
+    EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1, EditorialQualityFailureV1,
+    ExtractProceduralRules, NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation,
+    PlanningFailureV1, PrepareOpportunityInput, PrepareOpportunityInputFailureV1,
+    RecommendInternalLinks, RedactEditorialPii, SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +83,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &AssessEditorialDraftQuality::contract().reference {
         return evaluate::<AssessEditorialDraftQuality>(payload);
+    }
+    if operation == &AssessEditorialPageAdmissibility::contract().reference {
+        return evaluate::<AssessEditorialPageAdmissibility>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -262,6 +265,15 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<AssessEditorialPageAdmissibility>(descriptor::<
+            EditorialPageAdmissibilityFailureV1,
+        >(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.page_admissibility_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -277,7 +289,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 9);
+        assert_eq!(schemas.len(), 10);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -289,6 +301,7 @@ mod tests {
                 RedactEditorialPii::contract(),
                 AssessEditorialContentContract::contract(),
                 AssessEditorialDraftQuality::contract(),
+                AssessEditorialPageAdmissibility::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -324,6 +337,7 @@ mod tests {
             RedactEditorialPii::contract().reference,
             AssessEditorialContentContract::contract().reference,
             AssessEditorialDraftQuality::contract().reference,
+            AssessEditorialPageAdmissibility::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -334,6 +348,27 @@ mod tests {
             );
             assert_ne!(schema, Value::Bool(false));
         }
+    }
+
+    #[test]
+    fn page_admissibility_wire_rejects_forged_authority_and_unknown_lifecycle() {
+        let op = AssessEditorialPageAdmissibility::contract().reference;
+        let payload = br#"{"page_node_key":"kitchen","revision_id":"revision-1","lifecycle":"planned","canonical_slug":"kitchen","canonical_url_path":"/kitchen/","required_roles":["overview"],"support":[],"gaps":[],"contract_assessment":{"status":"structurally_consistent","evidence_basis":"caller_supplied","missing_required_roles":[],"violations":[]},"quality_assessment":{"policy":"existing_typed_editorial","status":"conditionally_consistent","evidence_basis":"caller_supplied","supported_claims":1,"unsupported_claims":0,"diagnostics":[]}}"#;
+        assert!(execute_seo_steps_pure(&op, payload).is_ok());
+        let invalid = String::from_utf8(payload.to_vec())
+            .unwrap()
+            .replace("\"planned\"", "\"ready_to_publish\"");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, invalid.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+        let forged = String::from_utf8(payload.to_vec())
+            .unwrap()
+            .replace("\"caller_supplied\"", "\"verified\"");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
     }
 
     #[test]
