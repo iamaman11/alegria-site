@@ -927,6 +927,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["runtime_binaries"], {
             "INTEGRATION_PG_EFFECT_WORKER_BIN": "temporal_pg_effects",
             "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
+            "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
         })
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
             "temporal_orchestrator_legacy_qdrant_v1": "temporal_orchestrator",

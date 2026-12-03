@@ -217,35 +217,7 @@ impl PrepareEntitySpanInput {
 // Preserve the existing public name, wire schema and operation fingerprint.
 pub use source_section_contracts::HtmlSnapshotV1;
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocumentSectionV1 {
-    pub heading_path: String,
-    pub heading_level: usize,
-    pub section_order: usize,
-    pub section_type: DocumentSectionTypeV1,
-    pub content_md: String,
-    pub content_hash: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DocumentSectionTypeV1 {
-    Fees,
-    Documents,
-    Timelines,
-    WhereToApply,
-    Appointment,
-    Eligibility,
-    Steps,
-    Other,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocumentSectionsV1 {
-    pub sections: Vec<DocumentSectionV1>,
-}
+pub use source_section_contracts::{DocumentSectionTypeV1, DocumentSectionV1, DocumentSectionsV1};
 
 pub struct SectionHtml;
 

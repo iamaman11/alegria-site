@@ -395,7 +395,9 @@ PG_V3_TEMPORAL_RUNTIME_BINARIES = {
 PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
+    "-p", "temporal_acquisition_pure",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
+    "--bin", "temporal_acquisition_pure",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -503,6 +505,7 @@ ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES = {
 PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     **PG_V3_TEMPORAL_RUNTIME_BINARIES,
     "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
+    "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
 }
 
 # A13 reads only admissible, unscoped verified facts from disposable PostgreSQL
@@ -1227,6 +1230,11 @@ SUITE_OWNERS = {
             "app/db/migrations/20261203_0001_truth_source_policy_confirmation.sql",
             "app/db/migrations/20261203_0002_truth_run_context_observation.sql",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
+            "app/rust/crates/source_section_contracts/src/lib.rs",
+            "app/rust/crates/acquisition/src/operations.rs",
+            "app/rust/crates/acquisition/src/html_sections.rs",
+            "app/rust/services/temporal_acquisition_pure/src/main.rs",
+            "app/rust/crates/temporal_owner_history/src/lib.rs",
             "app/rust/crates/postgres_store/src/truth_source_observation.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/db/schema.sql",

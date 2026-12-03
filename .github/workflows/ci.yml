@@ -2073,8 +2073,8 @@ jobs:
   # business step or a way to skip any selected full-scope test.
   rust-pg-e2e:
     name: rust-pg-e2e (${{ matrix.shard }})
-    needs: [impact, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
+    needs: [impact, architecture-and-rust, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.architecture-and-rust.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -2106,6 +2106,11 @@ jobs:
         with:
           name: rust-e2e-legacy-qdrant-parent-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/legacy_qdrant_parent
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 'verify_d'
+        with:
+          name: rust-e2e-acquisition-pure-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/acquisition_pure
       - name: Authenticate PG and generic and historical parent executables from exact source
         shell: bash
         run: |
@@ -2127,6 +2132,12 @@ jobs:
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json --suite-job architecture-and-rust \
             --execute-precompiled-e2e --e2e-shard '${{ matrix.shard }}'
+      - name: Authenticate exact Acquisition executable for PG Truth composition
+        if: matrix.shard == 'verify_d'
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind acquisition_pure --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/acquisition_pure"
       - name: Provision root-owned native DAG route directory for PG Truth
         if: matrix.shard == 'verify_d'
         shell: bash

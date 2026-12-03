@@ -2308,6 +2308,7 @@ dependencies = [
  "postgres_store",
  "serde_json",
  "serial_test",
+ "source_section_contracts",
  "sqlx",
  "temporalio-client",
  "temporalio-common",
