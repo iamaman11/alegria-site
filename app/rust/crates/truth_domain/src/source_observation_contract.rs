@@ -15,6 +15,8 @@ pub const OPERATION_ID: &str = "pg.truth_source.observe";
 pub const OWNER_ID: &str = "postgres_store";
 pub const INPUT_PORT: &str = "lookup";
 pub const OUTPUT_PORT: &str = "observation";
+pub const HTML_PORT: &str = "html_snapshot";
+pub use source_section_contracts::HtmlSnapshotV1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -32,10 +34,22 @@ pub struct TruthSourceObservationV1 {
     pub source: FactSourceV1,
     pub section_text: String,
     pub section_hash: String,
+    pub section_order: usize,
+    pub heading_path: String,
+    pub heading_level: usize,
+    pub section_type: String,
     pub confirmation_id: String,
     pub policy_hash: String,
     pub policy: FactSourcePolicyV1,
     pub freshness: FactFreshnessV1,
+}
+
+/// Two separately typed ports from one consistent PostgreSQL observation.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthSourceObservationPortsV1 {
+    pub observation: TruthSourceObservationV1,
+    pub html_snapshot: HtmlSnapshotV1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -86,7 +100,7 @@ pub struct ObserveTruthSourceV1;
 
 impl Operation for ObserveTruthSourceV1 {
     type Input = TruthSourceLookupV1;
-    type Output = TruthSourceObservationV1;
+    type Output = TruthSourceObservationPortsV1;
     type Failure = TruthSourceReadFailureV1;
 
     fn contract() -> OperationContract {
@@ -103,13 +117,19 @@ impl Operation for ObserveTruthSourceV1 {
                     revision: 1,
                 },
             )]),
-            outputs: BTreeMap::from([(
-                PortId::from(OUTPUT_PORT),
-                ArtifactSchema {
-                    id: "truth.pg_source_observation".into(),
-                    revision: 1,
-                },
-            )]),
+            outputs: BTreeMap::from([
+                (
+                    PortId::from(OUTPUT_PORT),
+                    ArtifactSchema {
+                        id: "truth.pg_source_observation".into(),
+                        revision: 1,
+                    },
+                ),
+                (
+                    PortId::from(HTML_PORT),
+                    source_section_contracts::html_snapshot_schema(),
+                ),
+            ]),
             invalidates: BTreeSet::new(),
             effects: BTreeSet::from([EffectId(OPERATION_ID.into())]),
             // External read has no mutation; retry is still disabled by the

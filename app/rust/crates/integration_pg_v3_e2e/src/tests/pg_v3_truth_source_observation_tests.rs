@@ -122,8 +122,8 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     .unwrap();
     let page_id: i64 = sqlx::query_scalar(
         "INSERT INTO raw.pages(url,domain,dtype,status_code,raw_html,raw_html_bytes,
-                               content_hash,tenant_id,final_url)
-         VALUES ($1,'example.test','html',200,$2,$3,$4,$5,$1) RETURNING id",
+                               content_hash,tenant_id,final_url,content_type)
+         VALUES ($1,'example.test','html',200,$2,$3,$4,$5,$1,'text/html') RETURNING id",
     )
     .bind(&source_key)
     .bind(&html)
@@ -134,8 +134,9 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     .await
     .unwrap();
     let section_id: i64 = sqlx::query_scalar(
-        "INSERT INTO raw.sections(page_id,content_md,content_hash,tenant_id)
-         VALUES ($1,$2,$3,$4) RETURNING id",
+        "INSERT INTO raw.sections(page_id,content_md,content_hash,tenant_id,
+                                  section_order,heading_path,heading_level,section_type)
+         VALUES ($1,$2,$3,$4,0,'root',0,'other') RETURNING id",
     )
     .bind(page_id)
     .bind(section_text)
@@ -579,7 +580,10 @@ async fn pg_v3_truth_source_native_temporal(
                 inputs: BTreeMap::from([("lookup".into(), ArtifactBinding::External {
                     artifact: "lookup".into(),
                 })]),
-                outputs: BTreeMap::from([("observation".into(), "result".into())]),
+                outputs: BTreeMap::from([
+                    ("observation".into(), "result".into()),
+                    ("html_snapshot".into(), "html".into()),
+                ]),
                 after: BTreeSet::new(),
                 permitted_effects: contract.effects.clone(),
             }],
@@ -664,6 +668,17 @@ async fn pg_v3_truth_source_native_temporal(
     assert_eq!(output.section_text, section_text);
     assert_eq!(output.confirmation_id, confirmation_id.to_string());
     assert_eq!(output.policy.trust_level, 5);
+    assert_eq!(output.section_order, 0);
+    assert_eq!(output.heading_path, "root");
+    assert_eq!(output.heading_level, 0);
+    assert_eq!(output.section_type, "other");
+    let captured: truth_domain::source_observation_contract::HtmlSnapshotV1 =
+        serde_json::from_slice(&result.artifacts[&"html".into()].payload).unwrap();
+    assert_eq!(captured.url, output.source.source_key);
+    assert_eq!(captured.html, format!("<html><p>{section_text}</p></html>"));
+    let page_hash = operation_protocol::owner_content_hash(captured.html.as_bytes());
+    assert!(output.source.snapshot_ref.ends_with(&format!(":{page_hash}")));
+    assert_eq!(result.artifacts[&"html".into()].scope, run.plan.scope);
     assert_eq!(result.artifacts[&"result".into()].scope, run.plan.scope);
     let proof = &result.produced_evidence[&"result".into()];
     assert_eq!(proof.payload_hash, operation_protocol::owner_content_hash(&result.artifacts[&"result".into()].payload));

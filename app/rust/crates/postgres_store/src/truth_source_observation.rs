@@ -15,8 +15,8 @@ use truth_domain::operations::{
     FactAuthorityClassV1, FactFreshnessV1, FactSourcePolicyV1, FactSourceV1, PureTruthOperation,
 };
 use truth_domain::source_observation_contract::{
-    ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1, TruthSourceReadFailureV1,
-    INPUT_PORT, OUTPUT_PORT,
+    HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
+    TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
 };
 use uuid::Uuid;
 
@@ -51,6 +51,11 @@ pub struct PgTruthSourceObservation {
     source: FactSourceV1,
     section_text: String,
     section_hash: String,
+    section_order: usize,
+    heading_path: String,
+    heading_level: usize,
+    section_type: String,
+    raw_html: String,
     confirmation_id: Uuid,
     policy_hash: String,
     policy: FactSourcePolicyV1,
@@ -292,6 +297,13 @@ fn decode_observation(
     };
     let page_id: i64 = row.try_get("page_id").map_err(database_error)?;
     let source_key: String = row.try_get("source_key").map_err(database_error)?;
+    let section_order: i32 = row.try_get("section_order").map_err(database_error)?;
+    let heading_level: i16 = row.try_get("heading_level").map_err(database_error)?;
+    let heading_path: String = row.try_get("heading_path").map_err(database_error)?;
+    let section_type: String = row.try_get("section_type").map_err(database_error)?;
+    if section_order < 0 || !(0..=4).contains(&heading_level) || heading_path.trim().is_empty() {
+        return Err(Error::SourceUnavailable);
+    }
 
     Ok(PgTruthSourceObservation {
         scope: scope.clone(),
@@ -303,6 +315,11 @@ fn decode_observation(
         },
         section_text,
         section_hash,
+        section_order: section_order as usize,
+        heading_path,
+        heading_level: heading_level as usize,
+        section_type,
+        raw_html,
         confirmation_id,
         policy_hash,
         policy: FactSourcePolicyV1 {
@@ -434,14 +451,23 @@ pub async fn execute_truth_source_owner(
         source: source.source().clone(),
         section_text: source.section_text().to_owned(),
         section_hash: source.section_hash().to_owned(),
+        section_order: source.section_order,
+        heading_path: source.heading_path.clone(),
+        heading_level: source.heading_level,
+        section_type: source.section_type.clone(),
         confirmation_id: source.confirmation_id().to_string(),
         policy_hash: source.policy_hash().to_owned(),
         policy: source.policy().clone(),
         freshness: source.freshness(),
     };
     let payload = serde_json::to_vec(&output).map_err(|_| Failure::InvalidRequest)?;
+    let html_payload = serde_json::to_vec(&HtmlSnapshotV1 {
+        url: source.source().source_key.clone(),
+        html: source.raw_html.clone(),
+    })
+    .map_err(|_| Failure::InvalidRequest)?;
     // OwnerResult serializes bytes as an array; bound the entire envelope too.
-    if payload.len() > DAG_MAX_RESULT_BYTES {
+    if payload.len().saturating_add(html_payload.len()) > DAG_MAX_RESULT_BYTES {
         return Err(Failure::ResultTooLarge);
     }
     let receipt_bytes = serde_json::to_vec(&(
@@ -450,21 +476,34 @@ pub async fn execute_truth_source_owner(
         observed.plan_hash(),
         &output.confirmation_id,
         owner_content_hash(&payload),
+        owner_content_hash(&html_payload),
     ))
     .map_err(|_| Failure::InvalidRequest)?;
     let contract = ObserveTruthSourceV1::contract();
     let port = PortId::from(OUTPUT_PORT);
+    let html = PortId::from(HTML_PORT);
     let result = OwnerResultV1 {
         dispatch_execution_key: invocation.checked_dispatch.execution_key.clone(),
-        outputs: std::collections::BTreeMap::from([(
-            port.clone(),
-            AdmittedArtifactV1 {
-                schema: contract.outputs[&port].clone(),
-                scope: request.scope,
-                provenance: "pg.truth_source.observed_v1".into(),
-                payload,
-            },
-        )]),
+        outputs: std::collections::BTreeMap::from([
+            (
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.outputs[&port].clone(),
+                    scope: request.scope.clone(),
+                    provenance: "pg.truth_source.observed_v1".into(),
+                    payload,
+                },
+            ),
+            (
+                html.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.outputs[&html].clone(),
+                    scope: request.scope,
+                    provenance: "pg.truth_source.observed_v1".into(),
+                    payload: html_payload,
+                },
+            ),
+        ]),
         receipt_bytes,
     };
     operation_protocol::enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Truth source result")

@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 operation_protocol = { path = "../operation_protocol" }
+source_section_contracts = { path = "../source_section_contracts" }
 schemars = { version = "1.2.3" }
 regex = { workspace = true }
 serde = { workspace = true }

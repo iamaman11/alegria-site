@@ -128,13 +128,14 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
 /// This is separate from the pure Truth owner inventory.
 pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     use crate::source_observation_contract::{
-        ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
-        TruthSourceReadFailureV1, INPUT_PORT, OUTPUT_PORT,
+        HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
+        TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
     };
 
     let contract = ObserveTruthSourceV1::contract();
     let input = PortId::from(INPUT_PORT);
     let output = PortId::from(OUTPUT_PORT);
+    let html = PortId::from(HTML_PORT);
     OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
         operation: contract.reference.clone(),
@@ -144,10 +145,16 @@ pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Ow
             input.clone(),
             descriptor::<TruthSourceLookupV1>(&contract.inputs[&input], false)?,
         )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<TruthSourceObservationV1>(&contract.outputs[&output], true)?,
-        )]),
+        outputs: BTreeMap::from([
+            (
+                output.clone(),
+                descriptor::<TruthSourceObservationV1>(&contract.outputs[&output], true)?,
+            ),
+            (
+                html.clone(),
+                descriptor::<HtmlSnapshotV1>(&contract.outputs[&html], true)?,
+            ),
+        ]),
         failure: descriptor::<TruthSourceReadFailureV1>(
             &ArtifactSchema {
                 id: "truth.source_read_failure".into(),

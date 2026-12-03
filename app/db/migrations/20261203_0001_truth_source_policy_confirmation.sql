@@ -151,7 +151,8 @@ RETURNS TABLE (
     page_id BIGINT, source_key TEXT, raw_html TEXT, page_hash TEXT,
     section_text TEXT, section_hash TEXT, confirmation_id UUID,
     policy_hash TEXT, authority_class TEXT, trust_level INTEGER,
-    independence_group_key TEXT, freshness TEXT
+    independence_group_key TEXT, freshness TEXT,
+    section_order INTEGER, heading_path TEXT, heading_level SMALLINT, section_type TEXT
 ) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog SET row_security = off AS $$
 BEGIN
@@ -171,7 +172,8 @@ BEGIN
                     THEN 'unknown'
                     WHEN p.snapshot_at + make_interval(days=>k.freshness_ttl_days)
                          <=statement_timestamp() THEN 'stale'
-                    ELSE 'fresh' END
+                    ELSE 'fresh' END,
+               s.section_order,s.heading_path,s.heading_level,s.section_type
         FROM raw.sections s JOIN raw.pages p ON p.id=s.page_id
         LEFT JOIN kb.sources k ON k.source_key=p.url AND k.status='active'
         LEFT JOIN pipeline.truth_source_policy_confirmations_v1 c
@@ -181,6 +183,10 @@ BEGIN
         WHERE s.id=p_section AND s.tenant_id=p_tenant AND p.tenant_id=p_tenant
           AND p.raw_html IS NOT NULL AND p.content_hash IS NOT NULL
           AND s.content_hash IS NOT NULL
+          AND s.section_order>=0 AND s.heading_level BETWEEN 0 AND 4
+          AND s.heading_path IS NOT NULL AND s.section_type IS NOT NULL
+          AND p.raw_html_bytes=octet_length(p.raw_html)
+          AND lower(btrim(split_part(p.content_type,';',1))) IN ('text/html','html')
           AND p.status_code BETWEEN 200 AND 299
           -- A requested URL does not confer authority on redirected content.
           -- Redirected snapshots need explicit final-origin provenance later.

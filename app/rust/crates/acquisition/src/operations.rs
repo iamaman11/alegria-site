@@ -214,14 +214,8 @@ impl PrepareEntitySpanInput {
     }
 }
 
-/// A captured HTML document. Fetching and authenticating the source is a
-/// separate owner responsibility.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HtmlSnapshotV1 {
-    pub url: String,
-    pub html: String,
-}
+// Preserve the existing public name, wire schema and operation fingerprint.
+pub use source_section_contracts::HtmlSnapshotV1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -268,7 +262,7 @@ impl Operation for SectionHtml {
         );
         contract.inputs = BTreeMap::from([(
             PortId::from("source"),
-            artifact_v1("evidence.html_snapshot"),
+            source_section_contracts::html_snapshot_schema(),
         )]);
         contract.outputs = BTreeMap::from([(
             PortId::from("sections"),

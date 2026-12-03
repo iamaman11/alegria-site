@@ -20,7 +20,8 @@ RETURNS TABLE (
     page_id BIGINT, source_key TEXT, raw_html TEXT, page_hash TEXT,
     section_text TEXT, section_hash TEXT, confirmation_id UUID,
     policy_hash TEXT, authority_class TEXT, trust_level INTEGER,
-    independence_group_key TEXT, freshness TEXT
+    independence_group_key TEXT, freshness TEXT,
+    section_order INTEGER, heading_path TEXT, heading_level SMALLINT, section_type TEXT
 ) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog SET row_security = off AS $$
 BEGIN
