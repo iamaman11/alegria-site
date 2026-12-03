@@ -17,11 +17,12 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::owner_pure_operations::{
-    AssessEditorialContentContract, BuildInformationArchitecture, BuildSeoOpportunities,
-    EditorialContractFailureV1, EditorialPiiFailureV1, ExtractProceduralRules,
-    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
-    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
-    RedactEditorialPii, SerpNormalizeFailureV1,
+    AssessEditorialContentContract, AssessEditorialDraftQuality, BuildInformationArchitecture,
+    BuildSeoOpportunities, EditorialContractFailureV1, EditorialPiiFailureV1,
+    EditorialQualityFailureV1, ExtractProceduralRules, NormalizeSerpQueries,
+    OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1, PrepareOpportunityInput,
+    PrepareOpportunityInputFailureV1, RecommendInternalLinks, RedactEditorialPii,
+    SerpNormalizeFailureV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +80,9 @@ pub fn execute_seo_steps_pure(
     }
     if operation == &AssessEditorialContentContract::contract().reference {
         return evaluate::<AssessEditorialContentContract>(payload);
+    }
+    if operation == &AssessEditorialDraftQuality::contract().reference {
+        return evaluate::<AssessEditorialDraftQuality>(payload);
     }
     Err(SeoStepsPureWireError::UnknownOperation)
 }
@@ -251,6 +255,13 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        owner_schema::<AssessEditorialDraftQuality>(descriptor::<EditorialQualityFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("editorial.quality_assessment_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
     ];
     Ok(entries
         .into_iter()
@@ -266,7 +277,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 8);
+        assert_eq!(schemas.len(), 9);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -277,6 +288,7 @@ mod tests {
                 RecommendInternalLinks::contract(),
                 RedactEditorialPii::contract(),
                 AssessEditorialContentContract::contract(),
+                AssessEditorialDraftQuality::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -311,6 +323,7 @@ mod tests {
             RecommendInternalLinks::contract().reference,
             RedactEditorialPii::contract().reference,
             AssessEditorialContentContract::contract().reference,
+            AssessEditorialDraftQuality::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)
@@ -321,6 +334,27 @@ mod tests {
             );
             assert_ne!(schema, Value::Bool(false));
         }
+    }
+
+    #[test]
+    fn editorial_quality_wire_requires_known_policy_and_rejects_authority() {
+        let op = AssessEditorialDraftQuality::contract().reference;
+        let input = br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#;
+        assert!(execute_seo_steps_pure(&op, input).is_ok());
+        let invalid = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("existing_typed_editorial", "publish_ready");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, invalid.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
+        let forged = String::from_utf8(input.to_vec())
+            .unwrap()
+            .replace("\"locale\":\"en\"", "\"locale\":\"en\",\"verified\":true");
+        assert_eq!(
+            validate_seo_steps_pure_input(&op, forged.as_bytes()),
+            Err(SeoStepsPureWireError::InvalidInput)
+        );
     }
 
     #[test]

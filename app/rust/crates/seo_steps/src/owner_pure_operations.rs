@@ -74,6 +74,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<RecommendInternalLinks>()?;
     catalog.register::<RedactEditorialPii>()?;
     catalog.register::<AssessEditorialContentContract>()?;
+    catalog.register::<AssessEditorialDraftQuality>()?;
     Ok(catalog)
 }
 
@@ -1198,6 +1199,116 @@ impl OwnerPureOperation for AssessEditorialContentContract {
     }
 }
 
+/// ED-04b: independent conditional QA, using the existing full domain
+/// policy. The policy's historical role/locale semantics remain explicit;
+/// caller supplied evidence never establishes authenticity or publish rights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialQualityPolicyV1 {
+    ExistingTypedEditorial,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialQualityInputV1 {
+    pub policy: EditorialQualityPolicyV1,
+    pub draft: seo_domain::draft_quality::operations::DraftQualityInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialQualityStatusV1 {
+    ConditionallyConsistent,
+    NeedsRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialQualityAssessmentV1 {
+    pub policy: EditorialQualityPolicyV1,
+    pub status: EditorialQualityStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub supported_claims: u32,
+    pub unsupported_claims: u32,
+    pub diagnostics: Vec<seo_domain::draft_quality::operations::DraftQualityDiagnostic>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialQualityFailureV1 {
+    InvalidBrief,
+    InputLimitExceeded,
+}
+
+impl fmt::Display for EditorialQualityFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBrief => write!(f, "quality check needs explicit locale and required roles"),
+            Self::InputLimitExceeded => write!(f, "draft quality input exceeds collection limits"),
+        }
+    }
+}
+
+impl Error for EditorialQualityFailureV1 {}
+
+pub struct AssessEditorialDraftQuality;
+
+impl Operation for AssessEditorialDraftQuality {
+    type Input = EditorialQualityInputV1;
+    type Output = EditorialQualityAssessmentV1;
+    type Failure = EditorialQualityFailureV1;
+
+    fn contract() -> OperationContract {
+        pure_contract(
+            "editorial.draft_quality.validate",
+            "editorial.quality_assessment_input",
+            "editorial.quality_assessment",
+        )
+    }
+}
+
+impl OwnerPureOperation for AssessEditorialDraftQuality {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use seo_domain::draft_quality::operations::ValidateDraftQuality;
+
+        let draft = &input.draft;
+        if draft.expected_required_sections.len() > 64
+            || draft.sections.len() > 128
+            || draft.blocks.len() > 128
+            || draft.claims.len() > 256
+            || draft.traceability.len() > 256
+            || draft.verified_support.len() > 256
+            || draft.supported_fragments.len() > 256
+        {
+            return Err(EditorialQualityFailureV1::InputLimitExceeded);
+        }
+        let mut roles = BTreeSet::new();
+        if draft.locale.trim().is_empty()
+            || draft.locale.trim() != draft.locale
+            || draft.expected_required_sections.is_empty()
+            || draft
+                .expected_required_sections
+                .iter()
+                .any(|role| !canonical_editorial_role(role) || !roles.insert(role.as_str()))
+        {
+            return Err(EditorialQualityFailureV1::InvalidBrief);
+        }
+        let result = ValidateDraftQuality::evaluate(draft);
+        Ok(EditorialQualityAssessmentV1 {
+            policy: input.policy,
+            status: if result.policy_passed {
+                EditorialQualityStatusV1::ConditionallyConsistent
+            } else {
+                EditorialQualityStatusV1::NeedsRevision
+            },
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            supported_claims: result.supported_claims,
+            unsupported_claims: result.unsupported_claims,
+            diagnostics: result.diagnostics,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1229,6 +1340,9 @@ mod tests {
         typed_schema::<EditorialContractInputV1>();
         typed_schema::<EditorialContractAssessmentV1>();
         typed_schema::<EditorialContractFailureV1>();
+        typed_schema::<EditorialQualityInputV1>();
+        typed_schema::<EditorialQualityAssessmentV1>();
+        typed_schema::<EditorialQualityFailureV1>();
         for contract in [
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
@@ -1238,6 +1352,7 @@ mod tests {
             RecommendInternalLinks::contract(),
             RedactEditorialPii::contract(),
             AssessEditorialContentContract::contract(),
+            AssessEditorialDraftQuality::contract(),
         ] {
             assert_eq!(contract.owner, OperationOwnerId::from("seo_steps"));
             assert_eq!(contract.idempotency, IdempotencyPolicy::Pure);
@@ -1246,7 +1361,34 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 8);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 9);
+    }
+
+    #[test]
+    fn editorial_quality_is_conditional_and_retains_domain_diagnostics() {
+        let mut input: EditorialQualityInputV1 = serde_json::from_str(
+            r#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#,
+        )
+        .unwrap();
+        let result = AssessEditorialDraftQuality::evaluate(&input).unwrap();
+        assert_eq!(result.status, EditorialQualityStatusV1::NeedsRevision);
+        assert_eq!(
+            result.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "missing_required_sections"));
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "missing_claim_ledger"));
+        input.draft.expected_required_sections.clear();
+        assert_eq!(
+            AssessEditorialDraftQuality::evaluate(&input),
+            Err(EditorialQualityFailureV1::InvalidBrief)
+        );
     }
 
     #[test]

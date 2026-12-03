@@ -112,7 +112,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         IaBuildInputV1, IaBuildOutputV1, LinkPlanInputV1, LinkPlanOutputV1,
         OwnerPureOperation, RecommendInternalLinks, RedactEditorialPii, EditorialPiiOutputV1,
         EditorialPiiCoverageV1, AssessEditorialContentContract, EditorialContractAssessmentV1,
-        EditorialContractStatusV1, EditorialContractEvidenceV1,
+        EditorialContractStatusV1, EditorialContractEvidenceV1, AssessEditorialDraftQuality,
+        EditorialQualityAssessmentV1, EditorialQualityStatusV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
     };
@@ -120,7 +121,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 8);
+    assert_eq!(schemas.len(), 9);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     let tree = BuildInformationArchitecture::evaluate(
         &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
@@ -161,6 +162,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(
             AssessEditorialContentContract::contract(),
             br#"{"required_roles":["warranty"],"content":{"blocks":[{"role":"warranty","block_type":"prose","heading":"Kitchen warranty","markdown":"Five years","required":false,"support_refs":[]}],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#.to_vec(),
+            &build_id,
+        ),
+        seo_steps_native_v2_case(
+            AssessEditorialDraftQuality::contract(),
+            br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#.to_vec(),
             &build_id,
         ),
     ];
@@ -290,6 +296,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
                 assert!(output.missing_required_roles.is_empty());
                 assert!(output.violations.iter().any(|v| v.code == "unsupported_factual_content_block"));
+            },
+            8 => {
+                let output: EditorialQualityAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.status, EditorialQualityStatusV1::NeedsRevision);
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+                assert!(output.diagnostics.iter().any(|v| v.code == "missing_required_sections"));
+                assert!(output.diagnostics.iter().any(|v| v.code == "missing_claim_ledger"));
             },
             _ => unreachable!(),
         }

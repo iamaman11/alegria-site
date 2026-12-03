@@ -528,12 +528,12 @@ mod tests {
         OWNER_INVOCATION_SCHEMA_REVISION, OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use seo_steps::owner_pure_operations::{
-        AssessEditorialContentContract, BuildInformationArchitecture, ExtractProceduralRules,
-        NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
+        AssessEditorialContentContract, AssessEditorialDraftQuality, BuildInformationArchitecture,
+        ExtractProceduralRules, NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 8] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 9] {
         [
             (
                 ExtractProceduralRules::contract().reference,
@@ -560,6 +560,10 @@ mod tests {
             (
                 AssessEditorialContentContract::contract().reference,
                 br#"{"required_roles":["warranty"],"content":{"blocks":[],"claims":[],"traceability":[],"links":[],"publish_links":null}}"#,
+            ),
+            (
+                AssessEditorialDraftQuality::contract().reference,
+                br#"{"policy":"existing_typed_editorial","draft":{"body_markdown":"","locale":"en","truth_snapshot_ref":"","schema_markup_json":"","sections":[],"expected_required_sections":["warranty"],"blocks":[],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"#,
             ),
         ]
     }
