@@ -182,6 +182,9 @@ BEGIN
           AND p.raw_html IS NOT NULL AND p.content_hash IS NOT NULL
           AND s.content_hash IS NOT NULL
           AND p.status_code BETWEEN 200 AND 299
+          -- A requested URL does not confer authority on redirected content.
+          -- Redirected snapshots need explicit final-origin provenance later.
+          AND p.final_url=p.url
           AND octet_length(p.raw_html)<=2097152 AND octet_length(s.content_md)<=2097152;
 END;
 $$;

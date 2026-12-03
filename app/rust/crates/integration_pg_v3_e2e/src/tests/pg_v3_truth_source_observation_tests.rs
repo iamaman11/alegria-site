@@ -85,8 +85,8 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     .unwrap();
     let page_id: i64 = sqlx::query_scalar(
         "INSERT INTO raw.pages(url,domain,dtype,status_code,raw_html,raw_html_bytes,
-                               content_hash,tenant_id)
-         VALUES ($1,'example.test','html',200,$2,$3,$4,$5) RETURNING id",
+                               content_hash,tenant_id,final_url)
+         VALUES ($1,'example.test','html',200,$2,$3,$4,$5,$1) RETURNING id",
     )
     .bind(&source_key)
     .bind(&html)
@@ -176,7 +176,31 @@ async fn pg_v3_truth_source_observation_independent_policy_and_exact_bytes() {
     let mut assertions = BuildFactAssertionsV1::evaluate(&input);
     observation.match_assertions(&assertions).unwrap();
     assertions.raw_text.push('!');
-    assert!(matches!(observation.match_assertions(&assertions), Err(Error::AssertionMismatch)));
+    assert!(matches!(
+        observation.match_assertions(&assertions),
+        Err(Error::AssertionMismatch)
+    ));
+    let mut forged = BuildFactAssertionsV1::evaluate(&input);
+    forged.assertions[0].evidence_quote = "forged quote".into();
+    assert!(matches!(
+        observation.match_assertions(&forged),
+        Err(Error::AssertionMismatch)
+    ));
+
+    sqlx::query("UPDATE raw.pages SET final_url='https://unconfirmed.test/' WHERE id=$1")
+        .bind(page_id)
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        observe_truth_source(&reader_pool, &scope, &context, section_id).await,
+        Err(Error::SourceUnavailable)
+    ));
+    sqlx::query("UPDATE raw.pages SET final_url=url WHERE id=$1")
+        .bind(page_id)
+        .execute(&pg.pool)
+        .await
+        .unwrap();
 
     sqlx::query("UPDATE raw.sections SET content_md='tampered' WHERE id=$1")
         .bind(section_id)

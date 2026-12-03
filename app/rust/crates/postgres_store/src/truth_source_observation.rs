@@ -6,8 +6,8 @@ use operation_protocol::{owner_content_hash, RunScope};
 use sqlx::{PgPool, Row};
 use thiserror::Error;
 use truth_domain::operations::{
-    BuildFactAssertionsOutputV1, FactAuthorityClassV1, FactFreshnessV1, FactSourcePolicyV1,
-    FactSourceV1,
+    BuildFactAssertionsInputV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
+    FactAuthorityClassV1, FactFreshnessV1, FactSourcePolicyV1, FactSourceV1, PureTruthOperation,
 };
 use uuid::Uuid;
 
@@ -83,8 +83,9 @@ impl PgTruthSourceObservation {
         self.freshness
     }
 
-    /// Check exact source/snapshot/text identity only. Candidate semantic
-    /// entailment, completeness and authorization remain separate gates.
+    /// Check exact source/snapshot/text identity and revalidate every typed
+    /// assertion with the existing builder. Semantic entailment, completeness
+    /// and authorization remain separate gates.
     pub fn match_assertions(
         &self,
         assertions: &BuildFactAssertionsOutputV1,
@@ -95,6 +96,14 @@ impl PgTruthSourceObservation {
             || !assertions.rejected.is_empty()
             || assertions.assertions.is_empty()
         {
+            return Err(TruthSourceObservationError::AssertionMismatch);
+        }
+        let rebuilt = BuildFactAssertionsV1::evaluate(&BuildFactAssertionsInputV1 {
+            source: self.source.clone(),
+            raw_text: self.section_text.clone(),
+            facts: assertions.assertions.clone(),
+        });
+        if &rebuilt != assertions {
             return Err(TruthSourceObservationError::AssertionMismatch);
         }
         Ok(())
