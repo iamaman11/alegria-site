@@ -22,6 +22,8 @@ use crate::operations::{
     JudgeCompletenessV1, PureTruthOperation, ResolveFactConflictV1, ValidateTruthCandidateV1,
 };
 
+use crate::review_write_contract::TruthReviewWriteFailureV1;
+
 fn descriptor<T: JsonSchema>(
     artifact: &ArtifactSchema,
     serializing: bool,
@@ -326,8 +328,7 @@ pub fn prepare_authenticated_truth_review_v1(
     routes: &operation_protocol::TrustedRouteCatalog,
     policy: &operation_protocol::IndependentlyAuthenticatedOneStepPolicyV1,
     now_unix_seconds: i64,
-) -> Result<PreparedAuthenticatedTruthReviewV1, crate::review_write_contract::TruthReviewWriteFailureV1>
-{
+) -> Result<PreparedAuthenticatedTruthReviewV1, TruthReviewWriteFailureV1> {
     use crate::review_write_contract::{SubmitTruthReviewV1, TruthReviewWriteFailureV1 as Failure};
     use operation_protocol::ArtifactBinding;
 
@@ -658,6 +659,188 @@ fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError>
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+
+    #[test]
+    fn reviewer_identity_and_both_votes_inputs_are_bound_to_confirmed_start() {
+        use crate::review_write_contract::SubmitTruthReviewV1;
+        use operation_protocol::{
+            operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1,
+            ArtifactBinding, ArtifactId, ExecutionPlan, ExternalArtifact,
+            IndependentlyAuthenticatedOneStepPolicyV1, OneStepRequestIssuanceStateV1,
+            OneStepResourceLimitsV1, OperationDagRunV6, OperationInstanceId, OperationNode,
+            OwnerCommandWireV1, PinnedOwnerRouteV1, PlanHash, RunScope,
+            SiteArchitectExpectedStartV1, TrustedOneStepRequestGrantV1, TrustedRouteCatalog,
+            ONE_STEP_REQUEST_GRANT_SCHEMA_REVISION_V1, OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            OWNER_OPERATION_CHILD_TYPE_V1, PLAN_SCHEMA_REVISION,
+            SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+        };
+        use std::collections::BTreeSet;
+
+        let contract = SubmitTruthReviewV1::contract();
+        let fingerprint = contract.fingerprint().unwrap();
+        let scope = RunScope {
+            tenant_id: "tenant-a".into(),
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+        };
+        let mut routes = TrustedRouteCatalog::default();
+        routes
+            .register(
+                contract.clone(),
+                PinnedOwnerRouteV1 {
+                    operation: contract.reference.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: fingerprint.clone(),
+                    workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                    task_queue: "pg-owner".into(),
+                    build_id: "a".repeat(40),
+                },
+            )
+            .unwrap();
+        let instance = OperationInstanceId::from("vote");
+        let task = format!(
+            r#"{{"task_key":"task","context_key":"context","candidate_id":"candidate","source_snapshot_hash":"snapshot","claim_digest":"{}"}}"#,
+            "a".repeat(64)
+        );
+        let decision = br#"{"decision":"approve","reason":"Exact evidence reviewed."}"#;
+        let mut external_artifacts = BTreeMap::new();
+        let mut admitted = BTreeMap::new();
+        let mut inputs = BTreeMap::new();
+        for (port, payload) in [
+            ("task", task.as_bytes()),
+            ("decision", decision.as_slice()),
+        ] {
+            let port = PortId::from(port);
+            let artifact = ArtifactId::from(port.as_str());
+            let schema = contract.inputs[&port].clone();
+            let provenance = "approved:exact-review-input".to_owned();
+            external_artifacts.insert(
+                artifact.clone(),
+                ExternalArtifact {
+                    schema: schema.clone(),
+                    scope: scope.clone(),
+                    provenance: provenance.clone(),
+                },
+            );
+            admitted.insert(
+                artifact.clone(),
+                AdmittedArtifactV1 {
+                    schema,
+                    scope: scope.clone(),
+                    provenance,
+                    payload: payload.to_vec(),
+                },
+            );
+            inputs.insert(port, ArtifactBinding::External { artifact });
+        }
+        let plan = ExecutionPlan {
+            schema_revision: PLAN_SCHEMA_REVISION,
+            scope: scope.clone(),
+            allowed_effects: contract.effects.clone(),
+            external_artifacts,
+            pinned_contracts: Vec::new(),
+            nodes: vec![OperationNode {
+                instance: instance.clone(),
+                operation: contract.reference.clone(),
+                inputs,
+                outputs: BTreeMap::from([(PortId::from("receipt"), "result".into())]),
+                after: BTreeSet::new(),
+                permitted_effects: contract.effects.clone(),
+            }],
+            hash: PlanHash("unsealed".into()),
+        }
+        .seal(routes.catalog())
+        .unwrap();
+        let run = OperationDagRunV6 {
+            schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            plan,
+            admitted,
+            owner_commands: BTreeMap::from([(
+                instance.clone(),
+                OwnerCommandWireV1 {
+                    operation: contract.reference.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: fingerprint,
+                    command_bytes: b"{}".to_vec(),
+                },
+            )]),
+            pinned_routes: routes.trusted_snapshot_for([&contract.reference]).unwrap(),
+        };
+        let limits = OneStepResourceLimitsV1 {
+            max_admitted_source_bytes: 4096,
+            max_effect_dispatches: 1,
+            max_provider_requests: 0,
+            currency_code: "USD".into(),
+            max_charge_minor_units: 0,
+        };
+        let mut record = TrustedOneStepRequestGrantV1 {
+            schema_revision: ONE_STEP_REQUEST_GRANT_SCHEMA_REVISION_V1,
+            request_id: "00000000-0000-0000-0000-000000000002".into(),
+            authorization_event_id: "00000000-0000-0000-0000-000000000003".into(),
+            tenant_id: scope.tenant_id.clone(),
+            authenticated_principal_id: "reviewer-a".into(),
+            authorization_policy_id: TRUTH_REVIEWER_POLICY_ID_V1.into(),
+            context_key: "context".into(),
+            canonical_run_id: scope.run_id.clone(),
+            operation: contract.reference,
+            parent_workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+            expected: SiteArchitectExpectedStartV1 {
+                schema_revision: SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+                plan_hash: run.plan.hash.clone(),
+                command_hashes: BTreeMap::from([(instance, owner_content_hash(b"{}"))]),
+                source_payload_hashes: run
+                    .admitted
+                    .iter()
+                    .map(|(id, artifact)| (id.clone(), owner_content_hash(&artifact.payload)))
+                    .collect(),
+            },
+            limits: limits.clone(),
+            issued_at_unix_seconds: 10,
+            expires_at_unix_seconds: 100,
+            revoked_at_unix_seconds: None,
+            state: OneStepRequestIssuanceStateV1::StartConfirmed,
+        };
+        let mut policy = IndependentlyAuthenticatedOneStepPolicyV1 {
+            tenant_id: scope.tenant_id,
+            principal_id: "reviewer-a".into(),
+            policy_id: TRUTH_REVIEWER_POLICY_ID_V1.into(),
+            context_key: "context".into(),
+            maximum_limits: limits,
+        };
+        let prepared =
+            prepare_authenticated_truth_review_v1(&record, &run, &routes, &policy, 20).unwrap();
+        assert_eq!(prepared.principal_id(), "reviewer-a");
+        assert_eq!(prepared.submission().task.candidate_id, "candidate");
+        for port in ["task", "decision"] {
+            let mut changed = run.clone();
+            changed
+                .admitted
+                .get_mut(&ArtifactId::from(port))
+                .unwrap()
+                .payload
+                .push(32);
+            assert!(
+                prepare_authenticated_truth_review_v1(&record, &changed, &routes, &policy, 20)
+                    .is_err()
+            );
+        }
+        policy.principal_id = "reviewer-b".into();
+        assert!(
+            prepare_authenticated_truth_review_v1(&record, &run, &routes, &policy, 20).is_err()
+        );
+        policy.principal_id = "reviewer-a".into();
+        record.authorization_policy_id = "ordinary-user".into();
+        policy.policy_id = "ordinary-user".into();
+        assert!(
+            prepare_authenticated_truth_review_v1(&record, &run, &routes, &policy, 20).is_err()
+        );
+        record.authorization_policy_id = TRUTH_REVIEWER_POLICY_ID_V1.into();
+        policy.policy_id = TRUTH_REVIEWER_POLICY_ID_V1.into();
+        record.context_key = "another-context".into();
+        policy.context_key = "another-context".into();
+        assert!(
+            prepare_authenticated_truth_review_v1(&record, &run, &routes, &policy, 20).is_err()
+        );
+    }
 
     #[test]
     fn review_write_wire_rejects_actor_injection_and_invalid_claim_identity() {
