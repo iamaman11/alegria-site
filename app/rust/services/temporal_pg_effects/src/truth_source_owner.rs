@@ -65,9 +65,15 @@ impl TruthSourceReader {
             return Ok(None);
         };
         let path = Path::new(&path);
-        ensure!(path.is_absolute(), "Truth reader DSN must be an absolute private file");
+        ensure!(
+            path.is_absolute(),
+            "Truth reader DSN must be an absolute private file"
+        );
         let metadata = std::fs::symlink_metadata(path)?;
-        ensure!(metadata.file_type().is_file(), "Truth reader DSN must be a regular file");
+        ensure!(
+            metadata.file_type().is_file(),
+            "Truth reader DSN must be a regular file"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -92,7 +98,10 @@ impl TruthSourceReader {
         let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
             .fetch_one(effect_pool)
             .await?;
-        ensure!(login != effect_login, "Truth reader must be a separate native LOGIN");
+        ensure!(
+            login != effect_login,
+            "Truth reader must be a separate native LOGIN"
+        );
         let reader_rights: bool = sqlx::query_scalar(
             "SELECT has_function_privilege(current_user,
                  'pipeline.observe_truth_source_for_run_v1(text,text,uuid,text,bigint)','EXECUTE')
@@ -103,7 +112,10 @@ impl TruthSourceReader {
         )
         .fetch_one(&pool)
         .await?;
-        ensure!(reader_rights, "Truth reader role is not separately provisioned");
+        ensure!(
+            reader_rights,
+            "Truth reader role is not separately provisioned"
+        );
         let build_id = std::env::var("WORKER_BUILD_ID")?;
         let catalog_path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("Truth source reader requires installed route catalog")?;
@@ -177,7 +189,10 @@ mod tests {
             entry["route"],
             serde_json::to_value(compiled_route(&build_id).unwrap()).unwrap()
         );
-        pg_truth_source_owner_schema().unwrap().validate(&contract).unwrap();
+        pg_truth_source_owner_schema()
+            .unwrap()
+            .validate(&contract)
+            .unwrap();
         assert!(!contract.effects.is_empty());
         assert!(catalog_document("development").is_err());
     }

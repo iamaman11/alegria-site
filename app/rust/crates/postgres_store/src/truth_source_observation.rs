@@ -324,8 +324,8 @@ fn lookup_request(
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(TruthSourceReadFailureV1::InvalidRequest);
     }
-    let value = decode_unique_schema_json(payload)
-        .map_err(|_| TruthSourceReadFailureV1::InvalidRequest)?;
+    let value =
+        decode_unique_schema_json(payload).map_err(|_| TruthSourceReadFailureV1::InvalidRequest)?;
     let lookup: TruthSourceLookupV1 =
         serde_json::from_value(value).map_err(|_| TruthSourceReadFailureV1::InvalidRequest)?;
     let request = TruthSourceRunRequestV1 {

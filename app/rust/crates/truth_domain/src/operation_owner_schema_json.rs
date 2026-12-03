@@ -128,8 +128,8 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
 /// This is separate from the pure Truth owner inventory.
 pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     use crate::source_observation_contract::{
-        ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1, TruthSourceReadFailureV1,
-        INPUT_PORT, OUTPUT_PORT,
+        ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
+        TruthSourceReadFailureV1, INPUT_PORT, OUTPUT_PORT,
     };
 
     let contract = ObserveTruthSourceV1::contract();
