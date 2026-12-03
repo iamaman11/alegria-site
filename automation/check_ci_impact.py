@@ -448,6 +448,7 @@ class ImpactFixtures(unittest.TestCase):
             "pg_v3_truth_review_effect_tests.rs",
             "pg_v3_truth_source_observation_tests.rs",
             "pg_v3_manual_editorial_task_tests.rs",
+            "pg_v3_automatic_editorial_owner_tests.rs",
             "pg_v3_admission_race_tests.rs",
             "pg_v3_operator_cli_tests.rs",
             "pg_v5_ordered_children_tests.rs",
@@ -464,6 +465,7 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_truth_review_effect_tests.rs": 2,
                     "pg_v3_truth_source_observation_tests.rs": 1,
                     "pg_v3_manual_editorial_task_tests.rs": 1,
+                    "pg_v3_automatic_editorial_owner_tests.rs": 1,
                     "pg_v3_admission_race_tests.rs": 3,
                     "pg_v3_operator_cli_tests.rs": 3,
                     "pg_v5_ordered_children_tests.rs": 1,
@@ -484,13 +486,14 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_tenant_ingress_native_login_and_rls_provenance", physical_test_names)
         self.assertIn("pg_v3_truth_source_observation_independent_policy_and_exact_bytes", physical_test_names)
         self.assertIn("pg_v3_manual_editorial_task_native_login_and_immutable_identity", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 12)
+        self.assertIn("pg_v3_automatic_editorial_native_owner_denies_unadmitted_start", physical_test_names)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 13)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 13, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), 14, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())
-        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 12))
+        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 13))
         self.assertIn("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql",
                       SUITE_OWNERS["pg_effect_v3"]["paths"])
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
@@ -932,6 +935,7 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_PG_EFFECT_WORKER_BIN": "temporal_pg_effects",
             "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
             "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
+            "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
         })
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
             "temporal_orchestrator_legacy_qdrant_v1": "temporal_orchestrator",

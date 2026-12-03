@@ -225,6 +225,23 @@ class RustArtifactTests(unittest.TestCase):
                     finally:
                         entry.write_bytes(original)
 
+    def test_editorial_provider_artifact_is_separate_and_tamper_evident(self) -> None:
+        with patch.object(artifacts, "TARGET", self.target):
+            source = self.executable("temporal_editorial_provider", b"independent editorial owner")
+            bundle = self.root / "editorial_provider_bundle"
+            manifest = artifacts.package("editorial_provider", SHA, bundle)
+            self.assertEqual(set(manifest["files"]), {"temporal_editorial_provider"})
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                artifacts.install("one_step_request_issuer", SHA, bundle,
+                                  target=self.root / "wrong_editorial")
+            target = self.root / "editorial_install"
+            artifacts.install("editorial_provider", SHA, bundle, target=target)
+            self.assertEqual((target / source.name).read_bytes(), source.read_bytes())
+            (bundle / source.name).write_bytes(b"forged owner")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                artifacts.install("editorial_provider", SHA, bundle,
+                                  target=self.root / "forged_editorial")
+
     def test_independent_pure_seo_steps_and_truth_owner_artifacts_are_exact_sha_pinned(self) -> None:
         with patch.object(artifacts, "TARGET", self.target):
             for kind, executable in (

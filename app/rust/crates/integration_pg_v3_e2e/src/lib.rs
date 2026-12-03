@@ -103,6 +103,7 @@ mod tests {
     include!("tests/pg_v3_truth_review_effect_tests.rs");
     include!("tests/pg_v3_truth_source_observation_tests.rs");
     include!("tests/pg_v3_manual_editorial_task_tests.rs");
+    include!("tests/pg_v3_automatic_editorial_owner_tests.rs");
     include!("tests/pg_v3_admission_race_tests.rs");
     include!("tests/pg_v3_operator_cli_tests.rs");
     include!("tests/pg_v5_ordered_children_tests.rs");

@@ -398,9 +398,9 @@ PG_V3_TEMPORAL_RUNTIME_BINARIES = {
 PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
-    "-p", "temporal_acquisition_pure",
+    "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
-    "--bin", "temporal_acquisition_pure",
+    "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -509,6 +509,7 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     **PG_V3_TEMPORAL_RUNTIME_BINARIES,
     "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
     "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
+    "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
 }
 
 # A13 reads only admissible, unscoped verified facts from disposable PostgreSQL
@@ -1263,6 +1264,7 @@ SUITE_OWNERS = {
             "app/db/migrations/20261203_0008_editorial_evidence_observation.sql",
             "app/db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/truth_domain/src/source_derivation.rs",
             "app/rust/crates/source_section_contracts/src/lib.rs",
@@ -1300,6 +1302,8 @@ SUITE_OWNERS = {
             "app/rust/crates/editorial_core/",
             "app/rust/crates/editorial_domain/",
             "app/rust/services/temporal_pg_effects/",
+            "app/rust/services/temporal_editorial_provider/",
+            "app/rust/crates/http_client/",
             "app/rust/services/temporal_orchestrator/",
             "app/rust/crates/seo_application/src/operation_adapter/",
             "app/rust/crates/truth_domain/src/review_effect_contract",
@@ -1308,6 +1312,7 @@ SUITE_OWNERS = {
         "lock_crates": {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
+            "temporal_editorial_provider", "http_client",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.
@@ -1806,7 +1811,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 12),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 13),),
 }
 
 
