@@ -152,7 +152,6 @@ where
     Ok(output)
 }
 
-
 /// Prepared mutation data is independent of the legacy RuntimeProtoPayload
 /// and journal. Keep it private until an independent native admission and
 /// receipt owner can prove the same authoritative preconditions.
@@ -261,8 +260,7 @@ async fn apply_verified_truth_state_in_tx(
 
     // HITL reconciliation covers the entire context, not merely the newly
     // adjudicated slots, and is inside this same transaction.
-    sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id)
-        .await?;
+    sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id).await?;
 
     let mut changed_truth_keys = Vec::new();
     let mut demoted_rule_projection_ids = Vec::new();
