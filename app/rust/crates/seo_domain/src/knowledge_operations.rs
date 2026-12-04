@@ -239,7 +239,12 @@ impl CandidateMatchesV1 {
     pub fn validate_for(&self, query: &CandidateQueryV1) -> Result<(), KnowledgeFailureV1> {
         query.validate()?;
         self.validate()?;
-        if self.groups.iter().map(|group| &group.text).ne(query.texts.iter()) {
+        if self
+            .groups
+            .iter()
+            .map(|group| &group.text)
+            .ne(query.texts.iter())
+        {
             return Err(KnowledgeFailureV1::InvalidMatches);
         }
         Ok(())
@@ -280,7 +285,10 @@ pub fn unresolved_texts(
         if mapping.mapping_type != expected.0
             || mapping.match_method != expected.1
             || mapping.needs_hitl
-            || !mapping.canonical_key.as_deref().is_some_and(valid_canonical_key)
+            || !mapping
+                .canonical_key
+                .as_deref()
+                .is_some_and(valid_canonical_key)
         {
             return Err(KnowledgeFailureV1::InvalidMentions);
         }
@@ -367,14 +375,20 @@ mod tests {
     fn exact_independent_ports_and_existing_decision_policy() {
         let search = SearchCanonicalVectorCandidates::contract();
         let enrich = EnrichCanonicalMappings::contract();
-        assert_eq!(search.outputs[&"matches".into()], enrich.inputs[&"matches".into()]);
+        assert_eq!(
+            search.outputs[&"matches".into()],
+            enrich.inputs[&"matches".into()]
+        );
         assert_eq!(enrich.inputs.len(), 2);
         assert!(enrich.effects.is_empty());
         assert_eq!(search.idempotency, IdempotencyPolicy::AtMostOnce);
         let value = input();
         let result = EnrichCanonicalMappings::evaluate(&value).unwrap();
         assert_eq!(result.mappings.len(), 3);
-        assert_eq!(result.mappings[0].canonical_key.as_deref(), Some("passport"));
+        assert_eq!(
+            result.mappings[0].canonical_key.as_deref(),
+            Some("passport")
+        );
         for mapping in &result.mappings[1..] {
             assert_eq!(mapping.canonical_key.as_deref(), Some("credential"));
             assert!(!mapping.needs_hitl);

@@ -2,9 +2,7 @@
 //! or grant provider execution authority.
 use std::collections::BTreeMap;
 
-use operation_protocol::{
-    OwnerPureOperation, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
-};
+use operation_protocol::{OwnerPureOperation, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES};
 use seo_domain::canonical_mapping::CanonicalMappingOutput;
 use seo_domain::knowledge_operations::{
     unresolved_texts, CandidateMatchesV1, CandidateQueryV1, CanonicalEnrichmentInputV1,
@@ -51,10 +49,7 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, KnowledgeFailureV1> {
 
 /// For ValidateOnly: check each external port separately. Actual complete
 /// coverage is checked when both ports are available at Child execution.
-pub fn validate_enrichment_port(
-    port: &PortId,
-    bytes: &[u8],
-) -> Result<(), KnowledgeFailureV1> {
+pub fn validate_enrichment_port(port: &PortId, bytes: &[u8]) -> Result<(), KnowledgeFailureV1> {
     match port.as_str() {
         "mentions" => {
             let mentions: CanonicalMappingOutput = decode(bytes)?;
@@ -72,9 +67,7 @@ pub fn validate_enrichment_port(
 pub fn execute_canonical_enrichment(
     inputs: &BTreeMap<PortId, Vec<u8>>,
 ) -> Result<Vec<u8>, KnowledgeFailureV1> {
-    if inputs.len() != 2
-        || inputs.values().map(Vec::len).sum::<usize>() > DAG_MAX_INPUT_BYTES
-    {
+    if inputs.len() != 2 || inputs.values().map(Vec::len).sum::<usize>() > DAG_MAX_INPUT_BYTES {
         return Err(KnowledgeFailureV1::WireInvalid);
     }
     let mentions = inputs
@@ -99,9 +92,9 @@ mod tests {
         assert!(decode_candidate_query(br#"{"texts":["x"],"texts":["y"]}"#).is_err());
         assert!(decode_candidate_query(br#"{"texts":["x"],"extra":1}"#).is_err());
         assert!(decode_candidate_query(br#"{"texts":["x"]}"#).is_ok());
-        assert!(validate_enrichment_port(
-            &"mentions".into(), br#"{"mappings":[],"extra":1}"#
-        ).is_err());
+        assert!(
+            validate_enrichment_port(&"mentions".into(), br#"{"mappings":[],"extra":1}"#).is_err()
+        );
         assert!(validate_enrichment_port(&"unknown".into(), b"{}").is_err());
     }
 

@@ -104,7 +104,9 @@ impl CanonicalVectorSearchAdapter {
                 records = semantic_search_adapter::rerank_records(text, records, Some(3))
                     .await
                     .map_err(|error| DomainError::InfraUnavailable {
-                        message: format!("knowledge.vector_candidates.search stage=rerank: {error}"),
+                        message: format!(
+                            "knowledge.vector_candidates.search stage=rerank: {error}"
+                        ),
                     })?;
                 if records.len() != expected {
                     return Err(DomainError::ContractViolation {
@@ -116,7 +118,9 @@ impl CanonicalVectorSearchAdapter {
             } else {
                 CandidateRankingV1::Dense
             };
-            output.groups.push(strict_candidate_group(text, ranking, records)?);
+            output
+                .groups
+                .push(strict_candidate_group(text, ranking, records)?);
         }
         output
             .validate_for(query)
@@ -137,9 +141,11 @@ fn strict_candidate_group(
         .map(|record| {
             let candidate = canonical_candidate(record);
             let canonical_key =
-                candidate.canonical_key.ok_or_else(|| DomainError::ContractViolation {
-                    message: "knowledge candidate has no canonical identity".into(),
-                })?;
+                candidate
+                    .canonical_key
+                    .ok_or_else(|| DomainError::ContractViolation {
+                        message: "knowledge candidate has no canonical identity".into(),
+                    })?;
             Ok(CandidateHitV1 {
                 canonical_key,
                 score: candidate.score,
@@ -234,10 +240,12 @@ mod tests {
             payload: BTreeMap::new(),
         };
         assert!(strict_candidate_group("query", CandidateRankingV1::Dense, vec![missing]).is_err());
-        assert!(strict_candidate_group("query", CandidateRankingV1::Dense, Vec::new())
-            .unwrap()
-            .candidates
-            .is_empty());
+        assert!(
+            strict_candidate_group("query", CandidateRankingV1::Dense, Vec::new())
+                .unwrap()
+                .candidates
+                .is_empty()
+        );
     }
 
     #[test]

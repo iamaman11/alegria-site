@@ -148,24 +148,33 @@ pub fn knowledge_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use seo_domain::canonical_mapping::CanonicalMappingOutput;
     use seo_domain::knowledge_operations::{
-        CandidateMatchesV1, CandidateQueryV1, CanonicalEnrichedMappingV1,
-        EnrichCanonicalMappings, KnowledgeFailureV1, SearchCanonicalVectorCandidates,
+        CandidateMatchesV1, CandidateQueryV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings,
+        KnowledgeFailureV1, SearchCanonicalVectorCandidates,
     };
 
     let search = SearchCanonicalVectorCandidates::contract();
     let enrich = EnrichCanonicalMappings::contract();
     let failure = || {
         descriptor_from_dto::<KnowledgeFailureV1>(
-            &ArtifactSchema { id: "knowledge.failure".into(), revision: 1 },
+            &ArtifactSchema {
+                id: "knowledge.failure".into(),
+                revision: 1,
+            },
             DtoWireRole::OutputSerialize,
         )
     };
     let input = |contract: &operation_protocol::OperationContract, port: &str| {
-        contract.inputs.get(&PortId::from(port)).cloned()
+        contract
+            .inputs
+            .get(&PortId::from(port))
+            .cloned()
             .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
     };
     let output = |contract: &operation_protocol::OperationContract, port: &str| {
-        contract.outputs.get(&PortId::from(port)).cloned()
+        contract
+            .outputs
+            .get(&PortId::from(port))
+            .cloned()
             .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
     };
     let search_schema = OwnerOperationSchemaV3 {
@@ -176,38 +185,51 @@ pub fn knowledge_owner_schemas(
         inputs: BTreeMap::from([(
             "query".into(),
             descriptor_from_dto::<CandidateQueryV1>(
-                &input(&search, "query")?, DtoWireRole::InputDeserialize,
+                &input(&search, "query")?,
+                DtoWireRole::InputDeserialize,
             )?,
         )]),
         outputs: BTreeMap::from([(
             "matches".into(),
             descriptor_from_dto::<CandidateMatchesV1>(
-                &output(&search, "matches")?, DtoWireRole::OutputSerialize,
+                &output(&search, "matches")?,
+                DtoWireRole::OutputSerialize,
             )?,
         )]),
         failure: failure()?,
-    }.seal(&search)?;
+    }
+    .seal(&search)?;
     let enrich_schema = OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
         operation: enrich.reference.clone(),
         owner: enrich.owner.clone(),
         v2_contract_fingerprint: enrich.fingerprint()?,
         inputs: BTreeMap::from([
-            ("mentions".into(), descriptor_from_dto::<CanonicalMappingOutput>(
-                &input(&enrich, "mentions")?, DtoWireRole::InputDeserialize,
-            )?),
-            ("matches".into(), descriptor_from_dto::<CandidateMatchesV1>(
-                &input(&enrich, "matches")?, DtoWireRole::InputDeserialize,
-            )?),
+            (
+                "mentions".into(),
+                descriptor_from_dto::<CanonicalMappingOutput>(
+                    &input(&enrich, "mentions")?,
+                    DtoWireRole::InputDeserialize,
+                )?,
+            ),
+            (
+                "matches".into(),
+                descriptor_from_dto::<CandidateMatchesV1>(
+                    &input(&enrich, "matches")?,
+                    DtoWireRole::InputDeserialize,
+                )?,
+            ),
         ]),
         outputs: BTreeMap::from([(
             "mapping".into(),
             descriptor_from_dto::<CanonicalEnrichedMappingV1>(
-                &output(&enrich, "mapping")?, DtoWireRole::OutputSerialize,
+                &output(&enrich, "mapping")?,
+                DtoWireRole::OutputSerialize,
             )?,
         )]),
         failure: failure()?,
-    }.seal(&enrich)?;
+    }
+    .seal(&enrich)?;
     Ok(BTreeMap::from([
         (search.reference, search_schema),
         (enrich.reference, enrich_schema),
