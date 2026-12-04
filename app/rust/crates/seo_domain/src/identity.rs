@@ -14,8 +14,14 @@ pub fn derive_scope(
     visa_type: &str,
     applicant_profile: &str,
 ) -> Result<ValidatedSeoScope, DomainError> {
-    truth_domain::site_scope::derive_scope(market, locale, country_code, visa_type, applicant_profile)
-        .map_err(|error| validation_failure(error.to_string()))
+    truth_domain::site_scope::derive_scope(
+        market,
+        locale,
+        country_code,
+        visa_type,
+        applicant_profile,
+    )
+    .map_err(|error| validation_failure(error.to_string()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
