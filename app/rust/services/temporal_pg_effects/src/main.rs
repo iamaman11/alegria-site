@@ -58,6 +58,7 @@ mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
 mod raw_source_owner;
 mod serp_snapshot_owner;
+mod site_plan_owner;
 mod truth_review_request_owner;
 mod truth_source_owner;
 mod verified_support_owner;
@@ -144,6 +145,7 @@ struct PgTruthReviewActivities {
     review_submit: Option<truth_review_request_owner::ReviewRequestOwner>,
     raw_source: Option<raw_source_owner::RawSourceOwner>,
     serp_snapshot: Option<serp_snapshot_owner::SerpSnapshotOwner>,
+    site_plan: Option<site_plan_owner::SitePlanOwner>,
     verified_support: Option<verified_support_owner::VerifiedSupportOwner>,
     verified_commit: Option<verified_truth_commit_owner::VerifiedCommitOwner>,
 }
@@ -212,6 +214,19 @@ impl PgTruthReviewActivities {
             .serp_snapshot
             .as_ref()
             .ok_or_else(|| activity_terminal("seo.serp_snapshot.owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_site_plan_owner_v1")]
+    async fn execute_site_plan_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .site_plan
+            .as_ref()
+            .ok_or_else(|| activity_terminal("planning.site_plan.owner_not_installed"))?;
         owner.execute(&ctx, &invocation).await
     }
 
@@ -486,6 +501,8 @@ impl AlegriaOwnerValidateV1Workflow {
             verified_truth_commit_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == verified_support_owner::OPERATION_ID {
             verified_support_owner::validate_preflight(&request)
+        } else if request.operation.id.as_str() == site_plan_owner::OPERATION_ID {
+            site_plan_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == serp_snapshot_owner::OPERATION_ID {
             serp_snapshot_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == raw_source_owner::OPERATION_ID {
@@ -600,6 +617,27 @@ impl AlegriaOwnerOperationV1Workflow {
             return Ok(ctx
                 .execute_activity(
                     PgTruthReviewActivities::execute_serp_snapshot_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if invocation.checked_dispatch.operation.id.as_str() == site_plan_owner::OPERATION_ID {
+            site_plan_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_site_plan_owner_v1,
                     invocation,
                     options,
                 )
@@ -1025,6 +1063,12 @@ async fn main() -> Result<()> {
             println!("{}", serp_snapshot_owner::catalog_document(&build_id)?);
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-site-plan-commit-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", site_plan_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-raw-source-registration-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1380,6 +1424,12 @@ async fn main() -> Result<()> {
         serp_snapshot.is_none() || generic_enabled,
         "SERP snapshot persistence requires the existing generic PG owner queue"
     );
+    let site_plan =
+        site_plan_owner::SitePlanOwner::from_env(&pool, client.clone(), &namespace).await?;
+    anyhow::ensure!(
+        site_plan.is_none() || generic_enabled,
+        "Site plan commit requires the existing generic PG owner queue"
+    );
     let verified_support =
         verified_support_owner::VerifiedSupportOwner::from_env(&pool, client.clone(), &namespace)
             .await?;
@@ -1397,6 +1447,7 @@ async fn main() -> Result<()> {
             raw_source,
             verified_commit,
             serp_snapshot,
+            site_plan,
             verified_support,
         })
         .build();

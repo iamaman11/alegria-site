@@ -5731,6 +5731,7 @@ dependencies = [
  "futures-util",
  "libc",
  "operation_protocol",
+ "planning_contracts",
  "postgres_store",
  "projection_contracts",
  "schemars 1.2.3",

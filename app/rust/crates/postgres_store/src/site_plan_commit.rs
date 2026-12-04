@@ -169,9 +169,38 @@ async fn check_site_plan_write_identities_in_tx(
     Ok(shared)
 }
 
-/// Exact admitted External input and the original sealed parent Start bytes.
-/// The SQL capability binds both to existing tenant/business governance;
-/// the future native Activity must obtain them from actual server History.
+use planning_contracts::SitePlanCommitFailureV1 as Failure;
+
+/// Preserve domain rejection separately from database diagnostics.
+#[derive(Debug, thiserror::Error)]
+pub enum SitePlanCommitError {
+    #[error("{0}")]
+    Rejected(#[from] Failure),
+    #[error("{0}")]
+    Database(#[from] DomainError),
+}
+
+impl SitePlanCommitError {
+    fn from_sqlx(error: sqlx::Error) -> Self {
+        if matches!(&error, sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001")) {
+            return Failure::ScopeDenied.into();
+        }
+        Self::Database(classify_sqlx(error))
+    }
+
+    pub fn failure(&self) -> Failure {
+        match self {
+            Self::Rejected(failure) => *failure,
+            Self::Database(_) => Failure::PersistenceUnavailable,
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Database(DomainError::InfraUnavailable { .. }))
+    }
+}
+
+/// Compatibility facade uses the same canonical transaction.
 pub async fn commit_site_plan(
     pool: &PgPool,
     run_id: Uuid,
@@ -181,17 +210,40 @@ pub async fn commit_site_plan(
     parent_bytes: &[u8],
     changes_bytes: &[u8],
 ) -> Result<planning_contracts::reconcile::SitePlanReceiptV1, DomainError> {
+    commit_site_plan_typed(
+        pool, run_id, instance, tenant, parent_run, parent_bytes, changes_bytes,
+    )
+    .await
+    .map_err(|error| match error {
+        SitePlanCommitError::Rejected(failure) => validation_failure(failure.to_string()),
+        SitePlanCommitError::Database(error) => error,
+    })
+}
+
+/// Exact admitted External input and the original sealed parent Start bytes.
+/// The SQL capability binds both to existing tenant/business governance;
+/// the future native Activity must obtain them from actual server History.
+pub async fn commit_site_plan_typed(
+    pool: &PgPool,
+    run_id: Uuid,
+    instance: &str,
+    tenant: &str,
+    parent_run: &str,
+    parent_bytes: &[u8],
+    changes_bytes: &[u8],
+) -> Result<planning_contracts::reconcile::SitePlanReceiptV1, SitePlanCommitError> {
     use planning_contracts::operation_owner_schema_json::decode_site_plan_changes;
     use planning_contracts::reconcile::{prepare_site_plan_write, SitePlanReceiptV1};
 
     let changes = decode_site_plan_changes(changes_bytes)
-        .map_err(|error| validation_failure(error.to_string()))?;
+        ?;
     let scope = planning_contracts::scope::derive_scope_from_payload(&SeoScopePayload::from(
         &changes.source.current.scope,
-    ))?;
+    ))
+    .map_err(|_| Failure::InvalidChanges)?;
     // Reject a forged pure change set before taking database write locks.
     prepare_site_plan_write(&changes, &changes.source.current)
-        .map_err(|error| validation_failure(error.to_string()))?;
+        ?;
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
     type StagedReceipt = (
         Uuid,
@@ -212,7 +264,7 @@ pub async fn commit_site_plan(
             .bind(&scope.scope_signature)
             .fetch_one(&mut *tx)
             .await
-            .map_err(classify_sqlx)?;
+            .map_err(SitePlanCommitError::from_sqlx)?;
     if let (Some(pages), Some(links), Some(retired), Some(diagnostics)) =
         (pages, links, retired, diagnostics)
     {
@@ -232,7 +284,7 @@ pub async fn commit_site_plan(
     }
     let current = load_site_plan_snapshot_in_tx(&mut tx, &scope.scope_signature).await?;
     let mut prepared = prepare_site_plan_write(&changes, &current)
-        .map_err(|error| validation_failure(error.to_string()))?;
+        ?;
     let shared =
         check_site_plan_write_identities_in_tx(&mut tx, &scope.scope_signature, &changes).await?;
     prepared
@@ -270,7 +322,7 @@ pub async fn commit_site_plan(
     .await
     .map_err(classify_sqlx)?;
     if retired_count as usize != prepared.retired_page_keys.len() {
-        return Err(contract_violation("site plan retirement result mismatch"));
+        return Err(contract_violation("site plan retirement result mismatch").into());
     }
     // The existing market/locale-wide navigation owner runs in this same
     // transaction only after the SQL capability has checked its whole scope.
@@ -294,7 +346,7 @@ pub async fn commit_site_plan(
             .await
             .map_err(classify_sqlx)?;
     if !finalized {
-        return Err(contract_violation("site plan receipt not finalized"));
+        return Err(contract_violation("site plan receipt not finalized").into());
     }
     tx.commit().await.map_err(classify_sqlx)?;
     Ok(SitePlanReceiptV1 {
