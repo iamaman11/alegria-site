@@ -221,6 +221,158 @@ pub fn decode_cms_port<T: serde::de::DeserializeOwned>(
     serde_json::from_value(value).map_err(|_| CmsReviewFailureV1::InvalidInput)
 }
 
+/// Non-wire, typed preparation for PG effects. Never evidence of an existing
+/// request, authenticated reviewer, persisted revision or durable approval.
+#[derive(Debug)]
+pub enum PreparedCmsEffectV1 {
+    Request {
+        input: Box<crate::cms_review_contracts::CmsReviewRequestInputV1>,
+        candidate: crate::cms_review_contracts::CmsRevisionIdentityV1,
+    },
+    Commit(Box<crate::cms_review_contracts::CmsCheckedDecisionV1>),
+    Select(Box<crate::cms_review_contracts::CmsApprovedRevisionInputV1>),
+}
+
+/// The shared preflight for the three PostgreSQL-owned CMS operations. The
+/// owner must separately authenticate History and inspect the canonical rows
+/// under its transaction before using any of these values.
+pub fn prepare_cms_effect(
+    operation: &OperationRef,
+    inputs: &BTreeMap<PortId, &[u8]>,
+) -> Result<PreparedCmsEffectV1, crate::cms_review_contracts::CmsReviewFailureV1> {
+    use crate::cms_review_contracts::{
+        prepare_review_candidate, validate_checked_decision, validate_selection,
+        CmsApprovedRevisionInputV1, CmsCheckedDecisionV1, CmsReviewFailureV1 as Failure,
+        CmsReviewRequestInputV1, CommitCmsReviewDecision, RequestCmsReview,
+        SelectCmsApprovedRevision,
+    };
+
+    let size = inputs
+        .values()
+        .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
+        .ok_or(Failure::InvalidInput)?;
+    if size > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidInput);
+    }
+    let bytes = |name: &str| {
+        inputs
+            .get(&PortId::from(name))
+            .copied()
+            .ok_or(Failure::InvalidInput)
+    };
+    if operation == &RequestCmsReview::contract().reference && inputs.len() == 2 {
+        let input = CmsReviewRequestInputV1 {
+            revision: decode_cms_port(bytes("revision")?)?,
+            assessment: decode_cms_port(bytes("assessment")?)?,
+        };
+        let hash = cms_revision_hash(&input.revision)?;
+        let candidate = prepare_review_candidate(&input, hash)?;
+        return Ok(PreparedCmsEffectV1::Request {
+            input: Box::new(input),
+            candidate,
+        });
+    }
+    if operation == &CommitCmsReviewDecision::contract().reference && inputs.len() == 1 {
+        let checked: CmsCheckedDecisionV1 = decode_cms_port(bytes("decision")?)?;
+        validate_checked_decision(&checked)?;
+        return Ok(PreparedCmsEffectV1::Commit(Box::new(checked)));
+    }
+    if operation == &SelectCmsApprovedRevision::contract().reference && inputs.len() == 2 {
+        let input = CmsApprovedRevisionInputV1 {
+            revision: decode_cms_port(bytes("revision")?)?,
+            decision: decode_cms_port(bytes("decision")?)?,
+        };
+        let hash = cms_revision_hash(&input.revision)?;
+        validate_selection(&input, &hash)?;
+        return Ok(PreparedCmsEffectV1::Select(Box::new(input)));
+    }
+    Err(Failure::InvalidInput)
+}
+
+fn pg_cms_contract(operation: &OperationRef) -> Option<operation_protocol::OperationContract> {
+    use crate::cms_review_contracts::{
+        CommitCmsReviewDecision, RequestCmsReview, SelectCmsApprovedRevision,
+    };
+    [
+        RequestCmsReview::contract(),
+        CommitCmsReviewDecision::contract(),
+        SelectCmsApprovedRevision::contract(),
+    ]
+    .into_iter()
+    .find(|contract| &contract.reference == operation)
+}
+
+/// ValidateOnly verifies the exact external port set and typed input; the
+/// decision is not a permission to execute a database mutation.
+pub fn validate_pg_cms_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<
+    operation_protocol::OwnerValidationResultV1,
+    crate::cms_review_contracts::CmsReviewFailureV1,
+> {
+    use crate::cms_review_contracts::CmsReviewFailureV1 as Failure;
+    request.validate_shape().map_err(|_| Failure::InvalidInput)?;
+    let contract = pg_cms_contract(&request.operation).ok_or(Failure::InvalidInput)?;
+    if request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidInput)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+        || request.parent.workflow_id
+            != operation_protocol::operation_dag_parent_workflow_id_v2(&request.scope.run_id)
+    {
+        return Err(Failure::InvalidInput);
+    }
+    let inputs = request
+        .external_inputs
+        .iter()
+        .map(|(port, artifact)| (port.clone(), artifact.payload.as_slice()))
+        .collect();
+    prepare_cms_effect(&request.operation, &inputs)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidInput)
+}
+
+/// Repeat all local shape and semantic checks immediately before the PG
+/// adapter. The caller must still verify invocation integrity against the
+/// trusted catalog, reciprocal server History, and independent SQL authority.
+pub fn prepare_pg_cms_invocation(
+    invocation: &operation_protocol::OwnerInvocationV1,
+) -> Result<PreparedCmsEffectV1, crate::cms_review_contracts::CmsReviewFailureV1> {
+    use crate::cms_review_contracts::CmsReviewFailureV1 as Failure;
+    use operation_protocol::ArtifactBinding;
+
+    let checked = &invocation.checked_dispatch;
+    let contract = pg_cms_contract(&checked.operation).ok_or(Failure::InvalidInput)?;
+    if checked.owner != contract.owner
+        || checked.effects != contract.effects
+        || checked.idempotency != contract.idempotency
+        || invocation.command_bytes != b"{}"
+        || invocation.bound_inputs.len() != contract.inputs.len()
+        || invocation.parent.workflow_id
+            != operation_protocol::operation_dag_parent_workflow_id_v2(&checked.scope.run_id)
+    {
+        return Err(Failure::InvalidInput);
+    }
+    let mut inputs = BTreeMap::new();
+    for (port, schema) in &contract.inputs {
+        let bound = invocation
+            .bound_inputs
+            .get(port)
+            .ok_or(Failure::InvalidInput)?;
+        if !matches!(&bound.source, ArtifactBinding::External { artifact }
+            if artifact == &bound.artifact_id)
+            || bound.produced_evidence.is_some()
+            || bound.artifact.scope != checked.scope
+            || &bound.artifact.schema != schema
+        {
+            return Err(Failure::InvalidInput);
+        }
+        inputs.insert(port.clone(), bound.artifact.payload.as_slice());
+    }
+    prepare_cms_effect(&checked.operation, &inputs)
+}
+
 #[cfg(test)]
 mod cms_contract_tests {
     use super::*;
@@ -241,6 +393,100 @@ mod cms_contract_tests {
         ] {
             schemas[&contract.reference].validate(&contract).unwrap();
         }
+    }
+
+    #[test]
+    fn pg_cms_preflight_binds_full_revision_and_rechecks_independent_inputs() {
+        use crate::cms_review_contracts::{
+            CmsCheckedDecisionV1, CmsDecisionReceiptV1, CmsEditorDecisionV1, CmsReviewRequestV1,
+        };
+        use crate::owner_pure_operations::{
+            EditorialContractEvidenceV1, EditorialDraftInputV1, EditorialPageAdmissibilityOutputV1,
+            EditorialPageAdmissibilityStatusV1, NormalizeEditorialDraft,
+        };
+        use editorial_domain::review_decision::HumanReviewDecision;
+        use operation_protocol::OwnerPureOperation;
+
+        let draft: EditorialDraftInputV1 = serde_json::from_slice(
+            br###"{"page_node_key":"page","draft_key":"draft","title":"Warranty","meta_description":"Terms","draft":{"body_markdown":"# Warranty\n\n## Coverage\n\nFive years\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
+        )
+        .unwrap();
+        let revision = NormalizeEditorialDraft::evaluate(&draft).unwrap();
+        let revision_bytes = serde_json::to_vec(&revision).unwrap();
+        let assessment = EditorialPageAdmissibilityOutputV1 {
+            page_node_key: "page".into(),
+            revision_id: "revision-1".into(),
+            status: EditorialPageAdmissibilityStatusV1::ConditionallyEligible,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            issues: Vec::new(),
+        };
+        let assessment_bytes = serde_json::to_vec(&assessment).unwrap();
+        let request_ports = BTreeMap::from([
+            ("revision".into(), revision_bytes.as_slice()),
+            ("assessment".into(), assessment_bytes.as_slice()),
+        ]);
+        let PreparedCmsEffectV1::Request { candidate, .. } =
+            prepare_cms_effect(&RequestCmsReview::contract().reference, &request_ports).unwrap()
+        else {
+            panic!("expected prepared review request");
+        };
+        assert_eq!(candidate.revision_hash, cms_revision_hash(&revision).unwrap());
+        assert_eq!(candidate.revision_id, "revision-1");
+        let checked = CmsCheckedDecisionV1 {
+            request: CmsReviewRequestV1 {
+                request_key: "request".into(),
+                candidate: candidate.clone(),
+            },
+            decision: CmsEditorDecisionV1 {
+                request_key: "request".into(),
+                candidate,
+                actor_role: "editor".into(),
+                decision: HumanReviewDecision::Approved,
+                reason: "checked".into(),
+                source: "cms".into(),
+            },
+        };
+        let checked_bytes = serde_json::to_vec(&checked).unwrap();
+        let commit_ports = BTreeMap::from([("decision".into(), checked_bytes.as_slice())]);
+        assert!(matches!(
+            prepare_cms_effect(&CommitCmsReviewDecision::contract().reference, &commit_ports),
+            Ok(PreparedCmsEffectV1::Commit(_))
+        ));
+        let mut receipt = CmsDecisionReceiptV1 {
+            checked,
+            decision_key: "decision".into(),
+            decided_at: "2026-12-04T00:00:00Z".into(),
+        };
+        let select = |revision: &[u8], receipt: &CmsDecisionReceiptV1| {
+            let bytes = serde_json::to_vec(receipt).unwrap();
+            prepare_cms_effect(
+                &SelectCmsApprovedRevision::contract().reference,
+                &BTreeMap::from([
+                    ("revision".into(), revision),
+                    ("decision".into(), bytes.as_slice()),
+                ]),
+            )
+        };
+        assert!(matches!(
+            select(&revision_bytes, &receipt),
+            Ok(PreparedCmsEffectV1::Select(_))
+        ));
+        let mut altered = revision.clone();
+        altered.normalized.meta_description = "Changed metadata".into();
+        assert_ne!(cms_revision_hash(&altered).unwrap(), cms_revision_hash(&revision).unwrap());
+        assert!(matches!(
+            select(&serde_json::to_vec(&altered).unwrap(), &receipt),
+            Err(CmsReviewFailureV1::IdentityMismatch)
+        ));
+        receipt.checked.decision.decision = HumanReviewDecision::Blocked;
+        assert!(matches!(
+            select(&revision_bytes, &receipt),
+            Err(CmsReviewFailureV1::ApprovalRequired)
+        ));
+        assert!(matches!(
+            prepare_cms_effect(&CommitCmsReviewDecision::contract().reference, &request_ports),
+            Err(CmsReviewFailureV1::InvalidInput)
+        ));
     }
 
     #[test]
