@@ -16,9 +16,9 @@ use dataforseo_contracts::{
 };
 use reqwest::{Client, Url};
 use serde::Serialize;
-use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
+use serde_json::Value;
 
 const PROVIDER_ORIGIN: &str = "https://api.dataforseo.com/";
 const POST_PATH: &str = "v3/serp/google/organic/task_post";
@@ -421,9 +421,20 @@ impl<'a> PreparedStandardPost<'a> {
         let pages = input.depth.div_ceil(10);
         let keyword = input.keyword.to_ascii_lowercase();
         let operator_names = [
-            "site:", "inurl:", "intitle:", "intext:", "filetype:", "link:",
-            "define:", "id:", "info:", "inanchor:", "allinurl:", "allintitle:",
-            "allintext:", "allinanchor:",
+            "site:",
+            "inurl:",
+            "intitle:",
+            "intext:",
+            "filetype:",
+            "link:",
+            "define:",
+            "id:",
+            "info:",
+            "inanchor:",
+            "allinurl:",
+            "allintitle:",
+            "allintext:",
+            "allinanchor:",
         ];
         // Count each colon ending a recognized operator, even if preceded
         // by punctuation. This is intentionally conservative about quoted
@@ -436,7 +447,8 @@ impl<'a> PreparedStandardPost<'a> {
             })
             .count();
         let multiplier = (0..operator_count).try_fold(1_u64, |cost, _| {
-            cost.checked_mul(5).context("DataForSEO keyword operator quote overflow")
+            cost.checked_mul(5)
+                .context("DataForSEO keyword operator quote overflow")
         })?;
         let maximum_quoted_cost_usd_micros = tariff
             .normal_page_ceiling_usd_micros
@@ -600,8 +612,11 @@ mod tests {
         );
         assert!(PreparedStandardPost::prepare(
             &input,
-            StandardTariff { normal_page_ceiling_usd_micros: 0 },
-        ).is_err());
+            StandardTariff {
+                normal_page_ceiling_usd_micros: 0
+            },
+        )
+        .is_err());
     }
 
     #[test]
