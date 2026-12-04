@@ -1259,6 +1259,7 @@ name = "editorial_domain"
 version = "0.1.0"
 dependencies = [
  "operation_protocol",
+ "primitives",
  "schemars 1.2.3",
  "serde",
 ]

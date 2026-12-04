@@ -55,6 +55,32 @@ pub fn canonical_editorial_role(role: &str) -> bool {
     !role.is_empty() && role.len() <= 80 && role.trim() == role
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorialPageAdmissibilityStatusV1 {
+    Retired,
+    Blocked,
+    ConditionallyEligible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditorialPageAdmissibilityIssueV1 {
+    PagePolicyBlocked { detail: String },
+    ContentContractNeedsRevision,
+    DraftQualityNeedsRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialPageAdmissibilityOutputV1 {
+    pub page_node_key: String,
+    pub revision_id: String,
+    pub status: EditorialPageAdmissibilityStatusV1,
+    pub evidence_basis: EditorialContractEvidenceV1,
+    pub issues: Vec<EditorialPageAdmissibilityIssueV1>,
+}
+
 /// ED-01: build an explicit draft plan, not a generated or accepted draft.
 /// The existing domain block planner supplies the historical block policy.
 /// Caller-supplied evidence must be authenticated separately before use.

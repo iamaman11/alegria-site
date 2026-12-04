@@ -108,6 +108,156 @@ pub fn editorial_effect_owner_schemas(
         .collect())
 }
 
+/// CMS contracts use the same per-port descriptor generator as the existing
+/// editorial owner. A schema declaration does not install a runtime route.
+pub fn cms_review_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    use crate::cms_review_contracts::{
+        CheckCmsReviewDecision, CmsDecisionReceiptV1, CmsEditorDecisionV1,
+        CmsReviewFailureV1, CmsReviewRequestV1, CommitCmsReviewDecision, RequestCmsReview,
+        SelectCmsApprovedRevision,
+    };
+    use crate::owner_pure_operations::{
+        EditorialNormalizedRevisionV1, EditorialPageAdmissibilityOutputV1,
+    };
+
+    let failure = || {
+        descriptor::<CmsReviewFailureV1>(
+            &ArtifactSchema {
+                id: "cms.review_failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )
+    };
+    fn two_ports<A: JsonSchema, B: JsonSchema, O: Operation>(
+        first: &str,
+        second: &str,
+        failure: OwnerDtoDescriptorV3,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Output: JsonSchema,
+    {
+        let contract = O::contract();
+        let input = |port: &str| {
+            contract
+                .inputs
+                .get(&PortId::from(port))
+                .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+        };
+        let (output_port, output) = contract
+            .outputs
+            .iter()
+            .next()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        OwnerOperationSchemaV3 {
+            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            v2_contract_fingerprint: contract.fingerprint()?,
+            inputs: BTreeMap::from([
+                (
+                    first.into(),
+                    descriptor::<A>(input(first)?, WireRole::DeserializeInput)?,
+                ),
+                (
+                    second.into(),
+                    descriptor::<B>(input(second)?, WireRole::DeserializeInput)?,
+                ),
+            ]),
+            outputs: BTreeMap::from([(
+                output_port.clone(),
+                descriptor::<O::Output>(output, WireRole::SerializeOutput)?,
+            )]),
+            failure,
+        }
+        .seal(&contract)
+    }
+    let entries = [
+        two_ports::<EditorialNormalizedRevisionV1, EditorialPageAdmissibilityOutputV1, RequestCmsReview>(
+            "revision",
+            "assessment",
+            failure()?,
+        )?,
+        two_ports::<CmsReviewRequestV1, CmsEditorDecisionV1, CheckCmsReviewDecision>(
+            "request",
+            "decision",
+            failure()?,
+        )?,
+        owner_schema::<CommitCmsReviewDecision>(failure()?)?,
+        two_ports::<EditorialNormalizedRevisionV1, CmsDecisionReceiptV1, SelectCmsApprovedRevision>(
+            "revision",
+            "decision",
+            failure()?,
+        )?,
+    ];
+    Ok(entries
+        .into_iter()
+        .map(|entry| (entry.schema.operation.clone(), entry))
+        .collect())
+}
+
+/// Canonical full-revision wire hash, including metadata and support identity.
+pub fn cms_revision_hash(
+    revision: &crate::owner_pure_operations::EditorialNormalizedRevisionV1,
+) -> Result<String, crate::cms_review_contracts::CmsReviewFailureV1> {
+    use crate::cms_review_contracts::{validate_normalized_revision, CmsReviewFailureV1};
+    validate_normalized_revision(revision)?;
+    let bytes = serde_json::to_vec(revision).map_err(|_| CmsReviewFailureV1::InvalidRevision)?;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(CmsReviewFailureV1::InvalidInput);
+    }
+    Ok(operation_protocol::owner_content_hash(&bytes))
+}
+
+pub fn decode_cms_port<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<T, crate::cms_review_contracts::CmsReviewFailureV1> {
+    use crate::cms_review_contracts::CmsReviewFailureV1;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(CmsReviewFailureV1::InvalidInput);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| CmsReviewFailureV1::InvalidInput)?;
+    serde_json::from_value(value).map_err(|_| CmsReviewFailureV1::InvalidInput)
+}
+
+#[cfg(test)]
+mod cms_contract_tests {
+    use super::*;
+    use crate::cms_review_contracts::{
+        CheckCmsReviewDecision, CmsEditorDecisionV1, CmsReviewFailureV1, CommitCmsReviewDecision,
+        RequestCmsReview, SelectCmsApprovedRevision,
+    };
+
+    #[test]
+    fn cms_schema_descriptors_cover_all_four_exact_contracts() {
+        let schemas = cms_review_owner_schemas().unwrap();
+        assert_eq!(schemas.len(), 4);
+        for contract in [
+            RequestCmsReview::contract(),
+            CheckCmsReviewDecision::contract(),
+            CommitCmsReviewDecision::contract(),
+            SelectCmsApprovedRevision::contract(),
+        ] {
+            schemas[&contract.reference].validate(&contract).unwrap();
+        }
+    }
+
+    #[test]
+    fn cms_wire_rejects_duplicate_or_unknown_authority_fields() {
+        for input in [
+            br#"{"request_key":"one","request_key":"two"}"#.as_slice(),
+            br#"{"request_key":"one","human_authenticated":true}"#.as_slice(),
+        ] {
+            assert_eq!(
+                decode_cms_port::<CmsEditorDecisionV1>(input),
+                Err(CmsReviewFailureV1::InvalidInput)
+            );
+        }
+    }
+}
+
 /// Preflight only: scope must come from the independently attested execution,
 /// not from the task issuance or from the submitted bytes.
 pub fn decode_manual_editorial_submission(

@@ -5,5 +5,6 @@ edition = "2021"
 
 [dependencies]
 operation_protocol = { path = "../operation_protocol" }
+primitives = { path = "../primitives" }
 serde = { workspace = true }
 schemars = { version = "1.2.3" }

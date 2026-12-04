@@ -34,7 +34,8 @@ pub use editorial_core::owner_pure_operations::{
     EditorialAssemblyFailureV1, EditorialAssemblyInputV1, EditorialAssemblyOutputV1,
     EditorialAssemblySectionV1, EditorialAssemblyStatusV1, EditorialContractEvidenceV1,
     EditorialDraftInputV1, EditorialNormalizationFailureV1, EditorialNormalizedRevisionV1,
-    EditorialQualityPolicyV1, NormalizeEditorialDraft,
+    EditorialPageAdmissibilityIssueV1, EditorialPageAdmissibilityOutputV1,
+    EditorialPageAdmissibilityStatusV1, EditorialQualityPolicyV1, NormalizeEditorialDraft,
 };
 pub use operation_protocol::OwnerPureOperation;
 
@@ -1209,32 +1210,6 @@ pub struct EditorialPageAdmissibilityInputV1 {
     pub gaps: Vec<EditorialPageGapV1>,
     pub contract_assessment: EditorialContractAssessmentV1,
     pub quality_assessment: EditorialQualityAssessmentV1,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EditorialPageAdmissibilityStatusV1 {
-    Retired,
-    Blocked,
-    ConditionallyEligible,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EditorialPageAdmissibilityIssueV1 {
-    PagePolicyBlocked { detail: String },
-    ContentContractNeedsRevision,
-    DraftQualityNeedsRevision,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditorialPageAdmissibilityOutputV1 {
-    pub page_node_key: String,
-    pub revision_id: String,
-    pub status: EditorialPageAdmissibilityStatusV1,
-    pub evidence_basis: EditorialContractEvidenceV1,
-    pub issues: Vec<EditorialPageAdmissibilityIssueV1>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
