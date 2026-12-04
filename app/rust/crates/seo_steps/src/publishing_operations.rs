@@ -2,7 +2,7 @@
 //! current CMS authority remain independent effect-owner responsibilities.
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use editorial_core::cms_review_contracts::CmsRevisionIdentityV1;
+pub use editorial_core::cms_review_contracts::{CmsApprovedRevisionV1, CmsRevisionIdentityV1};
 pub use editorial_core::operation_owner_schema_json::{
     prepare_publishing_materialization, publishing_candidate_hash,
 };
@@ -11,10 +11,11 @@ use editorial_core::publishing_contracts::{
     publishing_contract, publishing_key as key, validate_release_artifact,
 };
 pub use editorial_core::publishing_contracts::{
-    PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1, PublishedPageLineageV1,
-    PublishingArtifactLineageV1, PublishingFailureV1, PublishingPageImpactV1,
-    PublishingRebuildImpactV1, PublishingRebuildInputV1, PublishingSourceChangeV1,
-    ReleaseArtifactV1, ReleasePreviewPageV1, RenderedCandidateV1, RenderedReleaseFileV1,
+    validate_publishing_approval, validate_release_check, PreviewAssessmentV1, PreviewDiagnosticV1,
+    PreviewStatusV1, PublishedPageLineageV1, PublishingArtifactLineageV1, PublishingFailureV1,
+    PublishingPageImpactV1, PublishingRebuildImpactV1, PublishingRebuildInputV1,
+    PublishingSourceChangeV1, ReleaseArtifactV1, ReleaseCheckInputV1, ReleasePreviewPageV1,
+    RenderedCandidateV1, RenderedReleaseFileV1,
 };
 #[cfg(test)]
 use operation_protocol::owner_content_hash;

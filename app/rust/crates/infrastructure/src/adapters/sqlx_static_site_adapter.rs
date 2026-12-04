@@ -1,7 +1,7 @@
 use primitives::errors::DomainError;
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{types::Json, PgPool, Row};
+use sqlx::{types::Json, PgConnection, PgPool, Postgres, Row, Transaction};
 use std::collections::BTreeSet;
 
 use super::proto_runtime_payload_store::classify_sqlx;
@@ -147,11 +147,14 @@ fn pages_and_approved_links(
 /// Candidate releases render only their own scope's pages, while an approved
 /// link may target a published page in another scope. Resolve those published
 /// targets as metadata, never as additional pages to render or navigate.
-async fn load_published_link_targets(
-    pool: &PgPool,
+async fn load_published_link_targets<'e, E>(
+    executor: E,
     pages: &[StaticCmsPageRow],
     links: &[StaticCmsLinkRow],
-) -> Result<Vec<StaticPublishedLinkTargetRow>, DomainError> {
+) -> Result<Vec<StaticPublishedLinkTargetRow>, DomainError>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     let release_keys = pages
         .iter()
         .map(|page| page.page_node_key.as_str())
@@ -179,7 +182,7 @@ async fn load_published_link_targets(
         "#,
     )
     .bind(&external_keys)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(classify_sqlx)?;
     Ok(rows
@@ -452,6 +455,83 @@ pub async fn load_static_site_candidate_snapshot(
     target_page_node_key: &str,
     target_revision_id: &str,
 ) -> Result<StaticSiteSnapshot, DomainError> {
+    let mut conn = pool.acquire().await.map_err(classify_sqlx)?;
+    load_candidate_snapshot(
+        &mut conn,
+        target_page_node_key,
+        target_revision_id,
+        CandidateRevisionState::LegacyApproved,
+    )
+    .await
+}
+
+enum CandidateRevisionState {
+    LegacyApproved,
+    NativeReviewed,
+}
+
+impl CandidateRevisionState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::LegacyApproved => "approved",
+            Self::NativeReviewed => "review_required",
+        }
+    }
+}
+
+/// Private transaction core: the caller must already be the authenticated
+/// publication owner. Never grant the raw selector to an application LOGIN.
+/// The native CMS decision, not a synthetic revision status, authorizes
+/// reading this one exact candidate. Keep the CMS locks until the owner
+/// completes its read/check transaction.
+pub(super) async fn load_native_publishing_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    context: &str,
+    approved: &seo_steps::publishing_operations::CmsApprovedRevisionV1,
+) -> Result<(String, StaticSiteSnapshot), DomainError> {
+    use seo_steps::publishing_operations::{validate_publishing_approval, CmsApprovedRevisionV1};
+    let denied = || DomainError::ValidationFailure {
+        message: "native publishing approval denied".into(),
+    };
+    validate_publishing_approval(approved).map_err(|_| denied())?;
+    let Json(selected): Json<CmsApprovedRevisionV1> = sqlx::query_scalar(
+        "SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)",
+    )
+    .bind(tenant)
+    .bind(context)
+    .bind(Json(&approved.revision))
+    .bind(Json(&approved.decision))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(classify_sqlx)?;
+    if &selected != approved {
+        return Err(denied());
+    }
+    let identity = &selected.decision.checked.request.candidate;
+    let scope: String = sqlx::query_scalar(
+        "SELECT scope_signature FROM site.cms_pages WHERE page_node_key=$1",
+    )
+    .bind(&identity.page_node_key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(classify_sqlx)?;
+    let snapshot = load_candidate_snapshot(
+        &mut **tx,
+        &identity.page_node_key,
+        &identity.revision_id,
+        CandidateRevisionState::NativeReviewed,
+    )
+    .await?;
+    Ok((scope, snapshot))
+}
+
+async fn load_candidate_snapshot(
+    conn: &mut PgConnection,
+    target_page_node_key: &str,
+    target_revision_id: &str,
+    state: CandidateRevisionState,
+) -> Result<StaticSiteSnapshot, DomainError> {
     if target_page_node_key.trim().is_empty() || target_revision_id.trim().is_empty() {
         return Err(DomainError::ValidationFailure {
             message: "candidate static snapshot requires target page_node_key and revision_id"
@@ -483,7 +563,7 @@ pub async fn load_static_site_candidate_snapshot(
               ON r.page_node_key = p.page_node_key
             WHERE p.page_node_key = $1
               AND r.revision_id = $2
-              AND r.revision_status = 'approved'
+              AND r.revision_status = $3
         ),
         published_dependencies AS (
             SELECT
@@ -522,7 +602,8 @@ pub async fn load_static_site_candidate_snapshot(
     )
     .bind(target_page_node_key)
     .bind(target_revision_id)
-    .fetch_all(pool)
+    .bind(state.as_str())
+    .fetch_all(&mut *conn)
     .await
     .map_err(classify_sqlx)?;
 
@@ -541,8 +622,8 @@ pub async fn load_static_site_candidate_snapshot(
         .iter()
         .map(|page| page.page_node_key.clone())
         .collect::<Vec<_>>();
-    let published_link_targets = load_published_link_targets(pool, &pages, &links).await?;
-    let navigation_items = load_navigation_items(pool, &page_keys).await?;
+    let published_link_targets = load_published_link_targets(&mut *conn, &pages, &links).await?;
+    let navigation_items = load_navigation_items(&mut *conn, &page_keys).await?;
     Ok(StaticSiteSnapshot {
         pages,
         links,

@@ -699,6 +699,8 @@ mod tests {
                 AssessEditorialPageAdmissibility::contract(),
                 AssembleEditorialDraft::contract(),
                 NormalizeEditorialDraft::contract(),
+                ValidatePublishingPreview::contract(),
+                DetectPublishingRebuildImpact::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -739,6 +741,8 @@ mod tests {
             AssessEditorialPageAdmissibility::contract().reference,
             AssembleEditorialDraft::contract().reference,
             NormalizeEditorialDraft::contract().reference,
+            ValidatePublishingPreview::contract().reference,
+            DetectPublishingRebuildImpact::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)

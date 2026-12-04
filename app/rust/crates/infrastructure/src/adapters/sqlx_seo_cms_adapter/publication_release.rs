@@ -503,6 +503,37 @@ pub fn verify_materialized_publishing_candidate(
     .map_err(|_| Failure::ContentMismatch)
 }
 
+/// Check the exact native candidate against current CMS authority, actual
+/// immutable storage and the canonical preview policy. This private core
+/// does not issue a durable admission or authorize external delivery.
+pub async fn check_native_publishing_release_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    release_root: &ReleasePath,
+    input: &seo_steps::publishing_operations::ReleaseCheckInputV1,
+) -> Result<(), seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        validate_release_check, PublishingFailureV1 as F, ValidatePublishingPreview,
+    };
+    use seo_steps::owner_pure_operations::OwnerPureOperation;
+    validate_release_check(input)?;
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    verify_materialized_publishing_candidate(release_root, &input.artifact)?;
+    let current = static_site_builder_adapter::render_native_publishing_candidate_in_tx(
+        tx, tenant, context, origin, &input.approved,
+    ).await?;
+    if current != input.artifact.candidate {
+        return Err(F::StaleRelease);
+    }
+    let actual = ValidatePublishingPreview::evaluate(&input.artifact)?;
+    if actual != input.preview {
+        return Err(F::ContentMismatch);
+    }
+    Ok(())
+}
+
 // A fresh persistent volume may contain an empty, unmanaged output directory.
 // Only the first publication may remove it, and remove_dir refuses nonempty
 // directories atomically. Never recursively delete or replace unknown content.

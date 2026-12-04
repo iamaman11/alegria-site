@@ -152,9 +152,12 @@ async fn cms_revision_review_requires_exact_pending_revision_and_active_workflow
 #[tokio::test]
 #[serial]
 async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_decision() {
+    use editorial_core::cms_review_contracts::CmsApprovedRevisionV1;
     use editorial_core::operation_owner_schema_json::cms_revision_hash;
     use editorial_core::owner_pure_operations::{EditorialDraftInputV1, NormalizeEditorialDraft};
+    use infrastructure::adapters::{sqlx_seo_cms_adapter, static_site_builder_adapter};
     use operation_protocol::OwnerPureOperation;
+    use seo_steps::publishing_operations::{ReleaseCheckInputV1, ValidatePublishingPreview};
     let pg = PostgresHarness::start().await.unwrap();
     let pool = &pg.pool;
     sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
@@ -271,6 +274,37 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind(&revision).bind(&receipt).fetch_one(pool).await.unwrap();
     assert_eq!(selected["revision"],revision);
     assert_eq!(selected["decision"],receipt);
+    let approved: CmsApprovedRevisionV1 = serde_json::from_value(selected).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let rendered = static_site_builder_adapter::render_native_publishing_candidate_in_tx(
+        &mut tx, "native-cms-tenant", "native-cms-context",
+        "https://staging.alegria.by", &approved,
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rendered.scope_signature, "native-cms-scope");
+    assert_eq!(rendered.revision.revision_id, "native-cms-revision");
+    assert!(rendered.files.iter().any(|file| {
+        file.relative_path == "review/index.html" && file.content.contains("Current")
+    }));
+    let root = std::env::temp_dir().join(format!(
+        "native-cms-publishing-{}", Uuid::new_v4()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let artifact = sqlx_seo_cms_adapter::materialize_publishing_candidate(&root, &rendered).unwrap();
+    let preview = ValidatePublishingPreview::evaluate(&artifact).unwrap();
+    let input = ReleaseCheckInputV1 { approved: approved.clone(), artifact, preview };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx_seo_cms_adapter::check_native_publishing_release_in_tx(
+        &mut tx, "native-cms-tenant", "native-cms-context",
+        "https://staging.alegria.by", &root, &input,
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(static_site_builder_adapter::render_native_publishing_candidate_in_tx(
+        &mut tx, "other-tenant", "native-cms-context",
+        "https://staging.alegria.by", &approved,
+    ).await.is_err());
+    tx.rollback().await.unwrap();
     let mut forged = receipt.clone();
     forged["checked"]["decision"]["reason"] = serde_json::json!("changed");
     assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
@@ -286,6 +320,14 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind("native-cms-tenant").bind("native-cms-context").bind(&reopened_key)
         .bind("editor-principal").bind(&reopened).bind("reopened").fetch_one(pool).await.unwrap();
     assert_eq!(reopened_receipt["checked"],reopened);
+    let mut tx = pool.begin().await.unwrap();
+    assert!(sqlx_seo_cms_adapter::check_native_publishing_release_in_tx(
+        &mut tx, "native-cms-tenant", "native-cms-context",
+        "https://staging.alegria.by", &root, &input,
+    ).await.is_err());
+    tx.rollback().await.unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    eprintln!("CI_PG_NATIVE_PUBLISHING_CURRENT_APPROVAL_AND_EXACT_BYTES=PASS");
     assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
         .bind(&revision).bind(&receipt).fetch_one(pool).await.is_err());
