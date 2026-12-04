@@ -141,7 +141,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 14);
+    assert_eq!(schemas.len(), 16);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -180,6 +180,52 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let cms_ports = |decision: &serde_json::Value| std::collections::BTreeMap::from([
         ("request".into(), serde_json::to_vec(&cms_request).unwrap()),
         ("decision".into(), serde_json::to_vec(decision).unwrap()),
+    ]);
+    use seo_steps::publishing_operations::{
+        publishing_candidate_hash, CmsRevisionIdentityV1, DetectPublishingRebuildImpact,
+        PreviewAssessmentV1, PreviewStatusV1, PublishedPageLineageV1, PublishingArtifactLineageV1,
+        PublishingRebuildImpactV1, PublishingSourceChangeV1, ReleaseArtifactV1,
+        ReleasePreviewPageV1, RenderedCandidateV1, RenderedReleaseFileV1,
+        ValidatePublishingPreview,
+    };
+    let html = r#"<!doctype html><html lang="en"><head><title>Guide</title><meta name="description" content="Guide"><link rel="canonical" href="https://example.test/guide"><script type="application/ld+json">{}</script></head><body><nav class="breadcrumbs"></nav><h1>Guide</h1><a href="/target">Target</a></body></html>"#;
+    let candidate = RenderedCandidateV1 {
+        revision: CmsRevisionIdentityV1 {
+            page_node_key: "page".into(), revision_id: "revision".into(),
+            draft_key: "draft".into(), revision_hash: "a".repeat(64),
+        },
+        decision_key: "decision".into(), scope_signature: "scope".into(),
+        builder_version: "alegria_static_site_builder@5".into(), base_url: "https://example.test".into(),
+        files: vec![RenderedReleaseFileV1 {
+            relative_path: "guide/index.html".into(), content: html.into(),
+            content_hash: owner_content_hash(html.as_bytes()),
+        }],
+        pages: vec![ReleasePreviewPageV1 {
+            page_node_key: "page".into(), revision_id: "revision".into(),
+            canonical_url_path: "/guide".into(), relative_path: "guide/index.html".into(),
+            required_link_paths: vec!["/target".into()],
+        }],
+    };
+    let publication = ReleaseArtifactV1 {
+        candidate_hash: publishing_candidate_hash(&candidate).unwrap(),
+        materialization_key: "fixture-not-authority".into(),
+        candidate,
+    };
+    let preview_ports = |artifact: &ReleaseArtifactV1| std::collections::BTreeMap::from([
+        ("artifact".into(), serde_json::to_vec(artifact).unwrap()),
+    ]);
+    let change = PublishingSourceChangeV1 {
+        changed_dependency_keys: vec!["template:timing".into()],
+    };
+    let lineage = PublishingArtifactLineageV1 {
+        pages: vec![
+            PublishedPageLineageV1 {page_node_key:"page".into(), revision_id:"revision".into(), dependency_keys:vec!["template:timing".into()]},
+            PublishedPageLineageV1 {page_node_key:"other".into(), revision_id:"r2".into(), dependency_keys:vec!["truth:other".into()]},
+        ],
+    };
+    let rebuild_ports = |lineage: &PublishingArtifactLineageV1| std::collections::BTreeMap::from([
+        ("change".into(), serde_json::to_vec(&change).unwrap()),
+        ("lineage".into(), serde_json::to_vec(lineage).unwrap()),
     ]);
     let cases = [
         seo_steps_native_v2_case(
@@ -239,6 +285,12 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_ports_case(
             CheckCmsReviewDecision::contract(), cms_ports(&cms_decision), &build_id,
+        ),
+        seo_steps_native_v2_ports_case(
+            ValidatePublishingPreview::contract(), preview_ports(&publication), &build_id,
+        ),
+        seo_steps_native_v2_ports_case(
+            DetectPublishingRebuildImpact::contract(), rebuild_ports(&lineage), &build_id,
         ),
     ];
     let entries = cases.iter()
@@ -412,6 +464,22 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(serde_json::to_value(&output.request).unwrap(), cms_request);
                 assert_eq!(serde_json::to_value(&output.decision).unwrap(), cms_decision);
                 eprintln!("CI_TEMPORAL_CMS_DECISION_CHECK_INDEPENDENT=PASS");
+            },
+            14 => {
+                let output: PreviewAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.status, PreviewStatusV1::ConditionallyReady);
+                assert_eq!(output.candidate_hash, publication.candidate_hash);
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+                eprintln!("CI_TEMPORAL_PUBLISHING_PREVIEW_INDEPENDENT=PASS");
+            },
+            15 => {
+                let output: PublishingRebuildImpactV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.impacts.len(), 1);
+                assert_eq!(output.impacts[0].page_node_key, "page");
+                assert_eq!(output.impacts[0].matched_dependencies, ["template:timing"]);
+                assert_eq!(output.impacts[0].priority, 1);
+                assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+                eprintln!("CI_TEMPORAL_PUBLISHING_REBUILD_IMPACT_INDEPENDENT=PASS");
             },
             _ => unreachable!(),
         }
@@ -618,6 +686,16 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_cms["candidate"]["revision_hash"] = serde_json::json!("b".repeat(64));
     invalid_cases.push(seo_steps_native_v2_ports_case(
         CheckCmsReviewDecision::contract(), cms_ports(&invalid_cms), &build_id,
+    ));
+    let mut invalid_artifact = publication.clone();
+    invalid_artifact.candidate.files[0].content.push_str("tampered");
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        ValidatePublishingPreview::contract(), preview_ports(&invalid_artifact), &build_id,
+    ));
+    let mut invalid_lineage = lineage.clone();
+    invalid_lineage.pages.push(invalid_lineage.pages[0].clone());
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        DetectPublishingRebuildImpact::contract(), rebuild_ports(&invalid_lineage), &build_id,
     ));
     for (invalid, _) in invalid_cases {
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);

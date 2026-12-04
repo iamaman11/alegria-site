@@ -2,13 +2,16 @@
 //! current CMS authority remain independent effect-owner responsibilities.
 use std::collections::{BTreeMap, BTreeSet};
 
-use editorial_core::operation_owner_schema_json::publishing_candidate_hash;
+pub use editorial_core::operation_owner_schema_json::publishing_candidate_hash;
+pub use editorial_core::cms_review_contracts::CmsRevisionIdentityV1;
 use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
-use editorial_core::publishing_contracts::{
-    publishing_contract, PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1,
-    PublishingFailureV1, PublishingPageImpactV1, PublishingRebuildImpactV1,
-    PublishingRebuildInputV1, ReleaseArtifactV1,
+pub use editorial_core::publishing_contracts::{
+    PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1, PublishedPageLineageV1,
+    PublishingArtifactLineageV1, PublishingFailureV1, PublishingPageImpactV1,
+    PublishingRebuildImpactV1, PublishingRebuildInputV1, PublishingSourceChangeV1,
+    ReleaseArtifactV1, ReleasePreviewPageV1, RenderedCandidateV1, RenderedReleaseFileV1,
 };
+use editorial_core::publishing_contracts::publishing_contract;
 use operation_protocol::{owner_content_hash, Operation, OperationContract, OwnerPureOperation};
 use seo_domain::render_preview::{validate_render_preview, RenderedPage};
 
@@ -112,12 +115,14 @@ impl OwnerPureOperation for ValidatePublishingPreview {
         let mut paths = BTreeSet::new();
         let mut pages = Vec::new();
         let mut contains_approved = false;
+        let mut canonical_mismatch = false;
         for page in &candidate.pages {
             if !key(&page.page_node_key)
                 || !key(&page.revision_id)
                 || !ids.insert(&page.page_node_key)
                 || !paths.insert(&page.relative_path)
-                || page_path(&page.canonical_url_path).as_deref() != Some(&page.relative_path)
+                || page_path(&page.canonical_url_path).as_deref()
+                    != Some(page.relative_path.as_str())
                 || page.required_link_paths.len() > MAX_FILES
             {
                 return Err(F::IdentityMismatch);
@@ -129,6 +134,13 @@ impl OwnerPureOperation for ValidatePublishingPreview {
                 contains_approved = true;
             }
             let html = files.get(page.relative_path.as_str()).ok_or(F::ContentMismatch)?;
+            let canonical = if page.canonical_url_path == "/" {
+                "/"
+            } else {
+                page.canonical_url_path.trim_end_matches('/')
+            };
+            let canonical_url = format!("{}{}", candidate.base_url, canonical).replace('&', "&amp;");
+            canonical_mismatch |= !html.contains(&format!("<link rel=\"canonical\" href=\"{canonical_url}\""));
             let mut required = BTreeSet::new();
             for path in &page.required_link_paths {
                 if page_path(path).is_none() || !required.insert(path.as_str()) {
@@ -152,13 +164,20 @@ impl OwnerPureOperation for ValidatePublishingPreview {
         {
             return Err(F::IdentityMismatch);
         }
-        let diagnostics = validate_render_preview(&pages)
+        let mut diagnostics = validate_render_preview(&pages)
             .into_iter()
             .map(|blocker| PreviewDiagnosticV1 {
                 code: blocker.reason_code().into(),
                 next_action: blocker.required_next_action().into(),
             })
             .collect::<Vec<_>>();
+        if canonical_mismatch {
+            diagnostics.push(PreviewDiagnosticV1 {
+                code: "canonical_url_mismatch".into(),
+                next_action: "Render the exact canonical URL for the preview page.".into(),
+            });
+            diagnostics.sort_by(|a, b| a.code.cmp(&b.code));
+        }
         Ok(PreviewAssessmentV1 {
             candidate_hash: input.candidate_hash.clone(),
             materialization_key: input.materialization_key.clone(),
@@ -248,11 +267,6 @@ impl OwnerPureOperation for DetectPublishingRebuildImpact {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editorial_core::cms_review_contracts::CmsRevisionIdentityV1;
-    use editorial_core::publishing_contracts::{
-        PublishedPageLineageV1, PublishingArtifactLineageV1, PublishingSourceChangeV1,
-        ReleasePreviewPageV1, RenderedCandidateV1, RenderedReleaseFileV1,
-    };
 
     fn artifact(html: &str) -> ReleaseArtifactV1 {
         let candidate = RenderedCandidateV1 {
