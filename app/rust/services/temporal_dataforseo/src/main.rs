@@ -258,7 +258,10 @@ impl AlegriaOwnerOperationV1Workflow {
     }
 
     #[signal(name = "operator_paid_admission_ready_dataforseo_v2")]
-    fn operator_paid_admission_ready_dataforseo_v2(&mut self, _ctx: &mut SyncWorkflowContext<Self>) {
+    fn operator_paid_admission_ready_dataforseo_v2(
+        &mut self,
+        _ctx: &mut SyncWorkflowContext<Self>,
+    ) {
         self.paid_wakeup_count = self.paid_wakeup_count.saturating_add(1);
     }
 }
