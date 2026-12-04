@@ -95,18 +95,7 @@ pub struct SavedRawPage {
     pub content_hash: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct RawSectionRecord {
-    pub id: i64,
-    pub page_id: i64,
-    pub source_url: String,
-    pub source_domain: String,
-    pub source_dtype: String,
-    pub heading_path: String,
-    pub section_type: String,
-    pub content_md: String,
-    pub content_hash: String,
-}
+pub use postgres_store::truth_source_fence::RawSectionRecord;
 
 #[derive(Debug, Clone, Default)]
 pub struct RawKnowledgeIngestionReport {

@@ -16,3 +16,6 @@ truth_domain = { path = "../truth_domain" }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

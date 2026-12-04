@@ -3758,6 +3758,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
+ "tokio",
  "truth_domain",
  "uuid",
 ]
