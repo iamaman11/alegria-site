@@ -7,9 +7,7 @@ use contracts::generated::alegria::temporal::v1::{
     IaBuildOutputPayload, LinkRecommendOutputPayload, LinkRecommendationState, PageBlueprintState,
     PageNodeState, SeoScopePayload,
 };
-use operation_protocol::{
-    ArtifactSchema, Operation, OperationContract, OwnerPureOperation,
-};
+use operation_protocol::{ArtifactSchema, Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

@@ -632,7 +632,9 @@ pub struct IaBuildInputV1 {
     pub keyword_clusters: Vec<OpportunityKeywordClusterV1>,
 }
 
-pub use planning_contracts::{IaBuildOutputV1, PlannedBlueprintV1, PlannedPageV1, PlanningConflictV1};
+pub use planning_contracts::{
+    IaBuildOutputV1, PlannedBlueprintV1, PlannedPageV1, PlanningConflictV1,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
