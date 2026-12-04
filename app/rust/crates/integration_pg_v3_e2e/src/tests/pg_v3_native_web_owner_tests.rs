@@ -492,6 +492,16 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
             WHERE source_observation->>'registration_dispatch_key'=$1")
             .bind(&register_dispatch).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(raw_count,1);
+        assert!(sqlx::query("UPDATE raw.pages SET raw_html='changed' WHERE id=$1")
+            .bind(inserted.page_id).execute(&pg.pool).await.is_err());
+        assert!(sqlx::query("UPDATE raw.sections SET content_md='changed' WHERE id=$1")
+            .bind(inserted.section_ids[0]).execute(&pg.pool).await.is_err());
+        assert!(sqlx::query("DELETE FROM raw.sections WHERE id=$1")
+            .bind(inserted.section_ids[0]).execute(&pg.pool).await.is_err());
+        assert!(sqlx::query("INSERT INTO raw.sections(page_id,content_md) VALUES($1,'late section')")
+            .bind(inserted.page_id).execute(&pg.pool).await.is_err());
+        sqlx::query("UPDATE raw.pages SET processed=true WHERE id=$1")
+            .bind(inserted.page_id).execute(&pg.pool).await.unwrap();
     }
     eprintln!("CI_PG_RAW_SOURCE_CAPTURE_READ_FENCE=PASS");
     eprintln!("CI_PG_RAW_SOURCE_REGISTRATION_ATOMIC_RECEIPT=PASS");

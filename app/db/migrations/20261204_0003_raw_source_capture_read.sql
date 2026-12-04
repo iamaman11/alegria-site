@@ -42,6 +42,37 @@ CREATE TRIGGER raw_source_registration_receipt_no_truncate
     BEFORE TRUNCATE ON pipeline.raw_source_registration_receipts_v1
     FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_raw_source_registration_receipt_v1();
 
+-- Freeze only registered snapshots. Existing legacy raw rows retain their
+-- existing mutation policy. Section writers lock the parent page before
+-- checking the receipt; registration holds FOR UPDATE on that same page.
+CREATE FUNCTION raw.guard_registered_source_snapshot_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_old BIGINT;v_new BIGINT;
+BEGIN
+    IF TG_TABLE_NAME='pages' THEN
+        IF TG_OP='UPDATE'
+           AND (to_jsonb(NEW)-'processed') IS NOT DISTINCT FROM (to_jsonb(OLD)-'processed')
+        THEN RETURN NEW; END IF;
+        IF EXISTS (SELECT 1 FROM pipeline.raw_source_registration_receipts_v1 r WHERE r.page_id=OLD.id)
+        THEN RAISE EXCEPTION 'Registered raw page is immutable' USING ERRCODE='AV001'; END IF;
+    ELSE
+        IF TG_OP<>'INSERT' THEN v_old:=OLD.page_id; END IF;
+        IF TG_OP<>'DELETE' THEN v_new:=NEW.page_id; END IF;
+        PERFORM p.id FROM raw.pages p WHERE p.id IN (v_old,v_new) ORDER BY p.id FOR KEY SHARE;
+        IF EXISTS (SELECT 1 FROM pipeline.raw_source_registration_receipts_v1 r
+                   WHERE r.page_id IN (v_old,v_new))
+        THEN RAISE EXCEPTION 'Registered raw sections are immutable' USING ERRCODE='AV001'; END IF;
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION raw.guard_registered_source_snapshot_v1() FROM PUBLIC;
+CREATE TRIGGER guard_registered_raw_page_v1 BEFORE UPDATE OR DELETE ON raw.pages
+    FOR EACH ROW EXECUTE FUNCTION raw.guard_registered_source_snapshot_v1();
+CREATE TRIGGER guard_registered_raw_sections_v1 BEFORE INSERT OR UPDATE OR DELETE ON raw.sections
+    FOR EACH ROW EXECUTE FUNCTION raw.guard_registered_source_snapshot_v1();
+
 CREATE FUNCTION pipeline.read_raw_source_capture_v1(
     p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,
     p_parent BYTEA,p_source BYTEA)
@@ -224,8 +255,9 @@ BEGIN
             AND page->>'content_hash'=v_input->>'content_hash';
     END IF;
     v_final_url:=v_page->>'final_url';
-    SELECT * INTO p FROM raw.pages rp WHERE rp.id=p_page_id FOR UPDATE;
-    IF NOT FOUND OR p.tenant_id IS DISTINCT FROM p_tenant
+    SELECT rp.*,rp.xmin AS write_xid INTO p FROM raw.pages rp WHERE rp.id=p_page_id FOR UPDATE;
+    IF NOT FOUND OR p.write_xid IS DISTINCT FROM pg_current_xact_id()::xid
+       OR p.tenant_id IS DISTINCT FROM p_tenant
        OR p.url IS DISTINCT FROM v_input->>'source_url'
        OR p.final_url IS DISTINCT FROM v_final_url
        OR p.content_hash IS DISTINCT FROM v_input->>'content_hash'
@@ -239,7 +271,8 @@ BEGIN
     SELECT coalesce(array_agg(s.id ORDER BY s.section_order,s.id),ARRAY[]::bigint[])
         INTO v_sections FROM raw.sections s WHERE s.page_id=p_page_id;
     IF EXISTS (SELECT 1 FROM raw.sections s WHERE s.page_id=p_page_id
-            AND (s.tenant_id IS DISTINCT FROM p_tenant
+            AND (s.xmin IS DISTINCT FROM pg_current_xact_id()::xid
+              OR s.tenant_id IS DISTINCT FROM p_tenant
               OR s.content_hash IS NULL OR s.content_hash !~ '^[0-9a-f]{64}$'))
     THEN RAISE EXCEPTION 'Raw source persisted sections denied' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.raw_source_registration_receipts_v1 AS rr
