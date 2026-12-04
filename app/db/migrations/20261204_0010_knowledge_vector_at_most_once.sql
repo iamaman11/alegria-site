@@ -428,6 +428,18 @@ BEGIN
          AND sp.policy_id=p_policy_id
          AND pipeline.one_step_limits_within_v1(g.limits,sp.max_limits)
   ) THEN RETURN FALSE; END IF;
+  -- Site planning is a single local mutation with an exact approved DTO,
+  -- not an assertion that the user-supplied change set is an observed HTML source.
+  IF g.operation_id='planning.site_plan.commit' AND NOT (
+      g.operation_revision=1
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=1
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'command_hashes'))=1
+  ) THEN RETURN FALSE; END IF;
   -- A paid vector search must have its own exact independent tariff grant.
   IF g.operation_id='knowledge.vector_candidates.search' AND NOT (
       g.operation_revision=1
@@ -517,6 +529,15 @@ BEGIN
             AND e.expires_at>v_now+interval '90 seconds'
             AND g.expected_start->'source_payload_hashes'->>e.artifact_id=e.source_hash
             AND g.expected_start->'command_hashes'->>e.instance_id=e.command_hash)
+  ) AND NOT (
+      g.operation_id='planning.site_plan.commit' AND g.operation_revision=1
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=1
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'command_hashes'))=1
   ) AND EXISTS (SELECT 1 FROM jsonb_each_text(g.expected_start->'source_payload_hashes') src
        WHERE NOT EXISTS (
          SELECT 1 FROM pipeline.operation_dag_external_source_attestations_v1 att

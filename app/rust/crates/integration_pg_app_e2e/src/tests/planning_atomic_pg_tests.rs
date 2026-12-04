@@ -991,7 +991,18 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         include_str!("../../../../../db/migrations/20261127_0001_dataforseo_owner_v1_admission.sql"),
         include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
         include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
+        include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql"),
+        include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql"),
+        include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql"),
+        include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
+        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -1003,7 +1014,10 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     let writer = "plan_writer";
     let foreign = "plan_foreign";
     let password = "disposable_planning_test_password";
-    for role in [business, governance, writer, foreign] {
+    let approval = "plan_approval";
+    let issuer = "plan_issuer";
+    let reserver = "plan_reserver";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -1020,6 +1034,16 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
          GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
+         GRANT INSERT ON pipeline.operation_dag_one_step_request_approvals_v1 TO {approval};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_approvals_v1,
+             pipeline.operation_dag_one_step_principal_policies_v1 TO {issuer};
+         GRANT INSERT,SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {issuer};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {reserver};
+         GRANT EXECUTE ON FUNCTION pipeline.one_step_limits_valid_v1(jsonb),
+             pipeline.one_step_expected_valid_v1(jsonb,text) TO {approval},{issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(uuid,uuid,text,text,text,text,text,uuid),
+             pipeline.mark_operation_dag_one_step_start_unknown_v1(uuid,uuid),
+             pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text),
              pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[]) TO {writer},{foreign};
          GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
@@ -1044,6 +1068,9 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     let governance_pg = pool_for(governance);
     let writer_pg = pool_for(writer);
     let foreign_pg = pool_for(foreign);
+    let approval_pg = pool_for(approval);
+    let issuer_pg = pool_for(issuer);
+    let start_pg = pool_for(reserver);
 
     let scope = PlanningScopeV1 {
         market: "planning-site".into(),
@@ -1065,6 +1092,21 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     ).bind(&signature).bind(&scope.market).bind(&scope.locale)
         .bind(&scope.country_code).bind(&scope.visa_type).bind(&scope.applicant_profile)
         .bind(context).execute(&pg.pool).await.unwrap();
+    let limits = serde_json::json!({
+        "max_admitted_source_bytes":524288,"max_effect_dispatches":1,
+        "max_provider_requests":0,"currency_code":"USD","max_charge_minor_units":0
+    }).to_string();
+    for (query,role) in [
+        ("INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
+          (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+          VALUES ($1::name,$2,$3,'ci-planning-principal','ci-plan-v1',$4::jsonb)",approval),
+        ("INSERT INTO pipeline.operation_dag_one_step_start_principals_v1
+          (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+          VALUES ($1::name,$2,$3,'ci-planning-principal','ci-plan-v1',$4::jsonb)",reserver),
+    ] {
+        sqlx::query(query).bind(role).bind(context).bind(tenant).bind(&limits)
+            .execute(&pg.pool).await.unwrap();
+    }
     let tree = BuildInformationArchitecture::evaluate(&IaBuildInputV1 {
         scope: scope.clone(),
         keyword_clusters: Vec::new(),
@@ -1098,7 +1140,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     }).unwrap();
     let input_schema = contract.inputs[&"changes".into()].clone();
     let mut runs = Vec::new();
-    for _ in 0..2 {
+    for case in 0..3 {
         let run_id = Uuid::new_v4();
         let run_scope = RunScope { tenant_id: tenant.into(), run_id: run_id.to_string() };
         let plan = ExecutionPlan {
@@ -1141,6 +1183,40 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
              VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')"
         ).bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
             .execute(&business_pg).await.unwrap();
+        // Exact user-approved change set. The third case has real
+        // governance but no grant, and must never mutate the canonical plan.
+        let request_id=Uuid::new_v4();
+        let event_id=Uuid::new_v4();
+        let nonce=Uuid::new_v4();
+        if case<2 {
+            let expected=serde_json::json!({
+                "schema_revision":1,"plan_hash":run.plan.hash,
+                "command_hashes":{"commit":operation_protocol::owner_content_hash(b"{}")},
+                "source_payload_hashes":{"source":operation_protocol::owner_content_hash(&changes_bytes)}
+            }).to_string();
+            for (query,pool) in [
+                ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
+                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+                  VALUES ($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '5 minutes')",&approval_pg),
+                ("INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
+                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+                  VALUES ($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '4 minutes')",&issuer_pg),
+            ] {
+                sqlx::query(query).bind(event_id).bind(request_id).bind(run_id).bind(tenant)
+                    .bind(context).bind(contract.reference.id.as_str()).bind(&parent)
+                    .bind(run.plan.hash.as_str()).bind(&expected).bind(&limits)
+                    .execute(pool).await.unwrap();
+            }
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,'ci-planning-principal','ci-plan-v1',$4,$5,$6)")
+                .bind(request_id).bind(run_id).bind(tenant).bind(context)
+                .bind(run.plan.hash.as_str()).bind(nonce).fetch_one(&start_pg).await.unwrap());
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+                .bind(request_id).bind(nonce).fetch_one(&start_pg).await.unwrap());
+        }
         sqlx::query(
             "INSERT INTO pipeline.operation_dag_run_governance_v2
              (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
@@ -1149,8 +1225,18 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
                     $6,encode(public.digest($7,'sha256'),'hex'),clock_timestamp()+interval '5 minutes')"
         ).bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
             .bind(run.plan.hash.as_str()).bind(&bytes).execute(&governance_pg).await.unwrap();
+        if case<2 {
+            let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                .bind(&bytes).fetch_one(&pg.pool).await.unwrap();
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+                .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
+                .fetch_one(&start_pg).await.unwrap());
+        }
         runs.push((run_id, parent_run, bytes));
     }
+    let (missing_run, missing_parent, missing_bytes) = &runs[2];
+    assert!(commit_site_plan(&writer_pg,*missing_run,"commit",tenant,missing_parent,missing_bytes,&changes_bytes).await.is_err());
     let (run_id, parent_run, parent_bytes) = &runs[0];
     assert!(commit_site_plan(&foreign_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.is_err());
     let mut forged = changes.clone();

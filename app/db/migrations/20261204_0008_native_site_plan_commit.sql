@@ -77,10 +77,12 @@ CREATE FUNCTION pipeline.prepare_site_plan_commit_v1(
     p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,
     p_parent BYTEA,p_changes BYTEA,p_scope TEXT)
 RETURNS TABLE(receipt_id UUID,changes_sha256 TEXT,page_count INTEGER,
-    link_count INTEGER,retired_page_count INTEGER,diagnostic_conflict_keys TEXT[])
+    link_count INTEGER,retired_page_count INTEGER,diagnostic_conflict_keys TEXT[],
+    expected_source_hash TEXT,expected_command_hash TEXT)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE g RECORD;b RECORD;r RECORD;
+DECLARE g RECORD;b RECORD;r RECORD;q RECORD;a RECORD;
+    v_request UUID;
     v_parent JSONB;v_node JSONB;v_artifact TEXT;v_scope JSONB;v_hash TEXT;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
@@ -100,7 +102,11 @@ BEGIN
                ('pipeline','operation_dag_business_runs_v1'),
                ('pipeline','operation_dag_run_governance_v2'),
                ('pipeline','tenant_context_ownership'),
-               ('pipeline','tenant_role_ownership'))
+               ('pipeline','tenant_role_ownership'),
+               ('pipeline','operation_dag_one_step_request_grants_v1'),
+               ('pipeline','operation_dag_one_step_request_approvals_v1'),
+               ('pipeline','operation_dag_one_step_principal_policies_v1'),
+               ('pipeline','operation_dag_one_step_start_principals_v1'))
              AND (has_any_column_privilege(session_user,t.oid,'INSERT')
                OR has_any_column_privilege(session_user,t.oid,'UPDATE')
                OR has_table_privilege(session_user,t.oid,'DELETE')
@@ -111,6 +117,34 @@ BEGIN
     v_hash:=encode(public.digest(p_changes,'sha256'),'hex');
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-canonical|'||p_run::text,0));
+    SELECT gr.request_id INTO v_request FROM pipeline.operation_dag_one_step_request_grants_v1 gr
+        WHERE gr.run_id=p_run AND gr.tenant_id=p_tenant;
+    IF NOT FOUND THEN RAISE EXCEPTION 'site plan grant pending' USING ERRCODE='P0002'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('one-step-request|'||v_request::text,0));
+    SELECT * INTO q FROM pipeline.operation_dag_one_step_request_grants_v1 gr
+        WHERE gr.request_id=v_request FOR SHARE;
+    IF q.state IN ('reserved','start_outcome_unknown') AND q.revoked_at IS NULL
+       AND q.expires_at>clock_timestamp()
+    THEN RAISE EXCEPTION 'site plan Start confirmation pending' USING ERRCODE='P0002'; END IF;
+    IF q.state IS DISTINCT FROM 'start_confirmed'
+       OR q.operation_id IS DISTINCT FROM 'planning.site_plan.commit' OR q.operation_revision<>1
+       OR q.issued_by=session_user OR q.reserved_by=session_user
+       OR (q.limits->>'max_effect_dispatches')::numeric<>1
+       OR (q.limits->>'max_provider_requests')::numeric<>0
+       OR (q.limits->>'max_charge_minor_units')::numeric<>0
+       OR octet_length(p_changes)>(q.limits->>'max_admitted_source_bytes')::numeric
+    THEN RAISE EXCEPTION 'site plan Start grant denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO a FROM pipeline.operation_dag_one_step_request_approvals_v1 ap
+        WHERE ap.authorization_event_id=q.authorization_event_id FOR SHARE;
+    IF NOT FOUND OR a.approved_by IN (session_user,q.issued_by,q.reserved_by)
+       OR a.request_id IS DISTINCT FROM q.request_id OR a.run_id IS DISTINCT FROM q.run_id
+       OR a.tenant_id IS DISTINCT FROM q.tenant_id OR a.context_key IS DISTINCT FROM q.context_key
+       OR a.principal_id IS DISTINCT FROM q.principal_id OR a.policy_id IS DISTINCT FROM q.policy_id
+       OR a.operation_id IS DISTINCT FROM q.operation_id OR a.operation_revision IS DISTINCT FROM q.operation_revision
+       OR a.parent_workflow_id IS DISTINCT FROM q.parent_workflow_id
+       OR a.plan_hash IS DISTINCT FROM q.plan_hash OR a.expected_start IS DISTINCT FROM q.expected_start
+       OR a.limits IS DISTINCT FROM q.limits
+    THEN RAISE EXCEPTION 'site plan approval denied' USING ERRCODE='AV001'; END IF;
     SELECT * INTO g FROM pipeline.operation_dag_run_governance_v2 h
         WHERE h.parent_workflow_run_id=p_parent_run AND h.canonical_run_id=p_run;
     IF NOT FOUND THEN RAISE EXCEPTION 'site plan governance pending' USING ERRCODE='P0002'; END IF;
@@ -118,6 +152,11 @@ BEGIN
     SELECT * INTO r FROM pipeline.site_plan_commit_receipts_v1 rr
         WHERE rr.run_id=p_run AND rr.instance_id=p_instance;
     IF g.issued_by=session_user OR b.issued_by=session_user OR g.issued_by=b.issued_by
+       OR q.context_key IS DISTINCT FROM g.context_key
+       OR q.plan_hash IS DISTINCT FROM g.plan_hash
+       OR q.parent_workflow_id IS DISTINCT FROM g.parent_workflow_id
+       OR (r.receipt_id IS NULL AND (q.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL
+           OR q.expires_at<=clock_timestamp() OR a.expires_at<=clock_timestamp()))
        OR NOT pipeline.operation_dag_governance_matches_v2(p_run,p_tenant,g.context_key,
             g.parent_workflow_id,p_parent_run,g.plan_hash,
             encode(public.digest(p_parent,'sha256'),'hex'),r.receipt_id IS NULL)
@@ -125,7 +164,8 @@ BEGIN
        OR v_parent #>> '{plan,hash}' IS DISTINCT FROM g.plan_hash
        OR v_parent #>> '{plan,scope,tenant_id}' IS DISTINCT FROM p_tenant
        OR v_parent #>> '{plan,scope,run_id}' IS DISTINCT FROM p_run::text
-       OR ((v_parent #> '{plan,allowed_effects}') @> '["postgres.site_plan.commit"]'::jsonb) IS DISTINCT FROM TRUE
+       OR v_parent #> '{plan,allowed_effects}' IS DISTINCT FROM '["postgres.site_plan.commit"]'::jsonb
+       OR jsonb_array_length(v_parent #> '{plan,nodes}') IS DISTINCT FROM 1
        OR (SELECT count(*) FROM jsonb_array_elements(v_parent #> '{plan,nodes}') n
             WHERE n->>'instance'=p_instance)<>1
     THEN RAISE EXCEPTION 'site plan governance denied' USING ERRCODE='AV001'; END IF;
@@ -133,6 +173,12 @@ BEGIN
         WHERE n->>'instance'=p_instance;
     v_artifact:=v_node #>> '{inputs,changes,artifact}';
     IF v_artifact IS NULL
+       OR (SELECT count(*) FROM jsonb_object_keys(v_parent->'admitted'))<>1
+       OR (SELECT count(*) FROM jsonb_object_keys(v_parent->'owner_commands'))<>1
+       OR (SELECT count(*) FROM jsonb_object_keys(q.expected_start->'source_payload_hashes'))<>1
+       OR (SELECT count(*) FROM jsonb_object_keys(q.expected_start->'command_hashes'))<>1
+       OR NOT (q.expected_start->'source_payload_hashes' ? v_artifact)
+       OR NOT (q.expected_start->'command_hashes' ? p_instance)
        OR v_node->'operation' IS DISTINCT FROM '{"id":"planning.site_plan.commit","revision":1}'::jsonb
        OR v_node->'permitted_effects' IS DISTINCT FROM '["postgres.site_plan.commit"]'::jsonb
        OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('changes',
@@ -151,7 +197,9 @@ BEGIN
            OR r.changes_sha256<>v_hash OR r.page_count IS NULL
         THEN RAISE EXCEPTION 'site plan receipt replay mismatch' USING ERRCODE='AV001'; END IF;
         RETURN QUERY SELECT r.receipt_id,r.changes_sha256,r.page_count,r.link_count,
-            r.retired_page_count,r.diagnostic_conflict_keys;
+            r.retired_page_count,r.diagnostic_conflict_keys,
+            q.expected_start->'source_payload_hashes'->>v_artifact,
+            q.expected_start->'command_hashes'->>p_instance;
         RETURN;
     END IF;
     LOCK TABLE site.site_scopes,site.page_blueprints,site.keyword_clusters,
@@ -182,7 +230,9 @@ BEGIN
         run_id,instance_id,tenant_id,context_key,parent_run,scope_signature,changes_sha256)
     VALUES(p_run,p_instance,p_tenant,g.context_key,p_parent_run,p_scope,v_hash)
     RETURNING staged.receipt_id,staged.changes_sha256,staged.page_count,staged.link_count,
-        staged.retired_page_count,staged.diagnostic_conflict_keys;
+        staged.retired_page_count,staged.diagnostic_conflict_keys,
+        q.expected_start->'source_payload_hashes'->>v_artifact,
+        q.expected_start->'command_hashes'->>p_instance;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.prepare_site_plan_commit_v1(UUID,TEXT,TEXT,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
