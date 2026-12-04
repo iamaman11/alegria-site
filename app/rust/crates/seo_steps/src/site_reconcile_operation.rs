@@ -8,8 +8,7 @@ use contracts::generated::alegria::temporal::v1::{
     PageNodeState, SeoScopePayload,
 };
 use operation_protocol::{
-    ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
-    OwnerPureOperation,
+    ArtifactSchema, Operation, OperationContract, OwnerPureOperation,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,37 +17,7 @@ use crate::owner_pure_operations::{
     IaBuildOutputV1, LinkPlanOutputV1, PlannedLinkV1, PlannedPageV1, PlanningScopeV1,
 };
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SiteSnapshotV1 {
-    pub scope: PlanningScopeV1,
-    pub tree: IaBuildOutputV1,
-    pub links: LinkPlanOutputV1,
-    /// Exact public identities in the observed current snapshot.
-    pub published_page_keys: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SiteReconcileInputV1 {
-    pub tree: IaBuildOutputV1,
-    pub links: LinkPlanOutputV1,
-    pub current: SiteSnapshotV1,
-}
-
-/// The change set carries the original snapshot and desired input so that a
-/// later authoritative writer can re-read the database and recompute it.
-/// A caller-provided snapshot is not a trusted revision fence by itself.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SiteChangesV1 {
-    pub source: SiteReconcileInputV1,
-    pub tree: IaBuildOutputV1,
-    pub links: LinkPlanOutputV1,
-    pub retired_page_keys: Vec<String>,
-    pub orphan_page_keys: Vec<String>,
-    pub conflict_keys: Vec<String>,
-}
+pub use planning_contracts::{SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -411,65 +380,9 @@ impl OwnerPureOperation for ReconcileSite {
     }
 }
 
-/// Independent effect; the writer must re-read and compare the actual
-/// canonical snapshot under its transaction fence. A pure change set does
-/// not confer write authority, and may be supplied independently.
-pub struct CommitSitePlan;
-
-pub const SITE_PLAN_COMMIT_EFFECT_V1: &str = "postgres.site_plan.commit";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SitePlanReceiptV1 {
-    pub receipt_id: String,
-    pub scope_signature: String,
-    pub changes_sha256: String,
-    pub page_count: u32,
-    pub link_count: u32,
-    pub retired_page_count: u32,
-    /// Suppressed IA candidates have no canonical page row and cannot be
-    /// inserted into the FK-backed conflict table. Retain their diagnostics.
-    pub diagnostic_conflict_keys: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SitePlanCommitFailureV1 {
-    InvalidChanges,
-    StaleSnapshot,
-    ScopeDenied,
-    PublishedIdentityChanged,
-    PersistenceUnavailable,
-}
-
-impl std::fmt::Display for SitePlanCommitFailureV1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "planning.site_plan.commit: {self:?}")
-    }
-}
-
-impl std::error::Error for SitePlanCommitFailureV1 {}
-
-impl Operation for CommitSitePlan {
-    type Input = SiteChangesV1;
-    type Output = SitePlanReceiptV1;
-    type Failure = SitePlanCommitFailureV1;
-
-    fn contract() -> OperationContract {
-        OperationContract {
-            reference: OperationRef {
-                id: "planning.site_plan.commit".into(),
-                revision: 1,
-            },
-            owner: "postgres_store".into(),
-            inputs: BTreeMap::from([("changes".into(), schema("planning.site_changes"))]),
-            outputs: BTreeMap::from([("receipt".into(), schema("planning.plan_receipt"))]),
-            invalidates: BTreeSet::new(),
-            effects: BTreeSet::from([EffectId::from(SITE_PLAN_COMMIT_EFFECT_V1)]),
-            idempotency: IdempotencyPolicy::AtMostOnce,
-        }
-    }
-}
+pub use planning_contracts::{
+    CommitSitePlan, SitePlanCommitFailureV1, SitePlanReceiptV1, SITE_PLAN_COMMIT_EFFECT_V1,
+};
 
 /// The only mapper to the existing canonical IA and link persistence
 /// functions. A worker cannot pass through an authored mutation decision.

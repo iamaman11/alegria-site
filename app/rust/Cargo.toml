@@ -29,6 +29,7 @@ members = [
   "crates/knowledge_vector_core",
   "crates/runtime_models",
   "crates/operation_protocol",
+  "crates/planning_contracts",
   "crates/trusted_owner_catalog",
   "crates/postgres_store",
   "crates/pg_runtime_ports",

@@ -876,6 +876,16 @@ def main() -> int:
             violations.extend(generic_dag_source_failures(source, {
                 "postgres_store", "pg_runtime_ports", "graph_neo4j",
             }))
+        planning_closure, planning_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/planning_contracts/Cargo.toml"
+        )
+        if planning_direct != {"contracts", "operation_protocol"}:
+            violations.append("planning contracts require only shared wire and operation contracts")
+        for dependency in sorted(planning_closure & (
+            DAG_PROVIDER_CRATES | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"seo_steps", "temporal_worker", "temporal_orchestrator", "editorial_core"}
+        )):
+            violations.append(f"planning contract links unrelated `{dependency}`")
         vector_core_closure, vector_core_direct = workspace_dependency_closure(
             RUST_ROOT / "crates/knowledge_vector_core/Cargo.toml"
         )

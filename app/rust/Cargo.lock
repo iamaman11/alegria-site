@@ -3701,6 +3701,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "planning_contracts"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "operation_protocol",
+ "schemars 1.2.3",
+ "serde",
+]
+
+[[package]]
 name = "policies"
 version = "0.1.0"
 dependencies = [
@@ -4853,6 +4863,7 @@ dependencies = [
  "contracts",
  "editorial_core",
  "operation_protocol",
+ "planning_contracts",
  "primitives",
  "projection_contracts",
  "prost",
