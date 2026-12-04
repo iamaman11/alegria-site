@@ -368,7 +368,7 @@ async fn load_latest_approval_decision_in_tx(
         FROM site.cms_approval_decisions
         WHERE page_node_key = $1
           AND revision_id = $2
-        ORDER BY decided_at DESC NULLS LAST, created_at DESC
+        ORDER BY decided_at DESC NULLS LAST, created_at DESC, decision_key DESC
         LIMIT 1
         "#,
     )

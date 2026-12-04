@@ -147,3 +147,115 @@ async fn cms_revision_review_requires_exact_pending_revision_and_active_workflow
     ).bind(&page).fetch_one(pool).await.unwrap();
     assert_eq!(count, 2);
 }
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+async fn native_cms_review_private_transactions_pin_exact_revision_and_latest_decision() {
+    let pg = PostgresHarness::start().await.unwrap();
+    let pool = &pg.pool;
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261125_0007_authoritative_tenant_truth_rls.sql"))
+        .execute(pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
+        .execute(pool).await.unwrap();
+    sqlx::raw_sql(r#"
+        INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+            VALUES ('native-cms-context','ZZ','tourist','BY');
+        INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
+            VALUES ('native-cms-context','native-cms-tenant');
+        INSERT INTO site.site_scopes(scope_signature,locale,context_key)
+            VALUES ('native-cms-scope','en','native-cms-context');
+        INSERT INTO site.page_blueprints(blueprint_key,page_type_key,dominant_intent)
+            VALUES ('native-cms-blueprint','country_hub_page','informational');
+        INSERT INTO site.page_nodes(page_node_key,scope_signature,blueprint_key,page_type_key,
+            dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
+            VALUES ('native-cms-page','native-cms-scope','native-cms-blueprint',
+                'country_hub_page','informational','review','/review/','published');
+        INSERT INTO site.page_briefs(page_brief_key,page_node_key,blueprint_key,title,meta_description,status)
+            VALUES ('native-cms-brief','native-cms-page','native-cms-blueprint','Review','Terms','ready');
+        INSERT INTO site.page_drafts(page_draft_key,page_node_key,page_brief_key,draft_revision,
+            body_markdown,truth_snapshot_ref,qa_verdict,traceability_manifest)
+            VALUES ('native-cms-old','native-cms-page','native-cms-brief',1,'Old','truth-old','publish_ready','{}'),
+                   ('native-cms-draft','native-cms-page','native-cms-brief',2,'Current','truth-2','publish_ready','{}');
+        INSERT INTO site.cms_page_revisions(revision_id,page_node_key,page_draft_key,page_brief_key,
+            title,meta_description,h1,blueprint_key,revision_status,body_payload,traceability_manifest)
+            VALUES ('native-cms-live','native-cms-page','native-cms-old','native-cms-brief',
+                'Old','','Old','native-cms-blueprint','published','{"markdown":"Old"}','{}'),
+                ('native-cms-revision','native-cms-page','native-cms-draft','native-cms-brief',
+                'Review','Terms','Review','native-cms-blueprint','review_required','{"markdown":"Current"}',
+                '{"truth_snapshot_ref":"truth-2","page_draft_key":"native-cms-draft","traceability_manifest":{}}');
+        INSERT INTO site.cms_pages(page_node_key,scope_signature,canonical_url_path,locale_code,
+            page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status,published_at)
+            VALUES ('native-cms-page','native-cms-scope','/review/','en','country_hub_page',
+                'informational','native-cms-document','native-cms-live','published',now());
+    "#).execute(pool).await.unwrap();
+    // Private SQL transaction test only. The runtime adapter must still
+    // verify the complete Rust DTO and the confirmed one-step grant/History.
+    let candidate = serde_json::json!({
+        "page_node_key":"native-cms-page","revision_id":"native-cms-revision",
+        "draft_key":"native-cms-draft","revision_hash":"a".repeat(64)
+    });
+    let revision = serde_json::json!({
+        "evidence_basis":"caller_supplied","normalized":{
+            "page_node_key":"native-cms-page","draft_key":"native-cms-draft",
+            "title":"Review","meta_description":"Terms","draft":{
+                "body_markdown":"Current","locale":"en","truth_snapshot_ref":"truth-2"
+            }
+        }
+    });
+    let assessment = serde_json::json!({
+        "page_node_key":"native-cms-page","revision_id":"native-cms-revision",
+        "status":"conditionally_eligible","issues":[]
+    });
+    let key = "b".repeat(64);
+    let request_sql = "SELECT pipeline.record_cms_review_request_v1($1,$2,$3,$4,$5,$6)";
+    let request: serde_json::Value = sqlx::query_scalar(request_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind(&key)
+        .bind(&candidate).bind(&revision).bind(&assessment).fetch_one(pool).await.unwrap();
+    let repeated: serde_json::Value = sqlx::query_scalar(request_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind(&key)
+        .bind(&candidate).bind(&revision).bind(&assessment).fetch_one(pool).await.unwrap();
+    assert_eq!(request,repeated);
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(request_sql)
+        .bind("other-tenant").bind("native-cms-context").bind("c".repeat(64))
+        .bind(&candidate).bind(&revision).bind(&assessment).fetch_one(pool).await.is_err());
+    let checked = serde_json::json!({
+        "request":request,"decision":{"request_key":key,"candidate":candidate,
+            "actor_role":"seo_editor","decision":"approved","reason":"checked","source":"cms"}
+    });
+    let commit_sql = "SELECT pipeline.record_cms_review_decision_v1($1,$2,$3,$4,$5,$6)";
+    let decision_key = "d".repeat(64);
+    let receipt: serde_json::Value = sqlx::query_scalar(commit_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind(&decision_key)
+        .bind("editor-principal").bind(&checked).bind("resolved").fetch_one(pool).await.unwrap();
+    let replay: serde_json::Value = sqlx::query_scalar(commit_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind(&decision_key)
+        .bind("editor-principal").bind(&checked).bind("resolved").fetch_one(pool).await.unwrap();
+    assert_eq!(receipt,replay);
+    let select_sql = "SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)";
+    let selected: serde_json::Value = sqlx::query_scalar(select_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind(&revision).bind(&receipt).fetch_one(pool).await.unwrap();
+    assert_eq!(selected["revision"],revision);
+    assert_eq!(selected["decision"],receipt);
+    let mut forged = receipt.clone();
+    forged["checked"]["decision"]["reason"] = serde_json::json!("changed");
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind(&revision).bind(&forged).fetch_one(pool).await.is_err());
+    let live: (String,String) = sqlx::query_as(
+        "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key='native-cms-page'"
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(live,("native-cms-live".into(),"published".into()));
+    sqlx::query("UPDATE site.cms_page_revisions SET required_link_payload='[{\"changed\":true}]' WHERE revision_id='native-cms-revision'")
+        .execute(pool).await.unwrap();
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind(&revision).bind(&receipt).fetch_one(pool).await.is_err());
+    assert!(sqlx::query("UPDATE pipeline.cms_review_receipts_v1 SET principal_id='forged' WHERE execution_key=$1")
+        .bind(&decision_key).execute(pool).await.is_err());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pipeline.cms_review_receipts_v1")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(count,2);
+    eprintln!("CI_PG_CMS_PRIVATE_REVIEW_TRANSACTIONS=PASS");
+}
