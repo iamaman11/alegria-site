@@ -1,9 +1,8 @@
 //! Independent, opt-in native Temporal V2 owner for the DataForSEO contract.
 //!
-//! The initial effect is an explicitly marked OFFLINE STUB, never a paid
-//! DataForSEO request. Real network POST remains disabled at source level.
-//! Even this stub requires operator-issued exact parent/child History admission
-//! and a committed PostgreSQL attempt BEFORE it may return a typed receipt.
+//! The offline fixture and paid owner use distinct admission signals and
+//! Activity queues. Both require independently attested History and durable
+//! PostgreSQL admission before any external effect.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -36,15 +35,13 @@ use url::Url;
 use uuid::Uuid;
 
 mod operator;
-// Strict paid HTTPS wire/parser is compiled and tested, but MUST NOT be
-// dispatched until SQL V2 one-use grants and provider receipts have passed
-// a separately attested native Temporal/PG E2E. V1 remains fixture-only.
-#[allow(dead_code)]
 mod paid_provider;
-// The separately admitted paid execution core is compiled and tested.
-// A paid Workflow route and issuer must be installed before dispatch.
-#[allow(dead_code)]
 mod paid_runtime;
+
+use paid_provider::{LiveCredentials, LiveDataForSeoHttp, StandardTariff};
+use paid_runtime::{PaidFailure, PaidRuntime};
+
+const PAID_ACTIVITY_QUEUE: &str = "alegria-dataforseo-paid-activities-v2";
 
 fn non_retryable(error: impl std::fmt::Display) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
@@ -143,6 +140,20 @@ fn stub_effect_options() -> ActivityOptions {
     options
 }
 
+fn paid_activity_options(effect: bool) -> ActivityOptions {
+    let mut options = probe_options();
+    if effect {
+        // POST and GET each have an 18-second HTTP limit. A pending GET
+        // is retryable, but the committed paid ledger forbids another POST.
+        options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+            schedule_to_close: Duration::from_secs(900),
+            start_to_close: Duration::from_secs(60),
+        };
+    }
+    options.task_queue = Some(PAID_ACTIVITY_QUEUE.to_owned());
+    options
+}
+
 #[workflow]
 struct AlegriaOwnerValidateV1Workflow {
     request: OwnerValidationRequestV1,
@@ -166,6 +177,7 @@ impl AlegriaOwnerValidateV1Workflow {
 struct AlegriaOwnerOperationV1Workflow {
     immutable_invocation: OwnerInvocationV1,
     wakeup_count: u64,
+    paid_wakeup_count: u64,
 }
 
 #[workflow_methods]
@@ -175,6 +187,7 @@ impl AlegriaOwnerOperationV1Workflow {
         Self {
             immutable_invocation: invocation,
             wakeup_count: 0,
+            paid_wakeup_count: 0,
         }
     }
 
@@ -185,11 +198,39 @@ impl AlegriaOwnerOperationV1Workflow {
         // An arbitrary Signal is NEVER admission. It merely wakes the read-
         // only SQL probe, which must find a separately History-attested row.
         let mut observed = 0;
+        let mut observed_paid = 0;
         loop {
             let previous = observed;
-            ctx.wait_condition(move |state| state.wakeup_count > previous)
-                .await?;
-            observed = ctx.state(|state| state.wakeup_count);
+            let previous_paid = observed_paid;
+            ctx.wait_condition(move |state| {
+                state.wakeup_count > previous || state.paid_wakeup_count > previous_paid
+            })
+            .await?;
+            let paid_count = ctx.state(|state| state.paid_wakeup_count);
+            if paid_count > observed_paid {
+                observed_paid = paid_count;
+                let admitted: bool = ctx
+                    .start_activity(
+                        DataForSeoActivities::check_paid_operator_admission_v2,
+                        invocation.clone(),
+                        paid_activity_options(false),
+                    )
+                    .await?;
+                if admitted {
+                    return Ok(ctx
+                        .start_activity(
+                            DataForSeoActivities::materialize_admitted_paid_v2,
+                            invocation,
+                            paid_activity_options(true),
+                        )
+                        .await?);
+                }
+            }
+            let stub_count = ctx.state(|state| state.wakeup_count);
+            if stub_count <= observed {
+                continue;
+            }
+            observed = stub_count;
             let admitted: bool = ctx
                 .start_activity(
                     DataForSeoActivities::check_operator_admission_v1,
@@ -214,6 +255,11 @@ impl AlegriaOwnerOperationV1Workflow {
     #[signal(name = "operator_admission_ready_dataforseo_v1")]
     fn operator_admission_ready_dataforseo_v1(&mut self, _ctx: &mut SyncWorkflowContext<Self>) {
         self.wakeup_count = self.wakeup_count.saturating_add(1);
+    }
+
+    #[signal(name = "operator_paid_admission_ready_dataforseo_v2")]
+    fn operator_paid_admission_ready_dataforseo_v2(&mut self, _ctx: &mut SyncWorkflowContext<Self>) {
+        self.paid_wakeup_count = self.paid_wakeup_count.saturating_add(1);
     }
 }
 
@@ -427,11 +473,49 @@ async fn stub_task_get(
 
 struct DataForSeoActivities {
     pool: Arc<PgPool>,
+    paid: Option<PaidRuntime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerMode {
+    Stub,
+    Paid,
+}
+
+impl OwnerMode {
+    fn from_flags(stub: bool, paid: bool) -> Result<Self> {
+        match (stub, paid) {
+            (true, false) => Ok(Self::Stub),
+            (false, true) => Ok(Self::Paid),
+            _ => anyhow::bail!("enable exactly one isolated DataForSEO owner mode"),
+        }
+    }
+
+    fn activity_queue(self) -> &'static str {
+        match self {
+            Self::Stub => DATAFORSEO_ACTIVITY_QUEUE_V1,
+            Self::Paid => PAID_ACTIVITY_QUEUE,
+        }
+    }
+
+    fn lookup_sql(self) -> &'static str {
+        match self {
+            Self::Stub => {
+                "SELECT pipeline.lookup_dataforseo_owner_admission_v1(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
+            }
+            Self::Paid => {
+                "SELECT pipeline.lookup_dataforseo_paid_owner_admission_v2(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
+            }
+        }
+    }
 }
 
 fn checked_activity_identity(
     ctx: &ActivityContext,
     invocation: &OwnerInvocationV1,
+    mode: OwnerMode,
 ) -> Result<(String, String)> {
     verify_dataforseo_owner_invocation(invocation)?;
     let info = ctx.info();
@@ -445,7 +529,7 @@ fn checked_activity_identity(
         .context("missing DataForSEO server Run ID")?;
     ensure!(
         info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
-            && info.task_queue == DATAFORSEO_ACTIVITY_QUEUE_V1
+            && info.task_queue == mode.activity_queue()
             && invocation.parent.workflow_id
                 == operation_dag_parent_workflow_id_v2(&invocation.checked_dispatch.scope.run_id)
             && workflow_id
@@ -462,31 +546,29 @@ impl DataForSeoActivities {
         &self,
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
+        mode: OwnerMode,
     ) -> Result<Option<Uuid>> {
-        let (child_id, child_run_id) = checked_activity_identity(ctx, invocation)?;
+        let (child_id, child_run_id) = checked_activity_identity(ctx, invocation, mode)?;
         let dispatch = &invocation.checked_dispatch;
         let input = verify_dataforseo_owner_invocation(invocation)?;
         let business_run = Uuid::parse_str(&dispatch.scope.run_id)?;
         let cap = i64::try_from(input.max_cost_usd_micros)?;
         let hash = blake3::hash(&invocation.command_bytes).to_hex().to_string();
-        let admission: Option<Uuid> = sqlx::query_scalar(
-            "SELECT pipeline.lookup_dataforseo_owner_admission_v1(
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-        )
-        .bind(&dispatch.scope.tenant_id)
-        .bind(business_run)
-        .bind(dispatch.plan_hash.as_str())
-        .bind(dispatch.instance.as_str())
-        .bind(&invocation.parent.workflow_id)
-        .bind(&invocation.parent.run_id)
-        .bind(&child_id)
-        .bind(&child_run_id)
-        .bind(&dispatch.execution_key)
-        .bind(hash)
-        .bind(&dispatch.input_hash)
-        .bind(cap)
-        .fetch_one(&*self.pool)
-        .await?;
+        let admission: Option<Uuid> = sqlx::query_scalar(mode.lookup_sql())
+            .bind(&dispatch.scope.tenant_id)
+            .bind(business_run)
+            .bind(dispatch.plan_hash.as_str())
+            .bind(dispatch.instance.as_str())
+            .bind(&invocation.parent.workflow_id)
+            .bind(&invocation.parent.run_id)
+            .bind(&child_id)
+            .bind(&child_run_id)
+            .bind(&dispatch.execution_key)
+            .bind(hash)
+            .bind(&dispatch.input_hash)
+            .bind(cap)
+            .fetch_one(&*self.pool)
+            .await?;
         Ok(admission)
     }
 }
@@ -494,13 +576,57 @@ impl DataForSeoActivities {
 #[activities]
 impl DataForSeoActivities {
     #[activity]
+    async fn check_paid_operator_admission_v2(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<bool, ActivityError> {
+        if self.paid.is_none() {
+            return Err(non_retryable("paid Activity forbidden on fixture owner"));
+        }
+        self.admitted_id(&ctx, &invocation, OwnerMode::Paid)
+            .await
+            .map(|value| value.is_some())
+            .map_err(admission_probe_error)
+    }
+
+    #[activity]
+    async fn materialize_admitted_paid_v2(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let paid = self
+            .paid
+            .as_ref()
+            .ok_or_else(|| non_retryable("paid Activity forbidden on fixture owner"))?;
+        let admission = self
+            .admitted_id(&ctx, &invocation, OwnerMode::Paid)
+            .await
+            .map_err(admission_probe_error)?
+            .ok_or_else(|| non_retryable(PaidFailure::AdmissionDenied))?;
+        paid.execute(admission, &invocation).await.map_err(|error| {
+            if error.retryable() {
+                ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+                    error.to_string(),
+                )))
+            } else {
+                non_retryable(error)
+            }
+        })
+    }
+
+    #[activity]
     async fn check_operator_admission_v1(
         self: Arc<Self>,
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<bool, ActivityError> {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        self.admitted_id(&ctx, &invocation)
+        if self.paid.is_some() {
+            return Err(non_retryable("fixture Activity forbidden on paid owner"));
+        }
+        self.admitted_id(&ctx, &invocation, OwnerMode::Stub)
             .await
             .map(|value| value.is_some())
             .map_err(admission_probe_error)
@@ -512,8 +638,11 @@ impl DataForSeoActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
+        if self.paid.is_some() {
+            return Err(non_retryable("fixture Activity forbidden on paid owner"));
+        }
         let admission = self
-            .admitted_id(&ctx, &invocation)
+            .admitted_id(&ctx, &invocation, OwnerMode::Stub)
             .await
             .map_err(admission_probe_error)?
             .ok_or_else(|| non_retryable("missing independently issued DataForSEO admission"))?;
@@ -718,6 +847,65 @@ async fn assert_isolated_worker_role(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
+    let tenant = std::env::var("DATAFORSEO_OWNER_TENANT_ID")?;
+    let row = sqlx::query(
+        "SELECT session_user=current_user AND r.rolcanlogin AND NOT r.rolinherit
+                AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
+                         OR r.rolcreatedb OR r.rolreplication)
+                AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
+                AS isolated,
+                pipeline.current_session_tenant_v1() AS tenant,
+                has_function_privilege(session_user,
+                    'pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint)','EXECUTE') AS lookup_allowed,
+                has_function_privilege(session_user,
+                    'pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint)','EXECUTE') AS begin_allowed,
+                has_function_privilege(session_user,
+                    'pipeline.record_dataforseo_paid_task_v2(uuid,bytea,text,text,bytea,bigint)','EXECUTE') AS record_allowed,
+                has_function_privilege(session_user,
+                    'pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text)','EXECUTE') AS read_allowed,
+                has_function_privilege(session_user,
+                    'pipeline.confirm_dataforseo_paid_owner_v2(uuid,bytea,text,text,bytea,bytea,bytea,bigint)','EXECUTE') AS confirm_allowed
+           FROM pg_roles r WHERE r.rolname=session_user",
+    )
+    .fetch_one(pool)
+    .await?;
+    ensure!(
+        row.try_get::<bool, _>("isolated")?
+            && row.try_get::<Option<String>, _>("tenant")?.as_deref() == Some(tenant.as_str())
+            && row.try_get::<bool, _>("lookup_allowed")?
+            && row.try_get::<bool, _>("begin_allowed")?
+            && row.try_get::<bool, _>("record_allowed")?
+            && row.try_get::<bool, _>("read_allowed")?
+            && row.try_get::<bool, _>("confirm_allowed")?,
+        "paid DataForSEO requires isolated tenant-bound function-only login"
+    );
+    let forbidden: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='pipeline' AND c.relkind IN ('r','p','v','m','f')
+              AND (has_any_column_privilege(session_user,c.oid,'SELECT')
+                OR has_any_column_privilege(session_user,c.oid,'INSERT')
+                OR has_any_column_privilege(session_user,c.oid,'UPDATE')
+                OR has_table_privilege(session_user,c.oid,'DELETE')
+                OR has_table_privilege(session_user,c.oid,'TRUNCATE'))
+        ) OR EXISTS (
+            SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='pipeline'
+              AND p.proname IN ('begin_dataforseo_owner_v1','record_stub_dataforseo_task_v1',
+                'confirm_dataforseo_owner_v1','lookup_dataforseo_owner_admission_v1')
+              AND has_function_privilege(session_user,p.oid,'EXECUTE')
+        )",
+    )
+    .fetch_one(pool)
+    .await?;
+    ensure!(
+        !forbidden,
+        "paid DataForSEO login has foreign ledger capabilities"
+    );
+    Ok(())
+}
+
 async fn connect_client(endpoint: &str, namespace: &str) -> Result<Client> {
     let options = ConnectionOptions::new(Url::parse(endpoint)?)
         .identity(format!("alegria-dataforseo-owner:{}", std::process::id()))
@@ -728,13 +916,35 @@ async fn connect_client(endpoint: &str, namespace: &str) -> Result<Client> {
 }
 
 async fn run_worker() -> Result<()> {
-    ensure!(
+    let mode = OwnerMode::from_flags(
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1").as_deref() == Ok("true"),
-        "DataForSEO stub-only owner requires explicit isolated opt-in"
-    );
-    stub_endpoint()?;
+        std::env::var("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2").as_deref() == Ok("true"),
+    )?;
     let pool = PgPool::connect(&database_secret_file()?).await?;
-    assert_isolated_worker_role(&pool).await?;
+    let paid = match mode {
+        OwnerMode::Stub => {
+            stub_endpoint()?;
+            assert_isolated_worker_role(&pool).await?;
+            None
+        }
+        OwnerMode::Paid => {
+            assert_isolated_paid_worker_role(&pool).await?;
+            let ceiling: u64 =
+                std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
+            ensure!(
+                ceiling > 0 && ceiling <= dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS,
+                "paid DataForSEO requires trusted positive Standard tariff ceiling"
+            );
+            let provider = LiveDataForSeoHttp::new(LiveCredentials::from_operator_file_env()?)?;
+            Some(PaidRuntime::new(
+                pool.clone(),
+                provider,
+                StandardTariff {
+                    normal_page_ceiling_usd_micros: ceiling,
+                },
+            ))
+        }
+    };
     let runtime = Runtime::from_current_tokio(
         RuntimeOptions::builder()
             .build()
@@ -752,9 +962,10 @@ async fn run_worker() -> Result<()> {
     command_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
     let mut command = Worker::new(&runtime, client.clone(), command_options)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let activities = WorkerOptions::new(DATAFORSEO_ACTIVITY_QUEUE_V1)
+    let activities = WorkerOptions::new(mode.activity_queue())
         .register_activities(DataForSeoActivities {
             pool: Arc::new(pool),
+            paid,
         })
         .build();
     let mut effect =
@@ -1097,7 +1308,20 @@ mod tests {
     }
 
     #[test]
-    fn no_live_paid_adapter_or_credentials_linked_in_this_owner() {
+    fn fixture_and_paid_activity_lanes_are_distinct() {
+        assert!(OwnerMode::from_flags(false, false).is_err());
+        assert!(OwnerMode::from_flags(true, true).is_err());
+        assert_eq!(OwnerMode::from_flags(true, false).unwrap(), OwnerMode::Stub);
+        assert_eq!(OwnerMode::from_flags(false, true).unwrap(), OwnerMode::Paid);
+        assert_ne!(
+            OwnerMode::Stub.activity_queue(),
+            OwnerMode::Paid.activity_queue()
+        );
+        assert_ne!(OwnerMode::Stub.lookup_sql(), OwnerMode::Paid.lookup_sql());
+        assert_eq!(
+            paid_activity_options(true).task_queue.as_deref(),
+            Some(PAID_ACTIVITY_QUEUE)
+        );
         assert_ne!(DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT);
         assert!(DATAFORSEO_ACTIVITY_QUEUE_V1.contains("dataforseo"));
         assert_eq!(
