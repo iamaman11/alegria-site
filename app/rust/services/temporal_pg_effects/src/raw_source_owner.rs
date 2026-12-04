@@ -276,7 +276,10 @@ impl RawSourceOwner {
         let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
             .fetch_one(effect_pool)
             .await?;
-        ensure!(login != effect_login, "Raw source writer requires separate LOGIN");
+        ensure!(
+            login != effect_login,
+            "Raw source writer requires separate LOGIN"
+        );
         // Only canonical raw INSERT plus its two sequences are permitted.
         // No other write authority or ability to issue a Web capture.
         let rights: bool = sqlx::query_scalar(
@@ -326,7 +329,8 @@ impl RawSourceOwner {
         let contract = RegisterRawSourceV1::contract();
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
-                && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route(&build)?],
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route(&build)?],
             "Raw source registration route differs from compiled owner"
         );
         bundle.verify_caller_schema(&contract.reference, &schema()?)?;
@@ -411,8 +415,9 @@ impl RawSourceOwner {
         {
             return Err(terminal(Failure::CaptureMismatch));
         }
-        let request = decode_web_request(&checked.operation, &source.artifact.payload, &checked.scope)
-            .map_err(|_| terminal(Failure::CaptureMismatch))?;
+        let request =
+            decode_web_request(&checked.operation, &source.artifact.payload, &checked.scope)
+                .map_err(|_| terminal(Failure::CaptureMismatch))?;
         select_web_capture_v1(
             &request,
             &row.capture_result,
@@ -499,8 +504,8 @@ impl RawSourceOwner {
             let (archive, prepared) = tokio::task::spawn_blocking(move || {
                 let archive = web_capture_archive::read_selected_capture_v1(&root, &selected)
                     .map_err(|_| Failure::ArchiveUnavailable)?;
-                let html = std::str::from_utf8(archive.html())
-                    .map_err(|_| Failure::UnsupportedContent)?;
+                let html =
+                    std::str::from_utf8(archive.html()).map_err(|_| Failure::UnsupportedContent)?;
                 let (url, final_url, hash, length) = match &selected {
                     SelectedWebCaptureV1::Page(page) => (
                         &page.source_url,
@@ -603,8 +608,8 @@ impl RawSourceOwner {
         if !output.matches_capture(&input) {
             return Err(terminal(Failure::ReceiptConflict));
         }
-        let payload = serde_json::to_vec(&output)
-            .map_err(|_| terminal(Failure::ReceiptConflict))?;
+        let payload =
+            serde_json::to_vec(&output).map_err(|_| terminal(Failure::ReceiptConflict))?;
         let receipt_bytes = serde_json::to_vec(&RegistrationReceipt {
             receipt_id,
             dispatch_execution_key: &checked.execution_key,
@@ -626,8 +631,12 @@ impl RawSourceOwner {
             )]),
             receipt_bytes,
         };
-        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Raw source registration result")
-            .map_err(|_| terminal(Failure::ResultTooLarge))?;
+        enforce_json_budget(
+            &result,
+            DAG_MAX_RESULT_BYTES,
+            "Raw source registration result",
+        )
+        .map_err(|_| terminal(Failure::ResultTooLarge))?;
         result
             .verify_integrity(checked, &self.routes)
             .map_err(|_| terminal(Failure::ReceiptConflict))?;

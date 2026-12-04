@@ -1204,12 +1204,8 @@ async fn main() -> Result<()> {
         review_submit.is_none() || generic_enabled,
         "Truth review submit requires the existing generic PG owner queue"
     );
-    let raw_source = raw_source_owner::RawSourceOwner::from_env(
-        &pool,
-        client.clone(),
-        &namespace,
-    )
-    .await?;
+    let raw_source =
+        raw_source_owner::RawSourceOwner::from_env(&pool, client.clone(), &namespace).await?;
     anyhow::ensure!(
         raw_source.is_none() || generic_enabled,
         "Raw source registration requires the existing generic PG owner queue"
