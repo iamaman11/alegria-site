@@ -443,7 +443,7 @@ impl<'a> PreparedStandardPost<'a> {
             .match_indices(':')
             .filter(|(index, _)| {
                 let prefix = &keyword[..=*index];
-                operator_names.iter().any(|name| prefix.ends_with(name))
+                operator_names.iter().any(|name| prefix.ends_with(*name))
             })
             .count();
         let multiplier = (0..operator_count).try_fold(1_u64, |cost, _| {

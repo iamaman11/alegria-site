@@ -41,6 +41,10 @@ mod operator;
 // a separately attested native Temporal/PG E2E. V1 remains fixture-only.
 #[allow(dead_code)]
 mod paid_provider;
+// The separately admitted paid execution core is compiled and tested.
+// A paid Workflow route and issuer must be installed before dispatch.
+#[allow(dead_code)]
+mod paid_runtime;
 
 fn non_retryable(error: impl std::fmt::Display) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
@@ -89,7 +93,7 @@ fn admission_probe_error(error: anyhow::Error) -> ActivityError {
 /// shapes remain terminal, not endlessly retried. Reqwest's classification of
 /// a truncated HTTP body can vary between `body`, `decode` and `request` as
 /// the transport evolves; all such failures are safe for a GET-only resume.
-fn retryable_posted_stub_get(error: &anyhow::Error) -> bool {
+fn retryable_posted_get(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().is_some_and(|get| {
         get.status()
             .map(|status| {
@@ -100,7 +104,7 @@ fn retryable_posted_stub_get(error: &anyhow::Error) -> bool {
 }
 
 fn posted_stub_get_error(error: anyhow::Error) -> ActivityError {
-    if retryable_posted_stub_get(&error) {
+    if retryable_posted_get(&error) {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
             error.to_string(),
         )))
@@ -894,7 +898,7 @@ mod tests {
             .await
             .expect_err("first GET is transiently unavailable");
         assert!(
-            retryable_posted_stub_get(&first_get),
+            retryable_posted_get(&first_get),
             "only the posted GET is retryable after the durable task ID"
         );
         let (response_bytes, hits) = stub_task_get(&endpoint, &task_id, input.depth)
@@ -1003,14 +1007,14 @@ mod tests {
         for status in ["429 Too Many Requests", "503 Service Unavailable"] {
             let error = stub_get_status_error(status).await;
             assert!(
-                retryable_posted_stub_get(&error),
+                retryable_posted_get(&error),
                 "{status} must allow GET-only retry"
             );
         }
         for status in ["400 Bad Request", "401 Unauthorized", "404 Not Found"] {
             let error = stub_get_status_error(status).await;
             assert!(
-                !retryable_posted_stub_get(&error),
+                !retryable_posted_get(&error),
                 "{status} must not mask a permanent provider error"
             );
         }
@@ -1018,7 +1022,7 @@ mod tests {
             .expect_err("malformed response")
             .into();
         assert!(
-            !retryable_posted_stub_get(&malformed),
+            !retryable_posted_get(&malformed),
             "invalid content cannot cause unlimited GET retries"
         );
     }
@@ -1049,7 +1053,7 @@ mod tests {
             .expect_err("incomplete GET response body must fail");
         serving.join().unwrap();
         assert!(
-            retryable_posted_stub_get(&error.into()),
+            retryable_posted_get(&error.into()),
             "incomplete GET bytes may be retried read-only, regardless of transport error category"
         );
     }

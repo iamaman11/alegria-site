@@ -129,6 +129,14 @@ BEGIN
                 OR has_table_privilege(session_user,c.oid,'TRUNCATE'))
        )
     THEN RAISE EXCEPTION 'paid DataForSEO evidence reader identity denied' USING ERRCODE='AV001'; END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pipeline.dataforseo_paid_owner_admissions_v2 a
+        WHERE a.admission_id=p_admission
+          AND a.tenant_id=pipeline.current_session_tenant_v1()
+          AND a.issued_by<>session_user AND a.provider_mode='paid'
+          AND a.command_bytes=p_command AND a.dispatch_execution_key=p_dispatch
+          AND a.command_sha256=encode(public.digest(p_command,'sha256'),'hex')
+    ) THEN RAISE EXCEPTION 'paid DataForSEO exact admission unavailable' USING ERRCODE='AV001'; END IF;
     RETURN QUERY SELECT pt.provider_task_id,pt.provider_post_response_bytes,
         pt.post_reported_cost_usd_micros,r.provider_result_raw_bytes,r.output_bytes,
         r.receipt_bytes,r.actual_cost_usd_micros
@@ -153,7 +161,14 @@ BEGIN
           AND r.output_sha256=encode(public.digest(r.output_bytes,'sha256'),'hex')
           AND r.receipt_sha256=encode(public.digest(r.receipt_bytes,'sha256'),'hex')
       ));
-    IF NOT FOUND THEN RAISE EXCEPTION 'paid DataForSEO exact evidence unavailable' USING ERRCODE='AV001'; END IF;
+    IF NOT FOUND AND (
+        EXISTS (SELECT 1 FROM pipeline.dataforseo_paid_owner_posted_tasks_v2
+                WHERE admission_id=p_admission)
+        OR EXISTS (SELECT 1 FROM pipeline.dataforseo_paid_owner_receipts_v2
+                   WHERE admission_id=p_admission)
+    ) THEN RAISE EXCEPTION 'paid DataForSEO immutable evidence mismatch' USING ERRCODE='AV001'; END IF;
+    -- No row means only that this exact admission has no posted evidence.
+    -- The durable begin routine, not this read, decides whether POST is legal.
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_dataforseo_paid_evidence_v2(UUID,BYTEA,TEXT) FROM PUBLIC;
