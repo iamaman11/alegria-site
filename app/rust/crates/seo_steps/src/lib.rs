@@ -18,6 +18,7 @@ pub mod owner_pure_operations;
 pub mod page_wire;
 pub mod pii_redaction_prepass_step;
 pub mod procedural_extraction_step;
+pub mod publishing_operations;
 pub mod render_preview_validate_step;
 pub mod seo_identity;
 pub mod seo_step_support;

@@ -105,18 +105,17 @@
     "cms.review.request@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "cms.review.decision.check@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "cms.review.decision.commit@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
-    "cms.approved_revision.select@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs"
+    "cms.approved_revision.select@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
+    "publishing.render_candidate@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
+    "publishing.artifact.materialize@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
+    "publishing.release.check@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
+    "publishing.release.deliver@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
+    "publishing.release.verify@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
+    "publishing.release.rollback@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
+    "publishing.preview.validate@1": "app/rust/crates/seo_steps/src/publishing_operations.rs",
+    "publishing.rebuild_impact.detect@1": "app/rust/crates/seo_steps/src/publishing_operations.rs"
   },
-  "proposed_ports": {
-    "publishing.render_candidate@1": {"inputs": {"approved": {"id": "cms.approved_revision", "revision": 1}}, "outputs": {"candidate": {"id": "publishing.rendered_candidate", "revision": 1}}},
-    "publishing.artifact.materialize@1": {"inputs": {"candidate": {"id": "publishing.rendered_candidate", "revision": 1}}, "outputs": {"artifact": {"id": "publishing.release_artifact", "revision": 1}}},
-    "publishing.preview.validate@1": {"inputs": {"artifact": {"id": "publishing.release_artifact", "revision": 1}}, "outputs": {"assessment": {"id": "publishing.preview_assessment", "revision": 1}}},
-    "publishing.release.check@1": {"inputs": {"approved": {"id": "cms.approved_revision", "revision": 1}, "artifact": {"id": "publishing.release_artifact", "revision": 1}, "preview": {"id": "publishing.preview_assessment", "revision": 1}}, "outputs": {"admission": {"id": "publishing.release_admission", "revision": 1}}},
-    "publishing.release.deliver@1": {"inputs": {"admission": {"id": "publishing.release_admission", "revision": 1}, "artifact": {"id": "publishing.release_artifact", "revision": 1}}, "outputs": {"delivery": {"id": "publishing.delivery_receipt", "revision": 1}}},
-    "publishing.release.verify@1": {"inputs": {"delivery": {"id": "publishing.delivery_receipt", "revision": 1}, "artifact": {"id": "publishing.release_artifact", "revision": 1}}, "outputs": {"proof": {"id": "publishing.release_verification", "revision": 1}}},
-    "publishing.release.rollback@1": {"inputs": {"delivery": {"id": "publishing.delivery_receipt", "revision": 1}, "previous": {"id": "publishing.verified_release", "revision": 1}}, "outputs": {"receipt": {"id": "publishing.rollback_receipt", "revision": 1}}},
-    "publishing.rebuild_impact.detect@1": {"inputs": {"change": {"id": "publishing.source_change", "revision": 1}, "lineage": {"id": "publishing.artifact_lineage", "revision": 1}}, "outputs": {"impact": {"id": "publishing.rebuild_impact", "revision": 1}}}
-  },
+  "proposed_ports": {},
   "shared_operation_ids": {
     "knowledge.vector_candidates.search@1": ["EX-03", "KN-02a"]
   },

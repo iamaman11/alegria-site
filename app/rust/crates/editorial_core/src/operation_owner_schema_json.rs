@@ -1161,3 +1161,15 @@ pub fn decode_openai_editorial_tariff(
         operation_protocol::decode_unique_schema_json(bytes).map_err(|_| Failure::InvalidBudget)?;
     serde_json::from_value(value).map_err(|_| Failure::InvalidBudget)
 }
+
+/// Canonical digest of the complete typed render candidate, not an IO receipt.
+pub fn publishing_candidate_hash(
+    candidate: &crate::publishing_contracts::RenderedCandidateV1,
+) -> Result<String, crate::publishing_contracts::PublishingFailureV1> {
+    let bytes = serde_json::to_vec(candidate)
+        .map_err(|_| crate::publishing_contracts::PublishingFailureV1::InvalidInput)?;
+    if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
+        return Err(crate::publishing_contracts::PublishingFailureV1::InputTooLarge);
+    }
+    Ok(operation_protocol::owner_content_hash(&bytes))
+}
