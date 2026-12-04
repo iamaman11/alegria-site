@@ -159,9 +159,9 @@ impl CmsReviewOwner {
         ensure!(login != effect_login, "CMS review requires separate LOGIN");
         let rights: bool = sqlx::query_scalar(
             "SELECT has_function_privilege(current_user,
-                 'pipeline.execute_cms_effect_v1(uuid,text,bytea,bytea,bytea,text,text)','EXECUTE')
+                 'pipeline.execute_cms_effect_v1(uuid,text,bytea,bytea,bytea,text,text,text)','EXECUTE')
              AND NOT has_function_privilege(current_user,
-                 'pipeline.record_cms_review_request_v1(text,text,text,jsonb,jsonb,jsonb)','EXECUTE')
+                 'pipeline.record_cms_review_request_v1(text,text,text,jsonb,jsonb,jsonb,text)','EXECUTE')
              AND NOT has_function_privilege(current_user,
                  'pipeline.record_cms_review_decision_v1(text,text,text,text,jsonb,text)','EXECUTE')
              AND NOT has_function_privilege(current_user,
@@ -263,6 +263,8 @@ impl CmsReviewOwner {
         };
         let (port, payload) = match prepared {
             PreparedCmsEffectV1::Request { candidate, .. } => {
+                let document_id =
+                    editorial_core::cms_review_contracts::cms_document_id(&candidate.page_node_key);
                 let output: CmsReviewRequestV1 = sql
                     .execute(
                         &mut tx,
@@ -270,6 +272,7 @@ impl CmsReviewOwner {
                         Some(bytes("assessment")?),
                         Some(&candidate.revision_hash),
                         None,
+                        Some(&document_id),
                     )
                     .await?;
                 if output.candidate != candidate || output.request_key.len() != 64 {
@@ -285,6 +288,7 @@ impl CmsReviewOwner {
                         None,
                         None,
                         Some(input.decision.decision.hitl_queue_state()),
+                        None,
                     )
                     .await?;
                 if output.checked != *input
@@ -301,6 +305,7 @@ impl CmsReviewOwner {
                         &mut tx,
                         bytes("revision")?,
                         Some(bytes("decision")?),
+                        None,
                         None,
                         None,
                     )
@@ -358,12 +363,13 @@ impl CmsSqlCall<'_> {
         second: Option<&[u8]>,
         revision_hash: Option<&str>,
         queue_state: Option<&str>,
+        document_id: Option<&str>,
     ) -> Result<T, ActivityError> {
         let (Json(result), Json(expected), command): (
             Json<T>,
             Json<BTreeMap<String, String>>,
             String,
-        ) = sqlx::query_as("SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
+        ) = sqlx::query_as("SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(self.run)
             .bind(self.parent_run)
             .bind(self.parent)
@@ -371,6 +377,7 @@ impl CmsSqlCall<'_> {
             .bind(second)
             .bind(revision_hash)
             .bind(queue_state)
+            .bind(document_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(sql_error)?;

@@ -164,6 +164,11 @@ fn contract(
     }
 }
 
+/// Same canonical document identity as the existing CMS publication adapter.
+pub fn cms_document_id(page_node_key: &str) -> String {
+    primitives::hash::artifact_key("cms_document", &[page_node_key])
+}
+
 pub struct RequestCmsReview;
 
 impl Operation for RequestCmsReview {

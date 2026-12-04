@@ -6,7 +6,7 @@ SET LOCAL lock_timeout='5s';
 
 CREATE FUNCTION pipeline.execute_cms_effect_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_first BYTEA,p_second BYTEA,
-    p_revision_hash TEXT,p_queue_state TEXT)
+    p_revision_hash TEXT,p_queue_state TEXT,p_document_id TEXT)
 RETURNS TABLE(result_payload JSONB,expected_source_hashes JSONB,expected_command_hash TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE
@@ -36,7 +36,7 @@ BEGIN
                OR has_table_privilege(session_user,t.oid,'TRUNCATE')))
        OR has_any_column_privilege(session_user,'pipeline.cms_review_receipts_v1','SELECT')
        OR has_function_privilege(session_user,
-           'pipeline.record_cms_review_request_v1(text,text,text,jsonb,jsonb,jsonb)','EXECUTE')
+           'pipeline.record_cms_review_request_v1(text,text,text,jsonb,jsonb,jsonb,text)','EXECUTE')
        OR has_function_privilege(session_user,
            'pipeline.record_cms_review_decision_v1(text,text,text,text,jsonb,text)','EXECUTE')
        OR has_function_privilege(session_user,
@@ -99,7 +99,8 @@ BEGIN
         v_first_port:='revision';v_first_schema:='editorial.revision';
         v_second_port:='assessment';v_second_schema:='editorial.admissibility';
         v_effect:='postgres.cms.review.request';
-        IF p_revision_hash IS NULL OR p_revision_hash !~ '^[0-9a-f]{64}$' OR p_queue_state IS NOT NULL
+        IF p_revision_hash IS NULL OR p_revision_hash !~ '^[0-9a-f]{64}$'
+           OR p_document_id IS NULL OR p_document_id !~ '^[0-9a-f]{64}$' OR p_queue_state IS NOT NULL
         THEN RAISE EXCEPTION 'CMS request arguments denied' USING ERRCODE='AV001'; END IF;
       WHEN 'cms.review.decision.commit' THEN
         v_first_port:='decision';v_first_schema:='cms.checked_decision';
@@ -107,12 +108,13 @@ BEGIN
         IF g.policy_id<>'cms-reviewer-v1'
            OR v_first #>> '{decision,actor_role}' IS DISTINCT FROM 'seo_editor'
            OR p_second IS NOT NULL OR p_revision_hash IS NOT NULL OR p_queue_state IS NULL
+           OR p_document_id IS NOT NULL
         THEN RAISE EXCEPTION 'CMS authenticated editor required' USING ERRCODE='AV001'; END IF;
       WHEN 'cms.approved_revision.select' THEN
         v_first_port:='revision';v_first_schema:='editorial.revision';
         v_second_port:='decision';v_second_schema:='cms.decision_receipt';
         v_effect:='postgres.cms.approved_revision.read';
-        IF p_revision_hash IS NOT NULL OR p_queue_state IS NOT NULL
+        IF p_revision_hash IS NOT NULL OR p_queue_state IS NOT NULL OR p_document_id IS NOT NULL
         THEN RAISE EXCEPTION 'CMS selection arguments denied' USING ERRCODE='AV001'; END IF;
       ELSE RAISE EXCEPTION 'CMS operation denied' USING ERRCODE='AV001';
     END CASE;
@@ -175,7 +177,7 @@ BEGIN
         v_candidate:=jsonb_build_object('page_node_key',v_second->>'page_node_key',
             'revision_id',v_second->>'revision_id','draft_key',v_first #>> '{normalized,draft_key}',
             'revision_hash',p_revision_hash);
-        v_result:=pipeline.record_cms_review_request_v1(v_tenant,g.context_key,v_execution,v_candidate,v_first,v_second);
+        v_result:=pipeline.record_cms_review_request_v1(v_tenant,g.context_key,v_execution,v_candidate,v_first,v_second,p_document_id);
       WHEN 'cms.review.decision.commit' THEN
         v_result:=pipeline.record_cms_review_decision_v1(v_tenant,g.context_key,v_execution,g.principal_id,v_first,p_queue_state);
       WHEN 'cms.approved_revision.select' THEN
@@ -184,7 +186,7 @@ BEGIN
     RETURN QUERY SELECT v_result,v_expected,g.expected_start->'command_hashes'->>v_instance;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.execute_cms_effect_v1(UUID,TEXT,BYTEA,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.execute_cms_effect_v1(UUID,TEXT,BYTEA,BYTEA,BYTEA,TEXT,TEXT,TEXT) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
     p_request_id UUID,p_run_id UUID,p_tenant_id TEXT,p_principal_id TEXT,

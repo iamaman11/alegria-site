@@ -127,6 +127,9 @@ BEGIN
         AND b.status='ready'
         AND btrim(d.truth_snapshot_ref)<>''
         AND NOT EXISTS (
+            SELECT 1 FROM site.page_drafts newer_draft
+            WHERE newer_draft.page_node_key=n.page_node_key AND newer_draft.draft_revision>d.draft_revision)
+        AND NOT EXISTS (
             SELECT 1 FROM site.cms_page_revisions newer
             JOIN site.page_drafts nd ON nd.page_draft_key=newer.page_draft_key
             WHERE newer.page_node_key=n.page_node_key
@@ -151,19 +154,24 @@ REVOKE ALL ON FUNCTION pipeline.lock_cms_review_revision_v1(TEXT,TEXT,JSONB,JSON
 
 CREATE FUNCTION pipeline.record_cms_review_request_v1(
     p_tenant TEXT,p_context TEXT,p_execution TEXT,p_candidate JSONB,
-    p_revision JSONB,p_assessment JSONB)
+    p_revision JSONB,p_assessment JSONB,p_document_id TEXT)
 RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE prior pipeline.cms_review_receipts_v1%ROWTYPE;
     v_snapshot TEXT;v_result JSONB;v_input JSONB;v_scope TEXT;v_owner TEXT;
+    v_page site.page_nodes%ROWTYPE;v_draft site.page_drafts%ROWTYPE;
+    v_brief site.page_briefs%ROWTYPE;v_cms site.cms_pages%ROWTYPE;
+    v_schema JSONB;v_faq JSONB;v_links JSONB;v_existing_id TEXT;
 BEGIN
     IF p_execution IS NULL OR p_execution !~ '^[0-9a-f]{64}$'
+       OR p_document_id IS NULL OR p_document_id !~ '^[0-9a-f]{64}$'
        OR p_assessment IS NULL
        OR p_assessment->>'status' IS DISTINCT FROM 'conditionally_eligible'
        OR p_assessment->'issues' IS DISTINCT FROM '[]'::jsonb
        OR p_assessment->>'page_node_key' IS DISTINCT FROM p_candidate->>'page_node_key'
        OR p_assessment->>'revision_id' IS DISTINCT FROM p_candidate->>'revision_id'
     THEN RAISE EXCEPTION 'CMS review assessment denied' USING ERRCODE='AV001'; END IF;
-    v_input:=jsonb_build_object('revision',p_revision,'assessment',p_assessment);
+    v_input:=jsonb_build_object('revision',p_revision,'assessment',p_assessment,
+        'document_id',p_document_id);
     v_result:=jsonb_build_object('request_key',p_execution,'candidate',p_candidate);
     PERFORM pg_advisory_xact_lock(hashtextextended('cms-review-execution|'||p_execution,0));
     SELECT * INTO prior FROM pipeline.cms_review_receipts_v1 WHERE execution_key=p_execution;
@@ -173,6 +181,129 @@ BEGIN
            OR prior.result_payload<>v_result OR prior.recorded_by<>session_user
         THEN RAISE EXCEPTION 'CMS review request replay mismatch' USING ERRCODE='AV001'; END IF;
         RETURN prior.result_payload;
+    END IF;
+    -- Materialize the exact pending revision only from a saved QA-bound
+    -- draft. Request, revision, CMS page and receipt share one transaction.
+    SELECT n.* INTO v_page
+      FROM site.page_nodes n JOIN site.site_scopes s USING(scope_signature)
+      JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+      JOIN kb.visa_contexts c ON c.context_key=s.context_key
+      WHERE n.page_node_key=p_candidate->>'page_node_key'
+        AND s.context_key=p_context AND o.tenant_id=p_tenant
+        AND s.status='active' AND c.status='active'
+        AND s.locale=p_revision #>> '{normalized,draft,locale}'
+        AND n.lifecycle_state IN ('draft_ready','review_required','approved','published')
+        AND n.canonical_url_path LIKE '/%' AND n.canonical_url_path NOT LIKE '//%'
+        AND n.canonical_url_path !~ '[[:space:][:cntrl:]]'
+      FOR UPDATE OF n FOR SHARE OF s,o,c;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS review scope or page denied' USING ERRCODE='AV001'; END IF;
+    SELECT d.* INTO v_draft FROM site.page_drafts d
+      WHERE d.page_draft_key=p_candidate->>'draft_key'
+        AND d.page_node_key=v_page.page_node_key
+        AND d.normalized_editorial_revision=p_revision AND d.qa_verdict='publish_ready'
+        AND d.qa_blockers->'blocking_reasons'='[]'::jsonb
+        AND d.qa_blockers->'blockers'='[]'::jsonb
+        AND d.qa_blockers->>'required_next_action'='request_human_review'
+        AND d.body_markdown=p_revision #>> '{normalized,draft,body_markdown}'
+        AND d.truth_snapshot_ref=p_revision #>> '{normalized,draft,truth_snapshot_ref}'
+        AND btrim(d.truth_snapshot_ref)<>''
+        AND d.traceability_manifest->>'llm_provider_key' IS DISTINCT FROM 'deterministic_fallback'
+        AND NOT EXISTS (SELECT 1 FROM site.page_drafts newer
+            WHERE newer.page_node_key=d.page_node_key AND newer.draft_revision>d.draft_revision)
+      FOR UPDATE OF d;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS saved QA revision missing or stale' USING ERRCODE='AV001'; END IF;
+    SELECT b.* INTO v_brief FROM site.page_briefs b
+      WHERE b.page_brief_key=v_draft.page_brief_key
+        AND b.page_node_key=v_page.page_node_key AND b.blueprint_key=v_page.blueprint_key
+        AND b.status='ready'
+        AND b.required_sections=p_revision #> '{normalized,draft,expected_required_sections}'
+        AND COALESCE(v_draft.traceability_manifest->>'seo_title',b.title)=p_revision #>> '{normalized,title}'
+        AND COALESCE(v_draft.traceability_manifest->>'seo_meta_description',b.meta_description)=p_revision #>> '{normalized,meta_description}'
+      FOR UPDATE OF b;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS saved brief differs' USING ERRCODE='AV001'; END IF;
+
+    SELECT revision_id INTO v_existing_id FROM site.cms_page_revisions
+      WHERE page_node_key=v_page.page_node_key AND page_draft_key=v_draft.page_draft_key FOR UPDATE;
+    IF FOUND AND v_existing_id IS DISTINCT FROM p_candidate->>'revision_id'
+    THEN RAISE EXCEPTION 'CMS draft already has another revision identity' USING ERRCODE='AV001'; END IF;
+    IF v_existing_id IS NULL THEN
+        IF jsonb_typeof(v_draft.traceability_manifest->'content_blocks') IS DISTINCT FROM 'array'
+           OR jsonb_typeof(v_draft.traceability_manifest->'claim_ledger') IS DISTINCT FROM 'array'
+           OR v_draft.traceability_manifest->>'schema_markup_json'
+              IS DISTINCT FROM p_revision #>> '{normalized,draft,schema_markup_json}'
+           OR NULLIF(btrim(v_draft.traceability_manifest->>'schema_markup_json'),'') IS NULL
+        THEN RAISE EXCEPTION 'CMS stored draft payload incomplete' USING ERRCODE='AV001'; END IF;
+        v_schema:=(v_draft.traceability_manifest->>'schema_markup_json')::jsonb;
+        v_faq:=CASE WHEN NULLIF(btrim(v_draft.traceability_manifest->>'faq_json'),'') IS NULL
+            THEN '[]'::jsonb ELSE (v_draft.traceability_manifest->>'faq_json')::jsonb END;
+        IF jsonb_typeof(v_schema) IS DISTINCT FROM 'object' OR v_schema='{}'::jsonb
+           OR jsonb_typeof(v_faq) IS DISTINCT FROM 'array'
+        THEN RAISE EXCEPTION 'CMS stored markup invalid' USING ERRCODE='AV001'; END IF;
+
+        -- Record resolved links from canonical rows. Delivery must recheck
+        -- current obligations and targets, including their scope.
+        IF EXISTS (
+            SELECT 1 FROM site.link_recommendations l
+            JOIN site.page_nodes target ON target.page_node_key=l.target_page_key
+            LEFT JOIN site.site_scopes ts ON ts.scope_signature=target.scope_signature
+            LEFT JOIN pipeline.tenant_context_ownership own ON own.context_key=ts.context_key
+            WHERE l.source_page_key=v_page.page_node_key AND l.required_flag
+              AND l.status IN ('candidate','accepted','applied')
+              AND (l.scope_signature IS DISTINCT FROM v_page.scope_signature
+                   OR own.tenant_id IS DISTINCT FROM p_tenant OR ts.status IS DISTINCT FROM 'active'))
+        THEN RAISE EXCEPTION 'CMS required link outside owned scope' USING ERRCODE='AV001'; END IF;
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'target_page_key',t.target_page_key,'canonical_url_path',t.canonical_url_path,
+            'label',t.title,'link_role',t.link_role) ORDER BY t.target_page_key),'[]'::jsonb)
+          INTO v_links FROM (
+            SELECT DISTINCT ON (l.target_page_key) l.target_page_key,l.link_role,p.canonical_url_path,r.title
+            FROM site.link_recommendations l
+            JOIN site.cms_pages p ON p.page_node_key=l.target_page_key AND p.current_status='published'
+            JOIN site.cms_page_revisions r ON r.revision_id=p.current_revision_id
+              AND r.page_node_key=p.page_node_key AND r.revision_status='published'
+            WHERE l.source_page_key=v_page.page_node_key AND l.required_flag
+              AND l.status IN ('candidate','accepted','applied')
+            ORDER BY l.target_page_key,l.score DESC,l.link_recommendation_key
+          ) t;
+        IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_links) l
+            WHERE l->>'canonical_url_path' NOT LIKE '/%' OR l->>'canonical_url_path' LIKE '//%'
+               OR l->>'canonical_url_path' ~ '[[:space:][:cntrl:]\[\]()<>]'
+               OR NULLIF(btrim(l->>'label'),'') IS NULL
+               OR l->>'label' ~ '[[:cntrl:]\[\]()<>*]' OR char_length(l->>'label')>110
+               OR strpos(l->>'label',chr(96))>0)
+        THEN RAISE EXCEPTION 'CMS resolved link unsafe' USING ERRCODE='AV001'; END IF;
+
+        SELECT * INTO v_cms FROM site.cms_pages WHERE page_node_key=v_page.page_node_key FOR UPDATE;
+        IF FOUND AND (v_cms.scope_signature IS DISTINCT FROM v_page.scope_signature
+            OR v_cms.locale_code IS DISTINCT FROM p_revision #>> '{normalized,draft,locale}'
+            OR v_cms.current_status NOT IN ('planned','blueprint_ready','draft_ready','review_required','approved','blocked','published'))
+        THEN RAISE EXCEPTION 'CMS existing page identity or state denied' USING ERRCODE='AV001'; END IF;
+        INSERT INTO site.cms_page_revisions(revision_id,page_node_key,page_draft_key,page_brief_key,
+            title,meta_description,h1,body_payload,faq_payload,schema_markup_payload,
+            required_link_payload,traceability_manifest,blueprint_key,qa_report_key,
+            freshness_class,review_owner_role,revision_reason,revision_status)
+        VALUES(p_candidate->>'revision_id',v_page.page_node_key,v_draft.page_draft_key,v_brief.page_brief_key,
+            p_revision #>> '{normalized,title}',p_revision #>> '{normalized,meta_description}',
+            p_revision #>> '{normalized,title}',
+            jsonb_build_object('markdown',v_draft.body_markdown,
+                'content_blocks',v_draft.traceability_manifest->'content_blocks',
+                'claim_ledger',v_draft.traceability_manifest->'claim_ledger'),
+            v_faq,v_schema,v_links,jsonb_build_object('truth_snapshot_ref',v_draft.truth_snapshot_ref,
+                'page_draft_key',v_draft.page_draft_key,'traceability_manifest',v_draft.traceability_manifest),
+            v_brief.blueprint_key,'draft_qa:'||v_draft.page_draft_key,'fresh','seo_editor',
+            'seo_publish_gate','review_required');
+        INSERT INTO site.cms_pages(page_node_key,scope_signature,canonical_url_path,locale_code,
+            page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status)
+        VALUES(v_page.page_node_key,v_page.scope_signature,v_page.canonical_url_path,
+            p_revision #>> '{normalized,draft,locale}',v_page.page_type_key,v_page.dominant_intent,
+            COALESCE(v_cms.cms_document_id,p_document_id),p_candidate->>'revision_id','review_required')
+        ON CONFLICT(page_node_key) DO UPDATE SET
+            current_revision_id=CASE WHEN site.cms_pages.current_status='published'
+                THEN site.cms_pages.current_revision_id ELSE EXCLUDED.current_revision_id END,
+            current_status=CASE WHEN site.cms_pages.current_status='published'
+                THEN 'published' ELSE EXCLUDED.current_status END;
+        UPDATE site.page_nodes SET lifecycle_state='review_required',updated_at=clock_timestamp()
+            WHERE page_node_key=v_page.page_node_key AND lifecycle_state<>'published';
     END IF;
     v_snapshot:=pipeline.lock_cms_review_revision_v1(p_tenant,p_context,p_candidate,p_revision);
     SELECT n.scope_signature,r.review_owner_role INTO STRICT v_scope,v_owner
@@ -197,7 +328,7 @@ BEGIN
     RETURN v_result;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.record_cms_review_request_v1(TEXT,TEXT,TEXT,JSONB,JSONB,JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.record_cms_review_request_v1(TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,TEXT) FROM PUBLIC;
 
 -- p_principal and p_queue_state are trusted caller inputs, respectively from
 -- the independently confirmed one-step principal and canonical typed policy.

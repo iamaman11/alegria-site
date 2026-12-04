@@ -123,7 +123,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
          GRANT EXECUTE ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(uuid,uuid,text,text,text,text,text,uuid),
              pipeline.mark_operation_dag_one_step_start_unknown_v1(uuid,uuid),
              pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
-         GRANT EXECUTE ON FUNCTION pipeline.execute_cms_effect_v1(uuid,text,bytea,bytea,bytea,text,text) TO {writer},{foreign};"
+         GRANT EXECUTE ON FUNCTION pipeline.execute_cms_effect_v1(uuid,text,bytea,bytea,bytea,text,text,text) TO {writer},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
     let pool_for = |role: &str| {
         sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
@@ -161,10 +161,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         INSERT INTO site.cms_page_revisions(revision_id,page_node_key,page_draft_key,page_brief_key,
             title,meta_description,h1,blueprint_key,revision_status,body_payload,traceability_manifest)
             VALUES ('native-cms-live','native-cms-page','native-cms-old','native-cms-brief',
-                'Old','','Old','native-cms-blueprint','published','{"markdown":"Old"}','{}'),
-                ('native-cms-revision','native-cms-page','native-cms-draft','native-cms-brief',
-                'Review','Terms','Review','native-cms-blueprint','review_required','{"markdown":"# Review\n\n## Coverage\n\nCurrent\n"}',
-                '{"truth_snapshot_ref":"truth-2","page_draft_key":"native-cms-draft","traceability_manifest":{}}');
+                'Old','','Old','native-cms-blueprint','published','{"markdown":"Old"}','{}');
         INSERT INTO site.cms_pages(page_node_key,scope_signature,canonical_url_path,locale_code,
             page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status,published_at)
             VALUES ('native-cms-page','native-cms-scope','/review/','en','country_hub_page',
@@ -172,7 +169,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     "###).execute(&pg.pool).await.unwrap();
     // Real normalized wire DTO; still a private SQL transaction test.
     let draft: EditorialDraftInputV1 = serde_json::from_slice(
-        br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
+        br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"{\"@type\":\"Article\"}","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
     ).unwrap();
     let normalized = NormalizeEditorialDraft::evaluate(&draft).unwrap();
 
@@ -182,12 +179,15 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     })).unwrap();
     // The CMS test starts with independently materialized, complete
     // canonical data; it does not pretend to run a paid ED-02 provider.
-    sqlx::query("UPDATE site.page_drafts SET normalized_editorial_revision=$1,qa_blockers=$2 WHERE page_draft_key='native-cms-draft'")
+    sqlx::query("UPDATE site.page_drafts SET normalized_editorial_revision=$1,qa_blockers=$2,
+        traceability_manifest=$3 WHERE page_draft_key='native-cms-draft'")
         .bind(serde_json::to_value(&normalized).unwrap())
         .bind(serde_json::json!({"blocking_reasons":[],"blockers":[],"required_next_action":"request_human_review"}))
+        .bind(serde_json::json!({"content_blocks":[],"claim_ledger":[],"schema_markup_json":"{\"@type\":\"Article\"}","faq_json":"[]","llm_provider_key":"manual"}))
         .execute(&pg.pool).await.unwrap();
     let revision_bytes=serde_json::to_vec(&normalized).unwrap();
     let candidate_hash=cms_revision_hash(&normalized).unwrap();
+    let document_id=editorial_core::cms_review_contracts::cms_document_id("native-cms-page");
     let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
         max_admitted_source_bytes: 524288,
         max_effect_dispatches: 1,
@@ -409,12 +409,16 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 0=>{
                     let value:CmsReviewRequestV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.candidate.revision_hash,candidate_hash);
+                    let materialized: (String,String) = sqlx::query_as(
+                        "SELECT page_draft_key,revision_status FROM site.cms_page_revisions WHERE revision_id='native-cms-revision'")
+                        .fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(materialized,("native-cms-draft".into(),"review_required".into()));
                     let replay:(serde_json::Value,serde_json::Value,String)=sqlx::query_as(
-                        "SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
+                        "SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7,$8)")
                         .bind(run_id).bind(&parent_run).bind(bytes)
                         .bind(&inputs[&PortId::from("revision")])
                         .bind(&inputs[&PortId::from("assessment")])
-                        .bind(&candidate_hash).bind(None::<String>).fetch_one(&writer_pg).await.unwrap();
+                        .bind(&candidate_hash).bind(None::<String>).bind(&document_id).fetch_one(&writer_pg).await.unwrap();
                     assert_eq!(replay.0,serde_json::to_value(&value).unwrap());
                     request=Some(value);
                 },
@@ -422,10 +426,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     let value:CmsDecisionReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.checked.request,request.clone().unwrap());
                     let replay:(serde_json::Value,serde_json::Value,String)=sqlx::query_as(
-                        "SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
+                        "SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7,$8)")
                         .bind(run_id).bind(&parent_run).bind(bytes)
                         .bind(&inputs[&PortId::from("decision")]).bind(None::<Vec<u8>>)
-                        .bind(None::<String>).bind("resolved").fetch_one(&writer_pg).await.unwrap();
+                        .bind(None::<String>).bind("resolved").bind(None::<String>).fetch_one(&writer_pg).await.unwrap();
                     assert_eq!(replay.0,serde_json::to_value(&value).unwrap());
                     decision=Some(value);
                 },
