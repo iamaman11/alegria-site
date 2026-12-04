@@ -437,7 +437,7 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                     operator,
                     &WebFetchResponseProofV1 {
                         status_code: response.status_code,
-                        content_type: response.content_type,
+                        content_type: response.content_type.clone(),
                         received_bytes: response.received_bytes,
                         decoded_body_bytes: response.decoded_body_bytes,
                         total_elapsed_ms: response.total_elapsed_ms,

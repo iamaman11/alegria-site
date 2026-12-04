@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 anyhow = { workspace = true }
 blake3 = { workspace = true }
-contracts = { path = "../contracts" }
 operation_protocol = { path = "../operation_protocol" }
 projection_contracts = { path = "../projection_contracts" }
 serde = { workspace = true }

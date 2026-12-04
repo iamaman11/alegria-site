@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+contracts = { path = "../contracts" }
+primitives = { path = "../primitives" }
+prost.workspace = true
 operation_protocol = { path = "../operation_protocol" }
 serde.workspace = true
 thiserror.workspace = true

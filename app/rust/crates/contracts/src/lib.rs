@@ -1,5 +1,3 @@
-pub mod projection_outbox;
-
 pub mod generated {
     pub mod alegria {
         pub mod condition {

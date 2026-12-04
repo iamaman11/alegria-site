@@ -3,7 +3,7 @@ use primitives::hash::{blake3_hex, content_hash_v1};
 use primitives::qdrant_point_id::qdrant_point_id_v1;
 use prost::Message;
 
-use crate::generated::alegria::sync::v1::QdrantDeleteCommand;
+use contracts::generated::alegria::sync::v1::QdrantDeleteCommand;
 
 #[derive(Debug, Clone)]
 pub struct OutboxEnvelope {

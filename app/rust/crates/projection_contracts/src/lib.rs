@@ -4,6 +4,8 @@
 //! Qdrant may consume it through its own independently admitted operation.
 //! Neither owner imports the other's SDK, command, or execution implementation.
 
+pub mod projection_outbox;
+
 use operation_protocol::{ArtifactSchema, ArtifactTypeId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

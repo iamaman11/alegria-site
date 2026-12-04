@@ -731,7 +731,6 @@ dependencies = [
 name = "contracts"
 version = "0.1.0"
 dependencies = [
- "primitives",
  "prost",
  "prost-build",
  "prost-types",
@@ -3751,7 +3750,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "contracts",
  "operation_protocol",
  "primitives",
  "projection_contracts",
@@ -3866,7 +3864,10 @@ dependencies = [
 name = "projection_contracts"
 version = "0.1.0"
 dependencies = [
+ "contracts",
  "operation_protocol",
+ "primitives",
+ "prost",
  "serde",
  "thiserror 2.0.21",
  "uuid",
@@ -4837,6 +4838,7 @@ dependencies = [
  "editorial_core",
  "operation_protocol",
  "primitives",
+ "projection_contracts",
  "prost",
  "regex",
  "runtime_models",

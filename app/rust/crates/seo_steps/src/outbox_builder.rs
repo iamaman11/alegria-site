@@ -8,8 +8,8 @@ use contracts::generated::alegria::sync::v1::{
 use primitives::qdrant_point_id::qdrant_point_id_v1;
 use runtime_models::RuleRoleType;
 
-pub use contracts::projection_outbox::OutboxEnvelope;
-use contracts::projection_outbox::{encode_payload, make_idempotency_key};
+pub use projection_contracts::projection_outbox::OutboxEnvelope;
+use projection_contracts::projection_outbox::{encode_payload, make_idempotency_key};
 
 fn sync_role_type(role_type: RuleRoleType) -> i32 {
     match role_type {
@@ -98,7 +98,7 @@ pub fn qdrant_rule_upsert(
     }
 }
 
-pub use contracts::projection_outbox::qdrant_rule_delete;
+pub use projection_contracts::projection_outbox::qdrant_rule_delete;
 
 #[cfg(test)]
 mod projection_lifecycle_tests {
