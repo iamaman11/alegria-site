@@ -286,6 +286,8 @@ TRUTH_ADJUDICATION_PATHS = {
 # distinct from the public release/readback A17 integration.
 CMS_REVIEW_PATHS = {
     "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
+    "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
+    "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",
     "app/rust/crates/editorial_domain/src/review_decision.rs",
     "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",

@@ -27,6 +27,8 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("editorial evidence observation", include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql")),
         ("vector one-send reservation", include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
         ("latest exact paid query reservation", include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql")),
+        ("native CMS transactions", include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql")),
+        ("native CMS exact reservation", include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -480,6 +482,15 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     let mut excess_provider_limits = paid_query_limits.clone();
     excess_provider_limits["max_provider_requests"] = serde_json::json!(2);
     for (operation, revision, pinned_expected, input_limits, permitted) in [
+        ("cms.review.request", 1, multi_source_expected.clone(), nonzero_effect_limits.clone(), true),
+        ("cms.review.request", 1, source_expected.clone(), nonzero_effect_limits.clone(), false),
+        ("cms.review.request", 1, multi_source_expected.clone(), nonzero_charge_limits.clone(), false),
+        ("cms.review.decision.check", 1, multi_source_expected.clone(), limits.clone(), true),
+        ("cms.review.decision.check", 1, multi_source_expected.clone(), nonzero_effect_limits.clone(), false),
+        ("cms.review.decision.check", 2, multi_source_expected.clone(), limits.clone(), false),
+        ("cms.review.decision.commit", 1, source_expected.clone(), nonzero_effect_limits.clone(), false),
+        ("cms.approved_revision.select", 1, multi_source_expected.clone(), nonzero_effect_limits.clone(), true),
+        ("cms.approved_revision.select", 1, multi_source_expected.clone(), nonzero_provider_limits.clone(), false),
         ("dataforseo.google_organic.search", 1, exact_query.clone(), paid_query_limits.clone(), true),
         ("dataforseo.google_organic.search", 1, source_expected.clone(), paid_query_limits.clone(), false),
         ("dataforseo.google_organic.search", 1, empty_query, paid_query_limits.clone(), false),
