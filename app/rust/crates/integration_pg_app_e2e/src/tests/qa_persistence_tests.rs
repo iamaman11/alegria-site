@@ -327,7 +327,7 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .fetch_one(&pg.pool)
         .await
         .unwrap();
-    assert_eq!(live, ("published".into(), "published".into(), live_revision));
+    assert_eq!(live, ("published".into(), "published".into(), live_revision.clone()));
     let lifecycle_events: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM site.page_lifecycle_events WHERE page_node_key=$1")
         .bind(&page)
         .fetch_one(&pg.pool)
@@ -587,6 +587,10 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         "SELECT page_draft_key,revision_status,schema_markup_payload FROM site.cms_page_revisions WHERE revision_id=$1")
         .bind(&pending).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(saved_revision,(bound_key.clone(),"review_required".into(),serde_json::json!({"@type":"Article"})));
+    let live_after_review: (String,String) = sqlx::query_as(
+        "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
+        .bind(&page).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(live_after_review,(live_revision,"published".into()));
     eprintln!("CI_PG_EDITORIAL_QA_CMS_MATERIALIZATION=PASS");
     let mut failed_input = typed_input.clone();
     failed_input.verified_support.clear();

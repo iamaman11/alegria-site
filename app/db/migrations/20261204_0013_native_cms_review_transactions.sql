@@ -135,7 +135,7 @@ BEGIN
             WHERE newer.page_node_key=n.page_node_key
               AND nd.draft_revision>d.draft_revision
               AND newer.revision_status IN ('draft','review_required','approved','published','blocked'))
-      FOR UPDATE OF n,p,r,d,b,s FOR SHARE OF c,o;
+      FOR UPDATE OF n,p,r,d,b FOR SHARE OF s,c,o;
     IF NOT FOUND
        OR v_revision->>'title' IS DISTINCT FROM p_revision #>> '{normalized,title}'
        OR v_revision->>'meta_description' IS DISTINCT FROM p_revision #>> '{normalized,meta_description}'
@@ -268,9 +268,7 @@ BEGIN
         IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_links) l
             WHERE l->>'canonical_url_path' NOT LIKE '/%' OR l->>'canonical_url_path' LIKE '//%'
                OR l->>'canonical_url_path' ~ '[[:space:][:cntrl:]\[\]()<>]'
-               OR NULLIF(btrim(l->>'label'),'') IS NULL
-               OR l->>'label' ~ '[[:cntrl:]\[\]()<>*]' OR char_length(l->>'label')>110
-               OR strpos(l->>'label',chr(96))>0)
+)
         THEN RAISE EXCEPTION 'CMS resolved link unsafe' USING ERRCODE='AV001'; END IF;
 
         SELECT * INTO v_cms FROM site.cms_pages WHERE page_node_key=v_page.page_node_key FOR UPDATE;

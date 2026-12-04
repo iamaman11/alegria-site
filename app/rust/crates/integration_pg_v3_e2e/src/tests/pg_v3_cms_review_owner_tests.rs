@@ -183,7 +183,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         traceability_manifest=$3 WHERE page_draft_key='native-cms-draft'")
         .bind(serde_json::to_value(&normalized).unwrap())
         .bind(serde_json::json!({"blocking_reasons":[],"blockers":[],"required_next_action":"request_human_review"}))
-        .bind(serde_json::json!({"content_blocks":[],"claim_ledger":[],"schema_markup_json":"{\"@type\":\"Article\"}","faq_json":"[]","llm_provider_key":"manual"}))
+        .bind(serde_json::json!({"content_blocks":[{"section_role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claim_ledger":[],"traceability_entries":[],"schema_markup_json":"{\"@type\":\"Article\"}","faq_json":"[]","llm_provider_key":"manual"}))
         .execute(&pg.pool).await.unwrap();
     let revision_bytes=serde_json::to_vec(&normalized).unwrap();
     let candidate_hash=cms_revision_hash(&normalized).unwrap();
