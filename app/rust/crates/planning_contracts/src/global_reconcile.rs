@@ -11,11 +11,8 @@ use primitives::errors::DomainError;
 /// Evidence evaluation is supplied only by the editorial-capable caller.
 /// The independent planning operation has no evidence port and cannot
 /// accidentally claim factual readiness.
-pub type EvidenceEvaluation<'a> = dyn Fn(
-        &PageBlueprintState,
-        &[SeoVerifiedFactSupportState],
-    ) -> (Vec<String>, Vec<String>)
-    + 'a;
+pub type EvidenceEvaluation<'a> =
+    dyn Fn(&PageBlueprintState, &[SeoVerifiedFactSupportState]) -> (Vec<String>, Vec<String>) + 'a;
 
 pub fn execute(
     input: &GlobalSiteReconcileInputPayload,
@@ -23,9 +20,8 @@ pub fn execute(
 ) -> Result<GlobalSiteReconcileOutputPayload, DomainError> {
     // Only a transport mapper lives here. The link lifecycle/eligibility and
     // structural scoring have one owner in seo_domain::link_recommendation.
-    let eligible_page = |page: &PageNodeState| {
-        linkable_page(&crate::link_wire::link_page_from_wire(page))
-    };
+    let eligible_page =
+        |page: &PageNodeState| linkable_page(&crate::link_wire::link_page_from_wire(page));
     let fallback_scope = crate::scope::scope_signature_from_payload(input.scope.as_ref())?;
     let mut page_nodes = input.page_nodes.clone();
     let mut orphan_page_node_keys = Vec::new();

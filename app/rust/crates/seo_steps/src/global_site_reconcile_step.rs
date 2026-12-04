@@ -19,11 +19,11 @@ pub fn execute(
 }
 
 #[cfg(test)]
-use contracts::generated::alegria::temporal::v1::PageNodeState;
-#[cfg(test)]
 use contracts::generated::alegria::temporal::v1::ContentGapState;
 #[cfg(test)]
 use contracts::generated::alegria::temporal::v1::LinkRecommendationState;
+#[cfg(test)]
+use contracts::generated::alegria::temporal::v1::PageNodeState;
 
 #[cfg(test)]
 mod tests {

@@ -4,9 +4,9 @@ pub use planning_contracts::reconcile::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner_pure_operations::{BuildInformationArchitecture, IaBuildInputV1};
     use operation_protocol::{IdempotencyPolicy, Operation, OwnerPureOperation};
     use planning_contracts::{IaBuildOutputV1, LinkPlanOutputV1, PlanningScopeV1};
-    use crate::owner_pure_operations::{BuildInformationArchitecture, IaBuildInputV1};
 
     fn input() -> SiteReconcileInputV1 {
         let scope = PlanningScopeV1 {

@@ -552,6 +552,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_EFFECT_DAG_WORKER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_ACQUISITION_PURE_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN=", output)
+        self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN=", output)
         self.assertNotIn("INTEGRATION_TEMPORAL_WORKER_BIN", output)
         self.assertNotIn("INTEGRATION_OUTBOX_WORKER_BIN", output)
 
@@ -579,6 +580,11 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 editorial = runtime / "temporal_editorial_provider"
                 editorial.write_bytes(b"exact editorial provider owner")
                 editorial.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_knowledge_vector"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                vector = runtime / "temporal_knowledge_vector"
+                vector.write_bytes(b"exact knowledge vector runtime")
+                vector.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_web_fetch"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
                 web = runtime / "temporal_web_fetch"
@@ -590,6 +596,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 self.assertEqual(env["INTEGRATION_EFFECT_DAG_WORKER_BIN"], str(pure))
                 self.assertEqual(env["INTEGRATION_ACQUISITION_PURE_OWNER_BIN"], str(acquisition))
                 self.assertEqual(env["INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN"], str(editorial))
+                self.assertEqual(env["INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN"], str(vector))
                 self.assertEqual(env["INTEGRATION_WEB_OWNER_BIN"], str(web))
 
     def test_full_workspace_tests_delegated_only_to_parallel_verify_owner(self) -> None:

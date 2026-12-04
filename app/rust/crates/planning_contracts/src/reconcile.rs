@@ -8,7 +8,8 @@ use contracts::generated::alegria::temporal::v1::{
     PageNodeState, SeoScopePayload,
 };
 use operation_protocol::{
-    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef, OwnerPureOperation,
+    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+    OwnerPureOperation,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -318,13 +319,13 @@ impl OwnerPureOperation for ReconcileSite {
         pages.sort_by(|left, right| left.page_node_key.cmp(&right.page_node_key));
         let result = crate::global_reconcile::execute(
             &GlobalSiteReconcileInputPayload {
-            scope: Some(wire_scope),
-            page_nodes: pages.iter().map(wire_page).collect(),
-            link_recommendations: input.links.links.iter().map(wire_link).collect(),
-            graph_context: Some(GraphPlanningContextState {
-                link_recommendations: input.current.links.links.iter().map(wire_link).collect(),
-                ..Default::default()
-            }),
+                scope: Some(wire_scope),
+                page_nodes: pages.iter().map(wire_page).collect(),
+                link_recommendations: input.links.links.iter().map(wire_link).collect(),
+                graph_context: Some(GraphPlanningContextState {
+                    link_recommendations: input.current.links.links.iter().map(wire_link).collect(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             None,
@@ -365,12 +366,11 @@ impl OwnerPureOperation for ReconcileSite {
                         page.lifecycle_state.as_str(),
                         "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
                     )
-                    && (planning_domain::identity::is_opaque_topic_identifier(
-                        &page.canonical_slug,
-                    ) || page
-                        .canonical_url_path
-                        .split('/')
-                        .any(planning_domain::identity::is_opaque_topic_identifier))
+                    && (planning_domain::identity::is_opaque_topic_identifier(&page.canonical_slug)
+                        || page
+                            .canonical_url_path
+                            .split('/')
+                            .any(planning_domain::identity::is_opaque_topic_identifier))
             })
             .map(|(key, _)| (*key).to_owned())
             .collect();
@@ -402,9 +402,8 @@ pub struct PreparedSitePlanV1 {
 fn normalized_snapshot(
     snapshot: &SiteSnapshotV1,
 ) -> Result<SiteSnapshotV1, SitePlanCommitFailureV1> {
-    let scope =
-        crate::scope::derive_scope_from_payload(&SeoScopePayload::from(&snapshot.scope))
-            .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
+    let scope = crate::scope::derive_scope_from_payload(&SeoScopePayload::from(&snapshot.scope))
+        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
     let mut snapshot = snapshot.clone();
     snapshot.scope = PlanningScopeV1 {
         market: scope.market,
