@@ -50,58 +50,15 @@ async fn lock_projection_keys_in_tx(
         .map_err(|err| stage_error("verified_rule_uncertainty_fence", run_id, err))
 }
 
-/// Stage a complete Truth projection tombstone in the caller's SQL transaction.
-/// A failure inserting the event rolls back the registry deletion (and any
-/// earlier canonical Truth mutations), without touching external Qdrant.
+/// Stage the canonical PostgreSQL tombstone in the caller's transaction.
 pub async fn stage_rule_point_deletes_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     _context_key: &str,
     rule_ids: &[String],
 ) -> Result<(), DomainError> {
-    if rule_ids.is_empty() {
-        return Ok(());
-    }
-    let ids = rule_ids
-        .iter()
-        .filter(|id| !id.trim().is_empty())
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let ordered_ids = ids.iter().cloned().collect::<Vec<_>>();
-    lock_projection_keys_in_tx(tx, run_id, &ordered_ids).await?;
-    let events = ids
-        .iter()
-        .map(|rule_id| {
-            let event = seo_steps::outbox_builder::qdrant_rule_delete(run_id, rule_id, COLLECTION);
-            sqlx_outbox_adapter::OutboxEnvelope {
-                run_id: run_id.to_string(),
-                aggregate_type: event.aggregate_type,
-                aggregate_key: event.aggregate_key,
-                target_system: event.target_system,
-                event_type: event.event_type,
-                payload_type: event.payload_type,
-                schema_version: event.schema_version,
-                idempotency_key: event.idempotency_key,
-                payload_bytes: event.payload_bytes,
-            }
-        })
-        .collect::<Vec<_>>();
-    sqlx::query(
-        "DELETE FROM kb.qdrant_points
-         WHERE collection_name = $1
-           AND entity_type = 'rule_instance'
-           AND entity_key = ANY($2)",
-    )
-    .bind(COLLECTION)
-    .bind(&ordered_ids)
-    .execute(&mut **tx)
-    .await
-    .map_err(|err| stage_error("delete_registry", run_id, err))?;
-    sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx(tx, &events).await?;
-    Ok(())
+    postgres_store::verified_truth_projection::stage_rule_point_deletes_in_tx(tx, run_id, rule_ids)
+        .await
 }
 
 /// Called after Voyage embeddings have been prepared, but while the same

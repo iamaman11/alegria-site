@@ -106,7 +106,7 @@ pub fn persist_captured_html_v1(
     // could redirect otherwise immutable evidence outside the intended
     // tenant archive. Once the root is private, untrusted principals cannot
     // race the child directory creation below.
-    validate_private_archive_root(trusted_archive_root)?;
+    check_archive_root(trusted_archive_root)?;
     create_private_directory(&trusted_archive_root.join(ARCHIVE_DIRECTORY))?;
     create_private_directory(&directory)?;
 

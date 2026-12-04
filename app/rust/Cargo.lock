@@ -731,6 +731,7 @@ dependencies = [
 name = "contracts"
 version = "0.1.0"
 dependencies = [
+ "primitives",
  "prost",
  "prost-build",
  "prost-types",
@@ -3750,6 +3751,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "contracts",
  "operation_protocol",
  "primitives",
  "projection_contracts",
