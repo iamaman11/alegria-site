@@ -1,9 +1,9 @@
-//! Separate DataForSEO STUB issuer. This is an operator, NEVER an owner Activity.
+//! Separate DataForSEO admission issuer. This is an operator, NEVER an owner Activity.
 //!
 //! A caller's request contains only Temporal execution locators. Authority is
 //! independently derived from exact server Histories, tenant-governed SQL
 //! business-run rows and a distinct, restricted PostgreSQL LOGIN. The role
-//! may insert immutable *stub-only* admission, then signal the existing owner.
+//! may insert immutable mode-specific admission, then signal the existing owner.
 
 use std::{env, fs, path::Path};
 
@@ -40,6 +40,13 @@ pub(super) struct IssueRequest {
     child_workflow_id: String,
     child_workflow_run_id: String,
     expires_in_seconds: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaidIssueRequest {
+    locator: IssueRequest,
+    grant_request_id: Uuid,
 }
 
 struct VerifiedHistory {
@@ -579,7 +586,12 @@ async fn attest_from_server(request: &IssueRequest, build_id: &str) -> Result<Ve
 
 /// The operator is a separate PostgreSQL LOGIN, not a worker with an extra
 /// flag. Its only application write is an INSERT into its own admission table.
-async fn operator_pool() -> Result<(PgPool, String)> {
+async fn operator_pool(paid: bool) -> Result<(PgPool, String)> {
+    let admissions_table = if paid {
+        "dataforseo_paid_owner_admissions_v2"
+    } else {
+        "dataforseo_owner_admissions_v1"
+    };
     let configured_tenant = env::var("DATAFORSEO_OPERATOR_TENANT_ID")?;
     ensure!(
         !configured_tenant.is_empty()
@@ -645,9 +657,9 @@ async fn operator_pool() -> Result<(PgPool, String)> {
                 pipeline.current_session_tenant_v1() AS tenant,
                 has_schema_privilege(current_user,'pipeline','USAGE') AS schema_usage,
                 has_table_privilege(current_user,
-                  'pipeline.dataforseo_owner_admissions_v1','INSERT') AS can_issue,
+                  $1::text,'INSERT') AS can_issue,
                 has_table_privilege(current_user,
-                  'pipeline.dataforseo_owner_admissions_v1','SELECT') AS can_read_admissions,
+                  $1::text,'SELECT') AS can_read_admissions,
                 has_table_privilege(current_user,
                   'pipeline.operation_dag_business_runs_v1','SELECT') AS can_read_business,
                 has_function_privilege(current_user,
@@ -672,10 +684,18 @@ async fn operator_pool() -> Result<(PgPool, String)> {
                   'pipeline.read_confirmed_dataforseo_owner_receipt_v1(uuid,bytea,text)',
                   'EXECUTE') AS can_read_effect_receipt,
                 EXISTS (SELECT 1 FROM pg_catalog.pg_class c
-                    WHERE c.oid='pipeline.dataforseo_owner_admissions_v1'::regclass
-                      AND c.relowner = r.oid) AS owns_admissions
+                    WHERE c.oid=to_regclass($1::text)
+                      AND c.relowner = r.oid) AS owns_admissions,
+                EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                    WHERE n.nspname='pipeline'
+                      AND p.proname IN ('lookup_dataforseo_paid_owner_admission_v2',
+                        'begin_dataforseo_paid_owner_v2','record_dataforseo_paid_task_v2',
+                        'read_dataforseo_paid_task_v2','read_dataforseo_paid_evidence_v2',
+                        'confirm_dataforseo_paid_owner_v2','read_confirmed_dataforseo_paid_owner_receipt_v2')
+                      AND has_function_privilege(current_user,p.oid,'EXECUTE')) AS can_run_paid
            FROM pg_catalog.pg_roles r WHERE r.rolname=current_user",
     )
+    .bind(format!("pipeline.{admissions_table}"))
     .fetch_one(&pool)
     .await?;
     ensure!(
@@ -696,7 +716,8 @@ async fn operator_pool() -> Result<(PgPool, String)> {
             && !row.get::<bool, _>("can_record_effect")
             && !row.get::<bool, _>("can_read_effect_task")
             && !row.get::<bool, _>("can_read_effect_receipt")
-            && !row.get::<bool, _>("owns_admissions"),
+            && !row.get::<bool, _>("owns_admissions")
+            && !row.get::<bool, _>("can_run_paid"),
         "DataForSEO operator requires isolated tenant-bound issuer-only PostgreSQL role"
     );
     let forbidden_table: Option<String> = sqlx::query_scalar(
@@ -708,13 +729,14 @@ async fn operator_pool() -> Result<(PgPool, String)> {
             AND (
                 (has_any_column_privilege(current_user,c.oid,'INSERT')
                   AND NOT (n.nspname='pipeline'
-                    AND c.relname='dataforseo_owner_admissions_v1'))
+                    AND c.relname=$1::text))
                 OR has_any_column_privilege(current_user,c.oid,'UPDATE')
                 OR has_table_privilege(current_user,c.oid,'DELETE')
                 OR has_table_privilege(current_user,c.oid,'TRUNCATE')
             )
           ORDER BY n.nspname,c.relname LIMIT 1",
     )
+    .bind(admissions_table)
     .fetch_optional(&pool)
     .await?;
     ensure!(
@@ -755,6 +777,7 @@ async fn write_admission(
     tenant: &str,
     request: &IssueRequest,
     proof: &VerifiedHistory,
+    grant_request_id: Option<Uuid>,
 ) -> Result<()> {
     ensure!(
         proof.input.scope.tenant_id == tenant
@@ -825,7 +848,18 @@ async fn write_admission(
     );
     let dispatch = &proof.invocation.checked_dispatch;
     let cost_cap = i64::try_from(proof.input.max_cost_usd_micros)?;
-    let affected = sqlx::query(
+    let insert = if grant_request_id.is_some() {
+        "INSERT INTO pipeline.dataforseo_paid_owner_admissions_v2
+          (admission_id,run_id,tenant_id,context_key,operation_instance,
+           plan_hash,dispatch_execution_key,parent_workflow_id,
+           parent_workflow_run_id,child_workflow_id,child_workflow_run_id,
+           child_started_event_id,parent_sha256,child_sha256,
+           command_sha256,command_hash,input_hash,command_bytes,
+           max_cost_usd_micros,expires_at,grant_request_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
+                  encode(public.digest($15::bytea,'sha256'),'hex'),
+                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'),$20)"
+    } else {
         "INSERT INTO pipeline.dataforseo_owner_admissions_v1
           (admission_id,run_id,tenant_id,context_key,operation_instance,
            plan_hash,dispatch_execution_key,parent_workflow_id,
@@ -835,30 +869,33 @@ async fn write_admission(
            max_cost_usd_micros,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
                   encode(public.digest($15::bytea,'sha256'),'hex'),
-                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'))",
-    )
-    .bind(request.admission_id)
-    .bind(request.canonical_run_id)
-    .bind(tenant)
-    .bind(&context)
-    .bind(dispatch.instance.as_str())
-    .bind(dispatch.plan_hash.as_str())
-    .bind(&dispatch.execution_key)
-    .bind(&request.parent_workflow_id)
-    .bind(&request.parent_workflow_run_id)
-    .bind(&request.child_workflow_id)
-    .bind(&request.child_workflow_run_id)
-    .bind(proof.child_started_event_id)
-    .bind(&parent_sha)
-    .bind(&child_sha)
-    .bind(&proof.invocation.command_bytes)
-    .bind(owner_content_hash(&proof.invocation.command_bytes))
-    .bind(&dispatch.input_hash)
-    .bind(cost_cap)
-    .bind(i32::try_from(request.expires_in_seconds)?)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'))"
+    };
+    let query = sqlx::query(insert)
+        .bind(request.admission_id)
+        .bind(request.canonical_run_id)
+        .bind(tenant)
+        .bind(&context)
+        .bind(dispatch.instance.as_str())
+        .bind(dispatch.plan_hash.as_str())
+        .bind(&dispatch.execution_key)
+        .bind(&request.parent_workflow_id)
+        .bind(&request.parent_workflow_run_id)
+        .bind(&request.child_workflow_id)
+        .bind(&request.child_workflow_run_id)
+        .bind(proof.child_started_event_id)
+        .bind(&parent_sha)
+        .bind(&child_sha)
+        .bind(&proof.invocation.command_bytes)
+        .bind(owner_content_hash(&proof.invocation.command_bytes))
+        .bind(&dispatch.input_hash)
+        .bind(cost_cap)
+        .bind(i32::try_from(request.expires_in_seconds)?);
+    let query = match grant_request_id {
+        Some(grant_id) => query.bind(grant_id),
+        None => query,
+    };
+    let affected = query.execute(&mut *tx).await?.rows_affected();
     ensure!(
         affected == 1,
         "DataForSEO issuer did not insert exactly one admission"
@@ -867,7 +904,7 @@ async fn write_admission(
     Ok(())
 }
 
-async fn signal_after_commit(request: &IssueRequest) -> Result<()> {
+async fn signal_after_commit(request: &IssueRequest, paid: bool) -> Result<()> {
     use temporalio_common::data_converters::RawValue;
     let endpoint = env::var("DATAFORSEO_OPERATOR_TEMPORAL_URL")?;
     let namespace = env::var("DATAFORSEO_OPERATOR_TEMPORAL_NAMESPACE")?;
@@ -880,7 +917,11 @@ async fn signal_after_commit(request: &IssueRequest) -> Result<()> {
         .build()
         .bind_untyped(client)
         .signal(
-            UntypedSignal::<UntypedWorkflow>::new(DATAFORSEO_OPERATOR_SIGNAL_V1),
+            UntypedSignal::<UntypedWorkflow>::new(if paid {
+                "operator_paid_admission_ready_dataforseo_v2"
+            } else {
+                DATAFORSEO_OPERATOR_SIGNAL_V1
+            }),
             RawValue::default(),
             WorkflowSignalOptions::default(),
         )
@@ -890,7 +931,8 @@ async fn signal_after_commit(request: &IssueRequest) -> Result<()> {
 
 pub(super) async fn issue_from_file(path: &Path) -> Result<()> {
     ensure!(
-        env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OPERATOR_V1").as_deref() == Ok("true"),
+        env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OPERATOR_V1").as_deref() == Ok("true")
+            && env::var("ALEGRIA_ENABLE_DATAFORSEO_PAID_OPERATOR_V2").as_deref() != Ok("true"),
         "independent DataForSEO STUB issuer must be explicitly enabled"
     );
     let build_id = env::var("DATAFORSEO_OPERATOR_TRUSTED_BUILD_ID")?;
@@ -902,14 +944,67 @@ pub(super) async fn issue_from_file(path: &Path) -> Result<()> {
     let request: IssueRequest = serde_json::from_slice(&bytes)?;
     validate_locator(&request, &build_id)?;
     let proof = attest_from_server(&request, &build_id).await?;
-    let (pool, tenant) = operator_pool().await?;
-    write_admission(&pool, &tenant, &request, &proof).await?;
-    signal_after_commit(&request).await
+    let (pool, tenant) = operator_pool(false).await?;
+    write_admission(&pool, &tenant, &request, &proof, None).await?;
+    signal_after_commit(&request, false).await
+}
+
+pub(super) async fn issue_paid_from_file(path: &Path) -> Result<()> {
+    ensure!(
+        env::var("ALEGRIA_ENABLE_DATAFORSEO_PAID_OPERATOR_V2").as_deref() == Ok("true")
+            && env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OPERATOR_V1").as_deref() != Ok("true"),
+        "independent paid DataForSEO issuer must be explicitly and exclusively enabled"
+    );
+    let build_id = env::var("DATAFORSEO_OPERATOR_TRUSTED_BUILD_ID")?;
+    let bytes = fs::read(path)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= 8192,
+        "paid DataForSEO locator must be bounded"
+    );
+    let request: PaidIssueRequest = serde_json::from_slice(&bytes)?;
+    ensure!(
+        !request.grant_request_id.is_nil(),
+        "paid grant locator must be non-nil"
+    );
+    validate_locator(&request.locator, &build_id)?;
+    let proof = attest_from_server(&request.locator, &build_id).await?;
+    let (pool, tenant) = operator_pool(true).await?;
+    // The grant ID is a locator, not authority. The SQL admission guard
+    // independently binds it to the exact approved History, command and cap.
+    write_admission(
+        &pool,
+        &tenant,
+        &request.locator,
+        &proof,
+        Some(request.grant_request_id),
+    )
+    .await?;
+    signal_after_commit(&request.locator, true).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paid_issuer_only_accepts_locators() {
+        let locator = serde_json::json!({
+            "admission_id": Uuid::new_v4(),
+            "canonical_run_id": Uuid::new_v4(),
+            "parent_workflow_id": "parent",
+            "parent_workflow_run_id": Uuid::new_v4(),
+            "child_workflow_id": "child",
+            "child_workflow_run_id": Uuid::new_v4(),
+            "expires_in_seconds": 60
+        });
+        let mut raw = serde_json::json!({
+            "locator": locator,
+            "grant_request_id": Uuid::new_v4()
+        });
+        assert!(serde_json::from_value::<PaidIssueRequest>(raw.clone()).is_ok());
+        raw["max_cost_usd_micros"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<PaidIssueRequest>(raw).is_err());
+    }
 
     #[test]
     fn issuer_does_not_accept_external_or_remote_temporal_endpoint() {

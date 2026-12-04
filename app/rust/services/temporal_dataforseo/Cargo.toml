@@ -3,8 +3,8 @@ name = "temporal_dataforseo"
 version.workspace = true
 edition = "2021"
 
-# Separately deployed, stub-only V2 owner. Paid HTTP remains intentionally
-# unavailable until its independently audited price and operator grant exist.
+# One native owner, with isolated fixture and paid activity lanes.
+# Paid mode requires a separate issuer, installed tariff and SQL admission.
 [dependencies]
 dataforseo_contracts = { path = "../../crates/dataforseo_contracts" }
 operation_protocol = { path = "../../crates/operation_protocol" }

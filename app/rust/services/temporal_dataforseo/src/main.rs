@@ -996,7 +996,9 @@ async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next() {
         ensure!(
-            arg == "--replay-history" || arg == "--issue-stub-admission",
+            arg == "--replay-history"
+                || arg == "--issue-stub-admission"
+                || arg == "--issue-paid-admission",
             "unknown DataForSEO owner command"
         );
         let file = args
@@ -1006,6 +1008,9 @@ async fn main() -> Result<()> {
         if arg == "--issue-stub-admission" {
             operator::issue_from_file(Path::new(&file)).await?;
             println!("CI_TEMPORAL_DATAFORSEO_OPERATOR_ISSUED=PASS");
+        } else if arg == "--issue-paid-admission" {
+            operator::issue_paid_from_file(Path::new(&file)).await?;
+            println!("CI_TEMPORAL_DATAFORSEO_PAID_OPERATOR_ISSUED=PASS");
         } else {
             replay_history(Path::new(&file)).await?;
             println!("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS");
