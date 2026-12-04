@@ -47,6 +47,7 @@ impl CanonicalVectorSearchAdapter {
     pub async fn execute_candidate_search(
         &self,
         query: &CandidateQueryV1,
+        admission: &knowledge_vector_core::budget::SearchBudget,
     ) -> Result<CandidateMatchesV1, DomainError> {
         query
             .validate()
@@ -74,8 +75,10 @@ impl CanonicalVectorSearchAdapter {
                 rerank_model: &rerank_model,
                 voyage_api_key: &api_key,
             },
+            admission,
         )
         .await
+        .map(|result| result.matches)
         .map_err(|error| DomainError::InfraUnavailable {
             message: format!("{error:#}"),
         })

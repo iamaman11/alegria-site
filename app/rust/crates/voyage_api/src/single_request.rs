@@ -1,7 +1,7 @@
 //! Single-send Voyage transport for admitted effect owners. The caller
 //! must reserve durable provider authority before consuming a request.
 use super::{
-    decode_single_embedding, decode_single_rerank, VoyageRequest, VoyageRerankEntry,
+    decode_single_embedding, decode_single_rerank, Metered, VoyageRequest, VoyageRerankEntry,
     VoyageRerankRequest, VECTOR_DIMENSION,
 };
 use anyhow::{ensure, Result};
@@ -40,7 +40,7 @@ impl<'a> SingleRequestVoyage<'a> {
         })
     }
 
-    pub async fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
+    pub async fn embed_query(&self, query: &str) -> Result<Metered<Vec<f32>>> {
         ensure!(!query.trim().is_empty(), "Voyage empty query");
         let body = serde_json::to_vec(&VoyageRequest {
             input: &[query],
@@ -59,7 +59,7 @@ impl<'a> SingleRequestVoyage<'a> {
         )?
         .execute()
         .await?;
-        decode_single_embedding(&response)
+        decode_single_embedding(&response, self.embedding_model)
     }
 
     pub async fn rerank(
@@ -67,7 +67,7 @@ impl<'a> SingleRequestVoyage<'a> {
         query: &str,
         documents: &[&str],
         top_k: usize,
-    ) -> Result<Vec<VoyageRerankEntry>> {
+    ) -> Result<Metered<Vec<VoyageRerankEntry>>> {
         ensure!(
             !query.trim().is_empty()
                 && (1..=documents.len()).contains(&top_k)
@@ -91,6 +91,6 @@ impl<'a> SingleRequestVoyage<'a> {
         )?
         .execute()
         .await?;
-        decode_single_rerank(&response, documents.len(), top_k)
+        decode_single_rerank(&response, documents.len(), top_k, self.rerank_model)
     }
 }

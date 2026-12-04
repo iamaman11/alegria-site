@@ -10,6 +10,8 @@ use truth_domain::vector_candidates_contract::{
 };
 use voyage_api::single_request::SingleRequestVoyage;
 
+pub mod budget;
+
 pub struct SearchConfig<'a> {
     pub qdrant_url: &'a str,
     pub collection: &'a str,
@@ -70,11 +72,19 @@ pub fn max_paid_requests(query: &CandidateQueryV1) -> Result<u32> {
     Ok(query.max_paid_requests()?)
 }
 
+/// Metered result for durable owner receipt. Never returned on incomplete
+/// retrieval, unknown provider outcome or exceeded authorized ceiling.
+pub struct MeteredSearch {
+    pub matches: CandidateMatchesV1,
+    pub usage: budget::SearchUsage,
+}
+
 pub async fn execute_admitted_search(
     query: &CandidateQueryV1,
     config: &SearchConfig<'_>,
-) -> Result<CandidateMatchesV1> {
-    query.validate()?;
+    admission: &budget::SearchBudget,
+) -> Result<MeteredSearch> {
+    let mut meter = admission.prepare(query, config.embedding_model, config.rerank_model)?;
     let mut output = CandidateMatchesV1 {
         collection: config.collection.to_owned(),
         embedding_model: config.embedding_model.to_owned(),
@@ -90,14 +100,16 @@ pub async fn execute_admitted_search(
         .await
         .map_err(|_| anyhow::anyhow!("knowledge Qdrant connection failed"))?;
     for text in &query.texts {
+        meter.before_embedding()?;
         let embedding = voyage
             .embed_query(text)
             .await
             .context("knowledge embedding")?;
+        meter.record_embedding(embedding.total_tokens)?;
         let points = vector_qdrant::search_dense(
             &qdrant,
             config.collection,
-            embedding,
+            embedding.value,
             MAX_CANONICAL_CANDIDATES as u64,
             None,
         )
@@ -134,14 +146,17 @@ pub async fn execute_admitted_search(
                 .iter()
                 .map(|candidate| candidate.document.as_str())
                 .collect::<Vec<_>>();
+            meter.before_rerank()?;
             let entries = voyage
                 .rerank(text, &documents, candidates.len().min(3))
                 .await
                 .context("knowledge rerank")?;
+            meter.record_rerank(entries.total_tokens)?;
             CandidateGroupV1 {
                 text: text.clone(),
                 ranking: CandidateRankingV1::Reranked,
                 candidates: entries
+                    .value
                     .into_iter()
                     .map(|entry| CandidateHitV1 {
                         canonical_key: candidates[entry.index].hit.canonical_key.clone(),
@@ -155,7 +170,10 @@ pub async fn execute_admitted_search(
         output.groups.push(group);
     }
     output.validate_for(query)?;
-    Ok(output)
+    Ok(MeteredSearch {
+        matches: output,
+        usage: meter.finish()?,
+    })
 }
 
 #[cfg(test)]
