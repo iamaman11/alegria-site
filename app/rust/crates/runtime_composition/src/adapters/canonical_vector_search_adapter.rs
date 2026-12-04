@@ -4,10 +4,7 @@
 use async_trait::async_trait;
 use primitives::errors::DomainError;
 use seo_domain::canonical_mapping::CanonicalVectorCandidate;
-use seo_domain::knowledge_operations::{
-    CandidateGroupV1, CandidateHitV1, CandidateMatchesV1, CandidateQueryV1, CandidateRankingV1,
-    MAX_CANONICAL_CANDIDATES,
-};
+use seo_domain::knowledge_operations::{CandidateMatchesV1, CandidateQueryV1};
 use seo_ports::{knowledge::CanonicalVectorLookup, CanonicalVectorSearchPort};
 
 use super::semantic_search_adapter::{self, SearchResultRecord, VoyageSearchSurface};
@@ -45,9 +42,7 @@ fn canonical_candidate(record: SearchResultRecord) -> CanonicalVectorCandidate {
     }
 }
 
-/// Strict provider implementation for the new operation. The caller must own
-/// the separate Temporal admission and provider budget before invoking this
-/// method. This never changes the legacy optional retrieval contract.
+/// Independent strict retrieval delegates to the narrow effect core.
 impl CanonicalVectorSearchAdapter {
     pub async fn execute_candidate_search(
         &self,
@@ -62,101 +57,29 @@ impl CanonicalVectorSearchAdapter {
             .unwrap_or_else(|_| "kb_canonical_4".to_string());
         let embedding_model =
             semantic_search_adapter::env_voyage_model(VoyageSearchSurface::Standard);
-        let mut output = CandidateMatchesV1 {
-            collection,
-            embedding_model,
-            groups: Vec::new(),
-        };
-        output
-            .validate()
-            .map_err(|error| DomainError::ValidationFailure {
-                message: error.to_string(),
+        let rerank_model = std::env::var("VOYAGE_RERANK_MODEL")
+            .unwrap_or_else(|_| "rerank-2.5".to_string());
+        let qdrant_url =
+            std::env::var("QDRANT_URL").unwrap_or_else(|_| "http://localhost:6334".to_string());
+        let api_key =
+            std::env::var("VOYAGE_API_KEY").map_err(|_| DomainError::InfraUnavailable {
+                message: "VOYAGE_API_KEY is not set".into(),
             })?;
-        for text in &query.texts {
-            let mut records = semantic_search_adapter::search_by_text_with_model(
-                text,
-                &output.collection,
-                MAX_CANONICAL_CANDIDATES as u64,
-                VoyageSearchSurface::Standard,
-                output.embedding_model.clone(),
-            )
-            .await
-            .map_err(|error| DomainError::InfraUnavailable {
-                message: format!("knowledge.vector_candidates.search stage=dense: {error}"),
-            })?;
-            let ranking = if records.len() > 1 {
-                for record in &mut records {
-                    if record
-                        .payload
-                        .get("retrieval_text")
-                        .is_none_or(|value| value.trim().is_empty())
-                    {
-                        let value = canonical_candidate_text(record);
-                        if value.trim().is_empty() {
-                            return Err(DomainError::ContractViolation {
-                                message: "knowledge candidate lacks rerank text".into(),
-                            });
-                        }
-                        record.payload.insert("retrieval_text".into(), value);
-                    }
-                }
-                let expected = records.len().min(3);
-                records = semantic_search_adapter::rerank_records(text, records, Some(3))
-                    .await
-                    .map_err(|error| DomainError::InfraUnavailable {
-                        message: format!(
-                            "knowledge.vector_candidates.search stage=rerank: {error}"
-                        ),
-                    })?;
-                if records.len() != expected {
-                    return Err(DomainError::ContractViolation {
-                        message: "knowledge rerank result count differs from the requested top-k"
-                            .into(),
-                    });
-                }
-                CandidateRankingV1::Reranked
-            } else {
-                CandidateRankingV1::Dense
-            };
-            output
-                .groups
-                .push(strict_candidate_group(text, ranking, records)?);
-        }
-        output
-            .validate_for(query)
-            .map_err(|error| DomainError::ContractViolation {
-                message: error.to_string(),
-            })?;
-        Ok(output)
-    }
-}
-
-fn strict_candidate_group(
-    text: &str,
-    ranking: CandidateRankingV1,
-    records: Vec<SearchResultRecord>,
-) -> Result<CandidateGroupV1, DomainError> {
-    let candidates = records
-        .into_iter()
-        .map(|record| {
-            let candidate = canonical_candidate(record);
-            let canonical_key =
-                candidate
-                    .canonical_key
-                    .ok_or_else(|| DomainError::ContractViolation {
-                        message: "knowledge candidate has no canonical identity".into(),
-                    })?;
-            Ok(CandidateHitV1 {
-                canonical_key,
-                score: candidate.score,
-            })
+        knowledge_vector_core::execute_admitted_search(
+            query,
+            &knowledge_vector_core::SearchConfig {
+                qdrant_url: &qdrant_url,
+                collection: &collection,
+                embedding_model: &embedding_model,
+                rerank_model: &rerank_model,
+                voyage_api_key: &api_key,
+            },
+        )
+        .await
+        .map_err(|error| DomainError::InfraUnavailable {
+            message: format!("{error:#}"),
         })
-        .collect::<Result<Vec<_>, DomainError>>()?;
-    Ok(CandidateGroupV1 {
-        text: text.to_owned(),
-        ranking,
-        candidates,
-    })
+    }
 }
 
 #[async_trait]
@@ -231,22 +154,6 @@ impl CanonicalVectorSearchPort for CanonicalVectorSearchAdapter {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-
-    #[test]
-    fn strict_candidate_group_never_converts_missing_identity_to_empty_search() {
-        let missing = SearchResultRecord {
-            entity_key: "point".into(),
-            score: 0.99,
-            payload: BTreeMap::new(),
-        };
-        assert!(strict_candidate_group("query", CandidateRankingV1::Dense, vec![missing]).is_err());
-        assert!(
-            strict_candidate_group("query", CandidateRankingV1::Dense, Vec::new())
-                .unwrap()
-                .candidates
-                .is_empty()
-        );
-    }
 
     #[test]
     fn vector_candidate_keeps_identity_and_score_without_truth_status() {

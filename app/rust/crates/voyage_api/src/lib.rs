@@ -8,6 +8,8 @@ use tokio::sync::Semaphore;
 
 use http_client::new_default_client;
 
+pub mod single_request;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum VoyageInputType {

@@ -26,6 +26,7 @@ members = [
   "crates/web_fetch_contracts",
   "crates/qdrant_effects_core",
   "crates/voyage_api",
+  "crates/knowledge_vector_core",
   "crates/runtime_models",
   "crates/operation_protocol",
   "crates/trusted_owner_catalog",

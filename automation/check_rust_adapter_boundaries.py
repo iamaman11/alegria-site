@@ -860,6 +860,17 @@ def main() -> int:
             violations.extend(generic_dag_source_failures(source, {
                 "postgres_store", "pg_runtime_ports", "graph_neo4j",
             }))
+        vector_core_closure, vector_core_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/knowledge_vector_core/Cargo.toml"
+        )
+        for dependency in sorted(vector_core_closure & (
+            NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME | {"postgres_store", "pg_runtime_ports",
+            "graph_neo4j", "runtime_composition", "infrastructure", "temporal_orchestrator",
+            "temporal_worker"}
+        )):
+            violations.append(f"knowledge vector effect core links unrelated `{dependency}`")
+        if vector_core_direct != {"truth_domain", "vector_qdrant", "voyage_api"}:
+            violations.append("knowledge vector effect core must link only its typed contract and provider adapters")
         infra_closure, infra_direct = workspace_dependency_closure(INFRA_MANIFEST)
         composition_closure, composition_direct = workspace_dependency_closure(COMPOSITION_MANIFEST)
         pg_runtime_closure, pg_runtime_direct = workspace_dependency_closure(PG_RUNTIME_MANIFEST)

@@ -2725,6 +2725,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "knowledge_vector_core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "truth_domain",
+ "vector_qdrant",
+ "voyage_api",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4487,6 +4497,7 @@ dependencies = [
  "graph_capability",
  "graph_neo4j",
  "infrastructure",
+ "knowledge_vector_core",
  "pg_runtime_ports",
  "postgres_store",
  "primitives",
