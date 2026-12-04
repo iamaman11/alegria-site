@@ -120,12 +120,17 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
             || page.canonical_url_path.contains(['?', '#', '\\'])
             || !keys.insert(page.page_node_key.as_str())
             || !paths.insert(page.canonical_url_path.as_str())
-            || (!page.blueprint_key.is_empty()
-                && !blueprints.contains(page.blueprint_key.as_str()))
+            || (!page.blueprint_key.is_empty() && !blueprints.contains(page.blueprint_key.as_str()))
             || !matches!(
                 page.lifecycle_state.as_str(),
-                "candidate" | "planned" | "blocked" | "active" | "published"
-                    | "deprecated" | "stale" | "needs_rebuild"
+                "candidate"
+                    | "planned"
+                    | "blocked"
+                    | "active"
+                    | "published"
+                    | "deprecated"
+                    | "stale"
+                    | "needs_rebuild"
             )
         {
             return Err(SiteReconcileFailureV1::InvalidTree);
@@ -134,7 +139,12 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
     let parents: BTreeMap<_, _> = tree
         .page_nodes
         .iter()
-        .map(|page| (page.page_node_key.as_str(), page.parent_page_node_key.as_str()))
+        .map(|page| {
+            (
+                page.page_node_key.as_str(),
+                page.parent_page_node_key.as_str(),
+            )
+        })
         .collect();
     for mut key in parents.keys().copied() {
         let mut visited = BTreeSet::new();
@@ -336,7 +346,11 @@ impl OwnerPureOperation for ReconcileSite {
         })
         .map_err(|_| F::ReconcileRejected)?;
         let tree = IaBuildOutputV1 {
-            page_nodes: result.page_nodes.into_iter().map(PlannedPageV1::from).collect(),
+            page_nodes: result
+                .page_nodes
+                .into_iter()
+                .map(PlannedPageV1::from)
+                .collect(),
             page_blueprints: input.tree.page_blueprints.clone(),
             cannibalization_conflicts: input.tree.cannibalization_conflicts.clone(),
         };
@@ -350,7 +364,11 @@ impl OwnerPureOperation for ReconcileSite {
             }
         }
         let links = LinkPlanOutputV1 {
-            links: result.link_recommendations.into_iter().map(typed_link).collect(),
+            links: result
+                .link_recommendations
+                .into_iter()
+                .map(typed_link)
+                .collect(),
         };
         validate_links(&links, &tree, &scope)?;
         let retired_page_keys = prior
@@ -428,10 +446,16 @@ mod tests {
     fn duplicate_paths_foreign_scope_and_forged_publication_are_denied() {
         let mut value = input();
         value.tree.page_nodes[0].scope_signature = "foreign".into();
-        assert_eq!(ReconcileSite::evaluate(&value).unwrap_err(), SiteReconcileFailureV1::InvalidTree);
+        assert_eq!(
+            ReconcileSite::evaluate(&value).unwrap_err(),
+            SiteReconcileFailureV1::InvalidTree
+        );
         let mut value = input();
         value.tree.page_nodes.push(value.tree.page_nodes[0].clone());
-        assert_eq!(ReconcileSite::evaluate(&value).unwrap_err(), SiteReconcileFailureV1::InvalidTree);
+        assert_eq!(
+            ReconcileSite::evaluate(&value).unwrap_err(),
+            SiteReconcileFailureV1::InvalidTree
+        );
         let mut value = input();
         value.tree.page_nodes[0].lifecycle_state = "published".into();
         assert_eq!(

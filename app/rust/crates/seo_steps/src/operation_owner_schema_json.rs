@@ -143,11 +143,11 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
     Ok(bytes)
 }
 
-use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use crate::owner_pure_operations::{IaBuildOutputV1, LinkPlanOutputV1};
 use crate::site_reconcile_operation::{
     ReconcileSite, SiteChangesV1, SiteReconcileFailureV1, SiteReconcileInputV1, SiteSnapshotV1,
 };
+use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 
 /// Three independent artifact ports. The envelope exists only inside the
 /// owner and is never registered as an additional artifact type.
@@ -157,9 +157,9 @@ pub fn execute_site_reconcile_ports(
     if ports.len() != 3 {
         return Err(SeoStepsPureWireError::InvalidInput);
     }
-    let bytes = ports.values().try_fold(0usize, |total, input| {
-        total.checked_add(input.len())
-    });
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
     if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
         return Err(SeoStepsPureWireError::InputTooLarge);
     }
@@ -233,7 +233,6 @@ fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaEr
     }
     .seal(&contract)
 }
-
 
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
