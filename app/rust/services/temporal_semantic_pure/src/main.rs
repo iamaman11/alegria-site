@@ -18,14 +18,14 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
     TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use seo_application::operation_adapter::knowledge_wire::{
+    canonical_enrichment_contract, execute_canonical_enrichment, validate_enrichment_port,
+};
 use seo_application::operation_adapter::{
     commercial_signal_extraction_registry, execute_semantic_operation, execute_signal_operation,
     knowledge_owner_schemas, semantic_extraction_owner_schemas, semantic_extraction_registry,
     seo_signal_extraction_registry, signal_extraction_owner_schemas,
     validate_semantic_operation_input, validate_signal_operation_input,
-};
-use seo_application::operation_adapter::knowledge_wire::{
-    canonical_enrichment_contract, execute_canonical_enrichment, validate_enrichment_port,
 };
 use serde::Serialize;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
@@ -240,11 +240,16 @@ fn checked_input(
         ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
         ensure!(
             invocation.bound_inputs.len() == 2
-                && invocation.bound_inputs.contains_key(&PortId::from("mentions"))
-                && invocation.bound_inputs.contains_key(&PortId::from("matches"))
-                && invocation.bound_inputs.values().all(|input| {
-                    matches!(input.source, ArtifactBinding::External { .. })
-                }),
+                && invocation
+                    .bound_inputs
+                    .contains_key(&PortId::from("mentions"))
+                && invocation
+                    .bound_inputs
+                    .contains_key(&PortId::from("matches"))
+                && invocation
+                    .bound_inputs
+                    .values()
+                    .all(|input| { matches!(input.source, ArtifactBinding::External { .. }) }),
             "Knowledge enrichment requires both independently admitted external ports"
         );
     } else {
@@ -738,9 +743,15 @@ mod tests {
             .find(|entry| is_canonical_enrichment(&entry.contract.reference))
             .unwrap();
         assert_eq!(entry.contract.inputs.len(), 2);
-        assert!(entry.contract.inputs.contains_key(&PortId::from("mentions")));
+        assert!(entry
+            .contract
+            .inputs
+            .contains_key(&PortId::from("mentions")));
         assert!(entry.contract.inputs.contains_key(&PortId::from("matches")));
-        assert!(entry.contract.outputs.contains_key(&PortId::from("mapping")));
+        assert!(entry
+            .contract
+            .outputs
+            .contains_key(&PortId::from("mapping")));
         assert!(entry.contract.effects.is_empty());
         assert!(!supports_produced(&entry.contract.reference, true));
         for kind in [WorkerKind::SeoSignals, WorkerKind::CommercialSignals] {
