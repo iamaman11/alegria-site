@@ -57,8 +57,8 @@ impl CanonicalVectorSearchAdapter {
             .unwrap_or_else(|_| "kb_canonical_4".to_string());
         let embedding_model =
             semantic_search_adapter::env_voyage_model(VoyageSearchSurface::Standard);
-        let rerank_model = std::env::var("VOYAGE_RERANK_MODEL")
-            .unwrap_or_else(|_| "rerank-2.5".to_string());
+        let rerank_model =
+            std::env::var("VOYAGE_RERANK_MODEL").unwrap_or_else(|_| "rerank-2.5".to_string());
         let qdrant_url =
             std::env::var("QDRANT_URL").unwrap_or_else(|_| "http://localhost:6334".to_string());
         let api_key =

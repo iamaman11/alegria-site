@@ -1,6 +1,6 @@
 //! Single-send Voyage transport for admitted effect owners. The caller
 //! must reserve durable provider authority before consuming a request.
-use super::{VoyageRerankRequest, VoyageRerankResponse, VoyageRequest};
+use super::{VoyageRequest, VoyageRerankRequest, VoyageRerankResponse};
 use anyhow::{ensure, Result};
 use http_client::SingleJsonPost;
 use serde::Deserialize;
@@ -38,7 +38,11 @@ fn decode_embedding(bytes: &[u8]) -> Result<Vec<f32>> {
     Ok(vector)
 }
 
-fn decode_rerank(bytes: &[u8], count: usize, top_k: usize) -> Result<Vec<super::VoyageRerankEntry>> {
+fn decode_rerank(
+    bytes: &[u8],
+    count: usize,
+    top_k: usize,
+) -> Result<Vec<super::VoyageRerankEntry>> {
     let response: VoyageRerankResponse = serde_json::from_slice(bytes)
         .map_err(|_| anyhow::anyhow!("Voyage invalid rerank response"))?;
     let mut indexes = BTreeSet::new();
@@ -169,9 +173,7 @@ mod tests {
         let response = |pairs: &[(usize, f32)]| {
             let data = pairs
                 .iter()
-                .map(|(index, score)| {
-                    serde_json::json!({"index": index, "relevance_score": score})
-                })
+                .map(|(index, score)| serde_json::json!({"index": index, "relevance_score": score}))
                 .collect::<Vec<_>>();
             serde_json::to_vec(&serde_json::json!({"data": data})).unwrap()
         };

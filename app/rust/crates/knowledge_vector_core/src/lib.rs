@@ -91,7 +91,10 @@ pub async fn execute_admitted_search(
         .await
         .map_err(|_| anyhow::anyhow!("knowledge Qdrant connection failed"))?;
     for text in &query.texts {
-        let embedding = voyage.embed_query(text).await.context("knowledge embedding")?;
+        let embedding = voyage
+            .embed_query(text)
+            .await
+            .context("knowledge embedding")?;
         let points = vector_qdrant::search_dense(
             &qdrant,
             config.collection,
@@ -107,16 +110,20 @@ pub async fn execute_admitted_search(
         );
         let mut candidates = Vec::new();
         for point in points {
-            if let Some(candidate) =
-                candidate_from_payload(&vector_qdrant::scored_point_payload_map(&point), point.score)?
-            {
+            if let Some(candidate) = candidate_from_payload(
+                &vector_qdrant::scored_point_payload_map(&point),
+                point.score,
+            )? {
                 candidates.push(candidate);
             }
         }
         let dense = CandidateGroupV1 {
             text: text.clone(),
             ranking: CandidateRankingV1::Dense,
-            candidates: candidates.iter().map(|candidate| candidate.hit.clone()).collect(),
+            candidates: candidates
+                .iter()
+                .map(|candidate| candidate.hit.clone())
+                .collect(),
         };
         // Validate ALL dense candidates before paid rerank, including those
         // which would otherwise be silently dropped from the returned top-k.
