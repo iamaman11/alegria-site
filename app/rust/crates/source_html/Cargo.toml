@@ -1,0 +1,13 @@
+[package]
+name = "source_html"
+version.workspace = true
+edition = "2021"
+
+# Deterministic HTML parsing only. No transport, database, Temporal or provider.
+[dependencies]
+ego-tree = { workspace = true }
+primitives = { path = "../primitives" }
+scraper = { workspace = true }
+serde = { workspace = true }
+source_section_contracts = { path = "../source_section_contracts" }
+url = { workspace = true }
