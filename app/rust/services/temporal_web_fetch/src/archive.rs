@@ -182,12 +182,30 @@ pub fn check_archive_root(root: &Path) -> io::Result<()> {
     validate_private_archive_root(root)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ReadSourceEvidenceV1 {
-    revision: u16,
-    visited_urls: Vec<String>,
-    robots_by_url: std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
+pub struct ReadSourceEvidenceV1 {
+    pub revision: u16,
+    pub visited_urls: Vec<String>,
+    pub robots_by_url: std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
+}
+
+/// Bytes and evidence verified together against an immutable archive reference.
+/// Private fields keep callers from constructing an unchecked archive read.
+#[derive(Debug)]
+pub struct VerifiedArchivedPageV1 {
+    html: Vec<u8>,
+    evidence: ReadSourceEvidenceV1,
+}
+
+impl VerifiedArchivedPageV1 {
+    pub fn html(&self) -> &[u8] {
+        &self.html
+    }
+
+    pub fn evidence(&self) -> &ReadSourceEvidenceV1 {
+        &self.evidence
+    }
 }
 
 struct SnapshotRef<'a> {
@@ -212,7 +230,10 @@ fn canonical_digest(value: &str) -> bool {
 /// Recheck content-addressed paths, raw bytes and the complete source
 /// evidence. No caller path, symlink or network read can substitute for
 /// the originally persisted page. Used before first receipt and readback.
-fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
+fn read_snapshot(
+    root: &Path,
+    snapshot: SnapshotRef<'_>,
+) -> io::Result<VerifiedArchivedPageV1> {
     check_archive_root(root)?;
     if !canonical_digest(snapshot.content_hash)
         || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
@@ -242,7 +263,7 @@ fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
     {
         return Err(invalid_data("archive entries must be regular files"));
     }
-    verify_existing(&html, snapshot.content_hash, snapshot.body_bytes as usize)?;
+    let html = read_existing(&html, snapshot.content_hash, snapshot.body_bytes as usize)?;
     let evidence_file = File::open(evidence_path)?;
     let evidence_size = evidence_file.metadata()?.len();
     if evidence_size == 0 || evidence_size > MAX_EVIDENCE_BYTES {
@@ -279,7 +300,47 @@ fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
     {
         return Err(invalid_data("archive source evidence mismatch"));
     }
-    Ok(())
+    Ok(VerifiedArchivedPageV1 { html, evidence })
+}
+
+fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
+    read_snapshot(root, snapshot).map(|_| ())
+}
+
+/// Read exactly one already selected capture without fetching its URL.
+/// The caller still must independently verify the Web execution History,
+/// database receipt, tenant and registration authority.
+pub fn read_selected_capture_v1(
+    root: &Path,
+    selected: &web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1,
+) -> io::Result<VerifiedArchivedPageV1> {
+    use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
+
+    let snapshot = match selected {
+        SelectedWebCaptureV1::Page(page) => SnapshotRef {
+            tenant: &page.tenant_id,
+            source_url: &page.source_url,
+            final_url: &page.final_url,
+            snapshot_key: &page.snapshot_key,
+            evidence_key: &page.evidence_key,
+            content_hash: &page.content_hash,
+            body_bytes: page.body_bytes,
+            robots_hash: &page.robots_evidence_hash,
+            redirect_hash: &page.redirect_chain_hash,
+        },
+        SelectedWebCaptureV1::Crawl { tenant_id, page } => SnapshotRef {
+            tenant: tenant_id,
+            source_url: &page.target.url,
+            final_url: &page.final_url,
+            snapshot_key: &page.snapshot_key,
+            evidence_key: &page.evidence_key,
+            content_hash: &page.content_hash,
+            body_bytes: page.body_bytes,
+            robots_hash: &page.robots_evidence_hash,
+            redirect_hash: &page.redirect_chain_hash,
+        },
+    };
+    read_snapshot(root, snapshot)
 }
 
 pub fn verify_archived_output_v1(
@@ -362,6 +423,10 @@ fn persist_immutable_bytes(
 }
 
 fn verify_existing(target: &Path, digest: &str, body_bytes: usize) -> io::Result<()> {
+    read_existing(target, digest, body_bytes).map(|_| ())
+}
+
+fn read_existing(target: &Path, digest: &str, body_bytes: usize) -> io::Result<Vec<u8>> {
     let file = File::open(target)?;
     if file.metadata()?.len() != body_bytes as u64 {
         return Err(invalid_data("immutable snapshot collision or torn write"));
@@ -373,7 +438,7 @@ fn verify_existing(target: &Path, digest: &str, body_bytes: usize) -> io::Result
             "immutable snapshot content differs from digest",
         ));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 fn sync_archive_directory(directory: &Path) -> io::Result<()> {
@@ -536,6 +601,51 @@ mod tests {
         );
         assert!(root.join(&saved.pages[0].evidence_key).is_file());
         assert!(!serde_json::to_string(&saved).unwrap().contains("<h1>"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_archive_read_returns_only_verified_html_and_evidence() {
+        use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
+        use web_fetch_contracts::WebPageSnapshotV1;
+
+        let root = std::env::temp_dir().join(format!("archive-read-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let mut page = capture(b"<html><h1>Fees</h1></html>");
+        let url = "https://www.example.com/".to_owned();
+        let robots = RobotsResponseEvidenceV1 {
+            status_code: 404,
+            body: Vec::new(),
+        };
+        page.checked_transport
+            .robots_hashes_by_url
+            .insert(url.clone(), robots.digest());
+        page.robots_by_url.insert(url.clone(), robots);
+        let stored = persist_captured_html_v1(&root, "tenant-a", &page).unwrap();
+        let mut snapshot = WebPageSnapshotV1 {
+            tenant_id: "tenant-a".into(),
+            snapshot_key: stored.relative_snapshot_key,
+            evidence_key: stored.relative_evidence_key,
+            source_url: url.clone(),
+            final_url: url.clone(),
+            content_hash: stored.content_hash,
+            captured_at_utc: "2026-12-04T00:00:00Z".into(),
+            body_bytes: stored.body_bytes,
+            robots_evidence_hash: stored.robots_evidence_hash,
+            redirect_chain_hash: stored.redirect_chain_hash,
+        };
+        let read = |snapshot: &WebPageSnapshotV1| {
+            read_selected_capture_v1(&root, &SelectedWebCaptureV1::Page(snapshot.clone()))
+        };
+        let verified = read(&snapshot).unwrap();
+        assert_eq!(verified.html(), page.html_bytes);
+        assert_eq!(verified.evidence().visited_urls, vec![url.clone()]);
+        assert_eq!(verified.evidence().robots_by_url[&url].status_code, 404);
+        snapshot.tenant_id = "foreign".into();
+        assert!(read(&snapshot).is_err());
+        snapshot.tenant_id = "tenant-a".into();
+        fs::write(root.join(&snapshot.snapshot_key), b"changed").unwrap();
+        assert!(read(&snapshot).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
