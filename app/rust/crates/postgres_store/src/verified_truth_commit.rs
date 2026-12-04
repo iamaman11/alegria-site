@@ -28,7 +28,9 @@ use uuid::Uuid;
 
 use crate::{
     truth_source_fence::RawSectionRecord,
-    verified_truth_state::{apply_existing_verified_truth_rows_in_tx, AppliedTruthRows, PreparedTruthRows},
+    verified_truth_state::{
+        apply_existing_verified_truth_rows_in_tx, AppliedTruthRows, PreparedTruthRows,
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -192,7 +194,8 @@ fn candidate_decision(
     context: &str,
     row: &CandidateSnapshot,
 ) -> Result<(TruthAdjudicationCandidateDecision, TruthStructuredCandidate), Failure> {
-    let span_start = usize::try_from(row.span_start).map_err(|_| Failure::SourceAuthorityChanged)?;
+    let span_start =
+        usize::try_from(row.span_start).map_err(|_| Failure::SourceAuthorityChanged)?;
     let span_end = usize::try_from(row.span_end).map_err(|_| Failure::SourceAuthorityChanged)?;
     if row.candidate_id.trim().is_empty()
         || !row.params.decimals_are_finite()
@@ -231,7 +234,12 @@ fn candidate_decision(
         uncertainty_flags: flags.clone(),
     };
     let validation = validate_truth_candidate(&runtime, &row.section_text);
-    flags.extend(validation.issues.iter().map(|issue| format!("validator:{}", issue.code)));
+    flags.extend(
+        validation
+            .issues
+            .iter()
+            .map(|issue| format!("validator:{}", issue.code)),
+    );
     let freshness = if row.freshness == "fresh" {
         classify_candidate_freshness_local(&flags)
     } else {
@@ -302,14 +310,13 @@ pub async fn prepare_verified_truth_commit_in_tx(
     tenant: &str,
     context: &str,
 ) -> Result<PreparedVerifiedTruthCommit, Failure> {
-    let (candidate_hash, Json(rows)): (String, Json<Vec<CandidateSnapshot>>) = sqlx::query_as(
-        "SELECT * FROM pipeline.read_verified_truth_commit_snapshot_v1($1,$2)",
-    )
-    .bind(tenant)
-    .bind(context)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(database_failure)?;
+    let (candidate_hash, Json(rows)): (String, Json<Vec<CandidateSnapshot>>) =
+        sqlx::query_as("SELECT * FROM pipeline.read_verified_truth_commit_snapshot_v1($1,$2)")
+            .bind(tenant)
+            .bind(context)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(database_failure)?;
     if rows.is_empty() || rows.len() > 128 {
         return Err(Failure::CandidateSetChanged);
     }
@@ -377,8 +384,13 @@ pub async fn prepare_verified_truth_commit_in_tx(
             },
         );
         let slot = semantic_slot(context, row)?;
-        let group = scope_sets.entry((row.role.clone(), row.concept.clone())).or_default();
-        group.0 |= matches!(truth_scope_target(&row.scope), Some(TruthScopeTarget::Global));
+        let group = scope_sets
+            .entry((row.role.clone(), row.concept.clone()))
+            .or_default();
+        group.0 |= matches!(
+            truth_scope_target(&row.scope),
+            Some(TruthScopeTarget::Global)
+        );
         group.1.insert(slot.clone());
         let (decision, candidate) = candidate_decision(context, row)?;
         if row.human_rejected {
@@ -408,16 +420,24 @@ pub async fn prepare_verified_truth_commit_in_tx(
             }
             continue;
         }
-        let candidates = indices.iter().map(|&i| structured[i].clone()).collect::<Vec<_>>();
+        let candidates = indices
+            .iter()
+            .map(|&i| structured[i].clone())
+            .collect::<Vec<_>>();
         let adjudication = adjudicate_truth_candidates_with_governance(&candidates, &registry);
-        let verdicts = adjudication.decisions.iter()
+        let verdicts = adjudication
+            .decisions
+            .iter()
             .map(|decision| (decision.rule_candidate_id.as_str(), decision))
             .collect::<BTreeMap<_, _>>();
         // A rejected durable proposal may not disappear from the complete set.
-        let held = candidates.iter().any(|candidate| candidate.epistemic_status == "rejected");
+        let held = candidates
+            .iter()
+            .any(|candidate| candidate.epistemic_status == "rejected");
         for index in indices {
             let decision = &mut decisions[index];
-            let verdict = verdicts.get(decision.rule_candidate_id.as_str())
+            let verdict = verdicts
+                .get(decision.rule_candidate_id.as_str())
                 .ok_or(Failure::AdjudicationChanged)?;
             decision.decision = verdict.decision.clone();
             decision.publish_admissibility = verdict.publish_admissibility.clone();
@@ -435,25 +455,28 @@ pub async fn prepare_verified_truth_commit_in_tx(
         revision: 1,
         context_key: context,
         candidate_set_sha256: &candidate_hash,
-        policy: rows.iter().map(|row| PolicyIdentity {
-            source_key: &row.source_url,
-            confirmation_id: row.confirmation_id,
-            policy_hash: &row.policy_hash,
-            freshness: &row.freshness,
-        }).collect(),
+        policy: rows
+            .iter()
+            .map(|row| PolicyIdentity {
+                source_key: &row.source_url,
+                confirmation_id: row.confirmation_id,
+                policy_hash: &row.policy_hash,
+                freshness: &row.freshness,
+            })
+            .collect(),
         semantic_slots: &slots,
         decisions: &decisions,
-    }).map_err(|_| Failure::AdjudicationChanged)?;
+    })
+    .map_err(|_| Failure::AdjudicationChanged)?;
     if digest_bytes.len() > 524288 {
         return Err(Failure::ResultTooLarge);
     }
-    let adjudication_hash: String = sqlx::query_scalar(
-        "SELECT encode(public.digest($1::bytea,'sha256'),'hex')",
-    )
-    .bind(digest_bytes)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(database_failure)?;
+    let adjudication_hash: String =
+        sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(digest_bytes)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(database_failure)?;
     let input = VerifiedTruthCommitInputV1 {
         context_key: context.to_owned(),
         candidate_set_sha256: candidate_hash,
@@ -489,9 +512,8 @@ pub async fn execute_verified_truth_commit_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     identity: VerifiedTruthCommitExecution<'_>,
 ) -> Result<VerifiedTruthCommitReceiptV1, Failure> {
-    let input = truth_domain::operation_owner_schema_json::decode_verified_truth_commit(
-        identity.source,
-    )?;
+    let input =
+        truth_domain::operation_owner_schema_json::decode_verified_truth_commit(identity.source)?;
     let (receipt_id, previous): (Uuid, Option<Vec<u8>>) = sqlx::query_as(
         "SELECT * FROM pipeline.prepare_verified_truth_commit_v1($1,$2,$3,$4,$5,$6,$7,$8)",
     )
@@ -519,7 +541,9 @@ pub async fn execute_verified_truth_commit_in_tx(
     }
     let prepared =
         prepare_verified_truth_commit_in_tx(tx, identity.tenant, &input.context_key).await?;
-    let applied = prepared.apply(tx, &identity.run_id.to_string(), &input).await?;
+    let applied = prepared
+        .apply(tx, &identity.run_id.to_string(), &input)
+        .await?;
     let receipt = VerifiedTruthCommitReceiptV1 {
         receipt_id: receipt_id.to_string(),
         context_key: input.context_key.clone(),
@@ -535,15 +559,14 @@ pub async fn execute_verified_truth_commit_in_tx(
         return Err(Failure::ReceiptConflict);
     }
     let bytes = serde_json::to_vec(&receipt).map_err(|_| Failure::ReceiptConflict)?;
-    let recorded: Vec<u8> = sqlx::query_scalar(
-        "SELECT pipeline.finish_verified_truth_commit_v1($1,$2,$3)",
-    )
-    .bind(receipt_id)
-    .bind(identity.dispatch)
-    .bind(&bytes)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(database_failure)?;
+    let recorded: Vec<u8> =
+        sqlx::query_scalar("SELECT pipeline.finish_verified_truth_commit_v1($1,$2,$3)")
+            .bind(receipt_id)
+            .bind(identity.dispatch)
+            .bind(&bytes)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(database_failure)?;
     if recorded != bytes {
         return Err(Failure::ReceiptConflict);
     }

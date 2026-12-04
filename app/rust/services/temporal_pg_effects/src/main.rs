@@ -57,9 +57,9 @@ mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
 mod raw_source_owner;
-mod verified_truth_commit_owner;
 mod truth_review_request_owner;
 mod truth_source_owner;
+mod verified_truth_commit_owner;
 
 // Operator and worker connect directly through the already-linked Temporal SDK.
 // Keep the independently compiled PG owner outside the SEO gateway closure.
@@ -549,7 +549,9 @@ impl AlegriaOwnerOperationV1Workflow {
                 )
                 .await?);
         }
-        if invocation.checked_dispatch.operation.id.as_str() == verified_truth_commit_owner::OPERATION_ID {
+        if invocation.checked_dispatch.operation.id.as_str()
+            == verified_truth_commit_owner::OPERATION_ID
+        {
             verified_truth_commit_owner::prepare_invocation(&invocation).map_err(|failure| {
                 temporalio_sdk::WorkflowTermination::failed_application(
                     ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
@@ -912,13 +914,22 @@ async fn main() -> Result<()> {
         if argument == std::ffi::OsStr::new("--export-verified-truth-commit-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
-            println!("{}", verified_truth_commit_owner::catalog_document(&build_id)?);
+            println!(
+                "{}",
+                verified_truth_commit_owner::catalog_document(&build_id)?
+            );
             return Ok(());
         }
         if argument == std::ffi::OsStr::new("--prepare-verified-truth-commit") {
-            let tenant = args.next().context("missing tenant")?.into_string()
+            let tenant = args
+                .next()
+                .context("missing tenant")?
+                .into_string()
                 .map_err(|_| anyhow::anyhow!("invalid tenant encoding"))?;
-            let context = args.next().context("missing context")?.into_string()
+            let context = args
+                .next()
+                .context("missing context")?
+                .into_string()
                 .map_err(|_| anyhow::anyhow!("invalid context encoding"))?;
             anyhow::ensure!(args.next().is_none(), "unexpected preparation arguments");
             let input = verified_truth_commit_owner::prepare_input(&tenant, &context).await?;
@@ -1264,9 +1275,12 @@ async fn main() -> Result<()> {
         raw_source.is_none() || generic_enabled,
         "Raw source registration requires the existing generic PG owner queue"
     );
-    let verified_commit =
-        verified_truth_commit_owner::VerifiedCommitOwner::from_env(&pool, client.clone(), &namespace)
-            .await?;
+    let verified_commit = verified_truth_commit_owner::VerifiedCommitOwner::from_env(
+        &pool,
+        client.clone(),
+        &namespace,
+    )
+    .await?;
     anyhow::ensure!(
         verified_commit.is_none() || generic_enabled,
         "Verified Truth requires the existing generic PG owner queue"

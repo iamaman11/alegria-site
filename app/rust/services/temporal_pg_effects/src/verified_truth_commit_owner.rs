@@ -11,7 +11,9 @@ use operation_protocol::{
     DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
-    truth_review_effect_v3::{assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
+    truth_review_effect_v3::{
+        assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
+    },
     verified_truth_commit::{
         execute_verified_truth_commit_in_tx, prepare_verified_truth_commit_in_tx,
         VerifiedTruthCommitExecution,
@@ -30,8 +32,7 @@ use truth_domain::{
         validate_pg_verified_truth_commit_request,
     },
     verified_commit_contract::{
-        CommitVerifiedTruthV1, VerifiedTruthCommitFailureV1 as Failure,
-        VerifiedTruthCommitInputV1,
+        CommitVerifiedTruthV1, VerifiedTruthCommitFailureV1 as Failure, VerifiedTruthCommitInputV1,
     },
 };
 use uuid::Uuid;
@@ -104,7 +105,8 @@ pub(crate) fn prepare_invocation(
 
 async fn private_pool(path: &Path) -> Result<PgPool> {
     let bytes = super::operator_dag_governance::read_private_operator_file(
-        path, "Verified Truth database DSN",
+        path,
+        "Verified Truth database DSN",
     )?;
     let url = String::from_utf8(bytes)?;
     let url = url.trim_end_matches(['\r', '\n']);
@@ -161,7 +163,10 @@ impl VerifiedCommitOwner {
         let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
             .fetch_one(effect_pool)
             .await?;
-        ensure!(login != effect_login, "Verified Truth requires separate LOGIN");
+        ensure!(
+            login != effect_login,
+            "Verified Truth requires separate LOGIN"
+        );
         sqlx::query("SELECT pipeline.assert_verified_truth_commit_writer_v1()")
             .execute(&pool)
             .await?;
@@ -187,7 +192,8 @@ impl VerifiedCommitOwner {
         let contract = CommitVerifiedTruthV1::contract();
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
-                && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route(&build)?],
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route(&build)?],
             "Verified Truth route differs from compiled owner"
         );
         bundle.verify_caller_schema(&contract.reference, &pg_verified_truth_commit_schema()?)?;
@@ -224,7 +230,12 @@ impl VerifiedCommitOwner {
                 .ok_or_else(|| terminal(Failure::HistoryUnverified))?,
         };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
-            &self.client, &self.namespace, invocation, &execution, &self.routes, &[],
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            &self.routes,
+            &[],
         )
         .await
         .map_err(|_| terminal(Failure::HistoryUnverified))?;
@@ -247,16 +258,18 @@ impl VerifiedCommitOwner {
             },
         )
         .await
-        .map_err(|failure| if failure == Failure::OutcomeUnknown {
-            retry_unknown()
-        } else {
-            terminal(failure)
+        .map_err(|failure| {
+            if failure == Failure::OutcomeUnknown {
+                retry_unknown()
+            } else {
+                terminal(failure)
+            }
         })?;
         if !receipt.matches_request(&input) {
             return Err(terminal(Failure::ReceiptConflict));
         }
-        let payload = serde_json::to_vec(&receipt)
-            .map_err(|_| terminal(Failure::ReceiptConflict))?;
+        let payload =
+            serde_json::to_vec(&receipt).map_err(|_| terminal(Failure::ReceiptConflict))?;
         let receipt_bytes = serde_json::to_vec(&CommitReceipt {
             receipt_id: &receipt.receipt_id,
             dispatch_execution_key: &checked.execution_key,
@@ -278,9 +291,14 @@ impl VerifiedCommitOwner {
             )]),
             receipt_bytes,
         };
-        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Verified Truth commit result")
-            .map_err(|_| terminal(Failure::ResultTooLarge))?;
-        result.verify_integrity(checked, &self.routes)
+        enforce_json_budget(
+            &result,
+            DAG_MAX_RESULT_BYTES,
+            "Verified Truth commit result",
+        )
+        .map_err(|_| terminal(Failure::ResultTooLarge))?;
+        result
+            .verify_integrity(checked, &self.routes)
             .map_err(|_| terminal(Failure::ReceiptConflict))?;
         tx.commit().await.map_err(|_| retry_unknown())?;
         Ok(result)

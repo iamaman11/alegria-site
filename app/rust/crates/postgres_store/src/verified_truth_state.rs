@@ -16,9 +16,9 @@ use crate::{
     truth_source_fence::{lock_and_validate_prepared_sources_in_tx, RawSectionRecord},
     verified_truth_write::{
         demote_verified_rule_instance_in_tx, lock_truth_rule_projections_in_tx,
+        upsert_existing_verified_rule_instance_in_tx,
         upsert_extracted_rule_candidate_from_adjudication_in_tx,
-        upsert_existing_verified_rule_instance_in_tx, upsert_verified_rule_instance_in_tx,
-        VerifiedRuleInstanceWrite,
+        upsert_verified_rule_instance_in_tx, VerifiedRuleInstanceWrite,
         VerifiedTruthCandidateWrite,
     },
 };
@@ -334,38 +334,38 @@ async fn apply_truth_rows(
             SemanticTruthWriteOutcome::Verified(decision) => {
                 let role_type = decision.role.to_ascii_lowercase();
                 let rule = VerifiedRuleInstanceWrite {
-                        rule_instance_id: rule_instance_id.clone(),
-                        context_key: context_key.to_string(),
-                        rule_type_key: role_type.clone(),
-                        concept_key: decision.concept_canonical_key.clone(),
-                        role_type: role_type.clone(),
-                        params: serialize_truth_value(&decision.params, "verified params")?,
-                        scope: serialize_truth_value(&decision.scope, "verified scope")?,
-                        source_key: decision.source_key.clone(),
-                        confidence: decision.confidence,
-                        rule_candidate_id: persisted_candidate_ids
-                            .get(&decision.rule_candidate_id)
-                            .ok_or_else(|| DomainError::ValidationFailure {
-                                message: format!(
-                                    "verified candidate {} was not persisted",
-                                    decision.rule_candidate_id
-                                ),
-                            })?
-                            .clone(),
-                        evidence_section_id: decision.section_id,
-                        evidence_quote: decision.evidence_quote.clone(),
-                        span_start: decision.span_start.max(0) as i32,
-                        span_end: std::cmp::max(
-                            decision.span_end as i32,
-                            decision.span_start.max(0) as i32 + 1,
-                        ),
-                        source_snapshot_hash: decision.source_snapshot_hash.clone(),
-                        verification_method: decision.verification_method.clone(),
-                        adjudication_reason: decision.adjudication_reason.clone(),
-                        publish_admissibility: decision.publish_admissibility.clone(),
-                        freshness_class: decision.freshness_class.clone(),
-                        completeness_class: decision.completeness_class.clone(),
-                    };
+                    rule_instance_id: rule_instance_id.clone(),
+                    context_key: context_key.to_string(),
+                    rule_type_key: role_type.clone(),
+                    concept_key: decision.concept_canonical_key.clone(),
+                    role_type: role_type.clone(),
+                    params: serialize_truth_value(&decision.params, "verified params")?,
+                    scope: serialize_truth_value(&decision.scope, "verified scope")?,
+                    source_key: decision.source_key.clone(),
+                    confidence: decision.confidence,
+                    rule_candidate_id: persisted_candidate_ids
+                        .get(&decision.rule_candidate_id)
+                        .ok_or_else(|| DomainError::ValidationFailure {
+                            message: format!(
+                                "verified candidate {} was not persisted",
+                                decision.rule_candidate_id
+                            ),
+                        })?
+                        .clone(),
+                    evidence_section_id: decision.section_id,
+                    evidence_quote: decision.evidence_quote.clone(),
+                    span_start: decision.span_start.max(0) as i32,
+                    span_end: std::cmp::max(
+                        decision.span_end as i32,
+                        decision.span_start.max(0) as i32 + 1,
+                    ),
+                    source_snapshot_hash: decision.source_snapshot_hash.clone(),
+                    verification_method: decision.verification_method.clone(),
+                    adjudication_reason: decision.adjudication_reason.clone(),
+                    publish_admissibility: decision.publish_admissibility.clone(),
+                    freshness_class: decision.freshness_class.clone(),
+                    completeness_class: decision.completeness_class.clone(),
+                };
                 if existing_candidates {
                     upsert_existing_verified_rule_instance_in_tx(tx, &rule).await?;
                 } else {
