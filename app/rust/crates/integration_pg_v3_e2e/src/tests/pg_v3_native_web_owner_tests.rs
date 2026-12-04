@@ -734,7 +734,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let result=timeout(Duration::from_secs(90),
             parent.get_result(WorkflowGetResultOptions::default()))
             .await.expect("live native operation timeout")
-            .unwrap_or_else(|error| panic!("live {} failed: {error}",contract.reference.id));
+            .unwrap_or_else(|error| panic!("live {} failed: {error}",contract.reference.id.as_str()));
         let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
         assert_eq!(receipt.order,vec!["one_step".into()]);
         (run_id,receipt,parent_run,actual)
