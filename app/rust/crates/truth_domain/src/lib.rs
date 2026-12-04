@@ -19,3 +19,4 @@ pub mod source_derivation;
 pub mod source_observation_contract;
 pub mod truth_candidates;
 pub mod truth_governance;
+pub mod verified_commit_contract;

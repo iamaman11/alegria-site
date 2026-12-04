@@ -473,6 +473,122 @@ pub fn validate_pg_truth_review_write_request(
 
 /// Exact source-of-truth descriptors for pure Truth DTOs.
 /// No effect owner route is created, and no future Truth write is admitted.
+/// Strict structural schema, not an installed route or write admission.
+pub fn pg_verified_truth_commit_schema(
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    use crate::verified_commit_contract::{
+        CommitVerifiedTruthV1, VerifiedTruthCommitFailureV1, VerifiedTruthCommitInputV1,
+        VerifiedTruthCommitReceiptV1,
+    };
+
+    let contract = CommitVerifiedTruthV1::contract();
+    let decision = PortId::from("decision");
+    let receipt = PortId::from("receipt");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            decision.clone(),
+            descriptor::<VerifiedTruthCommitInputV1>(&contract.inputs[&decision], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            receipt.clone(),
+            descriptor::<VerifiedTruthCommitReceiptV1>(&contract.outputs[&receipt], true)?,
+        )]),
+        failure: descriptor::<VerifiedTruthCommitFailureV1>(
+            &ArtifactSchema {
+                id: "truth.verified_commit_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_verified_truth_commit(
+    bytes: &[u8],
+) -> Result<
+    crate::verified_commit_contract::VerifiedTruthCommitInputV1,
+    crate::verified_commit_contract::VerifiedTruthCommitFailureV1,
+> {
+    use crate::verified_commit_contract::{
+        VerifiedTruthCommitFailureV1 as Failure, VerifiedTruthCommitInputV1,
+    };
+
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidInput);
+    }
+    let input: VerifiedTruthCommitInputV1 =
+        decode_unique_input(bytes).map_err(|_| Failure::InvalidInput)?;
+    if !input.is_well_formed() {
+        return Err(Failure::InvalidInput);
+    }
+    Ok(input)
+}
+
+pub fn validate_pg_verified_truth_commit_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<
+    operation_protocol::OwnerValidationResultV1,
+    crate::verified_commit_contract::VerifiedTruthCommitFailureV1,
+> {
+    use crate::verified_commit_contract::{
+        CommitVerifiedTruthV1, VerifiedTruthCommitFailureV1 as Failure,
+    };
+
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidEnvelope)?;
+    let contract = CommitVerifiedTruthV1::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash
+            != contract
+                .fingerprint()
+                .map_err(|_| Failure::InvalidEnvelope)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+        || request.external_inputs.len() != 1
+    {
+        return Err(Failure::InvalidEnvelope);
+    }
+    let input = request
+        .external_inputs
+        .get(&PortId::from("decision"))
+        .ok_or(Failure::InvalidEnvelope)?;
+    decode_verified_truth_commit(&input.payload)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidEnvelope)
+}
+
+#[cfg(test)]
+mod verified_commit_wire_tests {
+    use super::*;
+
+    #[test]
+    fn schema_rejects_caller_verified_flags_and_duplicate_fields() {
+        use crate::verified_commit_contract::CommitVerifiedTruthV1;
+        pg_verified_truth_commit_schema()
+            .unwrap()
+            .validate(&CommitVerifiedTruthV1::contract())
+            .unwrap();
+        let valid = serde_json::json!({
+            "context_key": "context",
+            "candidate_set_sha256": "a".repeat(64),
+            "adjudication_sha256": "b".repeat(64)
+        });
+        assert!(decode_verified_truth_commit(&serde_json::to_vec(&valid).unwrap()).is_ok());
+        let mut forged = valid;
+        forged["verified"] = serde_json::json!(true);
+        assert!(decode_verified_truth_commit(&serde_json::to_vec(&forged).unwrap()).is_err());
+        assert!(decode_verified_truth_commit(br#"{"context_key":"a","context_key":"b"}"#).is_err());
+    }
+}
+
 pub fn truth_pure_operation_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let schemas = [
