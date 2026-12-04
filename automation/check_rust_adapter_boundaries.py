@@ -879,8 +879,17 @@ def main() -> int:
         planning_closure, planning_direct = workspace_dependency_closure(
             RUST_ROOT / "crates/planning_contracts/Cargo.toml"
         )
-        if planning_direct != {"contracts", "operation_protocol"}:
-            violations.append("planning contracts require only shared wire and operation contracts")
+        if planning_direct != {
+            "contracts", "operation_protocol", "planning_domain", "primitives", "truth_domain",
+        }:
+            violations.append("planning contracts require only shared pure planning and wire contracts")
+        planning_domain_closure, planning_domain_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/planning_domain/Cargo.toml"
+        )
+        if planning_domain_direct != {"primitives"} or planning_domain_closure != {
+            "planning_domain", "primitives",
+        }:
+            violations.append("planning domain must remain independent of transport and providers")
         for dependency in sorted(planning_closure & (
             DAG_PROVIDER_CRATES | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
             | {"seo_steps", "temporal_worker", "temporal_orchestrator", "editorial_core"}

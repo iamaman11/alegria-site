@@ -67,11 +67,7 @@ pub fn truth_support_defect(
     }
 }
 
-pub fn is_opaque_topic_identifier(value: &str) -> bool {
-    let trimmed = value.trim().strip_prefix("sha256:").unwrap_or(value.trim());
-    let hex = trimmed.replace('-', "");
-    hex.len() >= 32 && hex.chars().all(|ch| ch.is_ascii_hexdigit())
-}
+pub use planning_domain::identity::is_opaque_topic_identifier;
 
 /// Empty explicit sections mean the default blueprint, not no requirements.
 pub fn missing_required_factual_roles(

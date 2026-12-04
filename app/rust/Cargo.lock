@@ -3706,8 +3706,18 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "operation_protocol",
+ "planning_domain",
+ "primitives",
  "schemars 1.2.3",
  "serde",
+ "truth_domain",
+]
+
+[[package]]
+name = "planning_domain"
+version = "0.1.0"
+dependencies = [
+ "primitives",
 ]
 
 [[package]]
@@ -4833,6 +4843,7 @@ version = "0.1.0"
 dependencies = [
  "editorial_domain",
  "operation_protocol",
+ "planning_domain",
  "primitives",
  "schemars 1.2.3",
  "serde",

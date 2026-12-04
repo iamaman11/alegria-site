@@ -30,6 +30,7 @@ members = [
   "crates/runtime_models",
   "crates/operation_protocol",
   "crates/planning_contracts",
+  "crates/planning_domain",
   "crates/trusted_owner_catalog",
   "crates/postgres_store",
   "crates/pg_runtime_ports",

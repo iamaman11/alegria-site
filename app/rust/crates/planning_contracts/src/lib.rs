@@ -1,6 +1,11 @@
 //! Shared planning wire types for independent pure and PostgreSQL owners.
 //! No provider, database, workflow runtime, or SEO application dependency.
 //! Protobuf conversions retain the existing transport identities exactly.
+pub mod global_reconcile;
+pub mod link_wire;
+pub mod reconcile;
+pub mod scope;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::generated::alegria::temporal::v1::{PageNodeState, SeoScopePayload};
