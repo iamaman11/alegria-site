@@ -97,13 +97,11 @@ pub struct VerifiedSupportScopeV1 {
 }
 
 impl VerifiedSupportScopeV1 {
-    pub fn validate(
-        &self,
-    ) -> Result<primitives::site_scope::ValidatedSeoScope, KnowledgeFailureV1> {
+    pub fn validate(&self) -> Result<crate::site_scope::ValidatedSeoScope, KnowledgeFailureV1> {
         if !valid_identity(&self.tenant_id) || !valid_identity(&self.context_key) {
             return Err(KnowledgeFailureV1::InvalidScope);
         }
-        let scope = primitives::site_scope::derive_scope(
+        let scope = crate::site_scope::derive_scope(
             &self.market,
             &self.locale,
             &self.country_code,

@@ -15,6 +15,7 @@ pub mod review_decisions;
 pub mod review_effect_contract;
 pub mod review_write_contract;
 pub mod semantic_truth_write;
+pub mod site_scope;
 pub mod source_derivation;
 pub mod source_observation_contract;
 pub mod support_applicability;

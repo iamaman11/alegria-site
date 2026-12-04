@@ -1,6 +1,22 @@
 use primitives::{context_key, errors::DomainError};
 
-pub use primitives::site_scope::{derive_scope, normalize_applicant_profile, ValidatedSeoScope};
+pub use truth_domain::site_scope::ValidatedSeoScope;
+
+pub fn normalize_applicant_profile(value: &str) -> Result<String, DomainError> {
+    truth_domain::site_scope::normalize_applicant_profile(value)
+        .map_err(|error| validation_failure(error.to_string()))
+}
+
+pub fn derive_scope(
+    market: &str,
+    locale: &str,
+    country_code: &str,
+    visa_type: &str,
+    applicant_profile: &str,
+) -> Result<ValidatedSeoScope, DomainError> {
+    truth_domain::site_scope::derive_scope(market, locale, country_code, visa_type, applicant_profile)
+        .map_err(|error| validation_failure(error.to_string()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedTruthIdentity {

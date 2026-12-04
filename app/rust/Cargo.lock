@@ -6608,8 +6608,8 @@ dependencies = [
 name = "truth_domain"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "operation_protocol",
- "primitives",
  "regex",
  "schemars 1.2.3",
  "serde",

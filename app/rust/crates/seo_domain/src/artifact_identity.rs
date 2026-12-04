@@ -1,4 +1,4 @@
-pub use primitives::site_scope::{canonical_scope_tuple, scope_signature};
+pub use truth_domain::site_scope::{canonical_scope_tuple, scope_signature};
 
 pub use primitives::hash::artifact_key as seo_artifact_key;
 

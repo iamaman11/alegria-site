@@ -1,7 +1,21 @@
 //! Shared, provider-free canonical site identity. The hash and normalization
 //! are identical for the domain, database owner and independent caller.
-use crate::errors::DomainError;
-use crate::hash::blake3_hex;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteScopeError(String);
+
+impl fmt::Display for SiteScopeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SiteScopeError {}
+
+fn blake3_hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
 
 fn normalize_component(input: &str) -> String {
     input
@@ -43,20 +57,18 @@ pub struct ValidatedSeoScope {
     pub scope_signature: String,
 }
 
-fn validation_failure(message: impl Into<String>) -> DomainError {
-    DomainError::ValidationFailure {
-        message: message.into(),
-    }
+fn validation_failure(message: impl Into<String>) -> SiteScopeError {
+    SiteScopeError(message.into())
 }
 
-fn require_non_empty(value: &str, label: &str) -> Result<(), DomainError> {
+fn require_non_empty(value: &str, label: &str) -> Result<(), SiteScopeError> {
     if value.trim().is_empty() {
         return Err(validation_failure(format!("{label} is required")));
     }
     Ok(())
 }
 
-pub fn normalize_applicant_profile(value: &str) -> Result<String, DomainError> {
+pub fn normalize_applicant_profile(value: &str) -> Result<String, SiteScopeError> {
     let normalized = value.trim().to_ascii_lowercase();
     if normalized.is_empty() {
         return Err(validation_failure("SEO applicant_profile is required"));
@@ -77,7 +89,7 @@ pub fn derive_scope(
     country_code: &str,
     visa_type: &str,
     applicant_profile: &str,
-) -> Result<ValidatedSeoScope, DomainError> {
+) -> Result<ValidatedSeoScope, SiteScopeError> {
     let market = market.trim().to_string();
     let locale = locale.trim().to_string();
     let country_code = country_code.trim().to_ascii_uppercase();
