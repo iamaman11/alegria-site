@@ -233,6 +233,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/services/temporal_qdrant_effects/src/operator.rs",
             "app/rust/crates/voyage_api/src/lib.rs",
             "app/rust/services/temporal_web_fetch/src/archive.rs",
+            "app/rust/crates/web_capture_archive/src/lib.rs",
             "app/rust/crates/integration_temporal_e2e/src/tests/manual_llm_temporal_tests.rs",
             "app/rust/crates/integration_temporal_e2e/src/tests/pure_v3_temporal_tests.rs",
             "app/rust/crates/integration_temporal_e2e/src/tests/scenario_parity_tests.rs",
@@ -253,6 +254,8 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/crates/projection_delivery/src/new_provider.rs",
             "app/rust/crates/qdrant_effects_core/src/new_provider.rs",
             "app/rust/crates/voyage_api/src/operation.rs",
+            "app/rust/crates/web_capture_archive/src/new_json.rs",
+            "app/rust/crates/postgres_store/src/new_truth_json.rs",
             "app/rust/crates/pg_runtime_ports/src/new_port.rs",
         ):
             with self.subTest(relative=relative):
