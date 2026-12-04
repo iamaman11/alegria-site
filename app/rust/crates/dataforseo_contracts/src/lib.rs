@@ -394,6 +394,87 @@ pub fn validate_discovery_shape_only(
     Ok(())
 }
 
+/// Independently persist a completed, authenticated discovery. The PG owner
+/// must recover the original typed command and the immutable provider receipt
+/// from the same tenant/context; caller-provided hashes are not authority.
+pub struct PersistSerpSnapshotV1;
+
+pub const SERP_PERSIST_EFFECT_V1: &str = "postgres.serp_snapshot.persist";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SerpSnapshotV1 {
+    pub snapshot_id: uuid::Uuid,
+    pub source_run_id: uuid::Uuid,
+    pub source_dispatch_key: String,
+    pub source_admission_id: uuid::Uuid,
+    pub query: String,
+    pub provider_task_id: String,
+    pub discovery_sha256: String,
+    pub organic_result_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error)]
+#[serde(rename_all = "snake_case")]
+pub enum SerpPersistFailureV1 {
+    #[error("SERP snapshot requires a real provider discovery, not a stub")]
+    FixtureDenied,
+    #[error("SERP discovery does not match the confirmed provider command")]
+    InvalidDiscovery,
+    #[error("SERP snapshot source receipt or tenant/context authority denied")]
+    SourceDenied,
+    #[error("SERP snapshot persistence unavailable")]
+    PersistenceUnavailable,
+}
+
+impl Operation for PersistSerpSnapshotV1 {
+    type Input = DataForSeoGoogleOrganicSearchOutputV1;
+    type Output = SerpSnapshotV1;
+    type Failure = SerpPersistFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "seo.serp_snapshot.persist".into(),
+                revision: 1,
+            },
+            owner: "postgres_store".into(),
+            inputs: BTreeMap::from([(
+                "discovery".into(),
+                ArtifactSchema {
+                    id: OUTPUT_ARTIFACT_TYPE.into(),
+                    revision: 1,
+                },
+            )]),
+            outputs: BTreeMap::from([(
+                "snapshot".into(),
+                ArtifactSchema {
+                    id: "seo.serp_snapshot".into(),
+                    revision: 1,
+                },
+            )]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
+}
+
+/// Shape and original request binding only. This function performs no
+/// persistence and does not verify the provider's durable SQL/History proof.
+pub fn validate_serp_snapshot_discovery(
+    discovery: &DataForSeoGoogleOrganicSearchOutputV1,
+    original: &DataForSeoGoogleOrganicSearchInputV1,
+) -> Result<(), SerpPersistFailureV1> {
+    if discovery.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
+        return Err(SerpPersistFailureV1::FixtureDenied);
+    }
+    validate_parameters_only(original, &original.scope)
+        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
+    validate_discovery_shape_only(discovery, original)
+        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,6 +652,41 @@ mod tests {
         assert_eq!(contract.inputs[&PortId(INPUT_PORT.into())].revision, 1);
         assert_eq!(contract.outputs[&PortId(OUTPUT_PORT.into())].revision, 1);
         assert_eq!(contract.fingerprint().unwrap().as_str().len(), 64);
+    }
+
+    #[test]
+    fn snapshot_persist_uses_exact_discovery_type_and_denies_fixture() {
+        let request = valid_input();
+        let contract = PersistSerpSnapshotV1::contract();
+        assert_eq!(
+            contract.inputs[&"discovery".into()],
+            DataForSeoGoogleOrganicSearchV1::contract().outputs[&OUTPUT_PORT.into()]
+        );
+        assert_eq!(contract.owner.as_str(), "postgres_store");
+        assert_eq!(contract.effects, BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)]));
+        assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
+        let mut discovery = DataForSeoGoogleOrganicSearchOutputV1 {
+            schema_revision: SCHEMA_REVISION,
+            source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
+            provider_task_id: "paid-task-1".into(),
+            provider_response_hash: "a".repeat(64),
+            input_hash: validate_parameters_only(&request, &request.scope)
+                .unwrap()
+                .parameter_hash,
+            provider_reported_cost_usd_micros: Some(50_000),
+            organic_results: Vec::new(),
+        };
+        assert!(validate_serp_snapshot_discovery(&discovery, &request).is_ok());
+        discovery.input_hash = "b".repeat(64);
+        assert_eq!(
+            validate_serp_snapshot_discovery(&discovery, &request),
+            Err(SerpPersistFailureV1::InvalidDiscovery)
+        );
+        discovery.source_status = DataForSeoSourceStatusV1::StubFixtureOnly;
+        assert_eq!(
+            validate_serp_snapshot_discovery(&discovery, &request),
+            Err(SerpPersistFailureV1::FixtureDenied)
+        );
     }
 
     #[test]

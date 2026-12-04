@@ -19,6 +19,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("source attestations", include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql")),
         ("user one-use grant", include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
         ("DataForSEO paid V2", include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql")),
+        ("SERP snapshot persistence", include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -34,12 +35,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let governance = format!("paid_governance_{suffix}");
     let paid_issuer = format!("paid_effect_issuer_{suffix}");
     let worker = format!("paid_effect_worker_{suffix}");
+    let snapshot_writer = format!("serp_writer_{suffix}");
     let foreign = format!("paid_foreign_{suffix}");
     const PASSWORD: &str = "disposable_paid_owner_test_password";
 
     let roles = [
         &approver, &grant_issuer, &starter, &business,
-        &governance, &paid_issuer, &worker, &foreign,
+        &governance, &paid_issuer, &worker, &snapshot_writer, &foreign,
     ];
     let create_roles = roles.iter().map(|r| format!(
         "CREATE ROLE {r} LOGIN NOINHERIT PASSWORD '{PASSWORD}';"
@@ -50,7 +52,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         roles.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(","),
     )))
     .execute(&pg.pool).await.expect("independent paid-effect actors");
-    for role in &roles[..7] {
+    for role in &roles[..8] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role.as_str()).bind(&tenant).execute(&pg.pool).await.unwrap();
     }
@@ -69,6 +71,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let governance_pg=pool_for(&governance);
     let issuer_pg=pool_for(&paid_issuer);
     let worker_pg=pool_for(&worker);
+    let snapshot_pg=pool_for(&snapshot_writer);
     let foreign_pg=pool_for(&foreign);
 
     let run_id=Uuid::new_v4();
@@ -86,7 +89,14 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let instance="google_search";
     let child_workflow_id=format!("alegria-owner-operation-v2-{dispatch_key}");
     let child_run_id=format!("server-child-paid-{run_id}");
-    let command=b"immutable-dto-command-paid-budget".to_vec();
+    // A concrete provider command and discovery are still fixture bytes:
+    // this test exercises actual PostgreSQL, not a paid API or Temporal.
+    let command=serde_json::to_vec(&serde_json::json!({
+        "schema_revision":1,
+        "scope":{"tenant_id":tenant,"run_id":run_id.to_string()},
+        "keyword":"visa requirements","language_code":"en",
+        "location_code":2840,"depth":10,"max_cost_usd_micros":20000,
+    })).unwrap();
     let expected=serde_json::json!({
         "schema_revision":1,
         "plan_hash":plan_hash,
@@ -334,7 +344,17 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
      .fetch_one(&worker_pg).await.is_err(),
      "posted provider task ID is immutable");
     let result_raw=b"real-provider-raw-bytes-fixture".to_vec();
-    let typed=b"typed-provider-output-fixture".to_vec();
+    let typed=serde_json::to_vec(&serde_json::json!({
+        "schema_revision":1,"source_status":"serp_discovery_only",
+        "provider_task_id":"paid_task_2",
+        "provider_response_hash":operation_protocol::owner_content_hash(&result_raw),
+        "input_hash":operation_protocol::owner_content_hash(&command),
+        "provider_reported_cost_usd_micros":15000,
+        "organic_results":[{
+            "rank":1,"title":"Source fixture","source_url":"https://example.org/",
+            "domain_norm":"example.org","snippet":"Discovery only",
+        }],
+    })).unwrap();
     let receipt=b"owner-receipt-fixture".to_vec();
     let confirm=|cost:i64|sqlx::query_scalar::<_,bool>(
         "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)"
@@ -353,6 +373,97 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     ).bind(admission_id).bind(&command).bind(&dispatch_key)
      .fetch_one(&worker_pg).await.unwrap();
     assert_eq!(saved,receipt);
+
+    // Independent second run with exactly one external discovery. No paid
+    // grant or provider effect belongs to this new persistence operation.
+    let persist_run=Uuid::new_v4();
+    let persist_parent=format!("alegria-operation-dag-v2-{persist_run}");
+    let persist_parent_run=format!("server-parent-serp-{persist_run}");
+    let persist_hash="9".repeat(64);
+    let persist_instance="save_serp";
+    let persist_scope=serde_json::json!({"tenant_id":tenant,"run_id":persist_run.to_string()});
+    let persist_operation=serde_json::json!({"id":"seo.serp_snapshot.persist","revision":1});
+    let persist_bytes=serde_json::to_vec(&serde_json::json!({
+        "schema_revision":6,
+        "plan":{
+            "hash":persist_hash,"scope":persist_scope,
+            "allowed_effects":["postgres.serp_snapshot.persist"],
+            "nodes":[{
+                "instance":persist_instance,"operation":persist_operation,
+                "inputs":{"discovery":{"source":"external","artifact":"search"}},
+                "permitted_effects":["postgres.serp_snapshot.persist"],
+            }],
+        },
+        "owner_commands":{
+            "save_serp":{"owner":"postgres_store","operation":persist_operation,"command_bytes":[123,125]},
+        },
+        "admitted":{
+            "search":{
+                "schema":{"id":"dataforseo.google_organic.discovery","revision":1},
+                "scope":persist_scope,"payload":typed,
+            },
+        },
+    })).unwrap();
+    sqlx::query(
+        "INSERT INTO pipeline.operation_dag_business_runs_v1
+         (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+         VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')"
+    ).bind(persist_run).bind(&tenant).bind(&context).bind(&persist_hash)
+        .bind(&persist_parent).execute(&business_pg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pipeline.operation_dag_run_governance_v2
+         (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,
+          parent_workflow_id,parent_workflow_type,parent_task_queue,
+          plan_hash,parent_start_sha256,expires_at)
+         VALUES ($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow',
+             'alegria-operation-dag-v2',$6,encode(public.digest($7,'sha256'),'hex'),
+             clock_timestamp()+interval '5 minutes')"
+    ).bind(&persist_parent_run).bind(persist_run).bind(&tenant).bind(&context)
+        .bind(&persist_parent).bind(&persist_hash).bind(&persist_bytes)
+        .execute(&governance_pg).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.persist_serp_snapshot_v1(uuid,text,text,text,bytea,bytea) TO {snapshot_writer},{foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    type Snapshot=(Uuid,Uuid,String,Uuid,String,String,String,i32);
+    let persist=|bytes:Vec<u8>|sqlx::query_as::<_,Snapshot>(
+        "SELECT * FROM pipeline.persist_serp_snapshot_v1($1,$2,$3,$4,$5,$6)"
+    ).bind(persist_run).bind(persist_instance).bind(&tenant)
+        .bind(&persist_parent_run).bind(&persist_bytes).bind(bytes);
+    assert!(persist(typed.clone()).fetch_one(&foreign_pg).await.is_err());
+    let mut changed:serde_json::Value=serde_json::from_slice(&typed).unwrap();
+    changed["organic_results"][0]["title"]="forged result".into();
+    assert!(persist(serde_json::to_vec(&changed).unwrap())
+        .fetch_one(&snapshot_pg).await.is_err());
+    changed["source_status"]="stub_fixture_only".into();
+    assert!(persist(serde_json::to_vec(&changed).unwrap())
+        .fetch_one(&snapshot_pg).await.is_err());
+    assert_eq!(sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM serp.raw_snapshots WHERE run_id=$1"
+    ).bind(persist_run.to_string()).fetch_one(&pg.pool).await.unwrap(),0);
+    let first=persist(typed.clone()).fetch_one(&snapshot_pg).await.unwrap();
+    assert_eq!(first.1,run_id);
+    assert_eq!(first.2,dispatch_key);
+    assert_eq!(first.3,admission_id);
+    assert_eq!(first.4,"visa requirements");
+    assert_eq!(first.5,"paid_task_2");
+    assert_eq!(first.7,1);
+    assert_eq!(persist(typed.clone()).fetch_one(&snapshot_pg).await.unwrap(),first);
+    let stored:(serde_json::Value,String,bool)=sqlx::query_as(
+        "SELECT s.raw_result,s.query,s.recorded_at=r.committed_at
+         FROM serp.raw_snapshots s JOIN pipeline.dataforseo_paid_owner_receipts_v2 r
+           ON r.admission_id=$2 WHERE s.run_id=$1"
+    ).bind(persist_run.to_string()).bind(admission_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(stored.0,serde_json::from_slice::<serde_json::Value>(&typed).unwrap());
+    assert_eq!(stored.1,"visa requirements");
+    assert!(stored.2);
+    assert_eq!(sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM serp.crawl_queue WHERE first_seen_run_id=$1"
+    ).bind(persist_run.to_string()).fetch_one(&pg.pool).await.unwrap(),0);
+    assert!(sqlx::query("UPDATE serp.raw_snapshots SET query='changed' WHERE run_id=$1")
+        .bind(persist_run.to_string()).execute(&pg.pool).await.is_err());
+    assert!(sqlx::query("DELETE FROM serp.raw_snapshots WHERE run_id=$1")
+        .bind(persist_run.to_string()).execute(&pg.pool).await.is_err());
+    eprintln!("CI_PG_SERP_SNAPSHOT_INDEPENDENT_PERSIST=PASS");
     assert!(sqlx::query("TRUNCATE pipeline.dataforseo_paid_owner_attempts_v2")
         .execute(&pg.pool).await.is_err(),
         "append-only claim ledger cannot be truncated even by DBA");

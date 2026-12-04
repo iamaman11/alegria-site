@@ -99,10 +99,10 @@
     "knowledge.vector_candidates.search@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
     "knowledge.canonical_enrich@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
     "knowledge.verified_rules.load@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
-    "planning.site_reconcile@1": "app/rust/crates/seo_steps/src/site_reconcile_operation.rs"
+    "planning.site_reconcile@1": "app/rust/crates/seo_steps/src/site_reconcile_operation.rs",
+    "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs"
   },
   "proposed_ports": {
-    "seo.serp_snapshot.persist@1": {"inputs": {"discovery": {"id": "dataforseo.google_organic.discovery", "revision": 1}}, "outputs": {"snapshot": {"id": "seo.serp_snapshot", "revision": 1}}},
     "planning.site_plan.commit@1": {"inputs": {"changes": {"id": "planning.site_changes", "revision": 1}}, "outputs": {"receipt": {"id": "planning.plan_receipt", "revision": 1}}},
     "cms.review.request@1": {"inputs": {"revision": {"id": "editorial.revision", "revision": 1}, "assessment": {"id": "editorial.admissibility", "revision": 1}}, "outputs": {"request": {"id": "cms.review_request", "revision": 1}}},
     "cms.review.decision.check@1": {"inputs": {"request": {"id": "cms.review_request", "revision": 1}, "decision": {"id": "cms.editor_decision", "revision": 1}}, "outputs": {"decision": {"id": "cms.checked_decision", "revision": 1}}},
