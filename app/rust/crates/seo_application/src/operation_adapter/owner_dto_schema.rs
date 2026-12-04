@@ -148,9 +148,9 @@ pub fn knowledge_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use seo_domain::canonical_mapping::CanonicalMappingOutput;
     use seo_domain::knowledge_operations::{
-        CandidateMatchesV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings, KnowledgeFailureV1,
-        LoadVerifiedRules, SearchCanonicalVectorCandidates, VerifiedSupportResultV1,
-        VerifiedSupportScopeV1,
+        CandidateMatchesV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings,
+        KnowledgeFailureV1, LoadVerifiedRules, SearchCanonicalVectorCandidates,
+        VerifiedSupportResultV1, VerifiedSupportScopeV1,
     };
 
     let search = SearchCanonicalVectorCandidates::contract();

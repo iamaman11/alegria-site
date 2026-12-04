@@ -130,8 +130,7 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
 
 /// Independent vector owner schema. Both the caller and native owner consume
 /// this exact descriptor generated from the same provider-free DTOs.
-pub fn knowledge_vector_owner_schema(
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+pub fn knowledge_vector_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
     let contract = SearchCanonicalVectorCandidates::contract();
