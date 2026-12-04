@@ -25,6 +25,8 @@ from check_rust_adapter_boundaries import (
     SEO_STEPS_PURE_OWNER_MANIFEST,
     TRUTH_PURE_OWNER_MANIFEST,
     WEB_FETCH_OWNER_MANIFEST,
+    WEB_FETCH_OWNER_RUNTIME_SOURCE,
+    WEB_FETCH_OWNER_RUNTIME_SDKS,
     WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES,
     OUTBOX_MANIFEST,
     ORCHESTRATOR_MANIFEST,
@@ -194,7 +196,18 @@ class SiteArchitectNewOwnerSdkBoundaryTests(unittest.TestCase):
                 OWNER_HISTORY_SOURCE, re.compile(rf"\b{sdk}::")))
 
     def test_web_transport_and_paid_client_do_not_grant_sibling_sdk_access(self) -> None:
-        self.assertEqual(MANIFEST_DEP_EXCEPTIONS[WEB_FETCH_OWNER_MANIFEST], {"reqwest"})
+        self.assertEqual(WEB_FETCH_OWNER_RUNTIME_SDKS, {
+            "sqlx", "temporalio-client", "temporalio-common", "temporalio-macros", "temporalio-sdk",
+        })
+        self.assertEqual(MANIFEST_DEP_EXCEPTIONS[WEB_FETCH_OWNER_MANIFEST],
+                         WEB_FETCH_OWNER_RUNTIME_SDKS | {"reqwest"})
+        for sdk in WEB_FETCH_OWNER_RUNTIME_SDKS:
+            pattern = re.compile(rf"\b{sdk.replace('-', '_')}::")
+            self.assertTrue(new_site_architect_owner_sdk_allowed(WEB_FETCH_OWNER_RUNTIME_SOURCE, pattern))
+            self.assertFalse(new_site_architect_owner_sdk_allowed(
+                WEB_FETCH_OWNER_MANIFEST.parent / "src" / "page.rs", pattern))
+        self.assertFalse(new_site_architect_owner_sdk_allowed(
+            WEB_FETCH_OWNER_RUNTIME_SOURCE, re.compile(r"\breqwest::")))
         self.assertEqual(len(WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES), 1)
         self.assertEqual(len(DATAFORSEO_PAID_PROVIDER_SOURCE_FILES), 1)
         for source in WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES:

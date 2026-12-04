@@ -1,4 +1,6 @@
 //! Shared source-section artifact contract.
+pub mod raw_source_registration;
+
 use operation_protocol::ArtifactSchema;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,22 @@ pub fn entity_span_input_schema() -> ArtifactSchema {
 pub struct HtmlSnapshotV1 {
     pub url: String,
     pub html: String,
+}
+
+/// Caller-supplied PDF bytes are not evidence of acquisition authority.
+/// A separate owner must authenticate their provenance before any Truth write.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PdfSnapshotV1 {
+    pub pdf_bytes: Vec<u8>,
+    pub content_hash: String,
+}
+
+pub fn pdf_snapshot_schema() -> ArtifactSchema {
+    ArtifactSchema {
+        id: "evidence.pdf_snapshot".into(),
+        revision: 1,
+    }
 }
 
 pub fn html_snapshot_schema() -> ArtifactSchema {
@@ -64,6 +82,19 @@ pub struct DocumentSectionsV1 {
 /// Existing storage labels, shared by Acquisition and the PostgreSQL reader.
 /// Unknown labels are not normalized into trusted evidence.
 impl DocumentSectionTypeV1 {
+    pub const fn storage_label(self) -> &'static str {
+        match self {
+            Self::Fees => "fees",
+            Self::Documents => "documents",
+            Self::Timelines => "timelines",
+            Self::WhereToApply => "where_to_apply",
+            Self::Appointment => "appointment",
+            Self::Eligibility => "eligibility",
+            Self::Steps => "steps",
+            Self::Other => "other",
+        }
+    }
+
     pub fn from_storage_label(label: &str) -> Option<Self> {
         Some(match label {
             "fees" => Self::Fees,

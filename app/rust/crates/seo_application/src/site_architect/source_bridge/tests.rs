@@ -76,6 +76,7 @@ fn snapshot(url: &str, raw: &[u8], key: &str) -> WebPageSnapshotV1 {
     WebPageSnapshotV1 {
         tenant_id: "tenant-a".into(),
         snapshot_key: key.into(),
+        evidence_key: format!("{key}.evidence.json"),
         source_url: url.into(),
         final_url: url.into(),
         content_hash: owner_content_hash(raw),

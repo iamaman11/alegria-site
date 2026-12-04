@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Host, Url};
 
+pub mod operation_owner_schema_json;
 pub mod runtime_policy;
+pub mod site_crawl;
 
 pub const OPERATION_ID_V1: &str = "web.public_page.fetch";
 pub const OPERATION_REVISION_V1: u16 = 1;
@@ -47,7 +49,7 @@ pub fn snapshot_schema_v1() -> ArtifactSchema {
 /// Temporal receipt. Caller-listed hosts are untrusted desired constraints,
 /// NOT the operator's independent allowlist; the owner must intersect both.
 /// Hosts are exact DNS names, never wildcard patterns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WebFetchRequestV1 {
     pub tenant_id: String,
@@ -61,11 +63,12 @@ pub struct WebFetchRequestV1 {
 /// Small owner output: HTML itself remains in an independently admitted
 /// immutable source store; raw content must not flood Temporal History.
 /// These fields are declarations until corroborated by owner/History proof.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WebPageSnapshotV1 {
     pub tenant_id: String,
     pub snapshot_key: String,
+    pub evidence_key: String,
     pub source_url: String,
     pub final_url: String,
     pub content_hash: String,
@@ -77,7 +80,8 @@ pub struct WebPageSnapshotV1 {
 
 pub struct WebPublicPageFetchV1;
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum WebFetchPolicyError {
     #[error("tenant identity must be present and bounded")]
     InvalidTenant,
@@ -95,10 +99,81 @@ pub enum WebFetchPolicyError {
     RedirectLimit,
 }
 
+/// Shared owner lifecycle failure vocabulary for both independent Web
+/// operations. Provider failures remain operation-specific.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebOwnerLifecycleFailureV1 {
+    InvalidRequest,
+    InvalidScope,
+    HistoryUnverified,
+    GovernanceOrReadPending,
+    AdmissionDenied,
+    PolicyDenied,
+    ArchiveUnavailable,
+    ArchiveReadbackFailed,
+    OutcomeUnknown,
+    ReceiptReadFailed,
+    ReceiptConflict,
+    ReceiptInvalid,
+    ResultInvalid,
+    ResultTooLarge,
+}
+
+impl WebOwnerLifecycleFailureV1 {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "web.owner.invalid_request",
+            Self::InvalidScope => "web.owner.invalid_scope",
+            Self::HistoryUnverified => "web.owner.history_unverified",
+            Self::GovernanceOrReadPending => "web.owner.governance_or_read_pending",
+            Self::AdmissionDenied => "web.owner.admission_denied",
+            Self::PolicyDenied => "web.owner.policy_denied",
+            Self::ArchiveUnavailable => "web.owner.archive_unavailable",
+            Self::ArchiveReadbackFailed => "web.owner.archive_readback_failed",
+            Self::OutcomeUnknown => "web.owner.outcome_unknown",
+            Self::ReceiptReadFailed => "web.owner.receipt_read_failed",
+            Self::ReceiptConflict => "web.owner.receipt_conflict",
+            Self::ReceiptInvalid => "web.owner.receipt_invalid",
+            Self::ResultInvalid => "web.owner.result_invalid",
+            Self::ResultTooLarge => "web.owner.result_too_large",
+        }
+    }
+
+    pub const fn retryable(self) -> bool {
+        matches!(self, Self::GovernanceOrReadPending)
+    }
+}
+
+impl std::fmt::Display for WebOwnerLifecycleFailureV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.code())
+    }
+}
+
+impl std::error::Error for WebOwnerLifecycleFailureV1 {}
+
+/// Complete owner failure vocabulary; static policy checks keep their own
+/// narrower error type. No transport or archive failure becomes success.
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebPageFetchFailureV1 {
+    #[error(transparent)]
+    Owner(#[from] WebOwnerLifecycleFailureV1),
+    #[error(transparent)]
+    Transport(#[from] runtime_policy::RuntimeWebFetchError),
+    #[error("immutable source archive write failed")]
+    Archive,
+    #[error("owner clock is invalid")]
+    Clock,
+    #[error("page result exceeds the owner artifact envelope")]
+    ResultTooLarge,
+}
+
 impl Operation for WebPublicPageFetchV1 {
     type Input = WebFetchRequestV1;
     type Output = WebPageSnapshotV1;
-    type Failure = WebFetchPolicyError;
+    type Failure = WebPageFetchFailureV1;
 
     fn contract() -> OperationContract {
         OperationContract {

@@ -55,6 +55,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
     def test_new_pure_owner_json_is_exact_and_does_not_exempt_domain_modules(self) -> None:
         self.assertEqual(PURE_OWNER_LOCAL_JSON_BOUNDARIES, {
             "app/rust/crates/acquisition/src/operation_owner_schema_json.rs",
+            "app/rust/crates/web_fetch_contracts/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/main.rs",
             "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/synthetic_one_step_json.rs",
@@ -75,6 +76,10 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
         for relative in (
             "app/rust/crates/acquisition/src/operations.rs",
             "app/rust/crates/acquisition/src/new_owner_json.rs",
+            "app/rust/crates/web_fetch_contracts/src/runtime_policy.rs",
+            "app/rust/crates/web_fetch_contracts/src/site_crawl.rs",
+            "app/rust/services/temporal_web_fetch/src/main.rs",
+            "app/rust/services/temporal_web_fetch/src/transport.rs",
             "app/rust/services/temporal_acquisition_pure/src/new_owner_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/unreviewed_pilot_fixture_json.rs",
             "app/rust/crates/truth_domain/src/operations.rs",
@@ -228,6 +233,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/services/temporal_qdrant_effects/src/operator.rs",
             "app/rust/crates/voyage_api/src/lib.rs",
             "app/rust/services/temporal_web_fetch/src/archive.rs",
+            "app/rust/crates/web_capture_archive/src/lib.rs",
             "app/rust/crates/integration_temporal_e2e/src/tests/manual_llm_temporal_tests.rs",
             "app/rust/crates/integration_temporal_e2e/src/tests/pure_v3_temporal_tests.rs",
             "app/rust/crates/integration_temporal_e2e/src/tests/scenario_parity_tests.rs",
@@ -248,6 +254,8 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/crates/projection_delivery/src/new_provider.rs",
             "app/rust/crates/qdrant_effects_core/src/new_provider.rs",
             "app/rust/crates/voyage_api/src/operation.rs",
+            "app/rust/crates/web_capture_archive/src/new_json.rs",
+            "app/rust/crates/postgres_store/src/new_truth_json.rs",
             "app/rust/crates/pg_runtime_ports/src/new_port.rs",
         ):
             with self.subTest(relative=relative):
@@ -261,6 +269,8 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_source_observation_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_native_web_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_review_effect_tests.rs",
         })
         for relative in PG_V3_E2E_HISTORY_TEST_BOUNDARIES:
             with self.subTest(relative=relative):
@@ -275,6 +285,14 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
         ):
             with self.subTest(relative=relative):
                 self.assertFalse(is_allowed_json_boundary(ROOT / relative))
+
+    def test_truth_review_request_json_is_confined_to_exact_native_owner(self) -> None:
+        self.assertTrue(is_allowed_json_boundary(
+            ROOT / "app/rust/services/temporal_pg_effects/src/truth_review_request_owner.rs"
+        ))
+        self.assertFalse(is_allowed_json_boundary(
+            ROOT / "app/rust/services/temporal_pg_effects/src/truth_review_future_owner.rs"
+        ))
 
     def test_operator_json_is_confined_to_one_cli_adapter_and_one_e2e_fixture(self) -> None:
         self.assertEqual(PG_V3_OPERATOR_JSON_BOUNDARIES, {

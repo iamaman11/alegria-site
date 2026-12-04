@@ -111,7 +111,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     use acquisition::operation_owner_schema_json::acquisition_owner_schemas;
     use acquisition::operations::{
         ClassifySourcePage, ClassifySourcePageInput, DomBlockRelevanceInput, EvaluateDomBlocks,
-        DocumentSectionsV1, HtmlSnapshotV1, PrepareEntitySpanInput, SectionHtml, StrictDomBlockInput,
+        DocumentSectionsV1, HtmlSnapshotV1, ParsePdf, PrepareEntitySpanInput, SectionHtml, StrictDomBlockInput,
     };
     use acquisition::source_relevance::{
         BlockRole, DomBlockRelevanceOutput, PageUtilityClassifierOutput,
@@ -156,6 +156,13 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             }).unwrap(),
             &build_id,
         ),
+        acquisition_native_v2_case(
+            ParsePdf::contract(),
+            serde_json::to_vec(&acquisition::pdf_parser::pdf_snapshot_v1(
+                include_bytes!("../../../acquisition/tests/fixtures/two_text_pages.pdf").to_vec(),
+            )).unwrap(),
+            &build_id,
+        ),
     ];
     // This production catalog format binds exact owner-issued structural
     // Input/Output/Failure DTO descriptors, not author-supplied JSON schemas.
@@ -177,7 +184,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 3);
+    assert_eq!(installed.routes.catalog().contracts().count(), 4);
     for (run, _) in &cases {
         let contract = &run.pinned_routes[0].operation;
         installed.verify_caller_schema(contract, &schemas[contract]).unwrap();
@@ -252,7 +259,12 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             assert!(blocks.blocks[0].allow_extraction);
         } else {
             let sections: DocumentSectionsV1 = serde_json::from_slice(payload).unwrap();
-            assert_eq!(sections.sections.len(), 1);
+            if index == 2 {
+                assert_eq!(sections.sections.len(), 1);
+            } else {
+                assert_eq!(sections.sections.len(), 2);
+                assert!(sections.sections[1].content_md.contains("15 days"));
+            }
             assert!(sections.sections[0].content_md.contains("EUR 25"));
         }
         let history = parent
@@ -300,6 +312,8 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
         assert!(String::from_utf8_lossy(&replay.stdout)
             .contains("CI_TEMPORAL_ACQUISITION_PURE_OWNER_REPLAY=PASS"));
     }
+
+    eprintln!("CI_TEMPORAL_ACQUISITION_PDF_PARSE_AND_REPLAY=PASS");
 
     // Negative owner proof: an unknown top-level DTO field is rejected by
     // the real ValidateOnly Child before the first executable owner Child.

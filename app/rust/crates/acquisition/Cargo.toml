@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 source_section_contracts = { path = "../source_section_contracts" }
+source_html = { path = "../source_html" }
 primitives = { path = "../primitives" }
 operation_protocol = { path = "../operation_protocol" }
 anyhow = { workspace = true }

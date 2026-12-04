@@ -30,6 +30,10 @@ PG_V3_E2E_HISTORY_TEST_BOUNDARIES = frozenset({
     # owner catalog, typed Start payload and real Temporal History. No
     # production owner, domain, or other integration file is exempted.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+    # Exact real Web owner denial/History replay fixture only.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_native_web_owner_tests.rs",
+    # Native exact Review request fixture: typed Start, catalog and receipt.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_truth_review_effect_tests.rs",
 })
 
 # The V3 operator's separately credentialed CLI decodes a strictly typed
@@ -103,6 +107,8 @@ EXTRACTED_OWNER_JSON_BOUNDARIES = frozenset({
     # Operator-owned immutable public-HTML evidence sidecar uses a bounded
     # typed JSON wire for readback, not a general HTTP or DAG authoring API.
     "app/rust/services/temporal_web_fetch/src/archive.rs",
+    # The exact read-only archive codec moved out of the HTTP service.
+    "app/rust/crates/web_capture_archive/src/lib.rs",
     # Real Temporal/history and full-stack tests were moved verbatim out of
     # the broad harness. Grant exact test files, never an E2E crate prefix.
     "app/rust/crates/integration_temporal_e2e/src/tests/manual_llm_temporal_tests.rs",
@@ -158,6 +164,12 @@ NATIVE_OWNER_V7_JSON_BOUNDARIES = frozenset({
     # Native PG reader adapter exports its compiled contract/schema/route.
     # No arbitrary caller JSON or domain-policy interpretation is added.
     "app/rust/services/temporal_pg_effects/src/truth_source_owner.rs",
+    # Exact Review request catalog export and typed atomic receipt serialization.
+    "app/rust/services/temporal_pg_effects/src/truth_review_request_owner.rs",
+    # Exact raw registration owner wire codec and typed receipt serialization.
+    "app/rust/services/temporal_pg_effects/src/raw_source_owner.rs",
+    # Native Verified Truth typed preparation, catalog and exact receipt codec.
+    "app/rust/services/temporal_pg_effects/src/verified_truth_commit_owner.rs",
     # Qdrant contract adapter validates typed bytes received exclusively from
     # the Temporal Child Produced binding; no arbitrary domain JSON entrypoint.
     "app/rust/crates/qdrant_contracts/src/qdrant_produced_vector_v1.rs",
@@ -273,6 +285,9 @@ ACQUISITION_SOURCE_ISSUER_JSON_BOUNDARIES = frozenset({
 # exemption. They do not start Temporal or grant external owner admission.
 PURE_OWNER_LOCAL_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/acquisition/src/operation_owner_schema_json.rs",
+    # Web owner-local strict typed input and generated descriptor codec only;
+    # no permission for transport, policy, activity or orchestration JSON.
+    "app/rust/crates/web_fetch_contracts/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_acquisition_pure/src/main.rs",
     # Deliberately isolated, offline ACQ-01 pilot fixture serialization only;
     # no SQL grant or Temporal Start is reachable from this JSON boundary.
@@ -373,6 +388,13 @@ def is_allowed_json_boundary(path: Path) -> bool:
         # This file moved from infrastructure/adapters without changing its
         # transaction semantics; no domain-wide JSON exception is granted.
         "app/rust/crates/postgres_store/src/sqlx_hitl_adapter.rs",
+        # Existing canonical Truth JSONB SQLx writer moved verbatim from
+        # infrastructure. No domain or neighboring module exemption.
+        "app/rust/crates/postgres_store/src/verified_truth_write.rs",
+        # Existing JSONB mutation/serialization boundary moved with Truth rows.
+        "app/rust/crates/postgres_store/src/verified_truth_state.rs",
+        # Typed database snapshot and canonical adjudication digest boundary.
+        "app/rust/crates/postgres_store/src/verified_truth_commit.rs",
         # The provider-free protocol's tests verify a strict serialized plan
         # boundary; production domain/operation modules remain deny-by-default.
         "app/rust/crates/operation_protocol/src/tests.rs",

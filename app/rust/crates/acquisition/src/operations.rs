@@ -262,6 +262,40 @@ impl PureAcquisitionOperation for SectionHtml {
     }
 }
 
+pub use crate::pdf_parser::PdfParseFailureV1;
+pub use source_section_contracts::PdfSnapshotV1;
+
+pub struct ParsePdf;
+
+impl Operation for ParsePdf {
+    type Input = PdfSnapshotV1;
+    type Output = DocumentSectionsV1;
+    type Failure = PdfParseFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = pure_contract(
+            "acquisition.pdf.parse",
+            "evidence.pdf_snapshot",
+            artifact_v1("acquisition.document_sections"),
+        );
+        contract.inputs = BTreeMap::from([(
+            PortId::from("source"),
+            source_section_contracts::pdf_snapshot_schema(),
+        )]);
+        contract.outputs = BTreeMap::from([(
+            PortId::from("sections"),
+            artifact_v1("acquisition.document_sections"),
+        )]);
+        contract
+    }
+}
+
+impl ParsePdf {
+    pub fn evaluate(input: &PdfSnapshotV1) -> Result<DocumentSectionsV1, PdfParseFailureV1> {
+        crate::pdf_parser::parse_pdf_sections_v1(input)
+    }
+}
+
 /// An owner-authored list of exact pure contracts, not a runtime admission
 /// grant. The independent worker must still be installed and verified before
 /// these can be offered as runnable siteArchitect operations.
@@ -271,6 +305,7 @@ pub fn acquisition_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<EvaluateDomBlocks>()?;
     catalog.register::<PrepareEntitySpanInput>()?;
     catalog.register::<SectionHtml>()?;
+    catalog.register::<ParsePdf>()?;
     Ok(catalog)
 }
 

@@ -2,6 +2,7 @@
 members = [
   "crates/acquisition",
   "crates/source_section_contracts",
+  "crates/source_html",
   "crates/truth_domain",
   "crates/primitives",
   "crates/contracts",
@@ -21,6 +22,7 @@ members = [
   "crates/projection_contracts",
   "crates/qdrant_contracts",
   "crates/dataforseo_contracts",
+  "crates/web_capture_archive",
   "crates/web_fetch_contracts",
   "crates/qdrant_effects_core",
   "crates/voyage_api",
@@ -97,7 +99,7 @@ petgraph = "0.7.1"
 dashmap = "6.1.0"
 flatbuffers = "25.2.10"
 scraper = "0.22.0"
-lopdf = "0.42.0"
+lopdf = "0.47.0"
 regex = "1.11.1"
 ego-tree = "0.10.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2"] }

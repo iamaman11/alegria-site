@@ -4,8 +4,8 @@
 //! boundary checks typed identity, durable SQL cardinality, and projection
 //! references before the atomic transaction or its locks are opened.
 
+use postgres_store::verified_truth_state::validate_truth_rows;
 use std::collections::BTreeSet;
-use truth_domain::semantic_truth_write::validate_verified_truth_write_candidate;
 
 use super::{
     raw_crawl_adapter, BTreeMap, DomainError, SemanticTruthWriteOutcome,
@@ -26,75 +26,17 @@ pub(super) fn validate_prepared_truth_write(
     projection_change: &VerifiedRuleUpsertBatch,
     projection_embeddings: Option<&VerifiedRuleEmbeddingBatch>,
 ) -> Result<(), DomainError> {
+    validate_truth_rows(
+        run_id,
+        context_key,
+        decisions,
+        semantic_slots,
+        semantic_outcomes,
+        raw_by_section,
+    )?;
     let invalid = |detail: &str| DomainError::ContractViolation {
         message: format!("verified_truth_write contract: {detail}"),
     };
-    if decisions.len() != semantic_slots.len() {
-        return Err(invalid("semantic slot count differs from candidates"));
-    }
-    if run_id.trim().is_empty() || context_key.trim().is_empty() {
-        return Err(invalid("run and context identities must not be empty"));
-    }
-    let mut candidate_ids = BTreeSet::new();
-    let mut required_slots = BTreeSet::new();
-    for (decision, slot) in decisions.iter().zip(semantic_slots) {
-        if decision.rule_candidate_id.trim().is_empty() || slot.trim().is_empty() {
-            return Err(invalid(
-                "candidate and semantic slot identities must not be empty",
-            ));
-        }
-        validate_verified_truth_write_candidate(decision).map_err(|error| {
-            DomainError::ValidationFailure {
-                message: error.to_string(),
-            }
-        })?;
-        // `extracted.rule_candidates.rule_candidate_id` is a PRIMARY KEY. A
-        // duplicate would silently update one row with a different claim and
-        // corrupt the verified-rule FK association within this transaction.
-        if !candidate_ids.insert(decision.rule_candidate_id.as_str()) {
-            return Err(invalid("duplicate extractor candidate identity"));
-        }
-        let raw_section = raw_by_section.get(&decision.section_id).ok_or_else(|| {
-            DomainError::ValidationFailure {
-                message: format!(
-                    "verified truth write missing raw section {} for candidate/source registration",
-                    decision.section_id
-                ),
-            }
-        })?;
-        // A typed decision cannot claim a different page or globally trusted
-        // source than the durable section that its own evidence came from.
-        // This is independent of the later row/advisory locking: source keys
-        // and page IDs must bind correctly even if no concurrent writer runs.
-        if decision.page_id != raw_section.page_id
-            || decision.source_key != raw_section.source_url
-            || (!raw_section.content_hash.is_empty()
-                && decision.source_snapshot_hash != raw_section.content_hash)
-        {
-            return Err(invalid(
-                "candidate source/page/snapshot identity differs from raw evidence",
-            ));
-        }
-        required_slots.insert(slot.as_str());
-    }
-    if required_slots != semantic_outcomes.keys().map(String::as_str).collect() {
-        return Err(invalid("semantic outcomes do not match candidate slots"));
-    }
-    for (slot, outcome) in semantic_outcomes {
-        if let SemanticTruthWriteOutcome::Verified(selected)
-        | SemanticTruthWriteOutcome::Rejected(selected) = outcome
-        {
-            if !decisions
-                .iter()
-                .zip(semantic_slots)
-                .any(|(decision, decision_slot)| decision_slot == slot && decision == *selected)
-            {
-                return Err(invalid(
-                    "semantic outcome references a different candidate decision",
-                ));
-            }
-        }
-    }
     // The application owns which verified global rules enter the projection;
     // SQL only checks that the submitted Outbox identities belong to verified
     // semantic outcomes. Do not repeat the business projection-selection rule.
@@ -134,7 +76,8 @@ pub(super) fn validate_prepared_truth_write(
 /// that has been materialized before. SQL checks projection history after
 /// the context/rule advisory locks; this pure function only identifies keys
 /// with no corresponding prepared intent.
-pub(super) fn unstaged_global_verified_rule_ids(
+#[cfg(test)]
+fn unstaged_global_verified_rule_ids(
     semantic_outcomes: &BTreeMap<String, SemanticTruthWriteOutcome<'_>>,
     projection_change: &VerifiedRuleUpsertBatch,
     projection_embeddings: Option<&VerifiedRuleEmbeddingBatch>,
@@ -148,29 +91,10 @@ pub(super) fn unstaged_global_verified_rule_ids(
     } else {
         BTreeSet::new()
     };
-    semantic_outcomes
-        .iter()
-        .filter_map(|(rule_id, outcome)| match outcome {
-            SemanticTruthWriteOutcome::Verified(decision)
-                if matches!(
-                    truth_domain::truth_candidates::truth_scope_target(&decision.scope),
-                    Some(truth_domain::truth_candidates::TruthScopeTarget::Global)
-                ) && !staged_upserts.contains(rule_id.as_str()) =>
-            {
-                Some(rule_id.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-pub(super) fn serialize_truth_value(
-    value: &truth_domain::truth_candidates::TruthParamValue,
-    label: &str,
-) -> Result<serde_json::Value, DomainError> {
-    serde_json::to_value(value).map_err(|error| DomainError::ValidationFailure {
-        message: format!("verified_truth_write could not encode {label}: {error}"),
-    })
+    postgres_store::verified_truth_state::unstaged_global_verified_rule_ids(
+        semantic_outcomes,
+        &staged_upserts,
+    )
 }
 
 #[cfg(test)]

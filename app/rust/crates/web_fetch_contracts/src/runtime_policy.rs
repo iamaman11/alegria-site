@@ -30,6 +30,18 @@ pub struct OperatorFetchPolicyV1 {
     pub timeout_seconds: u8,
 }
 
+impl OperatorFetchPolicyV1 {
+    /// Check the exact requested host set and limits before committing an
+    /// external effect permit. The live transport still checks every hop.
+    pub fn authorize(&self, request: &WebFetchRequestV1) -> Result<(), RuntimeWebFetchError> {
+        let operator_hosts = check_operator_admission(request, self)?;
+        if !checked_allowed_hosts(&request.allowed_hosts)?.is_subset(&operator_hosts) {
+            return Err(RuntimeWebFetchError::OperatorHostDenied);
+        }
+        Ok(())
+    }
+}
+
 /// A pre-connect decision. Transport must connect to `pinned_address`
 /// without performing a second, independent hostname resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +73,10 @@ pub struct WebFetchResponseProofV1 {
     pub total_elapsed_ms: u64,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(
+    Debug, Error, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum RuntimeWebFetchError {
     #[error(transparent)]
     Static(#[from] WebFetchPolicyError),
@@ -142,6 +157,8 @@ pub trait WebFetchOwnerTransportV1 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebFetchTransportResultV1 {
     pub final_url: String,
+    pub status_code: u16,
+    pub content_type: String,
     pub content_hash: String,
     pub validated_redirects: u8,
     pub decoded_body_bytes: u64,
@@ -193,7 +210,7 @@ fn public_ipv6(ip: Ipv6Addr) -> bool {
     true
 }
 
-fn check_operator_admission(
+pub(crate) fn check_operator_admission(
     request: &WebFetchRequestV1,
     operator: &OperatorFetchPolicyV1,
 ) -> Result<BTreeSet<String>, RuntimeWebFetchError> {
@@ -420,7 +437,7 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                     operator,
                     &WebFetchResponseProofV1 {
                         status_code: response.status_code,
-                        content_type: response.content_type,
+                        content_type: response.content_type.clone(),
                         received_bytes: response.received_bytes,
                         decoded_body_bytes: response.decoded_body_bytes,
                         total_elapsed_ms: response.total_elapsed_ms,
@@ -434,6 +451,8 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                     .ok_or(RuntimeWebFetchError::InvalidContentHash)?;
                 return Ok(WebFetchTransportResultV1 {
                     final_url: target,
+                    status_code: response.status_code,
+                    content_type: response.content_type,
                     content_hash,
                     validated_redirects: redirect_number,
                     decoded_body_bytes: response.decoded_body_bytes,

@@ -31,6 +31,8 @@ ALLOWED_SQL_FILES: set[Path] = {
     (ROOT / "automation" / "check_rebuild_queue_execution_path.py").resolve(),
     # Reads expected SQL fragments from Rust source; never opens a DB connection.
     (ROOT / "automation" / "check_reliability_contracts.py").resolve(),
+    # Static mutation tests replace SQL literals in Rust source text only.
+    (ROOT / "automation" / "test_causal_revision_contract.py").resolve(),
     # Matches SQL fragments in Rust-owned PostgreSQL source as a static
     # contract scanner; has no DB connection or Python SQL execution.
     (ROOT / "automation" / "check_v3_effect_owner_boundary.py").resolve(),

@@ -44,7 +44,7 @@ impl TruthParamValue {
     /// JSON numbers cannot represent NaN or infinities. Prevent Serde from
     /// silently changing a nested scientific value into JSON null before a
     /// verified Truth claim reaches durable PostgreSQL evidence.
-    pub(crate) fn decimals_are_finite(&self) -> bool {
+    pub fn decimals_are_finite(&self) -> bool {
         match self {
             Self::Decimal(value) => value.is_finite(),
             Self::List(values) => values.iter().all(Self::decimals_are_finite),
@@ -989,6 +989,26 @@ fn join_signal_tiers(signal_tiers: &BTreeSet<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_validation_rejects_nonfinite_nested_values() {
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let value = TruthParamValue::object([(
+                "nested",
+                TruthParamValue::List(vec![TruthParamValue::Decimal(number)]),
+            )]);
+            assert!(!value.decimals_are_finite());
+        }
+        let value = TruthParamValue::object([(
+            "nested",
+            TruthParamValue::List(vec![
+                TruthParamValue::Integer(42),
+                TruthParamValue::Decimal(-0.25),
+                TruthParamValue::Null,
+            ]),
+        )]);
+        assert!(value.decimals_are_finite());
+    }
 
     #[test]
     fn stable_contradiction_signature_is_shared_with_governance() {

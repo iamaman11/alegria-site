@@ -18,6 +18,7 @@ RUST = ROOT / "app/rust"
 LEGACY_CLI = RUST / "services/cli_tools/src/cli/main_entry.rs"
 CLI_TYPES = RUST / "services/cli_tools/src/cli/types.rs"
 TRUTH_WRITE = RUST / "crates/infrastructure/src/adapters/sqlx_truth_write_adapter.rs"
+PG_TRUTH_MUTATION = ROOT / "app/rust/crates/postgres_store/src/verified_truth_state.rs"
 LEGACY_RECONCILE = RUST / "crates/infrastructure/src/adapters/sqlx_hitl_adapter.rs"
 PG_RECONCILE = RUST / "crates/postgres_store/src/sqlx_hitl_adapter.rs"
 RECONCILE_MIGRATION = ROOT / "app/db/migrations/20261125_0004_truth_reconcile_owner_capability.sql"
@@ -56,15 +57,48 @@ def check_disabled_cli_diagnostic(text: str) -> list[str]:
     return []
 
 
-def check_atomic_v1_truth_write(text: str) -> list[str]:
-    # The V1 Truth transaction must include queue reconciliation, not launch
-    # an independent Activity after the extracted/verified candidate commit.
-    if not re.search(
-        r"reconcile_truth_candidate_reviews_in_tx\s*\(\s*&mut\s+tx\s*,\s*"
-        r"context_key\s*,\s*run_id\s*\)", text,
+def check_atomic_v1_truth_write(text: str, owner_text: str | None = None) -> list[str]:
+    # The legacy journal and the extracted mutation core MUST use the same
+    # transaction. Verify both sides and ordering, not merely a token anywhere.
+    start = text.find("pub async fn commit_verified_truth_write")
+    split = text.find("async fn apply_verified_truth_state_in_tx(", start)
+    if start < 0 or split < 0:
+        return ["V1 Truth write lost shared transaction boundary"]
+    wrapper, core = text[start:split], text[split:]
+    errors = []
+    calls = [
+        r"lock_truth_context_in_tx\(\s*&mut\s+tx\s*,",
+        r"reject_stale_truth_run_in_tx\(\s*&mut\s+tx\s*,",
+        r"apply_verified_truth_state_in_tx\(\s*&mut\s+tx\s*,",
+        r"complete_step_execution_with_output_in_tx\(\s*&mut\s+tx\s*,",
+        r"tx\.commit\(\)",
+    ]
+    positions = [re.search(pattern, wrapper) for pattern in calls]
+    if any(match is None for match in positions) or any(
+        left.start() >= right.start()
+        for left, right in zip(positions, positions[1:])
+        if left is not None and right is not None
     ):
-        return ["V1 Truth write lost in-transaction HITL reconciliation"]
-    return []
+        errors.append("V1 Truth write lost shared transaction/journal ordering")
+    mutation = core if owner_text is None else owner_text
+    if owner_text is not None:
+        shared = re.search(r"apply_verified_truth_rows_in_tx\(\s*tx\s*,", core)
+        replacement = re.search(r"stage_rule_upserts_in_tx\(\s*tx\s*,", core)
+        tombstone = re.search(r"stage_rule_point_deletes_in_tx\(\s*tx\s*,", mutation)
+        reconcile = re.search(r"reconcile_truth_candidate_reviews_in_tx\(\s*tx\s*,", mutation)
+        if (shared is None or replacement is None or shared.start() >= replacement.start()
+                or tombstone is None or reconcile is None or reconcile.start() >= tombstone.start()):
+            errors.append("V1 Truth write lost shared PG mutation/projection ordering")
+    if not re.search(
+        r"reconcile_truth_candidate_reviews_in_tx\s*\(\s*tx\s*,\s*"
+        r"context_key\s*,\s*run_id\s*\)\s*\.await\?", mutation,
+    ):
+        errors.append("V1 Truth write lost in-transaction HITL reconciliation")
+    if not re.search(r"tx:\s*&mut\s+Transaction<'_,\s*Postgres>", core):
+        errors.append("Truth mutation must borrow the enclosing transaction")
+    if re.search(r"\.(?:begin|commit|rollback)\s*\(", core + mutation):
+        errors.append("Truth mutation cannot own a separate transaction")
+    return errors
 
 
 def check_direct_pg_owner_routing(root: Path) -> list[str]:
@@ -81,7 +115,12 @@ def check_direct_pg_owner_routing(root: Path) -> list[str]:
     if "pub mod sqlx_hitl_adapter;" in infrastructure_mod.read_text(encoding="utf-8"):
         errors.append("infrastructure must not reexport the moved PG Truth HITL owner")
     truth_write = rust / "crates/infrastructure/src/adapters/sqlx_truth_write_adapter.rs"
-    if "postgres_store::sqlx_hitl_adapter" not in truth_write.read_text(encoding="utf-8"):
+    mutation = rust / "crates/postgres_store/src/verified_truth_state.rs"
+    if mutation.exists():
+        if ("postgres_store::verified_truth_state" not in truth_write.read_text(encoding="utf-8")
+                or "sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx" not in mutation.read_text(encoding="utf-8")):
+            errors.append("V1 Truth write must call shared postgres_store mutation and HITL directly")
+    elif "postgres_store::sqlx_hitl_adapter" not in truth_write.read_text(encoding="utf-8"):
         errors.append("V1 Truth write must import postgres_store owner directly")
     for source in rust.rglob("*.rs"):
         if source == legacy:
@@ -243,7 +282,11 @@ def audit(root: Path = ROOT) -> tuple[list[str], list[str]]:
     legacy = rust / "crates/infrastructure/src/adapters/sqlx_hitl_adapter.rs"
     errors = check_disabled_cli(cli.read_text(encoding="utf-8"))
     errors.extend(check_disabled_cli_diagnostic(cli_types.read_text(encoding="utf-8")))
-    errors.extend(check_atomic_v1_truth_write(truth.read_text(encoding="utf-8")))
+    mutation = rust / "crates/postgres_store/src/verified_truth_state.rs"
+    errors.extend(check_atomic_v1_truth_write(
+        truth.read_text(encoding="utf-8"),
+        mutation.read_text(encoding="utf-8") if mutation.exists() else None,
+    ))
     source = pg if pg.exists() else legacy
     errors.extend(check_truth_reconcile_wiring(source.read_text(encoding="utf-8")))
     migration_sql = RECONCILE_MIGRATION.read_text(encoding="utf-8")

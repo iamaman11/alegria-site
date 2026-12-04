@@ -10,6 +10,11 @@ postgres_store = { path = "../../crates/postgres_store" }
 projection_contracts = { path = "../../crates/projection_contracts" }
 operation_protocol = { path = "../../crates/operation_protocol" }
 truth_domain = { path = "../../crates/truth_domain" }
+source_html = { path = "../../crates/source_html" }
+source_section_contracts = { path = "../../crates/source_section_contracts" }
+web_capture_archive = { path = "../../crates/web_capture_archive" }
+web_fetch_contracts = { path = "../../crates/web_fetch_contracts" }
+schemars = "1.2.3"
 editorial_core = { path = "../../crates/editorial_core" }
 temporal_owner_history = { path = "../../crates/temporal_owner_history" }
 trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }

@@ -12,7 +12,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 primitives = { path = "../primitives" }
 runtime_models = { path = "../runtime_models" }
+source_html = { path = "../source_html" }
 truth_domain = { path = "../truth_domain" }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

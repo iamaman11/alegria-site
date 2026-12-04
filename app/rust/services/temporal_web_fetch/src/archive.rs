@@ -3,14 +3,16 @@
 //! provider attestation, an authorization grant, or a successful DAG result.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::crawl::NativeSiteCaptureV1;
 use crate::transport::NativePageCaptureV1;
-
-const ARCHIVE_DIRECTORY: &str = "web-page-snapshots-v1";
+use web_fetch_contracts::site_crawl::{
+    ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +31,8 @@ pub struct StoredPageBytesV1 {
 #[serde(deny_unknown_fields)]
 struct SourceEvidenceV1<'a> {
     revision: u16,
+    status_code: u16,
+    content_type: &'a str,
     visited_urls: &'a [String],
     robots_by_url:
         &'a std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
@@ -84,6 +88,8 @@ pub fn persist_captured_html_v1(
     let redirect_chain_hash = blake3::hash(&redirect_bytes).to_hex().to_string();
     let evidence = SourceEvidenceV1 {
         revision: 1,
+        status_code: result.status_code,
+        content_type: &result.content_type,
         visited_urls: &result.visited_urls,
         robots_by_url: &capture.robots_by_url,
     };
@@ -100,7 +106,7 @@ pub fn persist_captured_html_v1(
     // could redirect otherwise immutable evidence outside the intended
     // tenant archive. Once the root is private, untrusted principals cannot
     // race the child directory creation below.
-    validate_private_archive_root(trusted_archive_root)?;
+    check_archive_root(trusted_archive_root)?;
     create_private_directory(&trusted_archive_root.join(ARCHIVE_DIRECTORY))?;
     create_private_directory(&directory)?;
 
@@ -129,6 +135,50 @@ pub fn persist_captured_html_v1(
         redirect_chain_hash,
     })
 }
+
+/// Only a native traversal can construct this crate-private capture batch.
+/// The archive is evidence storage, not a proof of admission or a Temporal
+/// receipt. Every page is independently checked by the existing writer.
+pub(crate) fn persist_captured_site_v1(
+    trusted_archive_root: &Path,
+    capture: NativeSiteCaptureV1,
+) -> Result<SiteCrawlResultV1, SiteCrawlFailureV1> {
+    let mut pages = Vec::with_capacity(capture.pages.len());
+    for page in capture.pages {
+        let stored =
+            persist_captured_html_v1(trusted_archive_root, &capture.tenant_id, &page.capture)
+                .map_err(|_| SiteCrawlFailureV1::Archive {
+                    target: page.target.clone(),
+                })?;
+        pages.push(ArchivedCrawlPageV1 {
+            target: page.target,
+            final_url: page.capture.checked_transport.final_url,
+            captured_at_unix_millis: page.captured_at_unix_millis,
+            snapshot_key: stored.relative_snapshot_key,
+            evidence_key: stored.relative_evidence_key,
+            content_hash: stored.content_hash,
+            body_bytes: stored.body_bytes,
+            robots_evidence_hash: stored.robots_evidence_hash,
+            redirect_chain_hash: stored.redirect_chain_hash,
+        });
+    }
+    let result = SiteCrawlResultV1 {
+        tenant_id: capture.tenant_id,
+        pages,
+        progress: capture.progress,
+        stop: capture.stop,
+    };
+    let encoded = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
+    if encoded.len() > MAX_CRAWL_RESULT_BYTES_V1 {
+        return Err(SiteCrawlFailureV1::ResultTooLarge);
+    }
+    Ok(result)
+}
+
+pub use web_capture_archive::{
+    check_archive_root, read_selected_capture_v1, verify_archived_output_v1,
+};
+use web_capture_archive::{verify_existing, ARCHIVE_DIRECTORY};
 
 fn persist_immutable_bytes(
     directory: &Path,
@@ -165,21 +215,6 @@ fn persist_immutable_bytes(
     Ok(())
 }
 
-fn verify_existing(target: &Path, digest: &str, body_bytes: usize) -> io::Result<()> {
-    let file = File::open(target)?;
-    if file.metadata()?.len() != body_bytes as u64 {
-        return Err(invalid_data("immutable snapshot collision or torn write"));
-    }
-    let mut bytes = Vec::with_capacity(body_bytes);
-    file.take(body_bytes as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() != body_bytes || blake3::hash(&bytes).to_hex().as_str() != digest {
-        return Err(invalid_data(
-            "immutable snapshot content differs from digest",
-        ));
-    }
-    Ok(())
-}
-
 fn sync_archive_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -192,27 +227,6 @@ fn sync_archive_directory(directory: &Path) -> io::Result<()> {
         let _ = directory;
         Ok(())
     }
-}
-
-#[cfg(unix)]
-fn validate_private_archive_root(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "trusted archive root must be a private directory, never a symlink",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn validate_private_archive_root(path: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(path)?.file_type().is_dir() {
-        return Err(invalid_data("operator archive root must be a directory"));
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -263,6 +277,8 @@ mod tests {
         NativePageCaptureV1 {
             checked_transport: WebFetchTransportResultV1 {
                 final_url: "https://www.example.com/".to_owned(),
+                status_code: 200,
+                content_type: "text/html".into(),
                 content_hash: blake3::hash(bytes).to_hex().to_string(),
                 validated_redirects: 0,
                 decoded_body_bytes: bytes.len() as u64,
@@ -294,6 +310,100 @@ mod tests {
         fs::write(&absolute, b"BAD").unwrap();
         assert!(persist_captured_html_v1(&temp, "tenant-a", &page).is_err());
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn crawl_archive_uses_exact_existing_writer_and_returns_small_typed_references() {
+        use crate::crawl::NativeCrawledPageV1;
+        use web_fetch_contracts::site_crawl::{CrawlProgressV1, CrawlStopV1, CrawlTargetV1};
+        let root = std::env::temp_dir().join(format!("crawl-archive-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let batch = |tampered: bool| {
+            let mut page = capture(b"<h1>Fee</h1>");
+            if tampered {
+                page.checked_transport.content_hash = "0".repeat(64);
+            }
+            NativeSiteCaptureV1 {
+                tenant_id: "tenant-a".into(),
+                pages: vec![NativeCrawledPageV1 {
+                    target: CrawlTargetV1 {
+                        url: "https://www.example.com/".into(),
+                        depth: 0,
+                    },
+                    capture: page,
+                    captured_at_unix_millis: 1000,
+                }],
+                progress: CrawlProgressV1 {
+                    attempted_pages: 1,
+                    observed_body_bytes: 12,
+                    elapsed_millis: 20,
+                    queued_pages: 0,
+                },
+                stop: CrawlStopV1::FrontierExhausted,
+            }
+        };
+        assert!(matches!(
+            persist_captured_site_v1(&root, batch(true)),
+            Err(SiteCrawlFailureV1::Archive { .. })
+        ));
+        let saved = persist_captured_site_v1(&root, batch(false)).unwrap();
+        let repeat = persist_captured_site_v1(&root, batch(false)).unwrap();
+        assert_eq!(saved, repeat);
+        assert_eq!(saved.pages.len(), 1);
+        assert_eq!(
+            fs::read(root.join(&saved.pages[0].snapshot_key)).unwrap(),
+            b"<h1>Fee</h1>"
+        );
+        assert!(root.join(&saved.pages[0].evidence_key).is_file());
+        assert!(!serde_json::to_string(&saved).unwrap().contains("<h1>"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_archive_read_returns_only_verified_html_and_evidence() {
+        use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
+        use web_fetch_contracts::WebPageSnapshotV1;
+
+        let root = std::env::temp_dir().join(format!("archive-read-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let mut page = capture(b"<html><h1>Fees</h1></html>");
+        let url = "https://www.example.com/".to_owned();
+        let robots = RobotsResponseEvidenceV1 {
+            status_code: 404,
+            body: Vec::new(),
+        };
+        page.checked_transport
+            .robots_hashes_by_url
+            .insert(url.clone(), robots.digest());
+        page.robots_by_url.insert(url.clone(), robots);
+        let stored = persist_captured_html_v1(&root, "tenant-a", &page).unwrap();
+        let mut snapshot = WebPageSnapshotV1 {
+            tenant_id: "tenant-a".into(),
+            snapshot_key: stored.relative_snapshot_key,
+            evidence_key: stored.relative_evidence_key,
+            source_url: url.clone(),
+            final_url: url.clone(),
+            content_hash: stored.content_hash,
+            captured_at_utc: "2026-12-04T00:00:00Z".into(),
+            body_bytes: stored.body_bytes,
+            robots_evidence_hash: stored.robots_evidence_hash,
+            redirect_chain_hash: stored.redirect_chain_hash,
+        };
+        let read = |snapshot: &WebPageSnapshotV1| {
+            read_selected_capture_v1(&root, &SelectedWebCaptureV1::Page(snapshot.clone()))
+        };
+        let verified = read(&snapshot).unwrap();
+        assert_eq!(verified.html(), page.html_bytes);
+        assert_eq!(verified.evidence().visited_urls, vec![url.clone()]);
+        assert_eq!(verified.evidence().status_code, 200);
+        assert_eq!(verified.evidence().content_type, "text/html");
+        assert_eq!(verified.evidence().robots_by_url[&url].status_code, 404);
+        snapshot.tenant_id = "foreign".into();
+        assert!(read(&snapshot).is_err());
+        snapshot.tenant_id = "tenant-a".into();
+        fs::write(root.join(&snapshot.snapshot_key), b"changed").unwrap();
+        assert!(read(&snapshot).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

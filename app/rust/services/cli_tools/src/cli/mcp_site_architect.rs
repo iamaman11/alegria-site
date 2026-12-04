@@ -1725,7 +1725,11 @@ mod site_architect_mcp_tests {
         let declared = manifest["declared_rust_contracts"].as_object().unwrap().len();
         assert_eq!(counts, [55 - declared, declared - 5, 5]);
 
-        for id in ["web.public_page.fetch", "acquisition.pdf.parse"] {
+        for id in [
+            "web.public_page.fetch",
+            "acquisition.pdf.parse",
+            "publishing.rebuild_impact.detect",
+        ] {
             let invalid = tool_call("site_architect_operation", json!({
                 "operation":{"id":id,"revision":1},
                 "parameters":{"secret":"PRIVATE-SENTINEL"}

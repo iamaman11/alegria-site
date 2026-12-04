@@ -6,6 +6,11 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{types::Json, PgPool, Row};
 use std::collections::BTreeSet;
+use truth_domain::review_decisions::{
+    TruthHumanReviewDecisionV1, TruthReviewQueueStateV1, TruthReviewRecordedV1,
+    TruthReviewRecordingV1, TruthReviewRequestInputV1, TruthReviewRequestedV1,
+    TruthReviewTaskIdentityV1, TruthReviewerDecisionInputV1,
+};
 
 fn contract_violation(message: impl Into<String>) -> DomainError {
     DomainError::ContractViolation {
@@ -313,6 +318,196 @@ pub async fn show_truth_candidate_review(
     }))
 }
 
+/// Request exactly one unresolved candidate. This uses the same canonical
+/// reconciliation SQL as the context-wide writer, under the same advisory
+/// context lock. The supplied run and tenant are server-bound by the caller;
+/// no caller DTO, local GUC, or successful return constitutes admission.
+/// This invoker-only adapter requires existing RLS-scoped read/write rights.
+pub async fn request_truth_candidate_review_exact(
+    pool: &PgPool,
+    tenant_id: &str,
+    run_id: &str,
+    request: &TruthReviewRequestInputV1,
+) -> std::result::Result<TruthReviewRequestedV1, DomainError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    let result =
+        request_truth_candidate_review_exact_in_tx(&mut tx, tenant_id, run_id, request).await?;
+    tx.commit()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    Ok(result)
+}
+
+/// Caller-owned mutation boundary. Authorization and durable receipt must
+/// be checked/written by the native owner in this SAME transaction.
+/// An error requires rollback by the caller.
+pub async fn request_truth_candidate_review_exact_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: &str,
+    run_id: &str,
+    request: &TruthReviewRequestInputV1,
+) -> std::result::Result<TruthReviewRequestedV1, DomainError> {
+    if !request.is_well_formed()
+        || tenant_id.is_empty()
+        || run_id.is_empty()
+        || run_id.len() > 128
+        || run_id.trim() != run_id
+        || run_id.chars().any(char::is_control)
+    {
+        return Err(contract_violation("invalid exact truth review request"));
+    }
+    let row =
+        sqlx::query("SELECT * FROM site.request_truth_candidate_review_exact_v1($1,$2,$3,$4,$5)")
+            .bind(tenant_id)
+            .bind(run_id)
+            .bind(&request.context_key)
+            .bind(&request.candidate_id)
+            .bind(&request.source_snapshot_hash)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::sqlx_error::classify_sqlx)?;
+    let task = TruthReviewTaskIdentityV1 {
+        task_key: row
+            .try_get("task_key")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        context_key: row
+            .try_get("context_key")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        candidate_id: row
+            .try_get("candidate_id")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        source_snapshot_hash: row
+            .try_get("source_snapshot_hash")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        claim_digest: row
+            .try_get("claim_digest")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+    };
+    let queue_state: String = row
+        .try_get("queue_state")
+        .map_err(crate::sqlx_error::classify_sqlx)?;
+    let queue_state = TruthReviewQueueStateV1::from_storage_label(&queue_state)
+        .ok_or_else(|| contract_violation("unknown truth review queue state"))?;
+    if !task.is_well_formed()
+        || task.context_key != request.context_key
+        || task.candidate_id != request.candidate_id
+        || task.source_snapshot_hash != request.source_snapshot_hash
+        || !queue_state.permits_vote()
+    {
+        return Err(contract_violation("exact review task no longer actionable"));
+    }
+    Ok(TruthReviewRequestedV1 {
+        task,
+        queue_state,
+        created: row
+            .try_get("created")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+    })
+}
+
+/// Load the exact identity from the same authoritative queue. The caller's
+/// SQL identity/RLS must independently permit access to this context.
+pub async fn read_truth_review_identity(
+    pool: &PgPool,
+    task_key: &str,
+) -> std::result::Result<TruthReviewTaskIdentityV1, DomainError> {
+    let row = sqlx::query(
+        "SELECT task_key, scope_signature, decision_payload,
+                encode(public.digest((decision_payload - 'review')::text, 'sha256'),
+                       'hex') AS claim_digest
+         FROM site.seo_hitl_tasks
+         WHERE task_key = $1 AND task_type = 'truth_candidate_review'",
+    )
+    .bind(task_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| infra_unavailable(e.to_string()))?
+    .ok_or_else(|| contract_violation("truth review task not found"))?;
+    let payload: Value = row.get::<Json<Value>, _>("decision_payload").0;
+    review_identity_from_row(&row, &payload)
+}
+
+fn review_identity_from_row(
+    row: &sqlx::postgres::PgRow,
+    payload: &Value,
+) -> std::result::Result<TruthReviewTaskIdentityV1, DomainError> {
+    let field = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| contract_violation("truth review identity field missing"))
+    };
+    let task = TruthReviewTaskIdentityV1 {
+        task_key: row.get("task_key"),
+        context_key: field("context_key")?,
+        candidate_id: field("candidate_id")?,
+        source_snapshot_hash: field("source_snapshot_hash")?,
+        claim_digest: row.get("claim_digest"),
+    };
+    if row.get::<String, _>("scope_signature") != task.context_key {
+        return Err(contract_violation(
+            "truth review context differs from task scope",
+        ));
+    }
+    Ok(task)
+}
+
+/// Exact typed transaction entry point for a future restricted native owner.
+/// The actor role is supplied by its authenticated server-side identity, NOT
+/// by an untrusted request. This function does not issue authorization or
+/// independently attest Temporal History; no new DB privileges are granted.
+pub async fn decide_truth_candidate_review_exact(
+    pool: &PgPool,
+    expected: &TruthReviewTaskIdentityV1,
+    actor_role: &str,
+    input: &TruthReviewerDecisionInputV1,
+) -> std::result::Result<TruthReviewRecordedV1, DomainError> {
+    if !expected.is_well_formed() || !input.is_well_formed() {
+        return Err(contract_violation(
+            "invalid typed truth review identity or decision",
+        ));
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    let result =
+        decide_truth_candidate_review_exact_in_tx(&mut tx, expected, actor_role, input).await?;
+    tx.commit()
+        .await
+        .map_err(|e| infra_unavailable(e.to_string()))?;
+    Ok(result)
+}
+
+/// Caller-owned exact vote mutation. The authenticated reviewer identity
+/// and tenant-scoped SQL role are checked by the owner; an error requires
+/// rollback. No receipt is minted here and no independent commit occurs.
+pub async fn decide_truth_candidate_review_exact_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    expected: &TruthReviewTaskIdentityV1,
+    actor_role: &str,
+    input: &TruthReviewerDecisionInputV1,
+) -> std::result::Result<TruthReviewRecordedV1, DomainError> {
+    if !expected.is_well_formed() || !input.is_well_formed() {
+        return Err(contract_violation(
+            "invalid typed truth review identity or decision",
+        ));
+    }
+    decide_truth_candidate_review_inner(
+        tx,
+        &expected.task_key,
+        actor_role,
+        input.decision,
+        &input.reason,
+        Some(expected),
+    )
+    .await
+}
+
 pub async fn decide_truth_candidate_review(
     pool: &PgPool,
     task_key: &str,
@@ -320,176 +515,99 @@ pub async fn decide_truth_candidate_review(
     decision: &str,
     reason: &str,
 ) -> std::result::Result<String, DomainError> {
-    let actor_role = actor_role.trim();
-    let reason = reason.trim();
-    if task_key.trim().is_empty()
-        || actor_role.is_empty()
-        || actor_role == "seo_system"
-        || reason.is_empty()
-        || !matches!(decision, "approve" | "reject" | "request_changes")
-    {
-        return Err(contract_violation(
-            "truth review needs a task, human actor, valid decision and explicit reason",
-        ));
-    }
+    let decision = TruthHumanReviewDecisionV1::from_storage_label(decision)
+        .ok_or_else(|| contract_violation("unknown truth review decision"))?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| infra_unavailable(e.to_string()))?;
-    let row = sqlx::query(
-        "SELECT queue_state, decision_payload
-         FROM site.seo_hitl_tasks
-         WHERE task_key = $1 AND task_type = 'truth_candidate_review'
-         FOR UPDATE",
-    )
-    .bind(task_key)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| infra_unavailable(e.to_string()))?
-    .ok_or_else(|| contract_violation("truth review task not found"))?;
-    let state: String = row.get("queue_state");
-    let payload: Value = row.get::<Json<Value>, _>("decision_payload").0;
-    let candidate_id = payload
-        .get("candidate_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| contract_violation("truth review task has no candidate_id"))?;
-    let snapshot = payload
-        .get("source_snapshot_hash")
-        .and_then(Value::as_str)
-        .ok_or_else(|| contract_violation("truth review task has no snapshot hash"))?;
-    // A stable source hash does not prove that the extracted proposition is
-    // unchanged: parser revisions can replace the quote, scope and params.
-    // Lock the current candidate and original section for this decision.
-    let current = sqlx::query(
-        r#"
-        SELECT c.epistemic_status, c.source_snapshot_hash, c.source_key,
-               c.role, c.concept_canonical_key, c.params, c.scope,
-               c.evidence_quote, c.span_start, c.span_end,
-               c.llm_provider, c.llm_model, c.prompt_version,
-               s.content_hash, s.content_md
-        FROM extracted.rule_candidates AS c
-        JOIN raw.sections AS s ON s.id = c.raw_section_id
-        WHERE c.rule_candidate_id = $1 AND c.context_key = $2
-        FOR SHARE OF c, s
-        "#,
-    )
-    .bind(candidate_id)
-    .bind(
-        payload
-            .get("context_key")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| infra_unavailable(e.to_string()))?
-    .ok_or_else(|| contract_violation("review source candidate no longer exists"))?;
-    let current_hash: String = current.get("source_snapshot_hash");
-    let section_hash: String = current.get("content_hash");
-    let section_text: String = current.get("content_md");
-    let span_start: i32 = current.get("span_start");
-    let span_end: i32 = current.get("span_end");
-    let evidence_span = if span_start >= 0 && span_end > span_start {
-        section_text.get(span_start as usize..span_end as usize)
-    } else {
-        None
-    };
-    let candidate_unchanged = current.get::<String, _>("epistemic_status") == "needs_hitl"
-        && current_hash == snapshot
-        && section_hash == snapshot
-        && payload.get("source_url").and_then(Value::as_str)
-            == Some(current.get::<String, _>("source_key").as_str())
-        && payload.get("role").and_then(Value::as_str)
-            == Some(current.get::<String, _>("role").as_str())
-        && payload.get("concept").and_then(Value::as_str)
-            == Some(current.get::<String, _>("concept_canonical_key").as_str())
-        && payload.get("params") == Some(&current.get::<Json<Value>, _>("params").0)
-        && payload.get("scope") == Some(&current.get::<Json<Value>, _>("scope").0)
-        && payload.get("span_start").and_then(Value::as_i64) == Some(span_start as i64)
-        && payload.get("span_end").and_then(Value::as_i64) == Some(span_end as i64)
-        && payload.get("evidence_quote").and_then(Value::as_str)
-            == Some(current.get::<String, _>("evidence_quote").as_str())
-        && evidence_span.is_some_and(|span| {
-            Some(span.trim()) == payload.get("evidence_quote").and_then(Value::as_str)
-        })
-        && payload.get("llm_provider").and_then(Value::as_str)
-            == Some(current.get::<String, _>("llm_provider").as_str())
-        && payload.get("llm_model").and_then(Value::as_str)
-            == Some(current.get::<String, _>("llm_model").as_str())
-        && payload.get("prompt_version").and_then(Value::as_str)
-            == Some(current.get::<String, _>("prompt_version").as_str());
-    if !candidate_unchanged {
-        return Err(contract_violation(
-            "reviewed candidate, original section or source claim changed; re-review required",
-        ));
-    }
-
-    // An exact repeated operator command is a no-op, including after resolution.
-    let previous = payload.get("review");
-    if previous.is_some_and(|review| {
-        review.get("actor_role").and_then(Value::as_str) == Some(actor_role)
-            && review.get("decision").and_then(Value::as_str) == Some(decision)
-            && review.get("reason").and_then(Value::as_str) == Some(reason)
-    }) {
-        tx.commit()
-            .await
-            .map_err(|e| infra_unavailable(e.to_string()))?;
-        return Ok(state);
-    }
-    if !matches!(state.as_str(), "open" | "in_review" | "reopened")
-        || previous.is_some_and(|review| {
-            matches!(
-                review.get("decision").and_then(Value::as_str),
-                Some("approve" | "reject")
-            )
-        })
-    {
-        return Err(contract_violation(
-            "truth review already decided; do not overwrite its audit",
-        ));
-    }
-    let next_state = if decision == "request_changes" {
-        "reopened"
-    } else {
-        // Remain actionable until independent truth adjudication changes the
-        // candidate or its source snapshot; no human vote grants VERIFIED.
-        "in_review"
-    };
-    // In particular, "approve" is NOT a verified candidate and does not
-    // write to extracted.rule_candidates or verified.rule_instances.
-    let recorded = json!({
-        "actor_role": actor_role,
-        "decision": decision,
-        "reason": reason,
-        "recheck_required": true,
-        "auto_verification": false,
-    });
-    sqlx::query(
-        r#"
-        UPDATE site.seo_hitl_tasks
-        SET queue_state = $2, current_owner_role = $3,
-            decision_payload = jsonb_set(decision_payload, '{review}', $4::jsonb, true),
-            audit_log_payload = audit_log_payload || jsonb_build_array(
-                jsonb_build_object('event', 'truth_review_decided',
-                    'actor_role', $3::text, 'decision', $5::text,
-                    'reason', $6::text, 'recheck_required', true, 'at', now())),
-            updated_at = now()
-        WHERE task_key = $1 AND task_type = 'truth_candidate_review'
-        "#,
-    )
-    .bind(task_key)
-    .bind(next_state)
-    .bind(actor_role)
-    .bind(Json(recorded))
-    .bind(decision)
-    .bind(reason)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| infra_unavailable(e.to_string()))?;
+    let result =
+        decide_truth_candidate_review_inner(&mut tx, task_key, actor_role, decision, reason, None)
+            .await?;
     tx.commit()
         .await
         .map_err(|e| infra_unavailable(e.to_string()))?;
-    Ok(next_state.to_string())
+    Ok(result.queue_state.storage_label().to_owned())
+}
+
+// Existing application and exact native preparation share this single
+// transaction and all existing current-candidate/quote/audit fences.
+async fn decide_truth_candidate_review_inner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_key: &str,
+    actor_role: &str,
+    typed_decision: TruthHumanReviewDecisionV1,
+    reason: &str,
+    expected: Option<&TruthReviewTaskIdentityV1>,
+) -> std::result::Result<TruthReviewRecordedV1, DomainError> {
+    let actor_role = actor_role.trim();
+    let reason = reason.trim();
+    let row = sqlx::query(
+        "SELECT * FROM site.record_truth_review_vote_v1(
+            $1,$2,NULL,NULL,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(task_key)
+    .bind(actor_role)
+    .bind(expected.map(|task| task.context_key.as_str()))
+    .bind(expected.map(|task| task.candidate_id.as_str()))
+    .bind(expected.map(|task| task.source_snapshot_hash.as_str()))
+    .bind(expected.map(|task| task.claim_digest.as_str()))
+    .bind(typed_decision.storage_label())
+    .bind(reason)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        if let Some(db) = error.as_database_error() {
+            if db.code().as_deref() == Some("AV001") {
+                return contract_violation(db.message());
+            }
+        }
+        crate::sqlx_error::classify_sqlx(error)
+    })?;
+    let task = TruthReviewTaskIdentityV1 {
+        task_key: row
+            .try_get("task_key")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        context_key: row
+            .try_get("context_key")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        candidate_id: row
+            .try_get("candidate_id")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        source_snapshot_hash: row
+            .try_get("source_snapshot_hash")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+        claim_digest: row
+            .try_get("claim_digest")
+            .map_err(crate::sqlx_error::classify_sqlx)?,
+    };
+    let state: String = row
+        .try_get("queue_state")
+        .map_err(crate::sqlx_error::classify_sqlx)?;
+    let queue_state = TruthReviewQueueStateV1::from_storage_label(&state)
+        .ok_or_else(|| contract_violation("unknown truth review queue state"))?;
+    let recording: String = row
+        .try_get("recording")
+        .map_err(crate::sqlx_error::classify_sqlx)?;
+    let recording = match recording.as_str() {
+        "recorded" => TruthReviewRecordingV1::Recorded,
+        "already_recorded" => TruthReviewRecordingV1::AlreadyRecorded,
+        _ => return Err(contract_violation("unknown truth review recording state")),
+    };
+    if expected.is_some_and(|expected| expected != &task)
+        || (recording == TruthReviewRecordingV1::Recorded
+            && queue_state.storage_label() != typed_decision.next_queue_state())
+    {
+        return Err(contract_violation(
+            "truth review transaction output differs",
+        ));
+    }
+    Ok(TruthReviewRecordedV1 {
+        task,
+        decision: typed_decision,
+        queue_state,
+        recording,
+    })
 }
 
 #[cfg(test)]

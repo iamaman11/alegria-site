@@ -7,6 +7,7 @@ edition = "2021"
 editorial_core = { path = "../editorial_core" }
 runtime_models = { path = "../runtime_models" }
 primitives = { path = "../primitives" }
+projection_contracts = { path = "../projection_contracts" }
 contracts = { path = "../contracts" }
 seo_domain = { path = "../seo_domain" }
 operation_protocol = { path = "../operation_protocol" }

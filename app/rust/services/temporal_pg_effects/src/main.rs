@@ -56,7 +56,10 @@ mod operator_single_step_start_v2;
 mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
+mod raw_source_owner;
+mod truth_review_request_owner;
 mod truth_source_owner;
+mod verified_truth_commit_owner;
 
 // Operator and worker connect directly through the already-linked Temporal SDK.
 // Keep the independently compiled PG owner outside the SEO gateway closure.
@@ -135,10 +138,66 @@ struct PgTruthReviewActivities {
     pool: Arc<PgPool>,
     truth_source: Option<truth_source_owner::TruthSourceReader>,
     manual_editorial: Option<manual_editorial_owner::ManualEditorialOwner>,
+    review_request: Option<truth_review_request_owner::ReviewRequestOwner>,
+    review_submit: Option<truth_review_request_owner::ReviewRequestOwner>,
+    raw_source: Option<raw_source_owner::RawSourceOwner>,
+    verified_commit: Option<verified_truth_commit_owner::VerifiedCommitOwner>,
 }
 
 #[activities]
 impl PgTruthReviewActivities {
+    #[activity(name = "execute_truth_review_request_owner_v1")]
+    async fn execute_truth_review_request_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .review_request
+            .as_ref()
+            .ok_or_else(|| activity_terminal("truth.review.request_owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_truth_review_submit_owner_v1")]
+    async fn execute_truth_review_submit_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .review_submit
+            .as_ref()
+            .ok_or_else(|| activity_terminal("truth.review.submit_owner_not_installed"))?;
+        owner.submit(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_raw_source_registration_owner_v1")]
+    async fn execute_raw_source_registration_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .raw_source
+            .as_ref()
+            .ok_or_else(|| activity_terminal("raw_source.owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_verified_truth_commit_owner_v1")]
+    async fn execute_verified_truth_commit_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .verified_commit
+            .as_ref()
+            .ok_or_else(|| activity_terminal("truth.verified.commit_owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
     #[activity(name = "observe_truth_source_owner_v1")]
     async fn observe_truth_source_owner_v1(
         self: Arc<Self>,
@@ -388,6 +447,15 @@ impl AlegriaOwnerValidateV1Workflow {
         let request = ctx.state(|state| state.immutable_request.clone());
         let validation = if request.operation.id.as_str() == manual_editorial_owner::OPERATION_ID {
             manual_editorial_owner::validate_preflight(&request)
+        } else if matches!(
+            request.operation.id.as_str(),
+            truth_review_request_owner::OPERATION_ID | truth_review_request_owner::SUBMIT_ID
+        ) {
+            truth_review_request_owner::validate_preflight(&request)
+        } else if request.operation.id.as_str() == verified_truth_commit_owner::OPERATION_ID {
+            verified_truth_commit_owner::validate_preflight(&request)
+        } else if request.operation.id.as_str() == raw_source_owner::OPERATION_ID {
+            raw_source_owner::validate_preflight(&request)
         } else {
             validate_pg_owner_v2_preflight(&request)
         };
@@ -412,6 +480,98 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
+        if invocation.checked_dispatch.operation.id.as_str()
+            == truth_review_request_owner::OPERATION_ID
+        {
+            truth_review_request_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_truth_review_request_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if invocation.checked_dispatch.operation.id.as_str()
+            == truth_review_request_owner::SUBMIT_ID
+        {
+            truth_review_request_owner::prepare_submit_invocation(&invocation).map_err(
+                |failure| {
+                    temporalio_sdk::WorkflowTermination::failed_application(
+                        ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                    )
+                },
+            )?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_truth_review_submit_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if invocation.checked_dispatch.operation.id.as_str() == raw_source_owner::OPERATION_ID {
+            raw_source_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_raw_source_registration_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if invocation.checked_dispatch.operation.id.as_str()
+            == verified_truth_commit_owner::OPERATION_ID
+        {
+            verified_truth_commit_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_verified_truth_commit_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
         if invocation.checked_dispatch.operation.id.as_str() == manual_editorial_owner::OPERATION_ID
         {
             manual_editorial_owner::validate_invocation(&invocation).map_err(|error| {
@@ -733,6 +893,55 @@ async fn main() -> Result<()> {
             );
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-truth-review-request-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!(
+                "{}",
+                truth_review_request_owner::catalog_document(&build_id)?
+            );
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--export-truth-review-submit-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!(
+                "{}",
+                truth_review_request_owner::submit_catalog_document(&build_id)?
+            );
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--export-verified-truth-commit-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!(
+                "{}",
+                verified_truth_commit_owner::catalog_document(&build_id)?
+            );
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--prepare-verified-truth-commit") {
+            let tenant = args
+                .next()
+                .context("missing tenant")?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("invalid tenant encoding"))?;
+            let context = args
+                .next()
+                .context("missing context")?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("invalid context encoding"))?;
+            anyhow::ensure!(args.next().is_none(), "unexpected preparation arguments");
+            let input = verified_truth_commit_owner::prepare_input(&tenant, &context).await?;
+            println!("{input}");
+            return Ok(());
+        }
+        if argument == std::ffi::OsStr::new("--export-raw-source-registration-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", raw_source_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-truth-source-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1043,11 +1252,48 @@ async fn main() -> Result<()> {
         manual_editorial.is_none() || generic_enabled,
         "manual editorial requires the existing generic PG owner queue"
     );
+    let review_request =
+        truth_review_request_owner::ReviewRequestOwner::from_env(&pool, client.clone(), &namespace)
+            .await?;
+    anyhow::ensure!(
+        review_request.is_none() || generic_enabled,
+        "Truth review request requires the existing generic PG owner queue"
+    );
+    let review_submit = truth_review_request_owner::ReviewRequestOwner::submit_from_env(
+        &pool,
+        client.clone(),
+        &namespace,
+    )
+    .await?;
+    anyhow::ensure!(
+        review_submit.is_none() || generic_enabled,
+        "Truth review submit requires the existing generic PG owner queue"
+    );
+    let raw_source =
+        raw_source_owner::RawSourceOwner::from_env(&pool, client.clone(), &namespace).await?;
+    anyhow::ensure!(
+        raw_source.is_none() || generic_enabled,
+        "Raw source registration requires the existing generic PG owner queue"
+    );
+    let verified_commit = verified_truth_commit_owner::VerifiedCommitOwner::from_env(
+        &pool,
+        client.clone(),
+        &namespace,
+    )
+    .await?;
+    anyhow::ensure!(
+        verified_commit.is_none() || generic_enabled,
+        "Verified Truth requires the existing generic PG owner queue"
+    );
     let activity_options = WorkerOptions::new(PG_EFFECT_TASK_QUEUE)
         .register_activities(PgTruthReviewActivities {
             pool: Arc::new(pool),
             truth_source,
             manual_editorial,
+            review_request,
+            review_submit,
+            raw_source,
+            verified_commit,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)

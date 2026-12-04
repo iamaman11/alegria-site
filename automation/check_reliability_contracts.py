@@ -27,9 +27,10 @@ TEMPORAL_RUNTIME_SUPPORT = ROOT / "app" / "rust" / "services" / "temporal" / "sr
 LEGACY_SOURCE_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_source_projection_adapter.rs"
 LEGACY_RAW_CRAWL_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "raw_crawl_adapter" / "truth_candidate_mapping.rs"
 CANONICAL_VERIFIED_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "verified_rule_projection_adapter.rs"
-SQLX_VERIFIED_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_seo_adapter" / "projection_runtime_store.rs"
+SQLX_VERIFIED_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "verified_truth_write.rs"
 GENERIC_OUTBOX_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_runtime_outbox_adapter.rs"
-CANONICAL_TRUTH_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_truth_write_adapter.rs"
+CANONICAL_TRUTH_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "verified_truth_state.rs"
+PG_TOMBSTONE_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "verified_truth_projection.rs"
 TRUTH_PREFLIGHT = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_truth_write_adapter" / "preflight.rs"
 NEO4J_SCHEMA_OWNER = ROOT / "app" / "rust" / "crates" / "graph_neo4j" / "src" / "schema.rs"
 NEO4J_CONNECTION_OWNER = ROOT / "app" / "rust" / "crates" / "graph_neo4j" / "src" / "lib.rs"
@@ -238,6 +239,7 @@ def truth_writer_fence_failures(files: dict[Path, str], postgres_outbox: str) ->
         SQLX_VERIFIED_WRITER: ("lock_and_ensure_verified_rules_writable_in_tx", 3),
         GENERIC_OUTBOX_WRITER: ("lock_and_ensure_verified_rules_writable_in_tx", 1),
         CANONICAL_TRUTH_WRITER: ("lock_and_reject_projected_legacy_truth_write_in_tx", 1),
+        PG_TOMBSTONE_WRITER: ("lock_and_ensure_verified_rules_writable_in_tx", 1),
     }
     for path, (call, minimum) in expected.items():
         if files[path].count(call) < minimum:
@@ -248,14 +250,19 @@ def truth_writer_fence_failures(files: dict[Path, str], postgres_outbox: str) ->
         failures.append("standalone verified-rule Outbox writes must be prohibited")
     if "unstaged_global_verified_rule_ids(" not in files[CANONICAL_TRUTH_WRITER]:
         failures.append("canonical Truth writer must detect verified rules missing an atomic Qdrant intent")
-    if "pub(super) fn unstaged_global_verified_rule_ids(" not in files[TRUTH_PREFLIGHT]:
-        failures.append("Truth preflight must own the missing-projection-intent classification")
+    if "pub fn unstaged_global_verified_rule_ids(" not in files[CANONICAL_TRUTH_WRITER]:
+        failures.append("shared Truth preflight must own the missing-projection-intent classification")
+    if "validate_truth_rows(" not in files[TRUTH_PREFLIGHT]:
+        failures.append("legacy Truth preflight must call the shared PG preflight")
+    if "verified_truth_projection::stage_rule_point_deletes_in_tx(" not in files[CANONICAL_TRUTH_WRITER]:
+        failures.append("shared Truth writer must stage projection tombstones before returning")
     return failures
 
 
 def causal_revision_contract_failures(
     schema: str, migration: str, postgres_outbox: str,
     generic_writer: str, canonical_writer: str, sqlx_verified_writer: str,
+    pg_tombstone_writer: str,
 ) -> list[str]:
     """Fail closed on loss of the PostgreSQL-owned causal Outbox ordering.
 
@@ -354,8 +361,17 @@ def causal_revision_contract_failures(
     ))
     if generic_writer.count("verified-rule Qdrant Outbox events require atomic Truth staging") < 2:
         failures.append("both standalone Outbox emitters must reject verified-rule writes")
-    if canonical_writer.count("sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx(tx, &events)") < 2:
-        failures.append("both canonical verified-rule effects must stage via revisioned Outbox transaction")
+    require(canonical_writer, "canonical projection upsert", (
+        "sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx(tx, &events)",
+        "postgres_store::verified_truth_projection::stage_rule_point_deletes_in_tx(tx,",
+    ))
+    require(pg_tombstone_writer, "canonical PG projection tombstone", (
+        "lock_and_ensure_verified_rules_writable_in_tx(tx,",
+        "DELETE FROM kb.qdrant_points",
+        "insert_verified_rule_outbox_in_tx(tx, event)",
+    ))
+    if re.search(r"\.(?:begin|commit|rollback)\s*\(", pg_tombstone_writer):
+        failures.append("PG projection tombstone must remain in the caller transaction")
     if sqlx_verified_writer.count("lock_and_reject_projected_legacy_truth_write_in_tx(") < 2:
         failures.append("standalone verified-rule Truth upsert and demotion must reject projected identities")
     return failures
@@ -742,7 +758,7 @@ def main() -> int:
     truth_paths = (
         LEGACY_SOURCE_WRITER, LEGACY_RAW_CRAWL_WRITER, CANONICAL_VERIFIED_WRITER,
         SQLX_VERIFIED_WRITER, GENERIC_OUTBOX_WRITER,
-        CANONICAL_TRUTH_WRITER, TRUTH_PREFLIGHT,
+        CANONICAL_TRUTH_WRITER, TRUTH_PREFLIGHT, PG_TOMBSTONE_WRITER,
     )
     absent_truth = [path for path in truth_paths if not path.is_file()]
     if absent_truth:
@@ -757,7 +773,7 @@ def main() -> int:
 
     revision_paths = (
         SCHEMA, REVISION_MIGRATION, POSTGRES_OUTBOX,
-        GENERIC_OUTBOX_WRITER, CANONICAL_VERIFIED_WRITER, SQLX_VERIFIED_WRITER,
+        GENERIC_OUTBOX_WRITER, CANONICAL_VERIFIED_WRITER, SQLX_VERIFIED_WRITER, PG_TOMBSTONE_WRITER,
     )
     absent_revision = [path for path in revision_paths if not path.is_file()]
     if absent_revision:

@@ -46,6 +46,7 @@ KINDS = {
     # Never alias provider code to the provider-neutral parent bundle.
     "dataforseo_effects": ("temporal_dataforseo",),
     "editorial_provider": ("temporal_editorial_provider",),
+    "web_owner": ("temporal_web_fetch",),
     # Two independently privileged Acquisition executables built once in the
     # existing architecture owner job: pure Temporal Child and source-only SQL
     # issuer. Each filename is pinned and hash-verified separately at install.

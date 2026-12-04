@@ -10,7 +10,7 @@ from __future__ import annotations
 import unittest
 
 from check_reliability_contracts import (
-    CANONICAL_VERIFIED_WRITER, GENERIC_OUTBOX_WRITER, POSTGRES_OUTBOX,
+    CANONICAL_VERIFIED_WRITER, GENERIC_OUTBOX_WRITER, PG_TOMBSTONE_WRITER, POSTGRES_OUTBOX,
     REVISION_MIGRATION, SCHEMA, SQLX_VERIFIED_WRITER,
     causal_revision_contract_failures,
 )
@@ -19,6 +19,7 @@ from check_reliability_contracts import (
 SOURCES = (
     SCHEMA, REVISION_MIGRATION, POSTGRES_OUTBOX,
     GENERIC_OUTBOX_WRITER, CANONICAL_VERIFIED_WRITER, SQLX_VERIFIED_WRITER,
+    PG_TOMBSTONE_WRITER,
 )
 
 
@@ -44,6 +45,13 @@ class CausalRevisionSourceGuardTests(unittest.TestCase):
              "unsafe_standalone_outbox_emit(&events)"),
             (5, "lock_and_reject_projected_legacy_truth_write_in_tx(",
              "lock_and_ensure_verified_rules_writable_in_tx("),
+            (4, "postgres_store::verified_truth_projection::stage_rule_point_deletes_in_tx(tx,",
+             "unsafe_projection_delete(tx,"),
+            (6, "lock_and_ensure_verified_rules_writable_in_tx(tx,",
+             "unsafe_unlocked_delete(tx,"),
+            (6, "DELETE FROM kb.qdrant_points", "SELECT * FROM kb.qdrant_points"),
+            (6, "insert_verified_rule_outbox_in_tx(tx, event)",
+             "unsafe_outbox_insert(tx, event)"),
         )
         for source_index, original, replacement in mutations:
             with self.subTest(source=SOURCES[source_index].name, removed=original):

@@ -988,7 +988,8 @@ mod site_architect_cli_tests {
         let catalog = site_architect_installed_catalog().unwrap();
         for (id, expected_status) in [
             ("web.public_page.fetch", "source_declared"),
-            ("acquisition.pdf.parse", "planned"),
+            ("acquisition.pdf.parse", "source_declared"),
+            ("publishing.rebuild_impact.detect", "planned"),
         ] {
             let operation: OperationRef = serde_json::from_value(json!({
                 "id": id, "revision": 1
