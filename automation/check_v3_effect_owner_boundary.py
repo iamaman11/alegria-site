@@ -82,8 +82,11 @@ def check_atomic_v1_truth_write(text: str, owner_text: str | None = None) -> lis
     mutation = core if owner_text is None else owner_text
     if owner_text is not None:
         shared = re.search(r"apply_verified_truth_rows_in_tx\(\s*tx\s*,", core)
-        tombstone = re.search(r"stage_rule_point_deletes_in_tx\(\s*tx\s*,", core)
-        if shared is None or tombstone is None or shared.start() >= tombstone.start():
+        replacement = re.search(r"stage_rule_upserts_in_tx\(\s*tx\s*,", core)
+        tombstone = re.search(r"stage_rule_point_deletes_in_tx\(\s*tx\s*,", mutation)
+        reconcile = re.search(r"reconcile_truth_candidate_reviews_in_tx\(\s*tx\s*,", mutation)
+        if (shared is None or replacement is None or shared.start() >= replacement.start()
+                or tombstone is None or reconcile is None or reconcile.start() >= tombstone.start()):
             errors.append("V1 Truth write lost shared PG mutation/projection ordering")
     if not re.search(
         r"reconcile_truth_candidate_reviews_in_tx\s*\(\s*tx\s*,\s*"

@@ -144,15 +144,14 @@ pub struct PreparedTruthRows<'a> {
     pub raw_by_section: &'a BTreeMap<i64, RawSectionRecord>,
 }
 
-/// Projection tombstones are required in the SAME enclosing transaction.
-/// The database's deferred projection guard independently rejects missing
-/// intents for previously projected identities.
+/// The canonical Truth rows and all required tombstones have been staged
+/// in the enclosing transaction. The caller still owns any replacement
+/// upserts, journal/receipt, and COMMIT.
 #[must_use]
 pub struct AppliedTruthRows {
     pub verified_rule_count: usize,
     pub demoted_rule_count: usize,
     pub changed_truth_keys: Vec<String>,
-    pub required_projection_deletes: Vec<String>,
 }
 
 pub async fn apply_verified_truth_rows_in_tx(
@@ -340,12 +339,17 @@ pub async fn apply_verified_truth_rows_in_tx(
     demoted_rule_projection_ids.extend(suppressed_scoped_projection_ids);
     demoted_rule_projection_ids.sort();
     demoted_rule_projection_ids.dedup();
+    crate::verified_truth_projection::stage_rule_point_deletes_in_tx(
+        tx,
+        run_id,
+        &demoted_rule_projection_ids,
+    )
+    .await?;
     changed_truth_keys.sort();
     changed_truth_keys.dedup();
     Ok(AppliedTruthRows {
         verified_rule_count,
         demoted_rule_count,
         changed_truth_keys,
-        required_projection_deletes: demoted_rule_projection_ids,
     })
 }

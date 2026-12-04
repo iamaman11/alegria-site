@@ -208,13 +208,6 @@ async fn apply_verified_truth_state_in_tx(
         &staged_upserts,
     )
     .await?;
-    verified_rule_projection_adapter::stage_rule_point_deletes_in_tx(
-        tx,
-        run_id,
-        context_key,
-        &applied.required_projection_deletes,
-    )
-    .await?;
     if let Some(embeddings) = projection_embeddings {
         verified_rule_projection_adapter::stage_rule_upserts_in_tx(
             tx,
