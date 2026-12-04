@@ -3,10 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::generated::alegria::temporal::v1::{
-    GlobalSiteReconcileInputPayload, GraphPlanningContextState, LinkRecommendationState,
-    PageNodeState, SeoScopePayload,
+    CannibalizationConflictState, GlobalSiteReconcileInputPayload, GraphPlanningContextState,
+    IaBuildOutputPayload, LinkRecommendOutputPayload, LinkRecommendationState,
+    PageBlueprintState, PageNodeState, SeoScopePayload,
 };
-use operation_protocol::{ArtifactSchema, Operation, OperationContract, OwnerPureOperation};
+use operation_protocol::{
+    ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+    OwnerPureOperation,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +18,7 @@ use crate::owner_pure_operations::{
     IaBuildOutputV1, LinkPlanOutputV1, PlannedLinkV1, PlannedPageV1, PlanningScopeV1,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteSnapshotV1 {
     pub scope: PlanningScopeV1,
@@ -24,7 +28,7 @@ pub struct SiteSnapshotV1 {
     pub published_page_keys: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteReconcileInputV1 {
     pub tree: IaBuildOutputV1,
@@ -35,7 +39,7 @@ pub struct SiteReconcileInputV1 {
 /// The change set carries the original snapshot and desired input so that a
 /// later authoritative writer can re-read the database and recompute it.
 /// A caller-provided snapshot is not a trusted revision fence by itself.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteChangesV1 {
     pub source: SiteReconcileInputV1,
@@ -126,7 +130,9 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
                 "candidate"
                     | "planned"
                     | "blocked"
-                    | "active"
+                    | "draft_ready"
+                    | "review_required"
+                    | "approved"
                     | "published"
                     | "deprecated"
                     | "stale"
@@ -198,7 +204,7 @@ fn validate_links(
             || !(0.0..=1.0).contains(&link.graph_confidence)
             || !matches!(
                 link.status.as_str(),
-                "candidate" | "accepted" | "deprecated" | "rejected" | "expired"
+                "candidate" | "accepted" | "applied" | "deprecated" | "rejected" | "expired"
             )
         {
             return Err(SiteReconcileFailureV1::InvalidLinks);
@@ -297,7 +303,10 @@ impl OwnerPureOperation for ReconcileSite {
         }
         let protected = |key: &str, page: &PlannedPageV1| {
             published.contains(key)
-                || matches!(page.lifecycle_state.as_str(), "active" | "published")
+                || matches!(
+                    page.lifecycle_state.as_str(),
+                    "draft_ready" | "review_required" | "approved" | "published"
+                )
         };
         for (key, page) in &prior {
             if protected(key, page) {
@@ -323,7 +332,10 @@ impl OwnerPureOperation for ReconcileSite {
             }
         }
         for (key, page) in &desired {
-            if matches!(page.lifecycle_state.as_str(), "active" | "published")
+            if matches!(
+                    page.lifecycle_state.as_str(),
+                    "draft_ready" | "review_required" | "approved" | "published"
+                )
                 && prior.get(key) != Some(page)
             {
                 return Err(F::PublishedIdentityChanged);
@@ -374,11 +386,17 @@ impl OwnerPureOperation for ReconcileSite {
         let retired_page_keys = prior
             .iter()
             .filter(|(key, page)| {
-                !desired.contains_key(*key)
+                !desired.is_empty()
+                    && !desired.contains_key(*key)
                     && matches!(
                         page.lifecycle_state.as_str(),
                         "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
                     )
+                    && (seo_domain::page_readiness::is_opaque_topic_identifier(&page.canonical_slug)
+                        || page
+                            .canonical_url_path
+                            .split('/')
+                            .any(seo_domain::page_readiness::is_opaque_topic_identifier))
             })
             .map(|(key, _)| (*key).to_owned())
             .collect();
@@ -391,6 +409,203 @@ impl OwnerPureOperation for ReconcileSite {
             conflict_keys: result.cannibalization_conflict_keys,
         })
     }
+}
+
+/// Independent effect; the writer must re-read and compare the actual
+/// canonical snapshot under its transaction fence. A pure change set does
+/// not confer write authority, and may be supplied independently.
+pub struct CommitSitePlan;
+
+pub const SITE_PLAN_COMMIT_EFFECT_V1: &str = "postgres.site_plan.commit";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SitePlanReceiptV1 {
+    pub receipt_id: String,
+    pub scope_signature: String,
+    pub changes_sha256: String,
+    pub page_count: u32,
+    pub link_count: u32,
+    pub retired_page_count: u32,
+    /// Suppressed IA candidates have no canonical page row and cannot be
+    /// inserted into the FK-backed conflict table. Retain their diagnostics.
+    pub diagnostic_conflict_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SitePlanCommitFailureV1 {
+    InvalidChanges,
+    StaleSnapshot,
+    ScopeDenied,
+    PublishedIdentityChanged,
+    PersistenceUnavailable,
+}
+
+impl std::fmt::Display for SitePlanCommitFailureV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "planning.site_plan.commit: {self:?}")
+    }
+}
+
+impl std::error::Error for SitePlanCommitFailureV1 {}
+
+impl Operation for CommitSitePlan {
+    type Input = SiteChangesV1;
+    type Output = SitePlanReceiptV1;
+    type Failure = SitePlanCommitFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "planning.site_plan.commit".into(),
+                revision: 1,
+            },
+            owner: "postgres_store".into(),
+            inputs: BTreeMap::from([("changes".into(), schema("planning.site_changes"))]),
+            outputs: BTreeMap::from([("receipt".into(), schema("planning.plan_receipt"))]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from([EffectId::from(SITE_PLAN_COMMIT_EFFECT_V1)]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
+}
+
+/// The only mapper to the existing canonical IA and link persistence
+/// functions. A worker cannot pass through an authored mutation decision.
+pub struct PreparedSitePlanV1 {
+    pub scope_signature: String,
+    pub ia: IaBuildOutputPayload,
+    pub links: LinkRecommendOutputPayload,
+    pub retired_page_keys: Vec<String>,
+    pub diagnostic_conflict_keys: Vec<String>,
+}
+
+fn normalized_snapshot(
+    snapshot: &SiteSnapshotV1,
+) -> Result<SiteSnapshotV1, SitePlanCommitFailureV1> {
+    let scope = crate::seo_identity::derive_scope_from_payload(&SeoScopePayload::from(&snapshot.scope))
+        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
+    let mut snapshot = snapshot.clone();
+    snapshot.scope = PlanningScopeV1 {
+        market: scope.market,
+        locale: scope.locale,
+        country_code: scope.country_code,
+        visa_type: scope.visa_type,
+        applicant_profile: scope.applicant_profile,
+        raw_scope_tuple: Some(scope.raw_scope_tuple),
+        scope_signature: Some(scope.scope_signature),
+    };
+    snapshot.tree.page_nodes.sort_by(|a, b| a.page_node_key.cmp(&b.page_node_key));
+    snapshot.tree.page_blueprints.sort_by(|a, b| a.blueprint_key.cmp(&b.blueprint_key));
+    snapshot.tree.cannibalization_conflicts.sort_by(|a, b| a.conflict_key.cmp(&b.conflict_key));
+    snapshot.links.links.sort_by(|a, b| a.key.cmp(&b.key));
+    snapshot.published_page_keys.sort();
+    Ok(snapshot)
+}
+
+pub fn prepare_site_plan_write(
+    changes: &SiteChangesV1,
+    actual_current: &SiteSnapshotV1,
+) -> Result<PreparedSitePlanV1, SitePlanCommitFailureV1> {
+    use SitePlanCommitFailureV1 as F;
+    let recomputed = ReconcileSite::evaluate(&changes.source).map_err(|failure| {
+        if failure == SiteReconcileFailureV1::PublishedIdentityChanged {
+            F::PublishedIdentityChanged
+        } else {
+            F::InvalidChanges
+        }
+    })?;
+    if &recomputed != changes {
+        return Err(F::InvalidChanges);
+    }
+    let actual = normalized_snapshot(actual_current)?;
+    if normalized_snapshot(&changes.source.current)? != actual {
+        return Err(F::StaleSnapshot);
+    }
+
+    // Parent FK insertion order must depend on actual hierarchy, not the
+    // lexical hash or caller-provided hierarchy depth.
+    let pages: BTreeMap<_, _> = changes
+        .tree
+        .page_nodes
+        .iter()
+        .map(|page| (page.page_node_key.as_str(), page))
+        .collect();
+    let mut ordered = Vec::with_capacity(pages.len());
+    let mut inserted = BTreeSet::new();
+    while ordered.len() < pages.len() {
+        let start = ordered.len();
+        for (key, page) in &pages {
+            if !inserted.contains(key)
+                && (page.parent_page_node_key.is_empty()
+                    || inserted.contains(page.parent_page_node_key.as_str()))
+            {
+                inserted.insert(*key);
+                ordered.push(wire_page(page));
+            }
+        }
+        if ordered.len() == start {
+            return Err(F::InvalidChanges);
+        }
+    }
+
+    let existing_keys: BTreeSet<_> = actual
+        .tree
+        .page_nodes
+        .iter()
+        .map(|page| page.page_node_key.as_str())
+        .chain(pages.keys().copied())
+        .collect();
+    let mut conflict_rows = Vec::new();
+    let mut diagnostic_conflict_keys = Vec::new();
+    for conflict in &changes.tree.cannibalization_conflicts {
+        if conflict.page_key_a == conflict.page_key_b
+            || !existing_keys.contains(conflict.page_key_a.as_str())
+            || !existing_keys.contains(conflict.page_key_b.as_str())
+        {
+            diagnostic_conflict_keys.push(conflict.conflict_key.clone());
+            continue;
+        }
+        conflict_rows.push(CannibalizationConflictState {
+            conflict_key: conflict.conflict_key.clone(),
+            scope_signature: conflict.scope_signature.clone(),
+            page_key_a: conflict.page_key_a.clone(),
+            page_key_b: conflict.page_key_b.clone(),
+            conflict_reason: conflict.conflict_reason.clone(),
+            severity: conflict.severity.clone(),
+            status: conflict.status.clone(),
+        });
+    }
+    diagnostic_conflict_keys.sort();
+    Ok(PreparedSitePlanV1 {
+        scope_signature: actual.scope.scope_signature.ok_or(F::InvalidChanges)?,
+        ia: IaBuildOutputPayload {
+            page_nodes: ordered,
+            page_blueprints: changes
+                .tree
+                .page_blueprints
+                .iter()
+                .map(|blueprint| PageBlueprintState {
+                    blueprint_key: blueprint.blueprint_key.clone(),
+                    page_type_key: blueprint.page_type_key.clone(),
+                    dominant_intent: blueprint.dominant_intent.clone(),
+                    scope_class: blueprint.scope_class.clone(),
+                    blueprint_version: blueprint.blueprint_version,
+                    status: blueprint.status.clone(),
+                    required_sections: blueprint.required_sections.clone(),
+                    title_pattern: blueprint.title_pattern.clone(),
+                    canonical_url_family: blueprint.canonical_url_family.clone(),
+                })
+                .collect(),
+            cannibalization_conflicts: conflict_rows,
+        },
+        links: LinkRecommendOutputPayload {
+            link_recommendations: changes.links.links.iter().map(wire_link).collect(),
+        },
+        retired_page_keys: changes.retired_page_keys.clone(),
+        diagnostic_conflict_keys,
+    })
 }
 
 #[cfg(test)]
@@ -488,6 +703,37 @@ mod tests {
             ReconcileSite::evaluate(&value).unwrap_err(),
             SiteReconcileFailureV1::PublishedIdentityChanged
         );
+    }
+
+    #[test]
+    fn plan_commit_contract_recomputes_changes_and_pins_actual_snapshot() {
+        let input = input();
+        let changes = ReconcileSite::evaluate(&input).unwrap();
+        let contract = CommitSitePlan::contract();
+        assert_eq!(
+            contract.inputs[&"changes".into()],
+            ReconcileSite::contract().outputs[&"changes".into()]
+        );
+        assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
+        let prepared = prepare_site_plan_write(&changes, &input.current).unwrap();
+        assert_eq!(prepared.ia.page_nodes.len(), 2);
+        assert!(prepared.ia.page_nodes[0].parent_page_node_key.is_empty());
+        assert_eq!(
+            prepared.ia.page_nodes[1].parent_page_node_key,
+            prepared.ia.page_nodes[0].page_node_key
+        );
+        let mut forged = changes.clone();
+        forged.tree.page_nodes[0].canonical_slug = "forged".into();
+        assert!(matches!(
+            prepare_site_plan_write(&forged, &input.current),
+            Err(SitePlanCommitFailureV1::InvalidChanges)
+        ));
+        let mut actual = input.current.clone();
+        actual.tree = input.tree.clone();
+        assert!(matches!(
+            prepare_site_plan_write(&changes, &actual),
+            Err(SitePlanCommitFailureV1::StaleSnapshot)
+        ));
     }
 
     #[test]

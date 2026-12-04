@@ -663,7 +663,10 @@ mod tests {
             DataForSeoGoogleOrganicSearchV1::contract().outputs[&OUTPUT_PORT.into()]
         );
         assert_eq!(contract.owner.as_str(), "postgres_store");
-        assert_eq!(contract.effects, BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)]));
+        assert_eq!(
+            contract.effects,
+            BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)])
+        );
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
         let mut discovery = DataForSeoGoogleOrganicSearchOutputV1 {
             schema_revision: SCHEMA_REVISION,

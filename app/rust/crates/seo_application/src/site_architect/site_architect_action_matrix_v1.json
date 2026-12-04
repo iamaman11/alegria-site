@@ -100,10 +100,10 @@
     "knowledge.canonical_enrich@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
     "knowledge.verified_rules.load@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
     "planning.site_reconcile@1": "app/rust/crates/seo_steps/src/site_reconcile_operation.rs",
-    "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs"
+    "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    "planning.site_plan.commit@1": "app/rust/crates/seo_steps/src/site_reconcile_operation.rs"
   },
   "proposed_ports": {
-    "planning.site_plan.commit@1": {"inputs": {"changes": {"id": "planning.site_changes", "revision": 1}}, "outputs": {"receipt": {"id": "planning.plan_receipt", "revision": 1}}},
     "cms.review.request@1": {"inputs": {"revision": {"id": "editorial.revision", "revision": 1}, "assessment": {"id": "editorial.admissibility", "revision": 1}}, "outputs": {"request": {"id": "cms.review_request", "revision": 1}}},
     "cms.review.decision.check@1": {"inputs": {"request": {"id": "cms.review_request", "revision": 1}, "decision": {"id": "cms.editor_decision", "revision": 1}}, "outputs": {"decision": {"id": "cms.checked_decision", "revision": 1}}},
     "cms.review.decision.commit@1": {"inputs": {"decision": {"id": "cms.checked_decision", "revision": 1}}, "outputs": {"receipt": {"id": "cms.decision_receipt", "revision": 1}}},

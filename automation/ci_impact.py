@@ -351,6 +351,8 @@ PLANNING_ATOMICITY_PATHS = {
     "app/rust/crates/integration_harness/src/tests/provider_runtime_surface_tests.rs",
     "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
     "app/rust/crates/integration_pg_app_e2e/src/tests/planning_atomic_pg_tests.rs",
+    "app/rust/crates/infrastructure/src/adapters/sqlx_seo_adapter/site_plan_commit.rs",
+    "app/rust/crates/seo_steps/src/site_reconcile_operation.rs",
 }
 
 
@@ -1808,7 +1810,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("one_step_grant_pg_v1", "one_step_grant_pg_", 1),
     ),
     "pg_app_cms": (("cms_review_revision", "cms_revision_", 4),),
-    "pg_app_planning": (("planning_atomicity", "planning_atomic_", 6),),
+    "pg_app_planning": (("planning_atomicity", "planning_atomic_", 7),),
     "pg_app_delivery": (
         ("draft_qa_pg_persistence", "draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft", 1),
         ("publishing_a17", "publishing_a17_postgres_outbox_http_faults_and_recovery", 1),

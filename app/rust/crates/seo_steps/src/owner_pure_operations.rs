@@ -187,7 +187,7 @@ impl OwnerPureOperation for ExtractProceduralRules {
 
 // PL-02: SERP query normalization is an independent pure algorithm. It does
 // not read the Google API or infer that a SERP result was fetched or verified.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanningScopeV1 {
     pub market: String,

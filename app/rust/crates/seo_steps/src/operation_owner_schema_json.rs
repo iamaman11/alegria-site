@@ -145,7 +145,8 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
 
 use crate::owner_pure_operations::{IaBuildOutputV1, LinkPlanOutputV1};
 use crate::site_reconcile_operation::{
-    ReconcileSite, SiteChangesV1, SiteReconcileFailureV1, SiteReconcileInputV1, SiteSnapshotV1,
+    CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1,
+    SiteReconcileFailureV1, SiteReconcileInputV1, SiteSnapshotV1,
 };
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 
@@ -170,7 +171,9 @@ pub fn execute_site_reconcile_ports(
         let bytes = ports
             .get(&PortId::from(name))
             .ok_or(SeoStepsPureWireError::InvalidInput)?;
-        serde_json::from_slice(bytes).map_err(|_| SeoStepsPureWireError::InvalidInput)
+        let value = operation_protocol::decode_unique_schema_json(bytes)
+            .map_err(|_| SeoStepsPureWireError::InvalidInput)?;
+        serde_json::from_value(value).map_err(|_| SeoStepsPureWireError::InvalidInput)
     }
     let input = SiteReconcileInputV1 {
         tree: decode(ports, "tree")?,
@@ -232,6 +235,28 @@ fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaEr
         )?,
     }
     .seal(&contract)
+}
+
+/// Effect descriptor belongs to the PostgreSQL writer, not the pure catalog.
+pub fn site_plan_commit_owner_schema(
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    owner_schema::<CommitSitePlan>(descriptor::<SitePlanCommitFailureV1>(
+        &ArtifactSchema {
+            id: "planning.site_plan_commit_failure".into(),
+            revision: 1,
+        },
+        WireRole::SerializeFailure,
+    )?)
+}
+
+/// Strict typed wire ingress for the independent PG writer.
+pub fn decode_site_plan_changes(bytes: &[u8]) -> Result<SiteChangesV1, SitePlanCommitFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(SitePlanCommitFailureV1::InvalidChanges);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
+    serde_json::from_value(value).map_err(|_| SitePlanCommitFailureV1::InvalidChanges)
 }
 
 pub fn seo_steps_owner_schemas(
