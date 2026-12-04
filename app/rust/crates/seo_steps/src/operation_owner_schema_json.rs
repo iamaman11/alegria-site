@@ -164,17 +164,29 @@ pub fn execute_publishing_pure_ports(
     operation: &OperationRef,
     ports: &BTreeMap<PortId, Vec<u8>>,
 ) -> Result<(&'static str, Vec<u8>), SeoStepsPureWireError> {
-    let bytes = ports.values().try_fold(0usize, |total, input| total.checked_add(input.len()));
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
     if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
         return Err(SeoStepsPureWireError::InputTooLarge);
     }
-    fn decode<T: DeserializeOwned>(ports: &BTreeMap<PortId, Vec<u8>>, name: &str) -> Result<T, SeoStepsPureWireError> {
-        decode_cms_port(ports.get(&PortId::from(name)).ok_or(SeoStepsPureWireError::InvalidInput)?)
-            .map_err(|_| SeoStepsPureWireError::InvalidInput)
+    fn decode<T: DeserializeOwned>(
+        ports: &BTreeMap<PortId, Vec<u8>>,
+        name: &str,
+    ) -> Result<T, SeoStepsPureWireError> {
+        decode_cms_port(
+            ports
+                .get(&PortId::from(name))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)
     }
     let failure = |failure: PublishingFailureV1| {
         serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
-            SeoStepsPureWireError::DomainFailure { operation: operation.clone(), failure_json }
+            SeoStepsPureWireError::DomainFailure {
+                operation: operation.clone(),
+                failure_json,
+            }
         })
     };
     if operation == &ValidatePublishingPreview::contract().reference && ports.len() == 1 {
@@ -195,7 +207,10 @@ pub fn execute_publishing_pure_ports(
 
 fn publishing_failure_schema() -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
     descriptor::<PublishingFailureV1>(
-        &ArtifactSchema { id: "publishing.failure".into(), revision: 1 },
+        &ArtifactSchema {
+            id: "publishing.failure".into(),
+            revision: 1,
+        },
         WireRole::SerializeFailure,
     )
 }
@@ -209,17 +224,31 @@ fn publishing_rebuild_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSche
         owner: contract.owner.clone(),
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([
-            ("change".into(), descriptor::<PublishingSourceChangeV1>(
-                &contract.inputs[&PortId::from("change")], WireRole::DeserializeInput)?),
-            ("lineage".into(), descriptor::<PublishingArtifactLineageV1>(
-                &contract.inputs[&PortId::from("lineage")], WireRole::DeserializeInput)?),
+            (
+                "change".into(),
+                descriptor::<PublishingSourceChangeV1>(
+                    &contract.inputs[&PortId::from("change")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+            (
+                "lineage".into(),
+                descriptor::<PublishingArtifactLineageV1>(
+                    &contract.inputs[&PortId::from("lineage")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
         ]),
-        outputs: BTreeMap::from([
-            ("impact".into(), descriptor::<PublishingRebuildImpactV1>(
-                &contract.outputs[&PortId::from("impact")], WireRole::SerializeOutput)?),
-        ]),
+        outputs: BTreeMap::from([(
+            "impact".into(),
+            descriptor::<PublishingRebuildImpactV1>(
+                &contract.outputs[&PortId::from("impact")],
+                WireRole::SerializeOutput,
+            )?,
+        )]),
         failure: publishing_failure_schema()?,
-    }.seal(&contract)
+    }
+    .seal(&contract)
 }
 
 /// The CMS check is a two-port pure evaluation, never a persisted decision.

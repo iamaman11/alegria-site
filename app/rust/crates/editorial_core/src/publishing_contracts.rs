@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use operation_protocol::{ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef};
+use operation_protocol::{
+    ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -315,7 +317,11 @@ impl Operation for CheckPublishingRelease {
         publishing_contract(
             "publishing.release.check",
             "postgres_store",
-            &[("approved", "cms.approved_revision"), ("artifact", "publishing.release_artifact"), ("preview", "publishing.preview_assessment")],
+            &[
+                ("approved", "cms.approved_revision"),
+                ("artifact", "publishing.release_artifact"),
+                ("preview", "publishing.preview_assessment"),
+            ],
             ("admission", "publishing.release_admission"),
             Some("postgres.publication.admission"),
         )
@@ -333,7 +339,10 @@ impl Operation for DeliverPublishingRelease {
         publishing_contract(
             "publishing.release.deliver",
             "publication_runtime",
-            &[("admission", "publishing.release_admission"), ("artifact", "publishing.release_artifact")],
+            &[
+                ("admission", "publishing.release_admission"),
+                ("artifact", "publishing.release_artifact"),
+            ],
             ("delivery", "publishing.delivery_receipt"),
             Some("publication.deliver"),
         )
@@ -351,7 +360,10 @@ impl Operation for VerifyPublishingRelease {
         publishing_contract(
             "publishing.release.verify",
             "publication_runtime",
-            &[("delivery", "publishing.delivery_receipt"), ("artifact", "publishing.release_artifact")],
+            &[
+                ("delivery", "publishing.delivery_receipt"),
+                ("artifact", "publishing.release_artifact"),
+            ],
             ("proof", "publishing.release_verification"),
             Some("publication.readback"),
         )
@@ -369,10 +381,12 @@ impl Operation for RollbackPublishingRelease {
         publishing_contract(
             "publishing.release.rollback",
             "publication_runtime",
-            &[("delivery", "publishing.delivery_receipt"), ("previous", "publishing.verified_release")],
+            &[
+                ("delivery", "publishing.delivery_receipt"),
+                ("previous", "publishing.verified_release"),
+            ],
             ("receipt", "publishing.rollback_receipt"),
             Some("publication.rollback"),
         )
     }
 }
-

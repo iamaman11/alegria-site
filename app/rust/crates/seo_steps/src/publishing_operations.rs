@@ -2,16 +2,16 @@
 //! current CMS authority remain independent effect-owner responsibilities.
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use editorial_core::operation_owner_schema_json::publishing_candidate_hash;
 pub use editorial_core::cms_review_contracts::CmsRevisionIdentityV1;
+pub use editorial_core::operation_owner_schema_json::publishing_candidate_hash;
 use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
+use editorial_core::publishing_contracts::publishing_contract;
 pub use editorial_core::publishing_contracts::{
     PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1, PublishedPageLineageV1,
     PublishingArtifactLineageV1, PublishingFailureV1, PublishingPageImpactV1,
     PublishingRebuildImpactV1, PublishingRebuildInputV1, PublishingSourceChangeV1,
     ReleaseArtifactV1, ReleasePreviewPageV1, RenderedCandidateV1, RenderedReleaseFileV1,
 };
-use editorial_core::publishing_contracts::publishing_contract;
 use operation_protocol::{owner_content_hash, Operation, OperationContract, OwnerPureOperation};
 use seo_domain::render_preview::{validate_render_preview, RenderedPage};
 
@@ -26,7 +26,10 @@ fn key(value: &str) -> bool {
 }
 
 fn digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn relative_path(value: &str) -> bool {
@@ -35,10 +38,7 @@ fn relative_path(value: &str) -> bool {
         && !value.contains(['\\', ':', '?', '#', '%', '<', '>', '"', '|', '*'])
         && !value.chars().any(|c| c.is_control() || c.is_whitespace())
         && value.split('/').all(|segment| {
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && !segment.ends_with('.')
+            !segment.is_empty() && segment != "." && segment != ".." && !segment.ends_with('.')
         })
 }
 
@@ -55,7 +55,9 @@ fn safe_origin(value: &str) -> bool {
         !host.is_empty()
             && host.len() <= 253
             && host.contains('.')
-            && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
     })
 }
 
@@ -103,7 +105,9 @@ impl OwnerPureOperation for ValidatePublishingPreview {
         let mut files = BTreeMap::new();
         let mut casefold = BTreeSet::new();
         for file in &candidate.files {
-            if !relative_path(&file.relative_path) || !casefold.insert(file.relative_path.to_ascii_lowercase()) {
+            if !relative_path(&file.relative_path)
+                || !casefold.insert(file.relative_path.to_ascii_lowercase())
+            {
                 return Err(F::InvalidPath);
             }
             if owner_content_hash(file.content.as_bytes()) != file.content_hash {
@@ -133,14 +137,18 @@ impl OwnerPureOperation for ValidatePublishingPreview {
                 }
                 contains_approved = true;
             }
-            let html = files.get(page.relative_path.as_str()).ok_or(F::ContentMismatch)?;
+            let html = files
+                .get(page.relative_path.as_str())
+                .ok_or(F::ContentMismatch)?;
             let canonical = if page.canonical_url_path == "/" {
                 "/"
             } else {
                 page.canonical_url_path.trim_end_matches('/')
             };
-            let canonical_url = format!("{}{}", candidate.base_url, canonical).replace('&', "&amp;");
-            canonical_mismatch |= !html.contains(&format!("<link rel=\"canonical\" href=\"{canonical_url}\""));
+            let canonical_url =
+                format!("{}{}", candidate.base_url, canonical).replace('&', "&amp;");
+            canonical_mismatch |=
+                !html.contains(&format!("<link rel=\"canonical\" href=\"{canonical_url}\""));
             let mut required = BTreeSet::new();
             for path in &page.required_link_paths {
                 if page_path(path).is_none() || !required.insert(path.as_str()) {
@@ -160,7 +168,10 @@ impl OwnerPureOperation for ValidatePublishingPreview {
             });
         }
         if !contains_approved
-            || files.keys().filter(|path| path.ends_with(".html")).any(|path| !paths.iter().any(|preview| preview.as_str() == *path))
+            || files
+                .keys()
+                .filter(|path| path.ends_with(".html"))
+                .any(|path| !paths.iter().any(|preview| preview.as_str() == *path))
         {
             return Err(F::IdentityMismatch);
         }
@@ -216,7 +227,9 @@ impl Operation for DetectPublishingRebuildImpact {
 impl OwnerPureOperation for DetectPublishingRebuildImpact {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
         use PublishingFailureV1 as F;
-        if input.change.changed_dependency_keys.len() > MAX_KEYS || input.lineage.pages.len() > MAX_KEYS {
+        if input.change.changed_dependency_keys.len() > MAX_KEYS
+            || input.lineage.pages.len() > MAX_KEYS
+        {
             return Err(F::InputTooLarge);
         }
         let mut changed = BTreeSet::new();
@@ -241,8 +254,10 @@ impl OwnerPureOperation for DetectPublishingRebuildImpact {
                     return Err(F::InvalidInput);
                 }
             }
-            let matched_dependencies = changed.intersection(&dependencies)
-                .map(|dependency| (*dependency).to_owned()).collect::<Vec<_>>();
+            let matched_dependencies = changed
+                .intersection(&dependencies)
+                .map(|dependency| (*dependency).to_owned())
+                .collect::<Vec<_>>();
             if matched_dependencies.is_empty() {
                 continue;
             }
@@ -256,7 +271,11 @@ impl OwnerPureOperation for DetectPublishingRebuildImpact {
                 priority,
             });
         }
-        impacts.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.page_node_key.cmp(&b.page_node_key)));
+        impacts.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then(a.page_node_key.cmp(&b.page_node_key))
+        });
         Ok(PublishingRebuildImpactV1 {
             impacts,
             evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
@@ -306,23 +325,47 @@ mod tests {
         let input = artifact(html);
         let result = ValidatePublishingPreview::evaluate(&input).unwrap();
         assert_eq!(result.status, PreviewStatusV1::ConditionallyReady);
-        assert_eq!(result.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
-        let blocked = ValidatePublishingPreview::evaluate(&artifact(&html.replace("href=\"/target\"", "href=\"/other\""))).unwrap();
+        assert_eq!(
+            result.evidence_basis,
+            EditorialContractEvidenceV1::CallerSupplied
+        );
+        let blocked = ValidatePublishingPreview::evaluate(&artifact(
+            &html.replace("href=\"/target\"", "href=\"/other\""),
+        ))
+        .unwrap();
         assert_eq!(blocked.status, PreviewStatusV1::Blocked);
-        assert!(blocked.diagnostics.iter().any(|x| x.code == "missing_rendered_related_links"));
+        assert!(blocked
+            .diagnostics
+            .iter()
+            .any(|x| x.code == "missing_rendered_related_links"));
         let mut forged = input;
         forged.candidate.files[0].content.push_str("changed");
-        assert_eq!(ValidatePublishingPreview::evaluate(&forged), Err(PublishingFailureV1::ContentMismatch));
+        assert_eq!(
+            ValidatePublishingPreview::evaluate(&forged),
+            Err(PublishingFailureV1::ContentMismatch)
+        );
     }
 
     #[test]
     fn exact_dependency_intersection_and_existing_trigger_policy() {
         let input = PublishingRebuildInputV1 {
-            change: PublishingSourceChangeV1 { changed_dependency_keys: vec!["template:timing".into()] },
-            lineage: PublishingArtifactLineageV1 { pages: vec![
-                PublishedPageLineageV1 { page_node_key: "one".into(), revision_id: "v1".into(), dependency_keys: vec!["template:timing".into()] },
-                PublishedPageLineageV1 { page_node_key: "two".into(), revision_id: "v2".into(), dependency_keys: vec!["truth:other".into()] },
-            ]},
+            change: PublishingSourceChangeV1 {
+                changed_dependency_keys: vec!["template:timing".into()],
+            },
+            lineage: PublishingArtifactLineageV1 {
+                pages: vec![
+                    PublishedPageLineageV1 {
+                        page_node_key: "one".into(),
+                        revision_id: "v1".into(),
+                        dependency_keys: vec!["template:timing".into()],
+                    },
+                    PublishedPageLineageV1 {
+                        page_node_key: "two".into(),
+                        revision_id: "v2".into(),
+                        dependency_keys: vec!["truth:other".into()],
+                    },
+                ],
+            },
         };
         let result = DetectPublishingRebuildImpact::evaluate(&input).unwrap();
         assert_eq!(result.impacts.len(), 1);
@@ -331,7 +374,13 @@ mod tests {
         assert_eq!(result.impacts[0].trigger_type, "template_change");
         assert_eq!(result.impacts[0].priority, 1);
         let mut duplicate = input;
-        duplicate.lineage.pages.push(duplicate.lineage.pages[0].clone());
-        assert_eq!(DetectPublishingRebuildImpact::evaluate(&duplicate), Err(PublishingFailureV1::InvalidInput));
+        duplicate
+            .lineage
+            .pages
+            .push(duplicate.lineage.pages[0].clone());
+        assert_eq!(
+            DetectPublishingRebuildImpact::evaluate(&duplicate),
+            Err(PublishingFailureV1::InvalidInput)
+        );
     }
 }

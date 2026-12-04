@@ -21,8 +21,7 @@ use operation_protocol::{
 };
 use seo_steps::operation_owner_schema_json::{
     execute_cms_decision_check_ports, execute_publishing_pure_ports, execute_seo_steps_pure,
-    execute_site_reconcile_ports,
-    seo_steps_owner_schemas, validate_seo_steps_pure_input,
+    execute_site_reconcile_ports, seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, CheckCmsReviewDecision, PrepareOpportunityInput,
@@ -194,7 +193,9 @@ fn execute_checked(
             ("decision", execute_cms_decision_check_ports(&inputs))
         } else if publishing_pure_owner(&checked.operation) {
             let (port, output) = execute_publishing_pure_ports(&checked.operation, &inputs)
-                .map_err(|error| anyhow::anyhow!("publishing pure execution rejected: {error:?}"))?;
+                .map_err(|error| {
+                    anyhow::anyhow!("publishing pure execution rejected: {error:?}")
+                })?;
             (port, Ok(output))
         } else {
             ("changes", execute_site_reconcile_ports(&inputs))
