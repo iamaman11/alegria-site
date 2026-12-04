@@ -228,8 +228,12 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
          CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {registration_reader} LOGIN NOINHERIT PASSWORD '{password}';
          GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{registration_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.read_raw_source_capture_v1(uuid,text,text,text,bytea,bytea)
+         GRANT EXECUTE ON FUNCTION pipeline.read_raw_source_capture_v1(uuid,text,text,text,bytea,bytea),
+            pipeline.record_raw_source_registration_v1(uuid,text,text,text,text,text,bytea,bytea,bigint)
             TO {registration_reader};
+         GRANT USAGE ON SCHEMA raw TO {registration_reader};
+         GRANT INSERT,SELECT ON raw.pages,raw.sections TO {registration_reader};
+         GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO {registration_reader};
          GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
          GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
          GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {governance};"
@@ -306,8 +310,37 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         let second=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
         assert_eq!(second,("uncertain".into(),None,None,None));
         assert!(begin(source,&Uuid::new_v4().to_string()).fetch_one(&owner_pool).await.is_err());
-        // SQL receipt is an opaque byte fence, not a source attestation.
-        let fixture=b"SQL-only receipt fixture; no HTTPS or Temporal success".to_vec();
+        // A SQL-only fixture, NOT successful HTTPS or Temporal History.
+        // Typed bytes allow us to test the downstream transaction boundary;
+        // the production worker must still reject unverified History.
+        let html="<h1>Fee</h1><p>Consular fee is 35 EUR</p>";
+        let content_hash=operation_protocol::owner_content_hash(html.as_bytes());
+        let page_fixture=serde_json::json!({
+            "tenant_id":tenant,"source_url":"https://example.org/",
+            "final_url":"https://example.org/","content_hash":content_hash,
+            "body_bytes":html.len(),"snapshot_key":"sql-fixture-not-archive",
+            "evidence_key":"sql-fixture-not-evidence",
+            "robots_evidence_hash":"b".repeat(64),"redirect_chain_hash":"c".repeat(64),
+            "captured_at_utc":"2026-12-04T00:00:00Z",
+        });
+        let fixture=if operation=="web.public_page.fetch" {
+            serde_json::to_vec(&page_fixture).unwrap()
+        } else {
+            let crawl_page=serde_json::json!({
+                "target":{"url":"https://example.org/","depth":0},
+                "final_url":"https://example.org/","content_hash":content_hash,
+                "body_bytes":html.len(),"snapshot_key":"sql-fixture-not-archive",
+                "evidence_key":"sql-fixture-not-evidence",
+                "robots_evidence_hash":"b".repeat(64),"redirect_chain_hash":"c".repeat(64),
+                "captured_at_unix_millis":1,
+            });
+            serde_json::to_vec(&serde_json::json!({
+                "tenant_id":tenant,"pages":[crawl_page],
+                "progress":{"attempted_pages":1,"observed_body_bytes":html.len(),
+                    "elapsed_millis":1,"queued_pages":0},
+                "stop":"frontier_exhausted",
+            })).unwrap()
+        };
         let confirm=|nonce:Uuid,bytes:Vec<u8>| {
             sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
                 .bind(dispatch.clone()).bind(nonce).bind(bytes)
@@ -328,8 +361,8 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         assert_eq!(policy_host,"example.org");
 
         // Test the read capability with an independent registration run.
-        // The returned fixture remains opaque; it is not a successful HTML
-        // capture or a verified registration and no raw rows are written.
+        // This is a SQL boundary proof only, not a successful native owner
+        // execution or verification of a provider capture.
         let register_id=Uuid::new_v4();
         let register_scope=RunScope{tenant_id:tenant.clone(),run_id:register_id.to_string()};
         let register_parent=operation_dag_parent_workflow_id_v2(&register_scope.run_id);
@@ -337,12 +370,12 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         let register_contract=RegisterRawSourceV1::contract();
         let locator=RawSourceCaptureV1{
             context_key:context.clone(),capture_dispatch_key:dispatch.clone(),
-            source_url:"https://example.org/".into(),content_hash:"a".repeat(64),
+            source_url:"https://example.org/".into(),content_hash:content_hash.clone(),
         };
         let locator_bytes=serde_json::to_vec(&locator).unwrap();
         let external=ExternalArtifact{
             schema:register_contract.inputs[&"source".into()].clone(),
-            scope:register_scope.clone(),provenance:"ci:opaque-capture-locator".into(),
+            scope:register_scope.clone(),provenance:"ci:sql-only-capture-locator".into(),
         };
         let mut catalog=ContractCatalog::default();
         catalog.register_contract(register_contract.clone()).unwrap();
@@ -393,15 +426,75 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
             .execute(&governance_pool).await.unwrap();
         let captured=read(locator_bytes.clone(),&tenant).fetch_one(&reader_pool).await.unwrap();
         assert_eq!(captured,(operation.to_owned(),run_id,parent_run.clone(),child_run.clone(),
-            "one_step".into(),fixture,sha));
+            "one_step".into(),fixture,sha.clone()));
         let mut changed=locator;
         changed.content_hash="b".repeat(64);
         assert!(read(serde_json::to_vec(&changed).unwrap(),&tenant)
             .fetch_one(&reader_pool).await.is_err());
         assert!(read(locator_bytes.clone(),"foreign-tenant").fetch_one(&reader_pool).await.is_err());
-        assert!(read(locator_bytes,&tenant).fetch_one(&owner_pool).await.is_err());
+        assert!(read(locator_bytes.clone(),&tenant).fetch_one(&owner_pool).await.is_err());
+
+        use postgres_store::raw_snapshot_write::{
+            insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,
+        };
+        let register_child_run=Uuid::new_v4().to_string();
+        let register_dispatch=operation_protocol::owner_content_hash(register_child_run.as_bytes());
+        type Registered=(Uuid,i64,Vec<i64>,String);
+        let receipt=|page:Option<i64>,child:&str|sqlx::query_as::<_,Registered>(
+            "SELECT * FROM pipeline.record_raw_source_registration_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(register_id).bind("register").bind(tenant.clone())
+            .bind(register_parent_run.clone()).bind(child.to_owned()).bind(register_dispatch.clone())
+            .bind(register_bytes.clone()).bind(locator_bytes.clone()).bind(page);
+        let observation=serde_json::json!({
+            "capture_dispatch_key":dispatch,
+            "capture_sha256":sha,
+            "registration_dispatch_key":register_dispatch,
+        });
+        let trace=serde_json::json!({"fixture":"SQL-only, not captured"});
+        let redirect_chain=vec!["https://example.org/".to_owned()];
+        let quote="Consular fee is 35 EUR";
+        let quote_hash=operation_protocol::owner_content_hash(quote.as_bytes());
+        let sections=[RawSectionWrite{
+            heading_path:"Fee",heading_level:1,section_order:0,section_type:"fees",
+            content_md:quote,content_hash:&quote_hash,
+        }];
+        let write=RawSnapshotWrite{
+            source_url:"https://example.org/",domain:"example.org",dtype:"organic_competitor",
+            status_code:200,content_type:"text/html",final_url:"https://example.org/",
+            redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
+            title:"Fee",meta_desc:"",canonical:"",word_count:5,content:&trace,
+            raw_html:html,sections:&sections,
+        };
+        let mut tx=reader_pool.begin().await.unwrap();
+        assert!(receipt(None,&register_child_run).fetch_optional(&mut *tx).await.unwrap().is_none());
+        let inserted=insert_raw_snapshot_in_tx(&mut tx,&write).await.unwrap();
+        let staged=receipt(Some(inserted.page_id),&register_child_run).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(staged.1,inserted.page_id);
+        assert_eq!(staged.2,inserted.section_ids);
+        tx.rollback().await.unwrap();
+        assert!(receipt(None,&register_child_run).fetch_optional(&reader_pool).await.unwrap().is_none());
+        let rolled_back:i64=sqlx::query_scalar("SELECT count(*) FROM raw.pages WHERE id=$1")
+            .bind(inserted.page_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(rolled_back,0);
+        let mut tx=reader_pool.begin().await.unwrap();
+        assert!(receipt(None,&register_child_run).fetch_optional(&mut *tx).await.unwrap().is_none());
+        let inserted=insert_raw_snapshot_in_tx(&mut tx,&write).await.unwrap();
+        let committed=receipt(Some(inserted.page_id),&register_child_run).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(committed.1,inserted.page_id);
+        assert_eq!(committed.2,inserted.section_ids);
+        assert_eq!(receipt(None,&register_child_run).fetch_one(&reader_pool).await.unwrap(),committed);
+        assert!(receipt(None,&Uuid::new_v4().to_string()).fetch_one(&reader_pool).await.is_err());
+        assert!(receipt(None,&register_child_run).fetch_one(&owner_pool).await.is_err());
+        assert!(sqlx::query("SELECT * FROM pipeline.raw_source_registration_receipts_v1")
+            .fetch_all(&reader_pool).await.is_err());
+        let raw_count:i64=sqlx::query_scalar("SELECT count(*) FROM raw.pages
+            WHERE source_observation->>'registration_dispatch_key'=$1")
+            .bind(&register_dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(raw_count,1);
     }
     eprintln!("CI_PG_RAW_SOURCE_CAPTURE_READ_FENCE=PASS");
+    eprintln!("CI_PG_RAW_SOURCE_REGISTRATION_ATOMIC_RECEIPT=PASS");
     for table in ["web_owner_attempts_v1","web_owner_receipts_v1"] {
         let query=sqlx::AssertSqlSafe(format!("SELECT count(*) FROM pipeline.{table}"));
         let count:i64=sqlx::query_scalar(query).fetch_one(&pg.pool).await.unwrap();
