@@ -160,6 +160,26 @@ pub async fn apply_verified_truth_rows_in_tx(
     prepared: PreparedTruthRows<'_>,
     staged_upserts: &BTreeSet<&str>,
 ) -> Result<AppliedTruthRows, DomainError> {
+    apply_truth_rows(tx, prepared, staged_upserts, false).await
+}
+
+/// Already observed and independently governed candidate set. Preserve every
+/// extraction field; only its epistemic status may change. The independent
+/// projection operation can rebuild a new vector after the old one is
+/// explicitly tombstoned in this same canonical Truth transaction.
+pub(crate) async fn apply_existing_verified_truth_rows_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: PreparedTruthRows<'_>,
+) -> Result<AppliedTruthRows, DomainError> {
+    apply_truth_rows(tx, prepared, &BTreeSet::new(), true).await
+}
+
+async fn apply_truth_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: PreparedTruthRows<'_>,
+    staged_upserts: &BTreeSet<&str>,
+    existing_candidates: bool,
+) -> Result<AppliedTruthRows, DomainError> {
     let PreparedTruthRows {
         run_id,
         context_key,
@@ -197,22 +217,42 @@ pub async fn apply_verified_truth_rows_in_tx(
     // may proceed because it is explicitly tombstoned below.
     let unstaged_global_rules =
         unstaged_global_verified_rule_ids(&semantic_outcomes, staged_upserts);
-    crate::sqlx_outbox_adapter::lock_and_reject_projected_legacy_truth_write_in_tx(
-        tx,
-        &unstaged_global_rules,
-    )
-    .await
-    .map_err(|error| DomainError::InfraUnavailable {
-        message: format!(
-            "verified Truth global-rule update lacks atomic revisioned Qdrant intent: {error}"
-        ),
-    })?;
+    // Native commit intentionally invalidates existing vectors rather than
+    // using an old embedding for new Truth. Legacy path still requires its
+    // replacement intent. Both paths use the same per-rule uncertainty fence.
+    let invalidated_existing_projections = if existing_candidates {
+        sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT aggregate_key FROM system.verified_rule_projection_heads
+             WHERE aggregate_key=ANY($1)
+             UNION SELECT DISTINCT aggregate_key FROM system.sync_outbox
+             WHERE target_system='qdrant' AND aggregate_type='rule_instance'
+               AND aggregate_key=ANY($1)
+             UNION SELECT DISTINCT entity_key FROM kb.qdrant_points
+             WHERE collection_name='verified_rules_4' AND entity_type='rule_instance'
+               AND entity_key=ANY($1)",
+        )
+        .bind(&unstaged_global_rules)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::sqlx_error::classify_sqlx)?
+    } else {
+        crate::sqlx_outbox_adapter::lock_and_reject_projected_legacy_truth_write_in_tx(
+            tx,
+            &unstaged_global_rules,
+        )
+        .await
+        .map_err(|error| DomainError::InfraUnavailable {
+            message: format!(
+                "verified Truth global-rule update lacks atomic revisioned Qdrant intent: {error}"
+            ),
+        })?;
+        Vec::new()
+    };
 
     let mut persisted_candidate_ids = BTreeMap::<String, String>::new();
     for (decision, semantic_slot) in decisions.iter().zip(semantic_slots) {
         // Validated above before acquiring any SQL locks.
         let raw_section = &raw_by_section[&decision.section_id];
-        crate::truth_source_registry::ensure_source_in_tx(tx, raw_section).await?;
         let fields = truth_candidate_write_fields(decision);
         let slot_outcome =
             semantic_outcomes
@@ -221,32 +261,49 @@ pub async fn apply_verified_truth_rows_in_tx(
                     message: format!("missing write verdict for semantic identity {semantic_slot}"),
                 })?;
         let candidate_status = persisted_candidate_status(decision, slot_outcome);
-        let persisted_candidate_id = upsert_extracted_rule_candidate_from_adjudication_in_tx(
-            tx,
-            &VerifiedTruthCandidateWrite {
-                rule_candidate_id: decision.rule_candidate_id.clone(),
-                context_key: context_key.to_string(),
-                section_id: decision.section_id,
-                role: decision.role.clone(),
-                concept_canonical_key: decision.concept_canonical_key.clone(),
-                evidence_quote: fields.evidence_quote,
-                params: serialize_truth_value(&decision.params, "candidate params")?,
-                scope: serialize_truth_value(&decision.scope, "candidate scope")?,
-                severity: fields.severity,
-                is_numeric: fields.is_numeric,
-                is_incomplete: decision.completeness_class != "complete",
-                confidence: decision.confidence,
-                span_start: fields.span_start,
-                span_end: fields.span_end,
-                source_key: decision.source_key.clone(),
-                source_snapshot_hash: decision.source_snapshot_hash.clone(),
-                provider_key: decision.provider_key.clone(),
-                model_key: decision.model_key.clone(),
-                prompt_version: decision.prompt_version.clone(),
-                epistemic_status: candidate_status.to_string(),
-            },
-        )
-        .await?;
+        let persisted_candidate_id = if existing_candidates {
+            let id: String = sqlx::query_scalar(
+                "UPDATE extracted.rule_candidates SET epistemic_status=$4,updated_at=now()
+                 WHERE context_key=$1 AND rule_candidate_id=$2 AND raw_section_id=$3
+                 RETURNING rule_candidate_id",
+            )
+            .bind(context_key)
+            .bind(&decision.rule_candidate_id)
+            .bind(decision.section_id)
+            .bind(candidate_status)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::sqlx_error::classify_sqlx)?;
+            id
+        } else {
+            crate::truth_source_registry::ensure_source_in_tx(tx, raw_section).await?;
+            upsert_extracted_rule_candidate_from_adjudication_in_tx(
+                tx,
+                &VerifiedTruthCandidateWrite {
+                    rule_candidate_id: decision.rule_candidate_id.clone(),
+                    context_key: context_key.to_string(),
+                    section_id: decision.section_id,
+                    role: decision.role.clone(),
+                    concept_canonical_key: decision.concept_canonical_key.clone(),
+                    evidence_quote: fields.evidence_quote,
+                    params: serialize_truth_value(&decision.params, "candidate params")?,
+                    scope: serialize_truth_value(&decision.scope, "candidate scope")?,
+                    severity: fields.severity,
+                    is_numeric: fields.is_numeric,
+                    is_incomplete: decision.completeness_class != "complete",
+                    confidence: decision.confidence,
+                    span_start: fields.span_start,
+                    span_end: fields.span_end,
+                    source_key: decision.source_key.clone(),
+                    source_snapshot_hash: decision.source_snapshot_hash.clone(),
+                    provider_key: decision.provider_key.clone(),
+                    model_key: decision.model_key.clone(),
+                    prompt_version: decision.prompt_version.clone(),
+                    epistemic_status: candidate_status.to_string(),
+                },
+            )
+            .await?
+        };
         persisted_candidate_ids.insert(decision.rule_candidate_id.clone(), persisted_candidate_id);
     }
 
@@ -340,6 +397,7 @@ pub async fn apply_verified_truth_rows_in_tx(
     }
 
     demoted_rule_projection_ids.extend(suppressed_scoped_projection_ids);
+    demoted_rule_projection_ids.extend(invalidated_existing_projections);
     demoted_rule_projection_ids.sort();
     demoted_rule_projection_ids.dedup();
     crate::verified_truth_projection::stage_rule_point_deletes_in_tx(
