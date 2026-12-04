@@ -200,12 +200,29 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         "draft_key":"native-cms-draft","revision_hash":cms_revision_hash(&normalized).unwrap()
     });
     let revision = serde_json::to_value(&normalized).unwrap();
+    // Independently persisted canonical fixture, not a CMS-caller write.
+    sqlx::query("UPDATE site.page_drafts SET normalized_editorial_revision=$1,qa_blockers=$2 WHERE page_draft_key='native-cms-draft'")
+        .bind(&revision)
+        .bind(serde_json::json!({"blocking_reasons":[],"blockers":[],"required_next_action":"request_human_review"}))
+        .execute(pool).await.unwrap();
     let assessment = serde_json::json!({
         "page_node_key":"native-cms-page","revision_id":"native-cms-revision",
         "status":"conditionally_eligible","issues":[]
     });
     let key = "b".repeat(64);
     let request_sql = "SELECT pipeline.record_cms_review_request_v1($1,$2,$3,$4,$5,$6)";
+    // Same visible body, different evidence and metadata must be denied
+    // before recording even the first request.
+    let mut substituted = revision.clone();
+    substituted["normalized"]["draft"]["supported_fragments"] =
+        serde_json::json!(["invented evidence"]);
+    let substituted_typed: editorial_core::owner_pure_operations::EditorialNormalizedRevisionV1 =
+        serde_json::from_value(substituted.clone()).unwrap();
+    let mut other_candidate = candidate.clone();
+    other_candidate["revision_hash"] = serde_json::json!(cms_revision_hash(&substituted_typed).unwrap());
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(request_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind("9".repeat(64))
+        .bind(&other_candidate).bind(&substituted).bind(&assessment).fetch_one(pool).await.is_err());
     let request: serde_json::Value = sqlx::query_scalar(request_sql)
         .bind("native-cms-tenant").bind("native-cms-context").bind(&key)
         .bind(&candidate).bind(&revision).bind(&assessment).fetch_one(pool).await.unwrap();

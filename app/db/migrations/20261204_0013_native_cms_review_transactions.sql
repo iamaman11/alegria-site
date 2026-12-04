@@ -7,6 +7,14 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
+-- Existing Draft QA owns the canonical normalized revision. No separate
+-- content store, inferred approval or backfill from a CMS caller's DTO.
+ALTER TABLE site.page_drafts
+    ADD COLUMN IF NOT EXISTS normalized_editorial_revision JSONB CHECK (
+        normalized_editorial_revision IS NULL OR
+        (qa_verdict='publish_ready' AND jsonb_typeof(normalized_editorial_revision)='object')
+    );
+
 CREATE TABLE pipeline.cms_review_receipts_v1 (
     execution_key TEXT PRIMARY KEY CHECK(execution_key ~ '^[0-9a-f]{64}$'),
     operation_id TEXT NOT NULL CHECK(operation_id IN (
@@ -108,7 +116,11 @@ BEGIN
         AND n.lifecycle_state IN ('draft_ready','review_required','approved','published')
         AND p.current_status IN ('draft_ready','review_required','approved','published')
         AND r.revision_status='review_required' AND r.freshness_class='fresh'
-        AND d.qa_verdict='publish_ready' AND d.qa_blockers='[]'::jsonb
+        AND d.qa_verdict='publish_ready'
+        AND d.qa_blockers->'blocking_reasons'='[]'::jsonb
+        AND d.qa_blockers->'blockers'='[]'::jsonb
+        AND d.qa_blockers->>'required_next_action'='request_human_review'
+        AND d.normalized_editorial_revision=p_revision
         AND b.status='ready'
         AND btrim(d.truth_snapshot_ref)<>''
         AND NOT EXISTS (

@@ -180,6 +180,12 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "page_node_key":"native-cms-page","revision_id":"native-cms-revision",
         "status":"conditionally_eligible","evidence_basis":"caller_supplied","issues":[]
     })).unwrap();
+    // The CMS test starts with independently materialized, complete
+    // canonical data; it does not pretend to run a paid ED-02 provider.
+    sqlx::query("UPDATE site.page_drafts SET normalized_editorial_revision=$1,qa_blockers=$2 WHERE page_draft_key='native-cms-draft'")
+        .bind(serde_json::to_value(&normalized).unwrap())
+        .bind(serde_json::json!({"blocking_reasons":[],"blockers":[],"required_next_action":"request_human_review"}))
+        .execute(&pg.pool).await.unwrap();
     let revision_bytes=serde_json::to_vec(&normalized).unwrap();
     let candidate_hash=cms_revision_hash(&normalized).unwrap();
     let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {

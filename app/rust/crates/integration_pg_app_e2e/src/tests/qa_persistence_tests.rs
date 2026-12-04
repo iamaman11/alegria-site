@@ -133,6 +133,10 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .await
         .unwrap();
     assert_eq!(one_logical_qa, 1, "same QA verdict must not emit duplicate outbox events");
+    let unverified: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
+        .bind(&draft_key).fetch_one(&pg.pool).await.unwrap();
+    assert!(unverified.is_none(), "a legacy QA label cannot create native CMS authority");
     let mut failed = publish_ready;
     failed.verdict = "qa_failed".into();
     failed.blocking_reasons = vec!["missing_claim_ledger".into()];
@@ -443,4 +447,118 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .await
         .unwrap();
     assert_eq!(projections, 2, "one projection for each distinct rebuild change");
+
+    // Exercise the real typed Draft QA writer, not a hand-authored ready
+    // output. The independently persisted complete snapshot becomes the
+    // only source CMS may compare against.
+    use contracts::generated::alegria::temporal::v1::{
+        ClaimLedgerEntry, EditorialClaimProposal, RenderedContentBlock, SeoDraftSectionState,
+        SeoTraceabilityEntryState, SeoVerifiedFactSupportState,
+    };
+    let refs = vec!["rule:one".to_owned()];
+    let claim = ClaimLedgerEntry {
+        source_section_key: "timing".into(),
+        claim_kind: "factual".into(),
+        validation_verdict: "supported".into(),
+        traceability_label: "verified_fact".into(),
+        fragment_text: "15 days".into(),
+        support_refs: refs.clone(),
+        editorial_proposal: Some(EditorialClaimProposal {
+            text: "15 days to decide.".into(),
+            source_url: "https://example.org/official".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let markdown = seo_domain::editorial::render_editorial_claim(
+        seo_steps::editorial_wire::claim_view(&claim), "en").unwrap();
+    let bound_key = format!("qa-bound-draft-{key}");
+    let bound_brief = format!("qa-bound-brief-{key}");
+    let typed_draft = DraftState {
+        page_draft_key: bound_key.clone(),
+        page_node_key: page.clone(),
+        page_brief_key: bound_brief.clone(),
+        draft_revision: 3,
+        body_markdown: format!("# Title\n\n## Timing\n\n{markdown}\n"),
+        truth_snapshot_ref: "snapshot".into(),
+        editorial_locale: "en".into(),
+        schema_markup_json: "{\"@type\":\"Article\"}".into(),
+        sections: vec![SeoDraftSectionState {
+            section_role: "timing".into(),
+            heading: "Timing".into(),
+            body_markdown: markdown.clone(),
+            support_refs: refs.clone(),
+            required: true,
+            ..Default::default()
+        }],
+        content_blocks: vec![RenderedContentBlock {
+            section_role: "timing".into(),
+            block_type: "timeline".into(),
+            heading: "Timing".into(),
+            markdown,
+            support_refs: refs.clone(),
+            required: true,
+            ..Default::default()
+        }],
+        claim_ledger: vec![claim],
+        traceability_entries: vec![SeoTraceabilityEntryState {
+            fragment_kind: "factual".into(),
+            fragment_text: "15 days".into(),
+            traceability_label: "verified_fact".into(),
+            validation_verdict: "supported".into(),
+            support_refs: refs,
+            ..Default::default()
+        }],
+        qa_verdict: "not_run".into(),
+        ..Default::default()
+    };
+    persist_draft_assemble_output(&pg.pool, &run_id, &DraftAssembleOutputPayload {
+        page_brief: Some(PageBriefState {
+            page_brief_key: bound_brief,
+            page_node_key: page.clone(),
+            blueprint_key: blueprint,
+            title: "Title".into(),
+            meta_description: "Description".into(),
+            required_sections: vec!["timing".into()],
+            brief_version: 2,
+            status: "ready".into(),
+            ..Default::default()
+        }),
+        draft: Some(typed_draft.clone()),
+        ..Default::default()
+    }).await.unwrap();
+    let typed_input = DraftQaInputPayload {
+        run_id: run_id.clone(),
+        draft: Some(typed_draft),
+        supported_fragments: vec!["15 days".into()],
+        expected_required_sections: vec!["timing".into()],
+        verified_support: vec![SeoVerifiedFactSupportState {
+            support_ref: "rule:one".into(),
+            role_type: "timeline_item".into(),
+            freshness_class: "fresh".into(),
+            fragment_text: "15 days".into(),
+            source_url: "https://example.org/official".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let verdict = seo_steps::draft_qa_step::execute(&typed_input);
+    assert_eq!(verdict.verdict, "publish_ready", "{:?}", verdict.blocking_reasons);
+    persist_draft_qa_output(&pg.pool, &typed_input, &verdict).await.unwrap();
+    let saved: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
+        .bind(&bound_key).fetch_one(&pg.pool).await.unwrap();
+    let expected = seo_steps::editorial_wire::normalized_revision_from_qa(
+        &typed_input, "Title", "Description").unwrap();
+    assert_eq!(saved, Some(serde_json::to_value(expected).unwrap()));
+    let mut failed_input = typed_input.clone();
+    failed_input.verified_support.clear();
+    let failed = seo_steps::draft_qa_step::execute(&failed_input);
+    assert_eq!(failed.verdict, "qa_failed");
+    persist_draft_qa_output(&pg.pool, &failed_input, &failed).await.unwrap();
+    let cleared: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
+        .bind(&bound_key).fetch_one(&pg.pool).await.unwrap();
+    assert!(cleared.is_none());
+    eprintln!("CI_PG_EDITORIAL_QA_CANONICAL_REVISION_BINDING=PASS");
 }
