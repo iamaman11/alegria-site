@@ -8,6 +8,7 @@ pub mod editorial;
 pub mod extraction;
 pub mod ia_planning;
 pub mod identity;
+pub mod knowledge_operations;
 pub mod link_recommendation;
 pub mod navigation;
 pub mod page_readiness;

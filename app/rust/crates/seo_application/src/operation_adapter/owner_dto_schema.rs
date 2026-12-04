@@ -142,6 +142,101 @@ pub fn signal_extraction_owner_schemas(
         .collect())
 }
 
+/// Source-owned descriptors for independent Knowledge ports. Unlike the
+/// historical one-port helper, the enrichment input is two actual artifacts.
+pub fn knowledge_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    use seo_domain::canonical_mapping::CanonicalMappingOutput;
+    use seo_domain::knowledge_operations::{
+        CandidateMatchesV1, CandidateQueryV1, CanonicalEnrichedMappingV1,
+        EnrichCanonicalMappings, KnowledgeFailureV1, SearchCanonicalVectorCandidates,
+    };
+
+    let search = SearchCanonicalVectorCandidates::contract();
+    let enrich = EnrichCanonicalMappings::contract();
+    let failure = || {
+        descriptor_from_dto::<KnowledgeFailureV1>(
+            &ArtifactSchema { id: "knowledge.failure".into(), revision: 1 },
+            DtoWireRole::OutputSerialize,
+        )
+    };
+    let input = |contract: &operation_protocol::OperationContract, port: &str| {
+        contract.inputs.get(&PortId::from(port)).cloned()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+    };
+    let output = |contract: &operation_protocol::OperationContract, port: &str| {
+        contract.outputs.get(&PortId::from(port)).cloned()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+    };
+    let search_schema = OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: search.reference.clone(),
+        owner: search.owner.clone(),
+        v2_contract_fingerprint: search.fingerprint()?,
+        inputs: BTreeMap::from([(
+            "query".into(),
+            descriptor_from_dto::<CandidateQueryV1>(
+                &input(&search, "query")?, DtoWireRole::InputDeserialize,
+            )?,
+        )]),
+        outputs: BTreeMap::from([(
+            "matches".into(),
+            descriptor_from_dto::<CandidateMatchesV1>(
+                &output(&search, "matches")?, DtoWireRole::OutputSerialize,
+            )?,
+        )]),
+        failure: failure()?,
+    }.seal(&search)?;
+    let enrich_schema = OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: enrich.reference.clone(),
+        owner: enrich.owner.clone(),
+        v2_contract_fingerprint: enrich.fingerprint()?,
+        inputs: BTreeMap::from([
+            ("mentions".into(), descriptor_from_dto::<CanonicalMappingOutput>(
+                &input(&enrich, "mentions")?, DtoWireRole::InputDeserialize,
+            )?),
+            ("matches".into(), descriptor_from_dto::<CandidateMatchesV1>(
+                &input(&enrich, "matches")?, DtoWireRole::InputDeserialize,
+            )?),
+        ]),
+        outputs: BTreeMap::from([(
+            "mapping".into(),
+            descriptor_from_dto::<CanonicalEnrichedMappingV1>(
+                &output(&enrich, "mapping")?, DtoWireRole::OutputSerialize,
+            )?,
+        )]),
+        failure: failure()?,
+    }.seal(&enrich)?;
+    Ok(BTreeMap::from([
+        (search.reference, search_schema),
+        (enrich.reference, enrich_schema),
+    ]))
+}
+
+#[cfg(test)]
+mod knowledge_schema_tests {
+    use super::*;
+    use seo_domain::knowledge_operations::{
+        EnrichCanonicalMappings, SearchCanonicalVectorCandidates,
+    };
+
+    #[test]
+    fn exact_separate_input_descriptors_match_existing_artifact_identity() {
+        let schemas = knowledge_owner_schemas().unwrap();
+        let search = SearchCanonicalVectorCandidates::contract();
+        let enrich = EnrichCanonicalMappings::contract();
+        schemas[&search.reference].validate(&search).unwrap();
+        schemas[&enrich.reference].validate(&enrich).unwrap();
+        assert_eq!(schemas[&enrich.reference].schema.inputs.len(), 2);
+        let semantic = CanonicalizeMentions::contract();
+        assert_eq!(
+            semantic.outputs[&"output".into()],
+            enrich.inputs[&"mentions".into()]
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "owner_dto_json.rs"]
 mod tests;

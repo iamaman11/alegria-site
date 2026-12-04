@@ -95,11 +95,11 @@
     "evidence.raw_source.register@1": "app/rust/crates/source_section_contracts/src/raw_source_registration.rs",
     "truth.verified.commit@1": "app/rust/crates/truth_domain/src/verified_commit_contract.rs",
     "truth.review.request@1": "app/rust/crates/truth_domain/src/review_write_contract.rs",
-    "truth.review.submit@1": "app/rust/crates/truth_domain/src/review_write_contract.rs"
+    "truth.review.submit@1": "app/rust/crates/truth_domain/src/review_write_contract.rs",
+    "knowledge.vector_candidates.search@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
+    "knowledge.canonical_enrich@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs"
   },
   "proposed_ports": {
-    "knowledge.vector_candidates.search@1": {"inputs": {"query": {"id": "knowledge.candidate_query", "revision": 1}}, "outputs": {"matches": {"id": "knowledge.candidate_matches", "revision": 1}}},
-    "knowledge.canonical_enrich@1": {"inputs": {"mentions": {"id": "semantic.canonical_mapping_output", "revision": 1}, "matches": {"id": "knowledge.candidate_matches", "revision": 1}}, "outputs": {"mapping": {"id": "knowledge.enriched_mapping", "revision": 1}}},
     "knowledge.verified_rules.load@1": {"inputs": {"scope": {"id": "knowledge.support_scope", "revision": 1}}, "outputs": {"support": {"id": "knowledge.verified_support", "revision": 1}}},
     "seo.serp_snapshot.persist@1": {"inputs": {"discovery": {"id": "dataforseo.google_organic.discovery", "revision": 1}}, "outputs": {"snapshot": {"id": "seo.serp_snapshot", "revision": 1}}},
     "planning.site_reconcile@1": {"inputs": {"tree": {"id": "planning.site_tree", "revision": 1}, "links": {"id": "planning.link_plan", "revision": 1}, "current": {"id": "planning.site_snapshot", "revision": 1}}, "outputs": {"changes": {"id": "planning.site_changes", "revision": 1}}},
