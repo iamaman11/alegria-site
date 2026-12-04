@@ -267,6 +267,38 @@ pub struct VerifiedSupportResultV1 {
     pub applied_overrides: Vec<VerifiedSupportDiagnosticV1>,
 }
 
+impl VerifiedSupportResultV1 {
+    pub fn validate_for(&self, scope: &VerifiedSupportScopeV1) -> Result<(), KnowledgeFailureV1> {
+        let validated = scope.validate()?;
+        if &self.scope != scope
+            || self.scope_signature != validated.scope_signature
+            || self.as_of_date.trim().is_empty()
+        {
+            return Err(KnowledgeFailureV1::InvalidSupport);
+        }
+        let mut ids = BTreeSet::new();
+        if self.facts.iter().any(|fact| {
+            fact.support_ref.trim().is_empty()
+                || fact.role_type.trim().is_empty()
+                || fact.fragment_text.trim().is_empty()
+                || fact.source_url.trim().is_empty()
+                || fact.freshness_class != "fresh"
+                || !ids.insert(fact.support_ref.as_str())
+        }) {
+            return Err(KnowledgeFailureV1::InvalidSupport);
+        }
+        if self
+            .excluded_rules
+            .iter()
+            .chain(&self.unresolved_rules)
+            .any(|rule| ids.contains(rule.rule_instance_id.as_str()))
+        {
+            return Err(KnowledgeFailureV1::InvalidSupport);
+        }
+        Ok(())
+    }
+}
+
 pub struct LoadVerifiedRules;
 
 impl Operation for LoadVerifiedRules {

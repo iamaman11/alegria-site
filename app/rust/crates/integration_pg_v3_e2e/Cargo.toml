@@ -15,6 +15,7 @@ e2e = [
   "dep:editorial_core",
   "dep:operation_protocol",
   "dep:postgres_store",
+  "dep:seo_domain",
   "dep:serde_json",
   "dep:serial_test",
   "dep:sqlx",
@@ -36,6 +37,7 @@ contracts = { path = "../contracts", optional = true }
 editorial_core = { path = "../editorial_core", optional = true }
 operation_protocol = { path = "../operation_protocol", optional = true }
 postgres_store = { path = "../postgres_store", optional = true }
+seo_domain = { path = "../seo_domain", optional = true }
 serde_json = { workspace = true, optional = true }
 serial_test = { version = "3.2.0", optional = true }
 sqlx = { workspace = true, optional = true }

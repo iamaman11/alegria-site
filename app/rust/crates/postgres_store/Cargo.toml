@@ -14,6 +14,7 @@ primitives = { path = "../primitives" }
 runtime_models = { path = "../runtime_models" }
 source_html = { path = "../source_html" }
 truth_domain = { path = "../truth_domain" }
+seo_domain = { path = "../seo_domain" }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

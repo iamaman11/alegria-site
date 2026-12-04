@@ -216,7 +216,7 @@ RETURNS TABLE(source_parent_id TEXT,source_parent_run TEXT,source_child_id TEXT,
     source_child_run TEXT,source_instance TEXT,parent_sha256 TEXT,command_bytes BYTEA,
     receipt_bytes BYTEA,output_bytes BYTEA,source_input_hash TEXT,provider_result_raw_bytes BYTEA)
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
     SELECT a.parent_workflow_id,a.parent_workflow_run_id,a.child_workflow_id,
         a.child_workflow_run_id,a.operation_instance,a.parent_sha256,a.command_bytes,
         r.receipt_bytes,r.output_bytes,a.input_hash,r.provider_result_raw_bytes
@@ -231,6 +231,6 @@ SET search_path=pg_catalog SET row_security=off AS $
       AND r.dispatch_execution_key=s.source_dispatch_key
       AND r.command_sha256=a.command_sha256
       AND pipeline.one_step_is_separate_login_v1()
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.read_serp_snapshot_source_v1(UUID) FROM PUBLIC;
 COMMIT;

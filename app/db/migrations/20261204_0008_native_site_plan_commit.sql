@@ -191,7 +191,7 @@ CREATE FUNCTION pipeline.finish_site_plan_commit_v1(
     p_receipt UUID,p_changes BYTEA,p_page_count INTEGER,p_link_count INTEGER,
     p_retired_count INTEGER,p_diagnostics TEXT[])
 RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_scope TEXT;v_changes JSONB;
 BEGIN
     IF NOT pipeline.one_step_is_separate_login_v1()

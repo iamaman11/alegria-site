@@ -24,3 +24,4 @@ pub mod verified_truth_commit;
 pub mod verified_truth_projection;
 pub mod verified_truth_state;
 pub mod verified_truth_write;
+pub mod verified_support;

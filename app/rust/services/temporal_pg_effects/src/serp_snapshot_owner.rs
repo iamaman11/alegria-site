@@ -417,7 +417,7 @@ impl SerpSnapshotOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(failure.to_string())
+    super::activity_terminal(&failure.to_string())
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {

@@ -36,32 +36,7 @@ pub fn encode_verified_support(
     scope: &VerifiedSupportScopeV1,
     result: &VerifiedSupportResultV1,
 ) -> Result<Vec<u8>, KnowledgeFailureV1> {
-    let validated = scope.validate()?;
-    if &result.scope != scope
-        || result.scope_signature != validated.scope_signature
-        || result.as_of_date.trim().is_empty()
-    {
-        return Err(KnowledgeFailureV1::InvalidSupport);
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    if result.facts.iter().any(|fact| {
-        fact.support_ref.trim().is_empty()
-            || fact.role_type.trim().is_empty()
-            || fact.fragment_text.trim().is_empty()
-            || fact.source_url.trim().is_empty()
-            || fact.freshness_class != "fresh"
-            || !ids.insert(fact.support_ref.as_str())
-    }) {
-        return Err(KnowledgeFailureV1::InvalidSupport);
-    }
-    if result
-        .excluded_rules
-        .iter()
-        .chain(&result.unresolved_rules)
-        .any(|rule| ids.contains(rule.rule_instance_id.as_str()))
-    {
-        return Err(KnowledgeFailureV1::InvalidSupport);
-    }
+    result.validate_for(scope)?;
     encode(result)
 }
 

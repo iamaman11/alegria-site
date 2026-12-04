@@ -1367,6 +1367,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261204_0004_verified_truth_commit_snapshot.sql"),
         include_str!("../../../../../db/migrations/20261204_0005_native_verified_truth_commit_receipt.sql"),
         include_str!("../../../../../db/migrations/20261204_0006_verified_support_read_scope.sql"),
+        include_str!("../../../../../db/migrations/20261204_0009_native_verified_support_reader.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -1393,6 +1394,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let submit_owner=format!("rs_owner_{marker}");
     let commit_owner=format!("vc_owner_{marker}");
     let commit_reader=format!("vc_reader_{marker}");
+    let support_reader=format!("vs_reader_{marker}");
     let curator=format!("vc_curator_{marker}");
     let approver=format!("rs_approver_{marker}");
     let issuer=format!("rs_issuer_{marker}");
@@ -1405,11 +1407,14 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
          CREATE ROLE {submit_owner} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {commit_owner} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {commit_reader} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {support_reader} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {curator} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {approver} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {issuer} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {starter} LOGIN NOINHERIT PASSWORD '{password}';
-         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{owner},{submit_owner},{approver},{issuer},{starter},{commit_owner},{commit_reader},{curator};
+         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{owner},{submit_owner},{approver},{issuer},{starter},{commit_owner},{commit_reader},{curator},{support_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.read_verified_support_for_run_v1(
+            uuid,text,text,text,text,text,text,text,text,bytea,bytea) TO {support_reader};
          GRANT USAGE ON SCHEMA raw,extracted,verified,kb,system TO {commit_owner};
          GRANT SELECT ON raw.pages,raw.sections,extracted.rule_candidates,verified.rule_instances,
            verified.rule_instance_profiles,kb.qdrant_points,system.sync_outbox,
@@ -1444,7 +1449,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
          GRANT EXECUTE ON FUNCTION pipeline.execute_truth_review_request_v1(
             uuid,text,text,text,text,text,bytea,bytea) TO {owner};"
     ))).execute(&pg.pool).await.unwrap();
-    for role in [&business,&governance,&owner,&submit_owner,&approver,&issuer,&starter,&commit_owner,&commit_reader,&curator] {
+    for role in [&business,&governance,&owner,&submit_owner,&approver,&issuer,&starter,&commit_owner,&commit_reader,&curator,&support_reader] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role).bind(tenant).execute(&pg.pool).await.unwrap();
     }
@@ -1460,6 +1465,10 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let commit_pool=sqlx::PgPool::connect(&commit_dsn).await.unwrap();
     let reader_dsn=dsn(&commit_reader);
     let commit_reader_pool=sqlx::PgPool::connect(&reader_dsn).await.unwrap();
+    let support_dsn=dsn(&support_reader);
+    let support_pool=sqlx::PgPool::connect(&support_dsn).await.unwrap();
+    assert!(sqlx::query("SELECT * FROM verified.rule_instances").fetch_all(&support_pool).await.is_err());
+    assert!(sqlx::query("SELECT * FROM raw.sections").fetch_all(&support_pool).await.is_err());
     let curator_pool=sqlx::PgPool::connect(&dsn(&curator)).await.unwrap();
     let approver_pool=sqlx::PgPool::connect(&dsn(&approver)).await.unwrap();
     let issuer_pool=sqlx::PgPool::connect(&dsn(&issuer)).await.unwrap();
@@ -1510,14 +1519,26 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert_eq!(commit_entry["owner_schema"],serde_json::to_value(
         truth_domain::operation_owner_schema_json::pg_verified_truth_commit_schema().unwrap()).unwrap());
     let commit_route:PinnedOwnerRouteV1=serde_json::from_value(commit_entry["route"].clone()).unwrap();
+    use seo_domain::knowledge_operations::{
+        LoadVerifiedRules,VerifiedSupportScopeV1,VerifiedSupportResultV1,
+    };
+    let support_export=Command::new(&worker_bin).arg("--export-verified-support-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(support_export.status.success(),"Verified support catalog export failed");
+    let support_document:serde_json::Value=serde_json::from_slice(&support_export.stdout).unwrap();
+    let support_entry=&support_document["entries"][0];
+    let support_contract=LoadVerifiedRules::contract();
+    assert_eq!(support_entry["contract"],serde_json::to_value(&support_contract).unwrap());
+    let support_route:PinnedOwnerRouteV1=serde_json::from_value(support_entry["route"].clone()).unwrap();
     let mut combined=document;
     combined["entries"].as_array_mut().unwrap().push(submit_entry.clone());
     combined["entries"].as_array_mut().unwrap().push(commit_entry.clone());
-    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,submit_dsn:PathBuf,commit_dsn:PathBuf,reader_dsn:PathBuf,history:PathBuf,private_dir:PathBuf}
+    combined["entries"].as_array_mut().unwrap().push(support_entry.clone());
+    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,submit_dsn:PathBuf,commit_dsn:PathBuf,reader_dsn:PathBuf,support_dsn:PathBuf,history:PathBuf,private_dir:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.source,&self.dsn,&self.submit_dsn,&self.commit_dsn,&self.reader_dsn,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.source,&self.dsn,&self.submit_dsn,&self.commit_dsn,&self.reader_dsn,&self.support_dsn,&self.history] { let _=fs::remove_file(path); }
             let _=fs::remove_dir(&self.private_dir);
         }
     }
@@ -1533,6 +1554,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         submit_dsn:private_dir.join("submit.dsn"),
         commit_dsn:private_dir.join("commit.dsn"),
         reader_dsn:private_dir.join("reader.dsn"),
+        support_dsn:private_dir.join("support.dsn"),
         private_dir,
         history:env::temp_dir().join(format!("ci-review-request-{marker}.history")),
     };
@@ -1547,6 +1569,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .unwrap().write_all(commit_dsn.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.reader_dsn)
         .unwrap().write_all(reader_dsn.as_bytes()).unwrap();
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.support_dsn)
+        .unwrap().write_all(support_dsn.as_bytes()).unwrap();
     let temporal=TemporalHarness::start().await.unwrap();
     let mut parent_worker=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
@@ -1560,6 +1584,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .env("PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE",&files.dsn)
         .env("PG_TRUTH_REVIEW_SUBMIT_DATABASE_URL_FILE",&files.submit_dsn)
         .env("PG_VERIFIED_TRUTH_COMMIT_DATABASE_URL_FILE",&files.commit_dsn)
+        .env("PG_VERIFIED_SUPPORT_READER_DATABASE_URL_FILE",&files.support_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
@@ -1877,6 +1902,11 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let commit_fixture=pg_v3_seed_review_fixture(&pg.pool).await;
     let commit_context=&commit_fixture.command.context_key;
     let commit_candidate=&commit_fixture.candidate_id;
+    sqlx::query("UPDATE kb.visa_contexts SET country_code=upper(country_code) WHERE context_key=$1")
+        .bind(commit_context).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO kb.applicant_profiles(profile_key,profile_type,label_ru)
+        VALUES('standard','other','Standard') ON CONFLICT(profile_key) DO NOTHING")
+        .execute(&pg.pool).await.unwrap();
     let (page_id,section_id,source_key):(i64,i64,String)=sqlx::query_as(
         "SELECT s.page_id,s.id,c.source_key FROM extracted.rule_candidates c
          JOIN raw.sections s ON s.id=c.raw_section_id WHERE c.rule_candidate_id=$1")
@@ -2038,9 +2068,109 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert!(read_scope("foreign-tenant",&country).fetch_one(&commit_reader_pool).await.unwrap().is_none());
     assert!(read_scope(tenant,"wrong-country").fetch_one(&commit_reader_pool).await.unwrap().is_none());
     assert!(read_scope(tenant,&country).fetch_one(&pg.pool).await.unwrap().is_none());
-    let revoked:bool=sqlx::query_scalar("SELECT pipeline.revoke_truth_source_policy_v1($1,$2,$3)")
-        .bind(tenant).bind(commit_context).bind(confirmation).fetch_one(&curator_pool).await.unwrap();
-    assert!(revoked);
+    // Independent one-node reads: the verified row is fixture data,
+    // not a required predecessor in the read plan.
+    let support_input=VerifiedSupportScopeV1 {
+        tenant_id:tenant.clone(),context_key:commit_context.clone(),
+        market:"ci-site".into(),locale:"ru-RU".into(),country_code:country.clone(),
+        visa_type:family.clone(),applicant_profile:"standard".into(),
+    };
+    let support_payload=serde_json::to_vec(&support_input).unwrap();
+    let mut support_catalog=ContractCatalog::default();
+    support_catalog.register_contract(support_contract.clone()).unwrap();
+    for revoked_source in [false,true] {
+        if revoked_source {
+            let revoked:bool=sqlx::query_scalar("SELECT pipeline.revoke_truth_source_policy_v1($1,$2,$3)")
+                .bind(tenant).bind(commit_context).bind(confirmation).fetch_one(&curator_pool).await.unwrap();
+            assert!(revoked);
+        }
+        let support_run_id=Uuid::new_v4();
+        let support_scope=RunScope{tenant_id:tenant.clone(),run_id:support_run_id.to_string()};
+        let support_parent_id=operation_dag_parent_workflow_id_v2(&support_scope.run_id);
+        let external=ExternalArtifact {
+            schema:support_contract.inputs[&"scope".into()].clone(),
+            scope:support_scope.clone(),provenance:"ci:independent-support-scope".into(),
+        };
+        let support_plan=ExecutionPlan {
+            schema_revision:PLAN_SCHEMA_REVISION,scope:support_scope.clone(),
+            allowed_effects:support_contract.effects.clone(),
+            external_artifacts:BTreeMap::from([("source".into(),external.clone())]),
+            pinned_contracts:Vec::new(),
+            nodes:vec![OperationNode{
+                instance:"read".into(),operation:support_contract.reference.clone(),
+                inputs:BTreeMap::from([("scope".into(),ArtifactBinding::External{artifact:"source".into()})]),
+                outputs:BTreeMap::from([("support".into(),"result".into())]),
+                after:BTreeSet::new(),permitted_effects:support_contract.effects.clone(),
+            }],hash:PlanHash(String::new()),
+        }.seal(&support_catalog).unwrap();
+        let support_run=OperationDagRunV6 {
+            schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan:support_plan,
+            admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
+                schema:external.schema,scope:support_scope.clone(),
+                provenance:external.provenance,payload:support_payload.clone(),
+            })]),
+            owner_commands:BTreeMap::from([("read".into(),OwnerCommandWireV1{
+                operation:support_contract.reference.clone(),owner:support_contract.owner.clone(),
+                contract_hash:support_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+            })]),pinned_routes:vec![support_route.clone()],
+        };
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+            .bind(support_run_id).bind(tenant).bind(commit_context)
+            .bind(support_run.plan.hash.as_str()).bind(&support_parent_id)
+            .execute(&business_pool).await.unwrap();
+        let support_parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&support_run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&support_parent_id).build())
+            .await.unwrap();
+        let support_parent_run=support_parent.describe(WorkflowDescribeOptions::builder().build())
+            .await.unwrap().run_id().to_owned();
+        let events=support_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.unwrap();
+        let support_start=events.iter().find_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+        }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
+        assert_eq!(support_start,serde_json::to_vec(&support_run).unwrap());
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,encode(public.digest($9,'sha256'),'hex'),
+                   clock_timestamp()+interval '3 minutes')")
+            .bind(support_run_id).bind(tenant).bind(commit_context).bind(&support_parent_id)
+            .bind(&support_parent_run).bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(support_run.plan.hash.as_str()).bind(&support_start)
+            .execute(&governance_pool).await.unwrap();
+        let result=timeout(Duration::from_secs(90),
+            support_parent.get_result(WorkflowGetResultOptions::default()))
+            .await.expect("native support read timeout").expect("native support read failed");
+        let read_dag:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+        let artifact=&read_dag.artifacts[&"result".into()];
+        assert_eq!(artifact.scope,support_scope);
+        let support:VerifiedSupportResultV1=serde_json::from_slice(&artifact.payload).unwrap();
+        support.validate_for(&support_input).unwrap();
+        if revoked_source {
+            assert!(support.facts.is_empty());
+        } else {
+            assert_eq!(support.facts.len(),1);
+            assert_eq!(support.facts[0].fragment_text,quote);
+        }
+        let child=client.get_workflow_handle::<UntypedWorkflow>(
+            read_dag.produced_evidence[&"result".into()].child_workflow_id.clone());
+        let read_history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&read_history),
+            vec!["read_verified_support_owner_v1".to_string()]);
+        fs::write(&files.history,read_history).unwrap();
+        let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+            .env_remove("PG_VERIFIED_SUPPORT_READER_DATABASE_URL_FILE")
+            .env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"native support SDK replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    }
+    eprintln!("CI_TEMPORAL_PG_VERIFIED_SUPPORT_INDEPENDENT=PASS");
     assert_eq!(read_scope(tenant,&country).fetch_one(&commit_reader_pool).await.unwrap(),
         Some(Vec::<String>::new()));
     eprintln!("CI_PG_VERIFIED_SUPPORT_READ_SCOPE=PASS");

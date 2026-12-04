@@ -127,6 +127,17 @@ pub fn resolve_support_candidates<T: Clone>(
     resolution
 }
 
+pub fn overlapping_truth_diagnostic(
+    rule_instance_id: String,
+    applicant_profile: &str,
+) -> SupportResolutionDiagnostic {
+    SupportResolutionDiagnostic {
+        rule_instance_id,
+        reason_code: "overlapping_profile_and_global_truth".to_string(),
+        detail: json!({"applicant_profile": applicant_profile}),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
