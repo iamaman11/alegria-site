@@ -107,6 +107,8 @@ EXTRACTED_OWNER_JSON_BOUNDARIES = frozenset({
     # Operator-owned immutable public-HTML evidence sidecar uses a bounded
     # typed JSON wire for readback, not a general HTTP or DAG authoring API.
     "app/rust/services/temporal_web_fetch/src/archive.rs",
+    # The exact read-only archive codec moved out of the HTTP service.
+    "app/rust/crates/web_capture_archive/src/lib.rs",
     # Real Temporal/history and full-stack tests were moved verbatim out of
     # the broad harness. Grant exact test files, never an E2E crate prefix.
     "app/rust/crates/integration_temporal_e2e/src/tests/manual_llm_temporal_tests.rs",

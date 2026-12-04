@@ -43,8 +43,7 @@ pub fn check_archive_root(root: &Path) -> io::Result<()> {
 pub struct ReadSourceEvidenceV1 {
     pub revision: u16,
     pub visited_urls: Vec<String>,
-    pub robots_by_url:
-        std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
+    pub robots_by_url: std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
 }
 
 /// Bytes and evidence verified together against an immutable archive reference.
@@ -280,4 +279,3 @@ fn validate_private_archive_root(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-

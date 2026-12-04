@@ -761,8 +761,7 @@ pub async fn attest_completed_owner_v1(
     ensure!(
         serde_json::to_vec(&run)? == parent_bytes
             && run.plan.hash == run.plan.canonical_hash()?
-            && parent_id.workflow_id
-                == operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id),
+            && parent_id.workflow_id == operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id),
         "noncanonical completed owner parent"
     );
     routes.validate_run_routes(&run)?;
@@ -782,11 +781,10 @@ pub async fn attest_completed_owner_v1(
             && invocation.checked_dispatch.scope == run.plan.scope
             && child_id.workflow_id
                 == owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
-            && invocation
-                .bound_inputs
-                .values()
-                .all(|bound| matches!(&bound.source, ArtifactBinding::External { .. })
-                    && bound.produced_evidence.is_none()),
+            && invocation.bound_inputs.values().all(|bound| matches!(
+                &bound.source,
+                ArtifactBinding::External { .. }
+            ) && bound.produced_evidence.is_none()),
         "completed independent owner invocation mismatch"
     );
     verify_plan_invocation(&run, &invocation, routes)?;
@@ -848,8 +846,9 @@ fn completed_owner_result(
                 .1
                 .workflow_execution
                 .as_ref()
-                .is_some_and(|v| v.workflow_id == child_id.workflow_id
-                    && v.run_id == child_id.run_id),
+                .is_some_and(
+                    |v| v.workflow_id == child_id.workflow_id && v.run_id == child_id.run_id
+                ),
         "completed owner identity differs from parent"
     );
     let Some(Attributes::WorkflowExecutionCompletedEventAttributes(done)) = &child
@@ -866,7 +865,10 @@ fn completed_owner_result(
         "owner result differs across Histories"
     );
     let result: OwnerResultV1 = serde_json::from_slice(bytes)?;
-    ensure!(serde_json::to_vec(&result)? == bytes, "noncanonical owner result");
+    ensure!(
+        serde_json::to_vec(&result)? == bytes,
+        "noncanonical owner result"
+    );
     Ok(result)
 }
 
