@@ -39,6 +39,8 @@ pub struct SearchUsage {
     pub rerank_requests: u32,
     pub rerank_tokens: u64,
     pub cost_usd_micros: u64,
+    pub embedding_call_tokens: Vec<u64>,
+    pub rerank_call_tokens: Vec<u64>,
 }
 
 pub(crate) struct SearchMeter<'a> {
@@ -116,7 +118,10 @@ impl SearchMeter<'_> {
     }
 
     fn record(&mut self, call: Call, tokens: u64) -> Result<()> {
-        ensure!(self.pending == Some(call), "Voyage unexpected usage receipt");
+        ensure!(
+            self.pending == Some(call),
+            "Voyage unexpected usage receipt"
+        );
         let tariff = match call {
             Call::Embedding => &self.budget.embedding,
             Call::Rerank => &self.budget.rerank,
@@ -142,6 +147,10 @@ impl SearchMeter<'_> {
         };
         *total = total.checked_add(tokens).context("Voyage token overflow")?;
         *count += 1;
+        match call {
+            Call::Embedding => self.usage.embedding_call_tokens.push(tokens),
+            Call::Rerank => self.usage.rerank_call_tokens.push(tokens),
+        }
         self.usage.cost_usd_micros = cost;
         self.pending = None;
         Ok(())
@@ -208,7 +217,10 @@ mod tests {
         meter.record_embedding(7).unwrap();
         meter.before_rerank().unwrap();
         meter.record_rerank(12).unwrap();
-        assert_eq!(meter.finish().unwrap().cost_usd_micros, 4);
+        let usage = meter.finish().unwrap();
+        assert_eq!(usage.cost_usd_micros, 4);
+        assert_eq!(usage.embedding_call_tokens, vec![7]);
+        assert_eq!(usage.rerank_call_tokens, vec![12]);
     }
 
     #[test]
