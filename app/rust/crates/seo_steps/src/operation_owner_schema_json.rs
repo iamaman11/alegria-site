@@ -145,8 +145,8 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
 
 use crate::owner_pure_operations::{IaBuildOutputV1, LinkPlanOutputV1};
 use crate::site_reconcile_operation::{
-    CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1,
-    SiteReconcileFailureV1, SiteReconcileInputV1, SiteSnapshotV1,
+    CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1, SiteReconcileFailureV1,
+    SiteReconcileInputV1, SiteSnapshotV1,
 };
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 
@@ -238,8 +238,7 @@ fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaEr
 }
 
 /// Effect descriptor belongs to the PostgreSQL writer, not the pure catalog.
-pub fn site_plan_commit_owner_schema(
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+pub fn site_plan_commit_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     owner_schema::<CommitSitePlan>(descriptor::<SitePlanCommitFailureV1>(
         &ArtifactSchema {
             id: "planning.site_plan_commit_failure".into(),

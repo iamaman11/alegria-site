@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::generated::alegria::temporal::v1::{
     CannibalizationConflictState, GlobalSiteReconcileInputPayload, GraphPlanningContextState,
-    IaBuildOutputPayload, LinkRecommendOutputPayload, LinkRecommendationState,
-    PageBlueprintState, PageNodeState, SeoScopePayload,
+    IaBuildOutputPayload, LinkRecommendOutputPayload, LinkRecommendationState, PageBlueprintState,
+    PageNodeState, SeoScopePayload,
 };
 use operation_protocol::{
     ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
@@ -333,10 +333,9 @@ impl OwnerPureOperation for ReconcileSite {
         }
         for (key, page) in &desired {
             if matches!(
-                    page.lifecycle_state.as_str(),
-                    "draft_ready" | "review_required" | "approved" | "published"
-                )
-                && prior.get(key) != Some(page)
+                page.lifecycle_state.as_str(),
+                "draft_ready" | "review_required" | "approved" | "published"
+            ) && prior.get(key) != Some(page)
             {
                 return Err(F::PublishedIdentityChanged);
             }
@@ -392,11 +391,12 @@ impl OwnerPureOperation for ReconcileSite {
                         page.lifecycle_state.as_str(),
                         "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
                     )
-                    && (seo_domain::page_readiness::is_opaque_topic_identifier(&page.canonical_slug)
-                        || page
-                            .canonical_url_path
-                            .split('/')
-                            .any(seo_domain::page_readiness::is_opaque_topic_identifier))
+                    && (seo_domain::page_readiness::is_opaque_topic_identifier(
+                        &page.canonical_slug,
+                    ) || page
+                        .canonical_url_path
+                        .split('/')
+                        .any(seo_domain::page_readiness::is_opaque_topic_identifier))
             })
             .map(|(key, _)| (*key).to_owned())
             .collect();
@@ -484,8 +484,9 @@ pub struct PreparedSitePlanV1 {
 fn normalized_snapshot(
     snapshot: &SiteSnapshotV1,
 ) -> Result<SiteSnapshotV1, SitePlanCommitFailureV1> {
-    let scope = crate::seo_identity::derive_scope_from_payload(&SeoScopePayload::from(&snapshot.scope))
-        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
+    let scope =
+        crate::seo_identity::derive_scope_from_payload(&SeoScopePayload::from(&snapshot.scope))
+            .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
     let mut snapshot = snapshot.clone();
     snapshot.scope = PlanningScopeV1 {
         market: scope.market,
@@ -496,9 +497,18 @@ fn normalized_snapshot(
         raw_scope_tuple: Some(scope.raw_scope_tuple),
         scope_signature: Some(scope.scope_signature),
     };
-    snapshot.tree.page_nodes.sort_by(|a, b| a.page_node_key.cmp(&b.page_node_key));
-    snapshot.tree.page_blueprints.sort_by(|a, b| a.blueprint_key.cmp(&b.blueprint_key));
-    snapshot.tree.cannibalization_conflicts.sort_by(|a, b| a.conflict_key.cmp(&b.conflict_key));
+    snapshot
+        .tree
+        .page_nodes
+        .sort_by(|a, b| a.page_node_key.cmp(&b.page_node_key));
+    snapshot
+        .tree
+        .page_blueprints
+        .sort_by(|a, b| a.blueprint_key.cmp(&b.blueprint_key));
+    snapshot
+        .tree
+        .cannibalization_conflicts
+        .sort_by(|a, b| a.conflict_key.cmp(&b.conflict_key));
     snapshot.links.links.sort_by(|a, b| a.key.cmp(&b.key));
     snapshot.published_page_keys.sort();
     Ok(snapshot)
