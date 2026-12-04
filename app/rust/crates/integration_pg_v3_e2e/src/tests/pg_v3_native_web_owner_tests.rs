@@ -10,6 +10,9 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
         OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     };
+    use source_section_contracts::raw_source_registration::{
+        RawSourceCaptureV1, RegisterRawSourceV1,
+    };
     use std::collections::{BTreeMap, BTreeSet};
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
     use web_fetch_contracts::operation_owner_schema_json::web_owner_schemas;
@@ -50,6 +53,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
         include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
         include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
+        include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -217,16 +221,20 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
     // and no successful network result is synthesized for Temporal.
     let business=format!("web_business_{marker}");
     let governance=format!("web_governance_{marker}");
+    let registration_reader=format!("raw_reader_{marker}");
     let context=format!("ci-web-context-{marker}");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {business} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{password}';
-         GRANT USAGE ON SCHEMA pipeline TO {business},{governance};
+         CREATE ROLE {registration_reader} LOGIN NOINHERIT PASSWORD '{password}';
+         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{registration_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.read_raw_source_capture_v1(uuid,text,text,text,bytea,bytea)
+            TO {registration_reader};
          GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
          GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
          GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {governance};"
     ))).execute(&pg.pool).await.unwrap();
-    for issuer in [&business,&governance] {
+    for issuer in [&business,&governance,&registration_reader] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(issuer).bind(&tenant).execute(&pg.pool).await.unwrap();
     }
@@ -241,6 +249,9 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
     let business_pool=sqlx::PgPool::connect(&dsn(&business)).await.unwrap();
     let governance_pool=sqlx::PgPool::connect(&dsn(&governance)).await.unwrap();
     let owner_pool=sqlx::PgPool::connect(&owner_dsn).await.unwrap();
+    let reader_pool=sqlx::PgPool::connect(&dsn(&registration_reader)).await.unwrap();
+    assert!(sqlx::query("SELECT * FROM pipeline.web_owner_receipts_v1")
+        .fetch_all(&reader_pool).await.is_err());
 
     for run in sql_fixtures {
         let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
@@ -310,12 +321,87 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         sqlx::query("DELETE FROM pipeline.web_owner_policies_v1 WHERE role_name=$1::name AND operation_id=$2")
             .bind(&role).bind(operation).execute(&pg.pool).await.unwrap();
         let confirmed=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
-        assert_eq!(confirmed,("confirmed".into(),None,Some(fixture),Some(sha)));
+        assert_eq!(confirmed,("confirmed".into(),None,Some(fixture.clone()),Some(sha.clone())));
         let policy_host:String=sqlx::query_scalar("SELECT policy_snapshot->'allowed_hosts'->>0
             FROM pipeline.web_owner_attempts_v1 WHERE dispatch_key=$1")
             .bind(&dispatch).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(policy_host,"example.org");
+
+        // Test the read capability with an independent registration run.
+        // The returned fixture remains opaque; it is not a successful HTML
+        // capture or a verified registration and no raw rows are written.
+        let register_id=Uuid::new_v4();
+        let register_scope=RunScope{tenant_id:tenant.clone(),run_id:register_id.to_string()};
+        let register_parent=operation_dag_parent_workflow_id_v2(&register_scope.run_id);
+        let register_parent_run=Uuid::new_v4().to_string();
+        let register_contract=RegisterRawSourceV1::contract();
+        let locator=RawSourceCaptureV1{
+            context_key:context.clone(),capture_dispatch_key:dispatch.clone(),
+            source_url:"https://example.org/".into(),content_hash:"a".repeat(64),
+        };
+        let locator_bytes=serde_json::to_vec(&locator).unwrap();
+        let external=ExternalArtifact{
+            schema:register_contract.inputs[&"source".into()].clone(),
+            scope:register_scope.clone(),provenance:"ci:opaque-capture-locator".into(),
+        };
+        let mut catalog=ContractCatalog::default();
+        catalog.register_contract(register_contract.clone()).unwrap();
+        let plan=ExecutionPlan{
+            schema_revision:PLAN_SCHEMA_REVISION,scope:register_scope.clone(),
+            allowed_effects:register_contract.effects.clone(),
+            external_artifacts:BTreeMap::from([("capture".into(),external.clone())]),
+            pinned_contracts:Vec::new(),
+            nodes:vec![OperationNode{
+                instance:"register".into(),operation:register_contract.reference.clone(),
+                inputs:BTreeMap::from([("source".into(),ArtifactBinding::External{artifact:"capture".into()})]),
+                outputs:BTreeMap::from([("record".into(),"stored".into())]),
+                after:BTreeSet::new(),permitted_effects:register_contract.effects.clone(),
+            }],hash:PlanHash(String::new()),
+        }.seal(&catalog).unwrap();
+        let register_run=OperationDagRunV6{
+            schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan,
+            admitted:BTreeMap::from([("capture".into(),AdmittedArtifactV1{
+                schema:external.schema,scope:external.scope,provenance:external.provenance,
+                payload:locator_bytes.clone(),
+            })]),
+            owner_commands:BTreeMap::from([("register".into(),OwnerCommandWireV1{
+                operation:register_contract.reference.clone(),owner:register_contract.owner.clone(),
+                contract_hash:register_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+            })]),pinned_routes:Vec::new(),
+        };
+        let register_bytes=serde_json::to_vec(&register_run).unwrap();
+        let register_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&register_bytes).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(register_id).bind(&tenant).bind(&context).bind(register_run.plan.hash.as_str())
+            .bind(&register_parent).execute(&business_pool).await.unwrap();
+        type Capture=(String,Uuid,String,String,String,Vec<u8>,String);
+        let read=|bytes:Vec<u8>,claimed_tenant:&str|sqlx::query_as::<_,Capture>(
+            "SELECT * FROM pipeline.read_raw_source_capture_v1($1,$2,$3,$4,$5,$6)")
+            .bind(register_id).bind("register").bind(claimed_tenant.to_owned())
+            .bind(register_parent_run.clone()).bind(register_bytes.clone()).bind(bytes);
+        assert!(read(locator_bytes.clone(),&tenant).fetch_one(&reader_pool).await.is_err());
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '10 minutes')")
+            .bind(register_id).bind(&tenant).bind(&context).bind(&register_parent).bind(&register_parent_run)
+            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(register_run.plan.hash.as_str()).bind(&register_sha)
+            .execute(&governance_pool).await.unwrap();
+        let captured=read(locator_bytes.clone(),&tenant).fetch_one(&reader_pool).await.unwrap();
+        assert_eq!(captured,(operation.to_owned(),run_id,parent_run.clone(),child_run.clone(),
+            "one_step".into(),fixture,sha));
+        let mut changed=locator;
+        changed.content_hash="b".repeat(64);
+        assert!(read(serde_json::to_vec(&changed).unwrap(),&tenant)
+            .fetch_one(&reader_pool).await.is_err());
+        assert!(read(locator_bytes.clone(),"foreign-tenant").fetch_one(&reader_pool).await.is_err());
+        assert!(read(locator_bytes,&tenant).fetch_one(&owner_pool).await.is_err());
     }
+    eprintln!("CI_PG_RAW_SOURCE_CAPTURE_READ_FENCE=PASS");
     for table in ["web_owner_attempts_v1","web_owner_receipts_v1"] {
         let query=sqlx::AssertSqlSafe(format!("SELECT count(*) FROM pipeline.{table}"));
         let count:i64=sqlx::query_scalar(query).fetch_one(&pg.pool).await.unwrap();
