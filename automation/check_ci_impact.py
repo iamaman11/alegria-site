@@ -358,7 +358,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 75)
+                             for _, _, _, count in rows), 76)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -451,6 +451,7 @@ class ImpactFixtures(unittest.TestCase):
             "pg_v3_automatic_editorial_owner_tests.rs",
             "pg_v3_knowledge_vector_owner_tests.rs",
             "pg_v3_site_plan_owner_tests.rs",
+            "pg_v3_cms_review_owner_tests.rs",
             "pg_v3_native_web_owner_tests.rs",
             "pg_v3_admission_race_tests.rs",
             "pg_v3_operator_cli_tests.rs",
@@ -472,6 +473,7 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_automatic_editorial_owner_tests.rs": 1,
                     "pg_v3_knowledge_vector_owner_tests.rs": 1,
                     "pg_v3_site_plan_owner_tests.rs": 1,
+                    "pg_v3_cms_review_owner_tests.rs": 1,
                     "pg_v3_native_web_owner_tests.rs": 2,
                     "pg_v3_admission_race_tests.rs": 3,
                     "pg_v3_operator_cli_tests.rs": 3,
@@ -503,19 +505,20 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_automatic_editorial_native_owner_denies_unadmitted_start", physical_test_names)
         self.assertIn("pg_v3_knowledge_vector_native_owner_denies_unadmitted_start", physical_test_names)
         self.assertIn("pg_v3_site_plan_native_commit_and_stale_snapshot", physical_test_names)
+        self.assertIn("pg_v3_cms_native_independent_review_and_selection", physical_test_names)
         self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 16)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 17)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 17, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), 18, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(explicit_live_test_names, ["live_native_web_owner_capture_and_raw_registration"])
-        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 18)
+        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 19)
         for name in explicit_live_test_names:
             self.assertNotIn("pg_v3_", name)
             self.assertNotIn("temporal_effect_v3_", name)
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())
-        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 16))
+        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 17))
         self.assertIn("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql",
                       SUITE_OWNERS["pg_effect_v3"]["paths"])
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
@@ -765,7 +768,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_76_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_77_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -781,7 +784,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 51
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 52
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25

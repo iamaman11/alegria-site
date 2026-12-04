@@ -1,0 +1,454 @@
+// Four independent CMS contracts: this test exercises the three PostgreSQL
+// operations using separate real one-node Temporal Starts. The pure check
+// has its own existing native SEO Steps E2E. Never publish or signal a legacy
+// SEO workflow in this test.
+#[tokio::test]
+#[serial]
+async fn pg_v3_cms_native_independent_review_and_selection() {
+    use editorial_core::cms_review_contracts::{
+        CheckCmsReviewDecision, CmsApprovedRevisionV1, CmsCheckedDecisionV1,
+        CmsDecisionCheckInputV1, CmsDecisionReceiptV1, CmsReviewRequestV1,
+        CommitCmsReviewDecision, RequestCmsReview, SelectCmsApprovedRevision,
+    };
+    use editorial_core::operation_owner_schema_json::{
+        cms_review_owner_schemas, cms_revision_hash,
+    };
+    use editorial_core::owner_pure_operations::{
+        EditorialDraftInputV1, NormalizeEditorialDraft,
+        EditorialPageAdmissibilityOutputV1,
+    };
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1,
+        ArtifactBinding, ContractCatalog, ExecutionPlan, ExternalArtifact, Operation,
+        OperationDagReceiptV1, OperationDagRunV6, OperationNode, OwnerCommandWireV1,
+        OwnerPureOperation, PinnedOwnerRouteV1, PlanHash, PortId, RunScope,
+        TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+        OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
+    };
+    use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::OpenOptionsExt};
+    use temporalio_client::WorkflowDescribeOptions;
+    use temporalio_common::data_converters::{PayloadConverter, RawValue};
+
+    assert_eq!(env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    assert_eq!(env::var("ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK").as_deref(), Ok("true"));
+    let build = env::var("GITHUB_SHA").expect("exact-source CI binary");
+    let worker_bin = pg_v3_effect_worker_binary();
+    let parent_bin = PathBuf::from(env::var_os("INTEGRATION_EFFECT_DAG_WORKER_BIN").unwrap());
+    let export = Command::new(&worker_bin).arg("--export-cms-review-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(export.status.success(),"CMS catalog export failed: {}",String::from_utf8_lossy(&export.stderr));
+    let document: serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
+    let entries=document["entries"].as_array().unwrap();
+    assert_eq!(entries.len(),3);
+    let schemas=cms_review_owner_schemas().unwrap();
+    let mut catalog=ContractCatalog::default();
+    let mut routes=TrustedRouteCatalog::default();
+    for contract in [
+        RequestCmsReview::contract(), CommitCmsReviewDecision::contract(),
+        SelectCmsApprovedRevision::contract(),
+    ] {
+        let entry=entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
+        assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schemas[&contract.reference]).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract,route).unwrap();
+    }
+    let pg = PostgresHarness::start().await.unwrap();
+    for migration in [
+        include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261125_0018_pg_generic_owner_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0019_qdrant_generic_owner_v3.sql"),
+        include_str!("../../../../../db/migrations/20261125_0020_operation_dag_run_governance_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0021_pg_vector_projection_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0022_pg_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261125_0023_qdrant_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0001_dataforseo_owner_v1_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
+        include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
+        include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql"),
+        include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql"),
+        include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql"),
+        include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
+        include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
+        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
+        include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
+        include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+
+    let tenant = "native-cms-tenant";
+    let context = "native-cms-context";
+    let business = "cms_business";
+    let governance = "cms_governance";
+    let writer = "cms_writer";
+    let foreign = "cms_foreign";
+    let password = "disposable_planning_test_password";
+    let approval = "cms_approval";
+    let issuer = "cms_issuer";
+    let reserver = "cms_reserver";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
+             GRANT CONNECT ON DATABASE alegria TO {role};
+             GRANT USAGE ON SCHEMA pipeline TO {role};"
+        )))
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(role)
+            .bind(if role == foreign { "foreign-tenant" } else { tenant })
+            .execute(&pg.pool).await.unwrap();
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
+         GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
+         GRANT INSERT ON pipeline.operation_dag_one_step_request_approvals_v1 TO {approval};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_approvals_v1,
+             pipeline.operation_dag_one_step_principal_policies_v1 TO {issuer};
+         GRANT INSERT,SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {issuer};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {reserver};
+         GRANT EXECUTE ON FUNCTION pipeline.one_step_limits_valid_v1(jsonb),
+             pipeline.one_step_expected_valid_v1(jsonb,text) TO {approval},{issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(uuid,uuid,text,text,text,text,text,uuid),
+             pipeline.mark_operation_dag_one_step_start_unknown_v1(uuid,uuid),
+             pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
+         GRANT EXECUTE ON FUNCTION pipeline.execute_cms_effect_v1(uuid,text,bytea,bytea,bytea,text,text) TO {writer},{foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    let pool_for = |role: &str| {
+        sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
+            "postgres://postgres:postgres_password@",
+            &format!("postgres://{role}:{password}@"),
+            1,
+        )).unwrap()
+    };
+    let business_pg = pool_for(business);
+    let governance_pg = pool_for(governance);
+    let writer_pg = pool_for(writer);
+    let approval_pg = pool_for(approval);
+    let issuer_pg = pool_for(issuer);
+    let start_pg = pool_for(reserver);
+
+    sqlx::raw_sql(r###"
+        INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+            VALUES ('native-cms-context','ZZ','tourist','BY');
+        INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
+            VALUES ('native-cms-context','native-cms-tenant');
+        INSERT INTO site.site_scopes(scope_signature,locale,context_key)
+            VALUES ('native-cms-scope','en','native-cms-context');
+        INSERT INTO site.page_blueprints(blueprint_key,page_type_key,dominant_intent)
+            VALUES ('native-cms-blueprint','country_hub_page','informational');
+        INSERT INTO site.page_nodes(page_node_key,scope_signature,blueprint_key,page_type_key,
+            dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
+            VALUES ('native-cms-page','native-cms-scope','native-cms-blueprint',
+                'country_hub_page','informational','review','/review/','published');
+        INSERT INTO site.page_briefs(page_brief_key,page_node_key,blueprint_key,title,meta_description,status)
+            VALUES ('native-cms-brief','native-cms-page','native-cms-blueprint','Review','Terms','ready');
+        INSERT INTO site.page_drafts(page_draft_key,page_node_key,page_brief_key,draft_revision,
+            body_markdown,truth_snapshot_ref,qa_verdict,traceability_manifest)
+            VALUES ('native-cms-old','native-cms-page','native-cms-brief',1,'Old','truth-old','publish_ready','{}'),
+                   ('native-cms-draft','native-cms-page','native-cms-brief',2,E'# Review\n\n## Coverage\n\nCurrent\n','truth-2','publish_ready','{}');
+        INSERT INTO site.cms_page_revisions(revision_id,page_node_key,page_draft_key,page_brief_key,
+            title,meta_description,h1,blueprint_key,revision_status,body_payload,traceability_manifest)
+            VALUES ('native-cms-live','native-cms-page','native-cms-old','native-cms-brief',
+                'Old','','Old','native-cms-blueprint','published','{"markdown":"Old"}','{}'),
+                ('native-cms-revision','native-cms-page','native-cms-draft','native-cms-brief',
+                'Review','Terms','Review','native-cms-blueprint','review_required','{"markdown":"# Review\n\n## Coverage\n\nCurrent\n"}',
+                '{"truth_snapshot_ref":"truth-2","page_draft_key":"native-cms-draft","traceability_manifest":{}}');
+        INSERT INTO site.cms_pages(page_node_key,scope_signature,canonical_url_path,locale_code,
+            page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status,published_at)
+            VALUES ('native-cms-page','native-cms-scope','/review/','en','country_hub_page',
+                'informational','native-cms-document','native-cms-live','published',now());
+    "###).execute(&pg.pool).await.unwrap();
+    // Real normalized wire DTO; still a private SQL transaction test.
+    let draft: EditorialDraftInputV1 = serde_json::from_slice(
+        br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
+    ).unwrap();
+    let normalized = NormalizeEditorialDraft::evaluate(&draft).unwrap();
+
+    let assessment:EditorialPageAdmissibilityOutputV1=serde_json::from_value(serde_json::json!({
+        "page_node_key":"native-cms-page","revision_id":"native-cms-revision",
+        "status":"conditionally_eligible","evidence_basis":"caller_supplied","issues":[]
+    })).unwrap();
+    let revision_bytes=serde_json::to_vec(&normalized).unwrap();
+    let candidate_hash=cms_revision_hash(&normalized).unwrap();
+    let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
+        max_admitted_source_bytes: 524288,
+        max_effect_dispatches: 1,
+        max_provider_requests: 0,
+        currency_code: "USD".into(),
+        max_charge_minor_units: 0,
+    }).unwrap();
+    for (query,role) in [
+        ("INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
+          (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+          VALUES ($1::name,$2,$3,'ci-cms-editor','cms-reviewer-v1',$4::jsonb)",approval),
+        ("INSERT INTO pipeline.operation_dag_one_step_start_principals_v1
+          (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+          VALUES ($1::name,$2,$3,'ci-cms-editor','cms-reviewer-v1',$4::jsonb)",reserver),
+    ] {
+        sqlx::query(query).bind(role).bind(context).bind(tenant).bind(&limits)
+            .execute(&pg.pool).await.unwrap();
+    }
+    let marker=Uuid::new_v4().simple().to_string();
+    let writer_url=pg.database_url.replacen(
+        "postgres://postgres:postgres_password@",
+        &format!("postgres://{writer}:{password}@"),1,
+    );
+    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf}
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
+            for path in [&self.dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
+        }
+    }
+    let files=Files {
+        catalog:PathBuf::from(format!("/etc/alegria/ci-cms-review-{marker}.json")),
+        dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-cms-review-{marker}.dsn")),
+        source:env::temp_dir().join(format!("ci-cms-review-{marker}.json")),
+        history:env::temp_dir().join(format!("ci-cms-review-{marker}.history")),
+    };
+    fs::write(&files.source,&export.stdout).unwrap();
+    assert!(Command::new("sudo").args(["install","-o","root","-g","root","-m","0644"])
+        .arg(&files.source).arg(&files.catalog).status().unwrap().success());
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+        .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
+    let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
+    let temporal=TemporalHarness::start().await.unwrap();
+    let _parent=ChildGuard {child:Command::new(&parent_bin)
+        .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
+        .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()};
+    let _owner=ChildGuard {child:Command::new(&worker_bin)
+        .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
+        .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
+        .env("PG_CMS_REVIEW_DATABASE_URL_FILE",&files.dsn)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()};
+    let client=connect_client(&temporal.temporal_url,format!("ci-cms-review-{marker}"),&temporal.namespace)
+        .await.unwrap();
+
+
+    let mut request:Option<CmsReviewRequestV1>=None;
+    let mut decision:Option<CmsDecisionReceiptV1>=None;
+    // Each case has a fresh canonical business run and one exact owner
+    // Child. Earlier outputs are simply caller-supplied typed data here.
+    for case in 0..6 {
+        let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            0=>(RequestCmsReview::contract(),BTreeMap::from([
+                ("revision".into(),revision_bytes.clone()),
+                ("assessment".into(),serde_json::to_vec(&assessment).unwrap()),
+            ])),
+            1=>{
+                let request=request.clone().unwrap();
+                let input:CmsDecisionCheckInputV1=serde_json::from_value(serde_json::json!({
+                    "request":request,"decision":{
+                        "request_key":request.request_key,"candidate":request.candidate,
+                        "actor_role":"seo_editor","decision":"approved","reason":"checked","source":"cms"
+                    }
+                })).unwrap();
+                let checked=CheckCmsReviewDecision::evaluate(&input).unwrap();
+                (CommitCmsReviewDecision::contract(),BTreeMap::from([
+                    ("decision".into(),serde_json::to_vec(&checked).unwrap()),
+                ]))
+            },
+            _=>{
+                let mut receipt=decision.clone().unwrap();
+                if case==3 {receipt.checked.decision.reason="forged".into();}
+                (SelectCmsApprovedRevision::contract(),BTreeMap::from([
+                    ("revision".into(),revision_bytes.clone()),
+                    ("decision".into(),serde_json::to_vec(&receipt).unwrap()),
+                ]))
+            }
+        };
+        // Staleness is tested independently of the forged receipt and missing grant.
+        if case==5 {
+            sqlx::query("UPDATE site.cms_page_revisions SET required_link_payload='[{\"changed\":true}]' WHERE revision_id='native-cms-revision'")
+                .execute(&pg.pool).await.unwrap();
+        }
+        let run_id=Uuid::new_v4();
+        let run_scope=RunScope{tenant_id:tenant.into(),run_id:run_id.to_string()};
+        let output_port=contract.outputs.keys().next().unwrap().clone();
+        let plan=ExecutionPlan{
+            schema_revision:PLAN_SCHEMA_REVISION,scope:run_scope.clone(),
+            allowed_effects:contract.effects.clone(),
+            external_artifacts:inputs.keys().map(|port|(
+                port.as_str().into(),ExternalArtifact{
+                    schema:contract.inputs[port].clone(),scope:run_scope.clone(),
+                    provenance:"ci-cms-independent-input".into(),
+                },
+            )).collect(),
+            pinned_contracts:Vec::new(),
+            nodes:vec![OperationNode{
+                instance:"one_step".into(),operation:contract.reference.clone(),
+                inputs:inputs.keys().map(|port|(port.clone(),ArtifactBinding::External{
+                    artifact:port.as_str().into(),
+                })).collect(),
+                outputs:BTreeMap::from([(output_port.clone(),"result".into())]),
+                after:BTreeSet::new(),permitted_effects:contract.effects.clone(),
+            }],
+            hash:PlanHash(String::new()),
+        }.seal(&catalog).unwrap();
+        let run=OperationDagRunV6{
+            schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            admitted:inputs.iter().map(|(port,bytes)|(port.as_str().into(),AdmittedArtifactV1{
+                schema:contract.inputs[port].clone(),scope:run_scope.clone(),
+                provenance:"ci-cms-independent-input".into(),payload:bytes.clone(),
+            })).collect(),
+            owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
+                operation:contract.reference.clone(),owner:contract.owner.clone(),
+                contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+            })]),
+            pinned_routes:routes.trusted_snapshot_for([&contract.reference]).unwrap(),plan,
+        };
+        let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
+            .execute(&business_pg).await.unwrap();
+        let request_id=Uuid::new_v4();let event_id=Uuid::new_v4();let nonce=Uuid::new_v4();
+        if case!=4 {
+            let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1{
+                schema_revision:operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+                plan_hash:run.plan.hash.clone(),
+                command_hashes:BTreeMap::from([("one_step".into(),owner_content_hash(b"{}"))]),
+                source_payload_hashes:inputs.iter().map(|(port,bytes)|
+                    (port.as_str().into(),owner_content_hash(bytes))).collect(),
+            }).unwrap();
+            for (query,pool) in [
+                ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
+                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+                  VALUES ($1,$2,$3,$4,'ci-cms-editor','cms-reviewer-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '5 minutes')",&approval_pg),
+                ("INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
+                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+                  VALUES ($1,$2,$3,$4,'ci-cms-editor','cms-reviewer-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '4 minutes')",&issuer_pg),
+            ] {
+                sqlx::query(query).bind(event_id).bind(request_id).bind(run_id).bind(tenant)
+                    .bind(context).bind(contract.reference.id.as_str()).bind(&parent)
+                    .bind(run.plan.hash.as_str()).bind(&expected).bind(&limits)
+                    .execute(pool).await.unwrap();
+            }
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,'ci-cms-editor','cms-reviewer-v1',$4,$5,$6)")
+                .bind(request_id).bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str())
+                .bind(nonce).fetch_one(&start_pg).await.unwrap());
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+                .bind(request_id).bind(nonce).fetch_one(&start_pg).await.unwrap());
+        }
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent.clone()).build())
+            .await.unwrap();
+        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let starts=events.iter().filter_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(starts.len(),1);
+        let payloads=&starts[0].input.as_ref().unwrap().payloads;
+        assert_eq!(payloads.len(),1);
+        let bytes=&payloads[0].data;
+        assert_eq!(*bytes,serde_json::to_vec(&run).unwrap());
+        let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(bytes).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+            .bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
+            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pg).await.unwrap();
+        if case!=4 {
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+                .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
+                .fetch_one(&start_pg).await.unwrap());
+        }
+        let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.expect("native CMS timeout");
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let children=events.iter().filter_map(|e|{
+            let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes else {return None;};
+            a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
+        }).collect::<Vec<_>>();
+        assert_eq!(children.len(),2,"each independent CMS operation needs ValidateOnly and Child");
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),vec!["execute_cms_review_owner_v1".to_string()]);
+        if case<3 {
+            let output:OperationDagReceiptV1=result.expect("native CMS operation").to_value(&PayloadConverter::serde_json());
+            assert_eq!(output.order,vec!["one_step".into()]);
+            let artifact=&output.artifacts[&"result".into()];
+            assert_eq!(artifact.schema,contract.outputs[&output_port]);
+            assert_eq!(artifact.scope,run.plan.scope);
+            assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
+            match case {
+                0=>{
+                    let value:CmsReviewRequestV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.candidate.revision_hash,candidate_hash);
+                    let replay:(serde_json::Value,serde_json::Value,String)=sqlx::query_as(
+                        "SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
+                        .bind(run_id).bind(&parent_run).bind(bytes)
+                        .bind(&inputs[&PortId::from("revision")])
+                        .bind(&inputs[&PortId::from("assessment")])
+                        .bind(&candidate_hash).bind(None::<String>).fetch_one(&writer_pg).await.unwrap();
+                    assert_eq!(replay.0,serde_json::to_value(&value).unwrap());
+                    request=Some(value);
+                },
+                1=>{
+                    let value:CmsDecisionReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.checked.request,request.clone().unwrap());
+                    let replay:(serde_json::Value,serde_json::Value,String)=sqlx::query_as(
+                        "SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
+                        .bind(run_id).bind(&parent_run).bind(bytes)
+                        .bind(&inputs[&PortId::from("decision")]).bind(None::<Vec<u8>>)
+                        .bind(None::<String>).bind("resolved").fetch_one(&writer_pg).await.unwrap();
+                    assert_eq!(replay.0,serde_json::to_value(&value).unwrap());
+                    decision=Some(value);
+                },
+                2=>{
+                    let value:CmsApprovedRevisionV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.revision,normalized);
+                    assert_eq!(value.decision,decision.clone().unwrap());
+                },
+                _=>unreachable!(),
+            }
+        } else {
+            assert!(result.is_err(),"forged, unadmitted or stale CMS selection must fail");
+        }
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+            .env_remove("PG_CMS_REVIEW_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"CMS native SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    }
+    let counts:(i64,i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM pipeline.cms_review_receipts_v1),
+            (SELECT count(*) FROM site.cms_approval_decisions),
+            (SELECT count(*) FROM site.seo_hitl_tasks WHERE tenant_id=$1 AND queue_state='resolved')")
+        .bind(tenant).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(counts,(2,1,1));
+    let live:(String,String)=sqlx::query_as("SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key='native-cms-page'")
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(live,("native-cms-live".into(),"published".into()));
+    assert!(sqlx::query("SELECT * FROM pipeline.cms_review_receipts_v1").fetch_all(&writer_pg).await.is_err());
+    eprintln!("CI_TEMPORAL_PG_CMS_INDEPENDENT_REVIEW_SELECTION=PASS");
+}
