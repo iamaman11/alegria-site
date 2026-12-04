@@ -49,13 +49,15 @@ fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
 }
 
 fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
-    Ok(owner_schema::<PersistSerpSnapshotV1>(descriptor::<Failure>(
-        &ArtifactSchema {
-            id: "seo.serp_snapshot_failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?)?)
+    Ok(owner_schema::<PersistSerpSnapshotV1>(
+        descriptor::<Failure>(
+            &ArtifactSchema {
+                id: "seo.serp_snapshot_failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?,
+    )?)
 }
 
 #[derive(Serialize)]
@@ -124,7 +126,10 @@ pub(crate) fn prepare_invocation(
     let contract = PersistSerpSnapshotV1::contract();
     let checked = &invocation.checked_dispatch;
     let port = PortId::from("discovery");
-    let bound = invocation.bound_inputs.get(&port).ok_or(Failure::SourceDenied)?;
+    let bound = invocation
+        .bound_inputs
+        .get(&port)
+        .ok_or(Failure::SourceDenied)?;
     if checked.operation != contract.reference
         || checked.owner != contract.owner
         || checked.effects != contract.effects
@@ -266,8 +271,14 @@ impl SerpSnapshotOwner {
             return Err(terminal(Failure::SourceDenied));
         }
         let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info.workflow_id.clone().ok_or_else(|| terminal(Failure::SourceDenied))?,
-            run_id: info.workflow_run_id.clone().ok_or_else(|| terminal(Failure::SourceDenied))?,
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .ok_or_else(|| terminal(Failure::SourceDenied))?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .ok_or_else(|| terminal(Failure::SourceDenied))?,
         };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
             &self.client,
@@ -281,31 +292,29 @@ impl SerpSnapshotOwner {
         .map_err(|_| terminal(Failure::SourceDenied))?;
         let (bytes, discovery) = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
-        let run = Uuid::parse_str(&checked.scope.run_id)
-            .map_err(|_| terminal(Failure::SourceDenied))?;
+        let run =
+            Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::SourceDenied))?;
 
         // The SQL insert is uncommitted until both independent Histories and
         // all exact source bytes are corroborated. Any denial rolls back.
         let mut tx = self.pool.begin().await.map_err(sql_error)?;
-        let stored: StoredSnapshot = sqlx::query_as(
-            "SELECT * FROM pipeline.persist_serp_snapshot_v1($1,$2,$3,$4,$5,$6)",
-        )
-        .bind(run)
-        .bind(checked.instance.as_str())
-        .bind(&checked.scope.tenant_id)
-        .bind(&invocation.parent.run_id)
-        .bind(proof.parent_start_bytes())
-        .bind(bytes)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(sql_error)?;
-        let source: SourceReceipt = sqlx::query_as(
-            "SELECT * FROM pipeline.read_serp_snapshot_source_v1($1)",
-        )
-        .bind(stored.snapshot_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(sql_error)?;
+        let stored: StoredSnapshot =
+            sqlx::query_as("SELECT * FROM pipeline.persist_serp_snapshot_v1($1,$2,$3,$4,$5,$6)")
+                .bind(run)
+                .bind(checked.instance.as_str())
+                .bind(&checked.scope.tenant_id)
+                .bind(&invocation.parent.run_id)
+                .bind(proof.parent_start_bytes())
+                .bind(bytes)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        let source: SourceReceipt =
+            sqlx::query_as("SELECT * FROM pipeline.read_serp_snapshot_source_v1($1)")
+                .bind(stored.snapshot_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
         let parent = TemporalExecutionIdentityV4 {
             workflow_id: source.source_parent_id,
             run_id: source.source_parent_run,
@@ -344,8 +353,8 @@ impl SerpSnapshotOwner {
                 .map_err(sql_error)?;
         // The paid ledger stores the canonical complete OwnerResult bytes,
         // as the existing stub ledger does. Its output is stored separately.
-        let completed_receipt = serde_json::to_vec(observed_result)
-            .map_err(|_| terminal(Failure::SourceDenied))?;
+        let completed_receipt =
+            serde_json::to_vec(observed_result).map_err(|_| terminal(Failure::SourceDenied))?;
         if observed_dispatch.operation != DataForSeoGoogleOrganicSearchV1::contract().reference
             || observed_dispatch.scope != original.scope
             || original.scope.tenant_id != checked.scope.tenant_id
@@ -359,10 +368,12 @@ impl SerpSnapshotOwner {
             || source.output_bytes != bytes
             || completed_receipt != source.receipt_bytes
             || parent_sha != source.parent_sha256
-            || owner_content_hash(&source.provider_result_raw_bytes) != discovery.provider_response_hash
+            || owner_content_hash(&source.provider_result_raw_bytes)
+                != discovery.provider_response_hash
             || stored.query != original.keyword
             || stored.provider_task_id != discovery.provider_task_id
-            || usize::try_from(stored.organic_result_count).ok() != Some(discovery.organic_results.len())
+            || usize::try_from(stored.organic_result_count).ok()
+                != Some(discovery.organic_results.len())
         {
             return Err(terminal(Failure::SourceDenied));
         }
@@ -378,8 +389,8 @@ impl SerpSnapshotOwner {
             organic_result_count: u32::try_from(stored.organic_result_count)
                 .map_err(|_| terminal(Failure::SourceDenied))?,
         };
-        let payload = serde_json::to_vec(&snapshot)
-            .map_err(|_| terminal(Failure::PersistenceUnavailable))?;
+        let payload =
+            serde_json::to_vec(&snapshot).map_err(|_| terminal(Failure::PersistenceUnavailable))?;
         let contract = PersistSerpSnapshotV1::contract();
         let port = PortId::from("snapshot");
         let result = OwnerResultV1 {
@@ -412,7 +423,8 @@ fn terminal(failure: Failure) -> ActivityError {
 fn sql_error(error: sqlx::Error) -> ActivityError {
     if matches!(error, sqlx::Error::RowNotFound)
         || error.as_database_error().is_some_and(|db| {
-            db.code().is_some_and(|code| code == "AV001" || code == "42501")
+            db.code()
+                .is_some_and(|code| code == "AV001" || code == "42501")
         })
     {
         terminal(Failure::SourceDenied)
@@ -435,7 +447,9 @@ mod tests {
         assert!(contract.inputs.contains_key(&PortId::from("discovery")));
         assert!(contract.outputs.contains_key(&PortId::from("snapshot")));
         assert_eq!(contract.effects.len(), 1);
-        assert!(catalog_document(&"a".repeat(40)).unwrap().contains(OPERATION_ID));
+        assert!(catalog_document(&"a".repeat(40))
+            .unwrap()
+            .contains(OPERATION_ID));
         assert!(catalog_document("dev").is_err());
     }
 }

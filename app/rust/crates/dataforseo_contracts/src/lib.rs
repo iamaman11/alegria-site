@@ -422,8 +422,8 @@ pub fn decode_serp_persist_input(
     if bytes.len() > MAX_DISCOVERY_OUTPUT_BYTES {
         return Err(F::InvalidDiscovery);
     }
-    let value = operation_protocol::decode_unique_schema_json(bytes)
-        .map_err(|_| F::InvalidDiscovery)?;
+    let value =
+        operation_protocol::decode_unique_schema_json(bytes).map_err(|_| F::InvalidDiscovery)?;
     let result: DataForSeoGoogleOrganicSearchOutputV1 =
         serde_json::from_value(value).map_err(|_| F::InvalidDiscovery)?;
     if result.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
@@ -460,7 +460,9 @@ pub struct SerpSnapshotV1 {
     pub organic_result_count: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SerpPersistFailureV1 {
     #[error("SERP snapshot requires a real provider discovery, not a stub")]

@@ -1330,8 +1330,7 @@ async fn main() -> Result<()> {
         "Verified Truth requires the existing generic PG owner queue"
     );
     let serp_snapshot =
-        serp_snapshot_owner::SerpSnapshotOwner::from_env(&pool, client.clone(), &namespace)
-            .await?;
+        serp_snapshot_owner::SerpSnapshotOwner::from_env(&pool, client.clone(), &namespace).await?;
     anyhow::ensure!(
         serp_snapshot.is_none() || generic_enabled,
         "SERP snapshot persistence requires the existing generic PG owner queue"
