@@ -1,23 +1,42 @@
 // Real Temporal Web owner denial and offline SDK replay. Both actions are
 // independent one-node runs. No provider, DNS or public HTTP success is faked.
+#[cfg(unix)]
 #[tokio::test]
 #[serial]
 async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts() {
+    pg_v3_native_web_registration_fixture(false).await;
+}
+
+// Explicit live acceptance: an actual bounded public HTTPS request is
+// required. The mandatory offline CI denial/transaction proof is unchanged.
+// Run this test by name with --ignored on the provisioned CI runner.
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+#[ignore = "requires real public HTTPS egress to example.org"]
+async fn pg_v3_native_web_owner_live_capture_and_raw_registration() {
+    pg_v3_native_web_registration_fixture(true).await;
+}
+
+#[cfg(unix)]
+async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, ArtifactBinding,
-        ContractCatalog, ExecutionPlan, ExternalArtifact, Operation, OperationDagRunV6,
+        ContractCatalog, ExecutionPlan, ExternalArtifact, Operation, OperationContract,
+        OperationDagReceiptV1, OperationDagRunV6,
         OperationNode, OwnerCommandWireV1, PinnedOwnerRouteV1, PlanHash, RunScope,
         OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
         OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     };
     use source_section_contracts::raw_source_registration::{
-        RawSourceCaptureV1, RegisterRawSourceV1,
+        RawSourceCaptureV1, RawSourceRecordV1, RegisterRawSourceV1,
     };
     use std::collections::{BTreeMap, BTreeSet};
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
     use web_fetch_contracts::operation_owner_schema_json::web_owner_schemas;
     use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, WebSiteCrawlV1};
-    use web_fetch_contracts::{WebFetchRequestV1, WebPublicPageFetchV1};
+    use temporalio_client::WorkflowDescribeOptions;
+    use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPublicPageFetchV1};
 
     assert_eq!(env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
     assert_eq!(env::var("ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK").as_deref(), Ok("true"));
@@ -632,4 +651,140 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         assert_eq!(count,2);
     }
     eprintln!("CI_PG_WEB_BOTH_OPERATIONS_ONE_PERMIT_RECEIPT=PASS");
+
+    if !live_capture {
+        return;
+    }
+    // Real public HTTPS positive acceptance. No fake response, History,
+    // robots decision or archive. Both owners are independent one-node runs.
+    let web_contract=WebPublicPageFetchV1::contract();
+    sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+        (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
+         timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+        VALUES($1::name,$2,'web.public_page.fetch',ARRAY['example.org'],65536,1,15,1,0,65536,30,
+          clock_timestamp()+interval '10 minutes')")
+        .bind(&role).bind(&tenant).execute(&pg.pool).await.unwrap();
+
+    let execute_admitted=async |contract:OperationContract,route:PinnedOwnerRouteV1,
+        source_bytes:Vec<u8>| -> (Uuid,OperationDagReceiptV1,String,Vec<u8>) {
+        let run_id=Uuid::new_v4();
+        let scope=RunScope{tenant_id:tenant.clone(),run_id:run_id.to_string()};
+        let parent_id=operation_dag_parent_workflow_id_v2(&scope.run_id);
+        let input=contract.inputs.keys().next().unwrap().clone();
+        let output=contract.outputs.keys().next().unwrap().clone();
+        let mut catalog=ContractCatalog::default();
+        catalog.register_contract(contract.clone()).unwrap();
+        let external=ExternalArtifact {
+            schema:contract.inputs[&input].clone(),scope:scope.clone(),
+            provenance:"live-ci:independent-typed-input".into(),
+        };
+        let plan=ExecutionPlan {
+            schema_revision:PLAN_SCHEMA_REVISION,scope:scope.clone(),
+            allowed_effects:contract.effects.clone(),
+            external_artifacts:BTreeMap::from([("source".into(),external.clone())]),
+            pinned_contracts:Vec::new(),
+            nodes:vec![OperationNode{
+                instance:"one_step".into(),operation:contract.reference.clone(),
+                inputs:BTreeMap::from([(input,ArtifactBinding::External{artifact:"source".into()})]),
+                outputs:BTreeMap::from([(output,"result".into())]),after:BTreeSet::new(),
+                permitted_effects:contract.effects.clone(),
+            }],hash:PlanHash(String::new()),
+        }.seal(&catalog).unwrap();
+        let run=OperationDagRunV6 {
+            schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan,
+            admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
+                schema:external.schema,scope:scope.clone(),provenance:external.provenance,
+                payload:source_bytes,
+            })]),owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
+                operation:contract.reference.clone(),owner:contract.owner.clone(),
+                contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+            })]),pinned_routes:vec![route],
+        };
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+            .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str())
+            .bind(&parent_id).execute(&business_pool).await.unwrap();
+        let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&parent_id).build())
+            .await.unwrap();
+        let parent_run=parent.describe(WorkflowDescribeOptions::builder().build())
+            .await.unwrap().run_id().to_owned();
+        let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.unwrap();
+        let actual=events.iter().find_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+        }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
+        assert_eq!(actual,serde_json::to_vec(&run).unwrap());
+        let hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&actual).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+            .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
+            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(run.plan.hash.as_str()).bind(&hash).execute(&governance_pool).await.unwrap();
+        let result=timeout(Duration::from_secs(90),
+            parent.get_result(WorkflowGetResultOptions::default()))
+            .await.expect("live native operation timeout")
+            .unwrap_or_else(|error| panic!("live {} failed: {error}",contract.reference.id));
+        let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order,vec!["one_step".into()]);
+        (run_id,receipt,parent_run,actual)
+    };
+
+    let capture_request=WebFetchRequestV1{
+        tenant_id:tenant.clone(),source_url:"https://example.org/".into(),
+        allowed_hosts:BTreeSet::from(["example.org".into()]),
+        max_response_bytes:65536,max_redirects:1,timeout_seconds:15,
+    };
+    let (_,captured,_,_)=execute_admitted(web_contract.clone(),
+        routes[&web_contract.reference].clone(),serde_json::to_vec(&capture_request).unwrap()).await;
+    let snapshot:WebPageSnapshotV1=serde_json::from_slice(
+        &captured.artifacts[&"result".into()].payload).unwrap();
+    let capture_dispatch=captured.owner_results[&"one_step".into()].dispatch_execution_key.clone();
+    assert_eq!(snapshot.tenant_id,tenant);
+    let locator=RawSourceCaptureV1{
+        context_key:context.clone(),capture_dispatch_key:capture_dispatch,
+        source_url:snapshot.source_url.clone(),content_hash:snapshot.content_hash.clone(),
+    };
+    let bytes=serde_json::to_vec(&locator).unwrap();
+    let (run_id,registered,parent_run,parent_bytes)=execute_admitted(raw_contract,raw_route,bytes.clone()).await;
+    let record:RawSourceRecordV1=serde_json::from_slice(&registered.artifacts[&"result".into()].payload).unwrap();
+    assert!(record.matches_capture(&locator));
+    assert_eq!(record.final_url,snapshot.final_url);
+    let (html,hash,stored_tenant):(String,String,String)=sqlx::query_as(
+        "SELECT raw_html,content_hash,tenant_id FROM raw.pages WHERE id=$1")
+        .bind(record.page_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(stored_tenant,tenant);
+    assert_eq!(hash,snapshot.content_hash);
+    assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
+    assert_eq!(html.len(),snapshot.body_bytes as usize);
+    let (receipt_id,page_id,sections,child_run,dispatch):(Uuid,i64,Vec<i64>,String,String)=sqlx::query_as(
+        "SELECT receipt_id,page_id,section_ids,child_run,dispatch_key
+         FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")
+        .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(page_id,record.page_id);
+    assert_eq!(sections,record.section_ids);
+    assert_eq!(dispatch,registered.owner_results[&"one_step".into()].dispatch_execution_key);
+    let replayed:(Uuid,i64,Vec<i64>,String)=sqlx::query_as(
+        "SELECT * FROM pipeline.record_raw_source_registration_v1($1,$2,$3,$4,$5,$6,$7,$8,NULL)")
+        .bind(run_id).bind("one_step").bind(&tenant).bind(&parent_run).bind(&child_run)
+        .bind(&dispatch).bind(&parent_bytes).bind(&bytes).fetch_one(&reader_pool).await.unwrap();
+    assert_eq!(replayed,(receipt_id,record.page_id,record.section_ids.clone(),record.final_url));
+    let child=client.get_workflow_handle::<UntypedWorkflow>(
+        registered.produced_evidence[&"result".into()].child_workflow_id.clone());
+    let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+    assert_eq!(scheduled_temporal_activities(&history),
+        vec!["execute_raw_source_registration_owner_v1".to_string()]);
+    fs::write(&files.history,history).unwrap();
+    let replay=Command::new(&pg_worker_bin).arg("--replay-owner-history").arg(&files.history)
+        .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+    assert!(replay.status.success(),"successful native raw owner SDK replay failed: {}",
+        String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS");
 }
