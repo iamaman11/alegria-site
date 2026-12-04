@@ -1,31 +1,4 @@
-use primitives::hash::blake3_hex;
-
-fn normalize_component(input: &str) -> String {
-    input
-        .trim()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-}
-
-pub fn canonical_scope_tuple(parts: &[(&str, &str)]) -> String {
-    let mut normalized = parts
-        .iter()
-        .map(|(key, value)| (normalize_component(key), normalize_component(value)))
-        .filter(|(key, value)| !key.is_empty() && !value.is_empty())
-        .collect::<Vec<_>>();
-    normalized.sort_by(|a, b| a.0.cmp(&b.0));
-    normalized
-        .into_iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub fn scope_signature(parts: &[(&str, &str)]) -> String {
-    blake3_hex(canonical_scope_tuple(parts).as_bytes())
-}
+pub use primitives::site_scope::{canonical_scope_tuple, scope_signature};
 
 pub use primitives::hash::artifact_key as seo_artifact_key;
 

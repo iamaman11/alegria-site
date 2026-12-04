@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use primitives::errors::DomainError;
-use seo_domain::{
-    applicability,
-    knowledge_operations::{
+use sqlx::{postgres::PgRow, PgPool, Row};
+use truth_domain::{
+    support_applicability as applicability,
+    verified_support_contract::{
         KnowledgeFailureV1, SupportResolutionReasonV1, VerifiedSupportDiagnosticV1,
         VerifiedSupportFactV1, VerifiedSupportResultV1, VerifiedSupportScopeV1,
     },
 };
-use sqlx::{postgres::PgRow, PgPool, Row};
 use uuid::Uuid;
 
 use crate::sqlx_error::classify_sqlx;

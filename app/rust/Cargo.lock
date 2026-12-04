@@ -2365,7 +2365,6 @@ dependencies = [
  "editorial_core",
  "operation_protocol",
  "postgres_store",
- "seo_domain",
  "serde_json",
  "serial_test",
  "source_html",
@@ -3757,7 +3756,6 @@ dependencies = [
  "primitives",
  "projection_contracts",
  "runtime_models",
- "seo_domain",
  "serde",
  "serde_json",
  "source_html",
@@ -4819,6 +4817,7 @@ dependencies = [
  "serde",
  "serde_json",
  "source_section_contracts",
+ "truth_domain",
 ]
 
 [[package]]
@@ -5675,7 +5674,6 @@ dependencies = [
  "postgres_store",
  "projection_contracts",
  "schemars 1.2.3",
- "seo_domain",
  "serde",
  "serde_json",
  "source_html",
@@ -6611,6 +6609,7 @@ name = "truth_domain"
 version = "0.1.0"
 dependencies = [
  "operation_protocol",
+ "primitives",
  "regex",
  "schemars 1.2.3",
  "serde",

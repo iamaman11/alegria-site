@@ -8,7 +8,6 @@ edition = "2021"
 # runtime_composition, infrastructure, graph_neo4j, vector_qdrant or providers.
 postgres_store = { path = "../../crates/postgres_store" }
 dataforseo_contracts = { path = "../../crates/dataforseo_contracts" }
-seo_domain = { path = "../../crates/seo_domain" }
 projection_contracts = { path = "../../crates/projection_contracts" }
 operation_protocol = { path = "../../crates/operation_protocol" }
 truth_domain = { path = "../../crates/truth_domain" }

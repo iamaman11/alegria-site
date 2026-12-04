@@ -5,5 +5,6 @@ pub mod hash;
 pub mod page_key;
 pub mod qdrant_point_id;
 pub mod source_key;
+pub mod site_scope;
 pub mod stable_id;
 pub mod url_norm;

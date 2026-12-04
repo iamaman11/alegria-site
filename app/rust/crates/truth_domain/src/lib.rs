@@ -17,6 +17,8 @@ pub mod review_write_contract;
 pub mod semantic_truth_write;
 pub mod source_derivation;
 pub mod source_observation_contract;
+pub mod support_applicability;
 pub mod truth_candidates;
 pub mod truth_governance;
 pub mod verified_commit_contract;
+pub mod verified_support_contract;

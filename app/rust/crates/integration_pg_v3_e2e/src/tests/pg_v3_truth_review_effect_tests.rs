@@ -1519,7 +1519,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert_eq!(commit_entry["owner_schema"],serde_json::to_value(
         truth_domain::operation_owner_schema_json::pg_verified_truth_commit_schema().unwrap()).unwrap());
     let commit_route:PinnedOwnerRouteV1=serde_json::from_value(commit_entry["route"].clone()).unwrap();
-    use seo_domain::knowledge_operations::{
+    use truth_domain::verified_support_contract::{
         LoadVerifiedRules,VerifiedSupportScopeV1,VerifiedSupportResultV1,
     };
     let support_export=Command::new(&worker_bin).arg("--export-verified-support-catalog")

@@ -18,7 +18,7 @@ use runtime_models::{
     GraphPlanningTripleSignal, KeywordCluster, LinkRecommendation, PageNode,
 };
 use seo_domain::rebuild::{RebuildDetectRequest, RebuildDetectResult, RebuildVerdict};
-use seo_domain::{applicability, identity, rebuild};
+use seo_domain::{identity, rebuild};
 use seo_ports::SectionTemplate;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};

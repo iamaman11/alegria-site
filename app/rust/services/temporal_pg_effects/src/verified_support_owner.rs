@@ -16,7 +16,7 @@ use postgres_store::{
     },
     verified_support::{read_verified_support_for_run, VerifiedSupportRun},
 };
-use seo_domain::knowledge_operations::{
+use truth_domain::verified_support_contract::{
     KnowledgeFailureV1 as Failure, LoadVerifiedRules, VerifiedSupportScopeV1,
 };
 use serde::{Deserialize, Serialize};
