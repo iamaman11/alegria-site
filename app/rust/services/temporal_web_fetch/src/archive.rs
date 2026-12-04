@@ -187,7 +187,8 @@ pub fn check_archive_root(root: &Path) -> io::Result<()> {
 pub struct ReadSourceEvidenceV1 {
     pub revision: u16,
     pub visited_urls: Vec<String>,
-    pub robots_by_url: std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
+    pub robots_by_url:
+        std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
 }
 
 /// Bytes and evidence verified together against an immutable archive reference.
@@ -230,10 +231,7 @@ fn canonical_digest(value: &str) -> bool {
 /// Recheck content-addressed paths, raw bytes and the complete source
 /// evidence. No caller path, symlink or network read can substitute for
 /// the originally persisted page. Used before first receipt and readback.
-fn read_snapshot(
-    root: &Path,
-    snapshot: SnapshotRef<'_>,
-) -> io::Result<VerifiedArchivedPageV1> {
+fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedArchivedPageV1> {
     check_archive_root(root)?;
     if !canonical_digest(snapshot.content_hash)
         || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
