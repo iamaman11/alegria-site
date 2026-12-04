@@ -7,13 +7,15 @@ use editorial_core::cms_review_contracts::{
     CommitCmsReviewDecision, RequestCmsReview, SelectCmsApprovedRevision,
 };
 use editorial_core::operation_owner_schema_json::{
-    cms_review_owner_schemas, prepare_pg_cms_invocation, validate_pg_cms_request, PreparedCmsEffectV1,
+    cms_review_owner_schemas, prepare_pg_cms_invocation, validate_pg_cms_request,
+    PreparedCmsEffectV1,
 };
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
-    OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::truth_review_effect_v3::{
     assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
@@ -174,7 +176,10 @@ impl CmsReviewOwner {
         )
         .fetch_one(&pool)
         .await?;
-        ensure!(rights, "CMS review requires restricted SQL function authority");
+        ensure!(
+            rights,
+            "CMS review requires restricted SQL function authority"
+        );
         let build = std::env::var("WORKER_BUILD_ID")?;
         let catalog_path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("CMS review requires installed route catalog")?;
@@ -238,9 +243,10 @@ impl CmsReviewOwner {
         .map_err(|_| terminal(Failure::AuthorityMissing))?;
         let prepared = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
-        let run = Uuid::parse_str(&checked.scope.run_id)
-            .map_err(|_| terminal(Failure::InvalidInput))?;
-        let operation = contract(&checked.operation).ok_or_else(|| terminal(Failure::InvalidInput))?;
+        let run =
+            Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::InvalidInput))?;
+        let operation =
+            contract(&checked.operation).ok_or_else(|| terminal(Failure::InvalidInput))?;
         let bytes = |name: &str| {
             invocation
                 .bound_inputs
@@ -353,18 +359,21 @@ impl CmsSqlCall<'_> {
         revision_hash: Option<&str>,
         queue_state: Option<&str>,
     ) -> Result<T, ActivityError> {
-        let (Json(result), Json(expected), command): (Json<T>, Json<BTreeMap<String, String>>, String) =
-            sqlx::query_as("SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
-                .bind(self.run)
-                .bind(self.parent_run)
-                .bind(self.parent)
-                .bind(first)
-                .bind(second)
-                .bind(revision_hash)
-                .bind(queue_state)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(sql_error)?;
+        let (Json(result), Json(expected), command): (
+            Json<T>,
+            Json<BTreeMap<String, String>>,
+            String,
+        ) = sqlx::query_as("SELECT * FROM pipeline.execute_cms_effect_v1($1,$2,$3,$4,$5,$6,$7)")
+            .bind(self.run)
+            .bind(self.parent_run)
+            .bind(self.parent)
+            .bind(first)
+            .bind(second)
+            .bind(revision_hash)
+            .bind(queue_state)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(sql_error)?;
         let actual: BTreeMap<_, _> = self
             .invocation
             .bound_inputs
@@ -417,7 +426,10 @@ mod tests {
             assert!(supports(&contract.reference));
             schemas[&contract.reference].validate(&contract).unwrap();
             assert!(document.contains(contract.reference.id.as_str()));
-            assert_eq!(route(&build, &contract).unwrap().task_queue, PG_OWNER_TASK_QUEUE_V1);
+            assert_eq!(
+                route(&build, &contract).unwrap().task_queue,
+                PG_OWNER_TASK_QUEUE_V1
+            );
         }
         assert!(catalog_document("dev").is_err());
     }
