@@ -1305,6 +1305,204 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
 
     restarted.close().await;
     task_pool.close().await;
+    // Exercise the new native vector ledger against the same physical PG
+    // roles. Synthetic parent bytes here test SQL only, not Temporal or Voyage.
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"))
+        .execute(&pg.pool).await.expect("vector one-send migration");
+    let vector_issuer=format!("vector_issuer_{nonce}");
+    let vector_worker=format!("vector_worker_{nonce}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {vector_issuer} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {vector_worker} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {vector_issuer},{vector_worker};
+         GRANT INSERT ON pipeline.knowledge_vector_admissions_v1 TO {vector_issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_vector_v1(uuid,text,text,text,bytea,bytea,text,text),
+           pipeline.confirm_knowledge_vector_v1(uuid,uuid,text,bytea,bigint[],bigint[],bigint),
+           pipeline.read_knowledge_vector_admission_v1(uuid,text,bytea,bytea),
+           pipeline.read_knowledge_vector_receipt_v1(uuid,text,text,text)
+           TO {vector_worker},{foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    for role in [&vector_issuer,&vector_worker] {
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(role).bind(&tenant).execute(&pg.pool).await.unwrap();
+    }
+    let vector_issuer_pool=sqlx::PgPool::connect(&as_role(&vector_issuer)).await.unwrap();
+    let vector_worker_pool=sqlx::PgPool::connect(&as_role(&vector_worker)).await.unwrap();
+    let vector_limits=serde_json::json!({
+        "max_admitted_source_bytes":65536,"max_effect_dispatches":1,
+        "max_provider_requests":4,"currency_code":"USD","max_charge_minor_units":1
+    });
+    let vector_begin="SELECT * FROM pipeline.begin_knowledge_vector_v1($1,$2,$3,$4,$5,$6,$7,$8)";
+    let vector_confirm="SELECT pipeline.confirm_knowledge_vector_v1($1,$2,$3,$4,$5,$6,$7)";
+    let vector_read="SELECT * FROM pipeline.read_knowledge_vector_admission_v1($1,$2,$3,$4)";
+    let vector_receipt="SELECT * FROM pipeline.read_knowledge_vector_receipt_v1($1,$2,$3,$4)";
+    for complete_result in [false,true] {
+        let run=Uuid::new_v4();
+        let request=Uuid::new_v4();
+        let approval=Uuid::new_v4();
+        let parent_id=format!("alegria-operation-dag-v2-{run}");
+        let parent_run=Uuid::new_v4().to_string();
+        let child_run=Uuid::new_v4().to_string();
+        let plan="a".repeat(64);
+        let scope=serde_json::json!({"tenant_id":tenant,"run_id":run.to_string()});
+        let source=serde_json::to_vec(&serde_json::json!({"texts":["passport","fee"]})).unwrap();
+        let source_hash=operation_protocol::owner_content_hash(&source);
+        let command_hash=operation_protocol::owner_content_hash(b"{}");
+        let dispatch=operation_protocol::owner_content_hash(run.as_bytes());
+        let op=serde_json::json!({"id":"knowledge.vector_candidates.search","revision":1});
+        let parent=serde_json::to_vec(&serde_json::json!({
+            "schema_revision":6,"plan":{"hash":plan,"scope":scope,
+              "allowed_effects":["knowledge.vector_candidates.search"],
+              "nodes":[{"instance":"one_step","operation":op,
+                "inputs":{"query":{"source":"external","artifact":"source"}},
+                "permitted_effects":["knowledge.vector_candidates.search"]}]},
+            "admitted":{"source":{"schema":{"id":"knowledge.candidate_query","revision":1},
+                "scope":scope,"payload":source}},
+            "owner_commands":{"one_step":{"operation":op,"owner":"knowledge_vector","command_bytes":[123,125]}}
+        })).unwrap();
+        let parent_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&parent).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(&plan).bind(&parent_id)
+            .execute(&business_pool).await.unwrap();
+        let expected=serde_json::json!({"schema_revision":1,"plan_hash":plan,
+            "command_hashes":{"one_step":command_hash},"source_payload_hashes":{"source":source_hash}});
+        for (sql,pool) in [(grant_fields,&approver_pool),(grant_insert,&issuer_pool)] {
+            sqlx::query(sql).bind(approval).bind(request).bind(run).bind(&tenant)
+                .bind("authenticated-ci-principal").bind("ci-bounded-approval-v1").bind(&context)
+                .bind("knowledge.vector_candidates.search").bind(1_i32).bind(&parent_id).bind(&plan)
+                .bind(expected.to_string()).bind(vector_limits.to_string()).execute(pool).await.unwrap();
+        }
+        let claim=Uuid::new_v4();
+        let reserve_vector=|| sqlx::query_scalar::<_,bool>(reserve)
+            .bind(request).bind(run).bind(&tenant).bind("authenticated-ci-principal")
+            .bind("ci-bounded-approval-v1").bind(&context).bind(&plan).bind(claim)
+            .fetch_one(&operator_pool);
+        assert!(!reserve_vector().await.unwrap(),"vector cannot Start without tariff admission");
+        let issue_vector=|pool: &sqlx::PgPool,cost:i64| {
+            let pool=pool.clone();
+            let source=source.clone();
+            let source_hash=source_hash.clone();
+            let command_hash=command_hash.clone();
+            let tenant=tenant.clone();
+            async move {
+                sqlx::query("INSERT INTO pipeline.knowledge_vector_admissions_v1
+                    (grant_id,run_id,tenant_id,instance_id,artifact_id,source_hash,command_hash,source_bytes,
+                    collection,embedding_model,rerank_model,text_count,embedding_token_limit,
+                    rerank_token_limit,embedding_rate,rerank_rate,max_cost,expires_at)
+                    VALUES ($1,$2,$3,'one_step','source',$4,$5,$6,'fixture-collection',
+                    'fixture-embedding','fixture-rerank',2,100,200,100000,200000,$7,
+                    clock_timestamp()+interval '3 minutes')")
+                    .bind(request).bind(run).bind(tenant).bind(source_hash).bind(command_hash)
+                    .bind(source).bind(cost).execute(&pool).await
+            }
+        };
+        assert!(issue_vector(&vector_worker_pool,100).await.is_err());
+        assert!(issue_vector(&vector_issuer_pool,99).await.is_err());
+        issue_vector(&vector_issuer_pool,100).await.unwrap();
+        assert!(issue_vector(&vector_issuer_pool,100).await.is_err());
+        assert!(reserve_vector().await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+            .bind(request).bind(claim).fetch_one(&operator_pool).await.unwrap());
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+            parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES ($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow','alegria-operation-dag-v2',
+                $6,$7,clock_timestamp()+interval '2 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
+            .bind(&plan).bind(&parent_sha).execute(&governance_pool).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+            .bind(request).bind(claim).bind(&parent_run).bind(&parent_sha)
+            .fetch_one(&operator_pool).await.unwrap());
+        let loaded: (Uuid,String,String,String,String,String,i32,i64,i64,i64,i64,i64) =
+            sqlx::query_as(vector_read).bind(run).bind(&parent_run)
+            .bind(&parent).bind(&source).fetch_one(&vector_worker_pool).await.unwrap();
+        assert_eq!(loaded.0,request);
+        assert_eq!(loaded.1,source_hash);
+        assert_eq!(loaded.2,command_hash);
+        assert_eq!((loaded.3.as_str(),loaded.4.as_str(),loaded.5.as_str()),
+            ("fixture-collection","fixture-embedding","fixture-rerank"));
+        assert_eq!((loaded.6,loaded.7,loaded.8,loaded.9,loaded.10,loaded.11),
+            (2,100,200,100000,200000,100));
+        assert!(sqlx::query(vector_read).bind(run).bind(&parent_run)
+            .bind(&parent).bind(&source).fetch_one(&foreign_pool).await.is_err());
+        let acquire=|pool: &sqlx::PgPool,query: &[u8]| {
+            let pool=pool.clone();
+            let query=query.to_vec();
+            let parent_run=parent_run.clone();
+            let child_run=child_run.clone();
+            let dispatch=dispatch.clone();
+            let parent=parent.clone();
+            let source_hash=source_hash.clone();
+            let command_hash=command_hash.clone();
+            async move {
+                sqlx::query_as::<_,(String,Option<Uuid>,Option<Vec<u8>>,Option<String>)>(vector_begin)
+                    .bind(request).bind(parent_run).bind(child_run).bind(dispatch)
+                    .bind(parent).bind(query).bind(source_hash)
+                    .bind(command_hash).fetch_one(&pool).await
+            }
+        };
+        assert!(acquire(&foreign_pool,&source).await.is_err());
+        assert!(acquire(&vector_worker_pool,b"changed").await.is_err());
+        let (left,right)=tokio::join!(acquire(&vector_worker_pool,&source),acquire(&vector_worker_pool,&source));
+        let (left,right)=(left.unwrap(),right.unwrap());
+        let (started,unknown)=if left.0=="started" {(left,right)} else {(right,left)};
+        assert_eq!(started.0,"started");
+        assert_eq!(unknown,("uncertain".into(),None,None,None));
+        let permit=started.1.unwrap();
+        assert!(sqlx::query("SELECT send_nonce FROM pipeline.knowledge_vector_attempts_v1")
+            .fetch_one(&vector_worker_pool).await.is_err());
+        if complete_result {
+            let output=serde_json::to_vec(&serde_json::json!({
+                "collection":"fixture-collection","embedding_model":"fixture-embedding",
+                "groups":[
+                    {"text":"passport","ranking":"reranked","candidates":[{"canonical_key":"passport","score":0.9}]},
+                    {"text":"fee","ranking":"dense","candidates":[]}
+                ]
+            })).unwrap();
+            let commit=|permit:Uuid,cost:i64,result:&[u8],tokens:Vec<i64>| {
+                let pool=vector_worker_pool.clone();
+                let result=result.to_vec();
+                let dispatch=dispatch.clone();
+                async move {
+                    sqlx::query_scalar::<_,String>(vector_confirm).bind(request).bind(permit).bind(dispatch)
+                        .bind(result).bind(tokens).bind(vec![12_i64])
+                        .bind(cost).fetch_one(&pool).await
+                }
+            };
+            // Per-call rounding: ceil(7/10)+ceil(11/10)+ceil(12/5)=6 micros.
+            assert!(commit(Uuid::new_v4(),6,&output,vec![7,11]).await.is_err());
+            assert!(commit(permit,5,&output,vec![7,11]).await.is_err());
+            assert!(commit(permit,6,&output,vec![7,101]).await.is_err());
+            let sha=commit(permit,6,&output,vec![7,11]).await.unwrap();
+            assert_eq!(commit(permit,6,&output,vec![7,11]).await.unwrap(),sha);
+            let mut altered:serde_json::Value=serde_json::from_slice(&output).unwrap();
+            altered["groups"][1]["text"]=serde_json::json!("unrelated");
+            assert!(commit(permit,6,&serde_json::to_vec(&altered).unwrap(),vec![7,11]).await.is_err());
+            let stored: (Vec<u8>,String,Vec<i64>,Vec<i64>,i64)=sqlx::query_as(vector_receipt)
+                .bind(request).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                .fetch_one(&vector_worker_pool).await.unwrap();
+            assert_eq!(stored,(output.clone(),sha.clone(),vec![7,11],vec![12],6));
+            let restarted=sqlx::PgPool::connect(&as_role(&vector_worker)).await.unwrap();
+            assert_eq!(acquire(&restarted,&source).await.unwrap(),
+                ("confirmed".into(),None,Some(output),Some(sha)));
+            assert!(sqlx::query(vector_receipt).bind(request).bind(&parent_run)
+                .bind("wrong-child").bind(&dispatch).fetch_one(&restarted).await.is_err());
+            restarted.close().await;
+        } else {
+            let restarted=sqlx::PgPool::connect(&as_role(&vector_worker)).await.unwrap();
+            assert_eq!(acquire(&restarted,&source).await.unwrap(),("uncertain".into(),None,None,None));
+            assert!(sqlx::query(vector_receipt).bind(request).bind(&parent_run)
+                .bind(&child_run).bind(&dispatch).fetch_optional(&restarted).await.unwrap().is_none());
+            restarted.close().await;
+        }
+    }
+    vector_issuer_pool.close().await;
+    vector_worker_pool.close().await;
+    eprintln!("CI_PG_KNOWLEDGE_VECTOR_ADMISSION_ONE_SEND_RECEIPT=PASS");
+
     governance_pool.close().await;
 
     issuer_pool.close().await;
