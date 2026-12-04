@@ -425,7 +425,7 @@ class ImpactFixtures(unittest.TestCase):
         })
         self.assertIn("INTEGRATION_TEMPORAL_WORKER_BIN", SUITE_OWNERS["temporal_restart"]["runtime_binaries"])
 
-    def test_pg_v3_package_is_physically_isolated_and_owns_twelve_pg_tests_once(self) -> None:
+    def test_pg_v3_package_is_physically_isolated_and_owns_each_test_once(self) -> None:
         root = Path(__file__).resolve().parents[1]
         owner_root = root / "app/rust/crates/integration_pg_v3_e2e"
         manifest = tomllib.loads((owner_root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -457,6 +457,7 @@ class ImpactFixtures(unittest.TestCase):
             "pg_v3_temporal_cross_queue_tests.rs",
         )
         physical_test_names: list[str] = []
+        explicit_live_test_names: list[str] = []
         for filename in names:
             with self.subTest(filename=filename):
                 self.assertEqual(new_lib.count(f'include!("tests/{filename}")'), 1)
@@ -467,7 +468,7 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_truth_source_observation_tests.rs": 1,
                     "pg_v3_manual_editorial_task_tests.rs": 1,
                     "pg_v3_automatic_editorial_owner_tests.rs": 1,
-                    "pg_v3_native_web_owner_tests.rs": 1,
+                    "pg_v3_native_web_owner_tests.rs": 2,
                     "pg_v3_admission_race_tests.rs": 3,
                     "pg_v3_operator_cli_tests.rs": 3,
                     "pg_v5_ordered_children_tests.rs": 1,
@@ -475,9 +476,16 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_temporal_cross_queue_tests.rs": 1,
                 }[filename]
                 self.assertEqual(source.count("#[tokio::test]"), expected)
-                declared = re.findall(r"#\[tokio::test\]\s+(?:#\[[^\]]+\]\s+)*async fn ([a-z0-9_]+)\s*\(", source)
+                declared = re.findall(
+                    r"#\[tokio::test\]\s+((?:#\[[^\]]+\]\s+)*)async fn ([a-z0-9_]+)\s*\(",
+                    source,
+                )
                 self.assertEqual(len(declared), source.count("#[tokio::test]"))
-                physical_test_names.extend(declared)
+                for attributes, name in declared:
+                    if re.search(r"#\[ignore(?:\s*=|\])", attributes):
+                        explicit_live_test_names.append(name)
+                    else:
+                        physical_test_names.append(name)
                 self.assertFalse((root / "app/rust/crates/integration_harness/src/tests" / filename).exists())
         self.assertIn("pg_v3_raw_source_concurrent_update_is_fenced", physical_test_names)
         self.assertIn("pg_v3_native_operator_cli_least_privilege_issue_revoke", physical_test_names)
@@ -493,6 +501,11 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 14)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
         self.assertEqual(len(physical_test_names), 15, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(explicit_live_test_names, ["live_native_web_owner_capture_and_raw_registration"])
+        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 16)
+        for name in explicit_live_test_names:
+            self.assertNotIn("pg_v3_", name)
+            self.assertNotIn("temporal_effect_v3_", name)
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())

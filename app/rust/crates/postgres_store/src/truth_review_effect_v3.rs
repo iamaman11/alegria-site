@@ -20,7 +20,6 @@ use sqlx::{PgPool, Row};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::sqlx_hitl_adapter;
 pub use truth_domain::review_effect_contract::{
     ReconcileTruthReviewsInput, ReconcileTruthReviewsReceipt,
 };

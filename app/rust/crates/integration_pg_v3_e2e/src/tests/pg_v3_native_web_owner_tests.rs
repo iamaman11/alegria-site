@@ -14,7 +14,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
 #[tokio::test]
 #[serial]
 #[ignore = "requires real public HTTPS egress to example.org"]
-async fn pg_v3_native_web_owner_live_capture_and_raw_registration() {
+async fn live_native_web_owner_capture_and_raw_registration() {
     pg_v3_native_web_registration_fixture(true).await;
 }
 
