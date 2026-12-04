@@ -28,7 +28,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
     let export = Command::new(&worker_bin).arg("--export-trusted-catalog-v3")
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(export.status.success(),"Web owner catalog export failed");
-    let document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
+    let mut document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
     let entries=document["entries"].as_array().unwrap();
     assert_eq!(entries.len(),2);
     let schemas=web_owner_schemas().unwrap();
@@ -41,6 +41,18 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         assert_eq!(route.build_id,build);
         routes.insert(contract.reference.clone(),route);
     }
+
+    let pg_worker_bin=pg_v3_effect_worker_binary();
+    let raw_export=Command::new(&pg_worker_bin).arg("--export-raw-source-registration-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(raw_export.status.success(),"native raw registration catalog export failed");
+    let raw_document:serde_json::Value=serde_json::from_slice(&raw_export.stdout).unwrap();
+    let raw_entry=&raw_document["entries"][0];
+    let raw_contract=RegisterRawSourceV1::contract();
+    assert_eq!(raw_entry["contract"],serde_json::to_value(&raw_contract).unwrap());
+    let raw_route:PinnedOwnerRouteV1=serde_json::from_value(raw_entry["route"].clone()).unwrap();
+    assert_eq!(raw_route.build_id,build);
+    document["entries"].as_array_mut().unwrap().push(raw_entry.clone());
 
     let pg=PostgresHarness::start().await.unwrap();
     for (index, migration) in [
@@ -96,7 +108,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
         builder.mode(0o700);
     }
     builder.create(&files.archive).unwrap();
-    fs::write(&files.source,&export.stdout).unwrap();
+    fs::write(&files.source,serde_json::to_vec(&document).unwrap()).unwrap();
     assert!(Command::new("sudo").args(["install","-o","root","-g","root","-m","0644"])
         .arg(&files.source).arg(&files.catalog).status().unwrap().success());
     let temporal=TemporalHarness::start().await.unwrap();
@@ -257,6 +269,31 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
     assert!(sqlx::query("SELECT * FROM pipeline.web_owner_receipts_v1")
         .fetch_all(&reader_pool).await.is_err());
 
+    // The real PG worker uses a separately credentialed LOGIN and the
+    // same root-owned catalog as the Web worker. No mock successful History.
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt,OpenOptionsExt};
+    let private_dir=PathBuf::from(env::var_os("HOME").expect("runner home"))
+        .join(format!(".ci-raw-registration-{marker}"));
+    fs::DirBuilder::new().mode(0o700).create(&private_dir).unwrap();
+    struct RawPrivateDir(PathBuf);
+    impl Drop for RawPrivateDir {
+        fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); }
+    }
+    let private=RawPrivateDir(private_dir);
+    let registration_dsn=private.0.join("owner.dsn");
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+        .open(&registration_dsn).unwrap().write_all(dsn(&registration_reader).as_bytes()).unwrap();
+    let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
+    let mut pg_owner=ChildGuard {child:Command::new(&pg_worker_bin)
+        .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
+        .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
+        .env("PG_RAW_SOURCE_DATABASE_URL_FILE",&registration_dsn)
+        .env("PG_RAW_SOURCE_ARCHIVE_ROOT",&files.archive)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
+
     for run in sql_fixtures {
         let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
         let operation=run.plan.nodes[0].operation.id.as_str();
@@ -402,6 +439,88 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
                 contract_hash:register_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
             })]),pinned_routes:Vec::new(),
         };
+        // A fresh native run is independently governed and presents the
+        // exact committed SQL fixture. The real owner MUST reject the
+        // nonexistent successful Web History before opening the archive or
+        // mutating raw tables. This is a mandatory end-to-end negative case.
+        let mut native=register_run.clone();
+        let native_id=Uuid::new_v4();
+        let native_scope=RunScope{tenant_id:tenant.clone(),run_id:native_id.to_string()};
+        native.plan.scope=native_scope.clone();
+        for artifact in native.plan.external_artifacts.values_mut() {
+            artifact.scope=native_scope.clone();
+        }
+        native.plan.hash=PlanHash(String::new());
+        native.plan=native.plan.seal(&catalog).unwrap();
+        for artifact in native.admitted.values_mut() {
+            artifact.scope=native_scope.clone();
+        }
+        native.pinned_routes=vec![raw_route.clone()];
+        let native_parent_id=operation_dag_parent_workflow_id_v2(&native_scope.run_id);
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+            .bind(native_id).bind(&tenant).bind(&context).bind(native.plan.hash.as_str())
+            .bind(&native_parent_id).execute(&business_pool).await.unwrap();
+        assert!(pg_owner.child.try_wait().unwrap().is_none(),"native raw registration worker exited");
+        let native_parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&native,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&native_parent_id).build())
+            .await.unwrap();
+        let native_parent_run=native_parent.describe(WorkflowDescribeOptions::builder().build())
+            .await.unwrap().run_id().to_owned();
+        let events=native_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.unwrap();
+        let actual=events.iter().find_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+        }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
+        assert_eq!(actual,serde_json::to_vec(&native).unwrap());
+        let native_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&actual).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+            .bind(native_id).bind(&tenant).bind(&context).bind(&native_parent_id)
+            .bind(&native_parent_run).bind(OPERATION_DAG_PARENT_TYPE_V2)
+            .bind(OPERATION_DAG_PARENT_QUEUE_V2).bind(native.plan.hash.as_str()).bind(&native_sha)
+            .execute(&governance_pool).await.unwrap();
+        let failed=timeout(Duration::from_secs(90),
+            native_parent.get_result(WorkflowGetResultOptions::default()))
+            .await.expect("native raw registration did not terminate");
+        assert!(failed.is_err(),"SQL-only capture is not genuine successful Web History");
+        let events=native_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.unwrap();
+        assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
+            Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),1,
+            "native raw ValidateOnly must succeed");
+        let children=events.iter().filter_map(|e|match &e.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+            _=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(children.len(),2);
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),
+            vec!["execute_raw_source_registration_owner_v1".to_string()]);
+        assert!(std::str::from_utf8(&history).unwrap().contains("raw_source.history_unverified"),
+            "registration must refuse forged successful Web History, not merely fail startup");
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&pg_worker_bin).arg("--replay-owner-history").arg(&files.history)
+            .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"native raw owner SDK replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        let receipts:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")
+            .bind(native_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(receipts,0);
+        assert_eq!(fs::read_dir(&files.archive).unwrap().count(),0);
+        eprintln!("CI_TEMPORAL_PG_RAW_SOURCE_FORGED_CAPTURE_DENIED=PASS");
+
         let register_bytes=serde_json::to_vec(&register_run).unwrap();
         let register_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
             .bind(&register_bytes).fetch_one(&pg.pool).await.unwrap();

@@ -64,6 +64,16 @@ def verify_typed_rust_operation(source: str, operation_id: str) -> bool:
         body = match["body"]
         direct_id = f'"{operation_id}"' in body
         linked_constants = re.findall(r"\bOperationId\s*\(\s*([A-Z][A-Z_0-9]*)\b", body)
+        linked_constants += re.findall(
+            r"\breference\s*:\s*OperationRef\s*\{\s*id\s*:\s*([A-Z][A-Z_0-9]*)\.into\(\)",
+            body,
+        )
+        # The exact review operations share the local typed contract helper.
+        # Only the first argument of that direct return expression is the ID.
+        linked_constants += re.findall(
+            r"fn\s+contract\s*\(\s*\)\s*->\s*OperationContract\s*\{\s*contract\(\s*([A-Z][A-Z_0-9]*)\s*,",
+            body,
+        )
         constant_id = any(constants.get(name) == operation_id for name in linked_constants)
         if direct_id or constant_id:
             matching.append(body)
