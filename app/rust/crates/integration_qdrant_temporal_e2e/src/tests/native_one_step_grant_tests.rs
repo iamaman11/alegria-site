@@ -203,9 +203,15 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     // Inline test text is sufficient to exercise EX-02, but it is not an
     // independently attested crawl/source and must not claim such authority.
     let provenance = "ci-inline-user-text-unverified".to_owned();
-    semantic_run.plan.external_artifacts.get_mut(&"source".into()).unwrap().provenance =
+    let artifact_id = match &semantic_run.plan.nodes[0].inputs[&"input".into()] {
+        operation_protocol::ArtifactBinding::External { artifact } => artifact.clone(),
+        _ => panic!("independent semantic Start must bind external typed input"),
+    };
+    semantic_run.plan.external_artifacts.get_mut(&artifact_id)
+        .expect("external input binding must resolve in the sealed plan").provenance =
         provenance.clone();
-    semantic_run.admitted.get_mut(&"source".into()).unwrap().provenance = provenance;
+    semantic_run.admitted.get_mut(&artifact_id)
+        .expect("external input binding must resolve in admitted artifacts").provenance = provenance;
     // The exact same granted Start bridge must also serve separately compiled
     // pure SEO, Truth and semantic owners. Only trusted source contracts are installed;
     // source-free experiments are not misrepresented as authenticated facts.
