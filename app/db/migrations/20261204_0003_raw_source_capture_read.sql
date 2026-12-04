@@ -77,7 +77,8 @@ CREATE FUNCTION pipeline.read_raw_source_capture_v1(
     p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,
     p_parent BYTEA,p_source BYTEA)
 RETURNS TABLE(capture_operation TEXT,capture_run_id UUID,capture_parent_run TEXT,
-    capture_child_run TEXT,capture_instance TEXT,capture_result BYTEA,capture_sha256 TEXT)
+    capture_child_run TEXT,capture_instance TEXT,capture_result BYTEA,capture_sha256 TEXT,
+    capture_parent_sha256 TEXT,capture_source_sha256 TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE g RECORD;b RECORD;c RECORD;
     v_parent JSONB;v_node JSONB;v_input JSONB;v_artifact TEXT;v_parent_sha TEXT;
@@ -171,7 +172,7 @@ BEGIN
     -- tenant AND business context, not merely a caller-supplied digest.
     -- Its historical authority may have expired; no new Web effect occurs.
     SELECT a.operation_id,a.run_id,a.parent_run,a.child_run,a.instance_id,
-           r.result_bytes,r.result_sha256
+           r.result_bytes,r.result_sha256,h.parent_start_sha256,a.source_sha256
       INTO c
       FROM pipeline.web_owner_attempts_v1 a
       JOIN pipeline.web_owner_receipts_v1 r ON r.dispatch_key=a.dispatch_key
@@ -190,7 +191,7 @@ BEGIN
     -- must decode the correct Web result, attest its completed History,
     -- select the exact page and re-read/verify the private archive.
     RETURN QUERY SELECT c.operation_id,c.run_id,c.parent_run,c.child_run,c.instance_id,
-        c.result_bytes,c.result_sha256;
+        c.result_bytes,c.result_sha256,c.parent_start_sha256,c.source_sha256;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_raw_source_capture_v1(UUID,TEXT,TEXT,TEXT,BYTEA,BYTEA) FROM PUBLIC;

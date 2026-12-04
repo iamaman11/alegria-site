@@ -56,6 +56,7 @@ mod operator_single_step_start_v2;
 mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
+mod raw_source_owner;
 mod truth_review_request_owner;
 mod truth_source_owner;
 
@@ -138,6 +139,7 @@ struct PgTruthReviewActivities {
     manual_editorial: Option<manual_editorial_owner::ManualEditorialOwner>,
     review_request: Option<truth_review_request_owner::ReviewRequestOwner>,
     review_submit: Option<truth_review_request_owner::ReviewRequestOwner>,
+    raw_source: Option<raw_source_owner::RawSourceOwner>,
 }
 
 #[activities]
@@ -166,6 +168,19 @@ impl PgTruthReviewActivities {
             .as_ref()
             .ok_or_else(|| activity_terminal("truth.review.submit_owner_not_installed"))?;
         owner.submit(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_raw_source_registration_owner_v1")]
+    async fn execute_raw_source_registration_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .raw_source
+            .as_ref()
+            .ok_or_else(|| activity_terminal("raw_source.owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
     }
 
     #[activity(name = "observe_truth_source_owner_v1")]
@@ -422,6 +437,8 @@ impl AlegriaOwnerValidateV1Workflow {
             truth_review_request_owner::OPERATION_ID | truth_review_request_owner::SUBMIT_ID
         ) {
             truth_review_request_owner::validate_preflight(&request)
+        } else if request.operation.id.as_str() == raw_source_owner::OPERATION_ID {
+            raw_source_owner::validate_preflight(&request)
         } else {
             validate_pg_owner_v2_preflight(&request)
         };
@@ -489,6 +506,27 @@ impl AlegriaOwnerOperationV1Workflow {
             return Ok(ctx
                 .execute_activity(
                     PgTruthReviewActivities::execute_truth_review_submit_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if invocation.checked_dispatch.operation.id.as_str() == raw_source_owner::OPERATION_ID {
+            raw_source_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_raw_source_registration_owner_v1,
                     invocation,
                     options,
                 )
@@ -833,6 +871,12 @@ async fn main() -> Result<()> {
             );
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-raw-source-registration-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", raw_source_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-truth-source-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1160,6 +1204,16 @@ async fn main() -> Result<()> {
         review_submit.is_none() || generic_enabled,
         "Truth review submit requires the existing generic PG owner queue"
     );
+    let raw_source = raw_source_owner::RawSourceOwner::from_env(
+        &pool,
+        client.clone(),
+        &namespace,
+    )
+    .await?;
+    anyhow::ensure!(
+        raw_source.is_none() || generic_enabled,
+        "Raw source registration requires the existing generic PG owner queue"
+    );
     let activity_options = WorkerOptions::new(PG_EFFECT_TASK_QUEUE)
         .register_activities(PgTruthReviewActivities {
             pool: Arc::new(pool),
@@ -1167,6 +1221,7 @@ async fn main() -> Result<()> {
             manual_editorial,
             review_request,
             review_submit,
+            raw_source,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)

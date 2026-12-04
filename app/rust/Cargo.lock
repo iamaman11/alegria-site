@@ -5662,8 +5662,11 @@ dependencies = [
  "operation_protocol",
  "postgres_store",
  "projection_contracts",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
+ "source_html",
+ "source_section_contracts",
  "sqlx",
  "temporal_owner_history",
  "temporalio-client",
@@ -5679,6 +5682,8 @@ dependencies = [
  "truth_domain",
  "url",
  "uuid",
+ "web_capture_archive",
+ "web_fetch_contracts",
 ]
 
 [[package]]

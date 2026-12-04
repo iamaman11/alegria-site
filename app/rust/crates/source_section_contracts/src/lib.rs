@@ -82,6 +82,19 @@ pub struct DocumentSectionsV1 {
 /// Existing storage labels, shared by Acquisition and the PostgreSQL reader.
 /// Unknown labels are not normalized into trusted evidence.
 impl DocumentSectionTypeV1 {
+    pub const fn storage_label(self) -> &'static str {
+        match self {
+            Self::Fees => "fees",
+            Self::Documents => "documents",
+            Self::Timelines => "timelines",
+            Self::WhereToApply => "where_to_apply",
+            Self::Appointment => "appointment",
+            Self::Eligibility => "eligibility",
+            Self::Steps => "steps",
+            Self::Other => "other",
+        }
+    }
+
     pub fn from_storage_label(label: &str) -> Option<Self> {
         Some(match label {
             "fees" => Self::Fees,

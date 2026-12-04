@@ -410,7 +410,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
             VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
             .bind(register_id).bind(&tenant).bind(&context).bind(register_run.plan.hash.as_str())
             .bind(&register_parent).execute(&business_pool).await.unwrap();
-        type Capture=(String,Uuid,String,String,String,Vec<u8>,String);
+        type Capture=(String,Uuid,String,String,String,Vec<u8>,String,String,String);
         let read=|bytes:Vec<u8>,claimed_tenant:&str|sqlx::query_as::<_,Capture>(
             "SELECT * FROM pipeline.read_raw_source_capture_v1($1,$2,$3,$4,$5,$6)")
             .bind(register_id).bind("register").bind(claimed_tenant.to_owned())
@@ -425,8 +425,10 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
             .bind(register_run.plan.hash.as_str()).bind(&register_sha)
             .execute(&governance_pool).await.unwrap();
         let captured=read(locator_bytes.clone(),&tenant).fetch_one(&reader_pool).await.unwrap();
+        let source_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(source).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(captured,(operation.to_owned(),run_id,parent_run.clone(),child_run.clone(),
-            "one_step".into(),fixture,sha.clone()));
+            "one_step".into(),fixture,sha.clone(),parent_hash.clone(),source_sha));
         let mut changed=locator;
         changed.content_hash="b".repeat(64);
         assert!(read(serde_json::to_vec(&changed).unwrap(),&tenant)
