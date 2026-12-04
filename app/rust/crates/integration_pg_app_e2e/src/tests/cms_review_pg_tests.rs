@@ -162,6 +162,8 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     let pool = &pg.pool;
     sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
         .execute(pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"))
+        .execute(pool).await.unwrap();
     sqlx::raw_sql(r###"
         INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
             VALUES ('native-cms-context','ZZ','tourist','BY');
@@ -294,11 +296,39 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     let preview = ValidatePublishingPreview::evaluate(&artifact).unwrap();
     let input = ReleaseCheckInputV1 { approved: approved.clone(), artifact, preview };
     let mut tx = pool.begin().await.unwrap();
-    sqlx_seo_cms_adapter::check_native_publishing_release_in_tx(
+    let admission = sqlx_seo_cms_adapter::record_native_publishing_admission_in_tx(
         &mut tx, "native-cms-tenant", "native-cms-context",
         "https://staging.alegria.by", &root, &input,
     ).await.unwrap();
     tx.commit().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let replay = sqlx_seo_cms_adapter::record_native_publishing_admission_in_tx(
+        &mut tx, "native-cms-tenant", "native-cms-context",
+        "https://staging.alegria.by", &root, &input,
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(admission,replay);
+    let reserve_sql = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4)";
+    let exact = serde_json::to_value(&admission).unwrap();
+    let reserved: (String,bool) = sqlx::query_as(reserve_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.unwrap();
+    assert!(reserved.1);
+    let duplicate: (String,bool) = sqlx::query_as(reserve_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.unwrap();
+    assert_eq!(duplicate,(reserved.0,false));
+    let mut forged_admission = exact.clone();
+    forged_admission["candidate_hash"] = serde_json::json!("0".repeat(64));
+    assert!(sqlx::query_as::<_,(String,bool)>(reserve_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&forged_admission).fetch_one(pool).await.is_err());
+    assert!(sqlx::query_as::<_,(String,bool)>(reserve_sql)
+        .bind("other-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.is_err());
+    assert!(sqlx::query("UPDATE pipeline.publishing_release_admissions_v1 SET origin='https://other.invalid'")
+        .execute(pool).await.is_err());
+    eprintln!("CI_PG_PUBLISHING_ADMISSION_REPLAY_AND_RESERVATION=PASS");
     let mut tx = pool.begin().await.unwrap();
     assert!(static_site_builder_adapter::render_native_publishing_candidate_in_tx(
         &mut tx, "other-tenant", "native-cms-context",
@@ -320,6 +350,9 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind("native-cms-tenant").bind("native-cms-context").bind(&reopened_key)
         .bind("editor-principal").bind(&reopened).bind("reopened").fetch_one(pool).await.unwrap();
     assert_eq!(reopened_receipt["checked"],reopened);
+    assert!(sqlx::query_as::<_,(String,bool)>(reserve_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.is_err());
     let mut tx = pool.begin().await.unwrap();
     assert!(sqlx_seo_cms_adapter::check_native_publishing_release_in_tx(
         &mut tx, "native-cms-tenant", "native-cms-context",

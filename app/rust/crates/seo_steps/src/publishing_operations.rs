@@ -15,8 +15,8 @@ pub use editorial_core::publishing_contracts::{
     PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1, PublicFileObservationV1,
     PublishedPageLineageV1, PublishingArtifactLineageV1, PublishingFailureV1,
     PublishingPageImpactV1, PublishingRebuildImpactV1, PublishingRebuildInputV1,
-    PublishingSourceChangeV1, ReleaseArtifactV1, ReleaseCheckInputV1, ReleasePreviewPageV1,
-    ReleaseVerifyInputV1, RenderedCandidateV1, RenderedReleaseFileV1,
+    PublishingSourceChangeV1, ReleaseAdmissionV1, ReleaseArtifactV1, ReleaseCheckInputV1,
+    ReleasePreviewPageV1, ReleaseVerifyInputV1, RenderedCandidateV1, RenderedReleaseFileV1,
 };
 pub use operation_protocol::owner_content_hash as publishing_content_hash;
 #[cfg(test)]

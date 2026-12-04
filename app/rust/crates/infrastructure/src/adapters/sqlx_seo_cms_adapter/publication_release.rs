@@ -595,6 +595,49 @@ pub async fn check_native_publishing_release_in_tx(
     Ok(())
 }
 
+/// Private transactional admission core. It does not expose a SQL capability
+/// to an application LOGIN: the actual Temporal owner must attest the exact
+/// run, input hashes, tenant/context and command before using this core.
+/// All checks and the immutable receipt are in the same SQL transaction.
+pub async fn record_native_publishing_admission_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    release_root: &ReleasePath,
+    input: &seo_steps::publishing_operations::ReleaseCheckInputV1,
+) -> Result<seo_steps::publishing_operations::ReleaseAdmissionV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{PublishingFailureV1 as F, ReleaseAdmissionV1};
+    check_native_publishing_release_in_tx(tx, tenant, context, origin, release_root, input).await?;
+    let Json(admission): Json<ReleaseAdmissionV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(tenant)
+    .bind(context)
+    .bind(&input.artifact.candidate.scope_signature)
+    .bind(origin)
+    .bind(&input.artifact.candidate_hash)
+    .bind(&input.artifact.materialization_key)
+    .bind(Json(&input.approved))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        tracing::warn!(sqlstate = ?error.as_database_error().and_then(|e| e.code()),
+            "publishing admission persistence failed");
+        F::AuthorityMissing
+    })?;
+    if admission.revision != input.artifact.candidate.revision
+        || admission.decision_key != input.artifact.candidate.decision_key
+        || admission.scope_signature != input.artifact.candidate.scope_signature
+        || admission.candidate_hash != input.artifact.candidate_hash
+        || admission.materialization_key != input.artifact.materialization_key
+    {
+        return Err(F::IdentityMismatch);
+    }
+    Ok(admission)
+}
+
 // A fresh persistent volume may contain an empty, unmanaged output directory.
 // Only the first publication may remove it, and remove_dir refuses nonempty
 // directories atomically. Never recursively delete or replace unknown content.

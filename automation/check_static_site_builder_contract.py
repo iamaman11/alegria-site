@@ -110,10 +110,31 @@ def main() -> int:
                 )
             if "ORDER BY published_revision.updated_at" in adapter_text:
                 failures.append("public revision must never be inferred from a mutable timestamp")
+            # The private native selector may read a review_required row only
+            # after exact current CMS receipt validation under transaction locks.
+            native_start = candidate_text.find("pub(super) async fn load_native_publishing_snapshot(")
+            native_end = candidate_text.find("async fn load_candidate_snapshot(", max(native_start, 0))
+            native_text = candidate_text[native_start:native_end] if 0 <= native_start < native_end else ""
+            selector = "SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)"
+            native_state = "CandidateRevisionState::NativeReviewed"
+            if (
+                selector not in native_text
+                or native_state not in native_text
+                or native_text.index(selector) >= native_text.index(native_state)
+                or "if &selected != approved" not in native_text
+                or ".fetch_one(&mut **tx)" not in native_text
+                or candidate_text.count(native_state) != 1
+            ):
+                failures.append("native candidate read must follow exact current CMS selection")
+            if "CandidateRevisionState::LegacyApproved" not in candidate_text[:native_start]:
+                failures.append("legacy candidate read must retain approved-only state")
             for needle in [
                 "target_page_node_key",
                 "target_revision_id",
-                "r.revision_status = 'approved'",
+                "r.revision_status = $3",
+                ".bind(state.as_str())",
+                'Self::LegacyApproved => "approved"',
+                'Self::NativeReviewed => "review_required"',
                 "published_dependencies",
             ]:
                 if needle not in candidate_text:
