@@ -389,6 +389,8 @@ def is_allowed_json_boundary(path: Path) -> bool:
         # Existing canonical Truth JSONB SQLx writer moved verbatim from
         # infrastructure. No domain or neighboring module exemption.
         "app/rust/crates/postgres_store/src/verified_truth_write.rs",
+        # Existing JSONB mutation/serialization boundary moved with Truth rows.
+        "app/rust/crates/postgres_store/src/verified_truth_state.rs",
         # The provider-free protocol's tests verify a strict serialized plan
         # boundary; production domain/operation modules remain deny-by-default.
         "app/rust/crates/operation_protocol/src/tests.rs",

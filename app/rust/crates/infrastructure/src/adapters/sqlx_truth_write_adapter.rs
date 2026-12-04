@@ -8,14 +8,12 @@
 
 use std::collections::BTreeMap;
 
-use postgres_store::sqlx_hitl_adapter;
+use postgres_store::verified_truth_state::{apply_verified_truth_rows_in_tx, PreparedTruthRows};
 use primitives::errors::DomainError;
 use seo_ports::knowledge::{VerifiedRuleEmbeddingBatch, VerifiedRuleUpsertBatch};
 use sqlx::{PgPool, Postgres, Transaction};
 use truth_domain::review_decisions::TruthAdjudicationCandidateDecision;
-use truth_domain::semantic_truth_write::{
-    persisted_candidate_status, truth_candidate_write_fields, SemanticTruthWriteOutcome,
-};
+use truth_domain::semantic_truth_write::SemanticTruthWriteOutcome;
 
 use super::proto_runtime_payload_store::RuntimeProtoPayload;
 use super::{
@@ -24,9 +22,7 @@ use super::{
 
 mod preflight;
 mod source_fence;
-use preflight::{
-    serialize_truth_value, unstaged_global_verified_rule_ids, validate_prepared_truth_write,
-};
+use preflight::validate_prepared_truth_write;
 pub(in crate::adapters) use source_fence::lock_and_validate_prepared_sources_in_tx;
 
 /// Read-only idempotent replay before any external embedding call. The
@@ -190,171 +186,33 @@ async fn apply_verified_truth_state_in_tx(
         projection_change,
         projection_embeddings,
     } = prepared;
-    lock_and_validate_prepared_sources_in_tx(tx, raw_by_section).await?;
-    sqlx_seo_adapter::lock_truth_rule_projections_in_tx(tx, semantic_outcomes.keys()).await?;
-
-    // Optional Voyage embedding is safe for a never-projected identity, but
-    // not for a previously materialized global rule. Otherwise a new Truth
-    // commit would leave its old Qdrant point live with no revisioned Outbox
-    // replacement. The PG helper checks both active and tombstoned projection
-    // history while these SAME per-rule locks are held. Scoped verification
-    // may proceed because it is explicitly tombstoned below.
-    let unstaged_global_rules = unstaged_global_verified_rule_ids(
-        &semantic_outcomes,
-        projection_change,
-        projection_embeddings.as_ref(),
-    );
-    postgres_store::sqlx_outbox_adapter::lock_and_reject_projected_legacy_truth_write_in_tx(
+    let staged_upserts = if projection_embeddings.is_some() {
+        projection_change
+            .upserts
+            .iter()
+            .map(|candidate| candidate.rule_instance_id.as_str())
+            .collect()
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let applied = apply_verified_truth_rows_in_tx(
         tx,
-        &unstaged_global_rules,
+        PreparedTruthRows {
+            run_id,
+            context_key,
+            decisions,
+            semantic_slots,
+            semantic_outcomes,
+            raw_by_section,
+        },
+        &staged_upserts,
     )
-    .await
-    .map_err(|error| DomainError::InfraUnavailable {
-        message: format!(
-            "verified Truth global-rule update lacks atomic revisioned Qdrant intent: {error}"
-        ),
-    })?;
-
-    let mut persisted_candidate_ids = BTreeMap::<String, String>::new();
-    for (decision, semantic_slot) in decisions.iter().zip(semantic_slots) {
-        // Validated above before acquiring any SQL locks.
-        let raw_section = &raw_by_section[&decision.section_id];
-        raw_crawl_adapter::ensure_source_in_tx(tx, raw_section).await?;
-        let fields = truth_candidate_write_fields(decision);
-        let slot_outcome =
-            semantic_outcomes
-                .get(semantic_slot)
-                .ok_or_else(|| DomainError::ValidationFailure {
-                    message: format!("missing write verdict for semantic identity {semantic_slot}"),
-                })?;
-        let candidate_status = persisted_candidate_status(decision, slot_outcome);
-        let persisted_candidate_id =
-            sqlx_seo_adapter::upsert_extracted_rule_candidate_from_adjudication_in_tx(
-                tx,
-                &sqlx_seo_adapter::VerifiedTruthCandidateWrite {
-                    rule_candidate_id: decision.rule_candidate_id.clone(),
-                    context_key: context_key.to_string(),
-                    section_id: decision.section_id,
-                    role: decision.role.clone(),
-                    concept_canonical_key: decision.concept_canonical_key.clone(),
-                    evidence_quote: fields.evidence_quote,
-                    params: serialize_truth_value(&decision.params, "candidate params")?,
-                    scope: serialize_truth_value(&decision.scope, "candidate scope")?,
-                    severity: fields.severity,
-                    is_numeric: fields.is_numeric,
-                    is_incomplete: decision.completeness_class != "complete",
-                    confidence: decision.confidence,
-                    span_start: fields.span_start,
-                    span_end: fields.span_end,
-                    source_key: decision.source_key.clone(),
-                    source_snapshot_hash: decision.source_snapshot_hash.clone(),
-                    provider_key: decision.provider_key.clone(),
-                    model_key: decision.model_key.clone(),
-                    prompt_version: decision.prompt_version.clone(),
-                    epistemic_status: candidate_status.to_string(),
-                },
-            )
-            .await?;
-        persisted_candidate_ids.insert(decision.rule_candidate_id.clone(), persisted_candidate_id);
-    }
-
-    // HITL reconciliation covers the entire context, not merely the newly
-    // adjudicated slots, and is inside this same transaction.
-    sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id).await?;
-
-    let mut changed_truth_keys = Vec::new();
-    let mut demoted_rule_projection_ids = Vec::new();
-    let mut suppressed_scoped_projection_ids = Vec::new();
-    let mut verified_rule_count = 0;
-    let mut demoted_rule_count = 0;
-    for (rule_instance_id, outcome) in semantic_outcomes {
-        let changed_key = format!("verified.rule_instance:{rule_instance_id}");
-        match outcome {
-            SemanticTruthWriteOutcome::Verified(decision) => {
-                let role_type = decision.role.to_ascii_lowercase();
-                sqlx_seo_adapter::upsert_verified_rule_instance_in_tx(
-                    tx,
-                    &sqlx_seo_adapter::VerifiedRuleInstanceWrite {
-                        rule_instance_id: rule_instance_id.clone(),
-                        context_key: context_key.to_string(),
-                        rule_type_key: role_type.clone(),
-                        concept_key: decision.concept_canonical_key.clone(),
-                        role_type: role_type.clone(),
-                        params: serialize_truth_value(&decision.params, "verified params")?,
-                        scope: serialize_truth_value(&decision.scope, "verified scope")?,
-                        source_key: decision.source_key.clone(),
-                        confidence: decision.confidence,
-                        rule_candidate_id: persisted_candidate_ids
-                            .get(&decision.rule_candidate_id)
-                            .ok_or_else(|| DomainError::ValidationFailure {
-                                message: format!(
-                                    "verified candidate {} was not persisted",
-                                    decision.rule_candidate_id
-                                ),
-                            })?
-                            .clone(),
-                        evidence_section_id: decision.section_id,
-                        evidence_quote: decision.evidence_quote.clone(),
-                        span_start: decision.span_start.max(0) as i32,
-                        span_end: std::cmp::max(
-                            decision.span_end as i32,
-                            decision.span_start.max(0) as i32 + 1,
-                        ),
-                        source_snapshot_hash: decision.source_snapshot_hash.clone(),
-                        verification_method: decision.verification_method.clone(),
-                        adjudication_reason: decision.adjudication_reason.clone(),
-                        publish_admissibility: decision.publish_admissibility.clone(),
-                        freshness_class: decision.freshness_class.clone(),
-                        completeness_class: decision.completeness_class.clone(),
-                    },
-                )
-                .await?;
-                verified_rule_count += 1;
-                if !matches!(
-                    truth_domain::truth_candidates::truth_scope_target(&decision.scope),
-                    Some(truth_domain::truth_candidates::TruthScopeTarget::Global)
-                ) {
-                    suppressed_scoped_projection_ids.push(rule_instance_id.clone());
-                }
-            }
-            SemanticTruthWriteOutcome::Disputed => {
-                sqlx_seo_adapter::demote_verified_rule_instance_in_tx(
-                    tx,
-                    &rule_instance_id,
-                    "disputed",
-                    "needs_hitl",
-                    "truth_write_semantic_guard@1",
-                    "mixed_or_conflicting_semantic_adjudication",
-                )
-                .await?;
-                demoted_rule_count += 1;
-                demoted_rule_projection_ids.push(rule_instance_id.clone());
-            }
-            SemanticTruthWriteOutcome::Rejected(decision) => {
-                sqlx_seo_adapter::demote_verified_rule_instance_in_tx(
-                    tx,
-                    &rule_instance_id,
-                    "deprecated",
-                    "not_admissible",
-                    &decision.verification_method,
-                    &decision.adjudication_reason,
-                )
-                .await?;
-                demoted_rule_count += 1;
-                demoted_rule_projection_ids.push(rule_instance_id.clone());
-            }
-        }
-        changed_truth_keys.push(changed_key);
-    }
-
-    demoted_rule_projection_ids.extend(suppressed_scoped_projection_ids);
-    demoted_rule_projection_ids.sort();
-    demoted_rule_projection_ids.dedup();
+    .await?;
     verified_rule_projection_adapter::stage_rule_point_deletes_in_tx(
         tx,
         run_id,
         context_key,
-        &demoted_rule_projection_ids,
+        &applied.required_projection_deletes,
     )
     .await?;
     if let Some(embeddings) = projection_embeddings {
@@ -365,11 +223,9 @@ async fn apply_verified_truth_state_in_tx(
         )
         .await?;
     }
-    changed_truth_keys.sort();
-    changed_truth_keys.dedup();
     Ok(AppliedTruthState {
-        verified_rule_count,
-        demoted_rule_count,
-        changed_truth_keys,
+        verified_rule_count: applied.verified_rule_count,
+        demoted_rule_count: applied.demoted_rule_count,
+        changed_truth_keys: applied.changed_truth_keys,
     })
 }
