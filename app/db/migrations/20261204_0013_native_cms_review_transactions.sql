@@ -121,6 +121,9 @@ BEGIN
         AND d.qa_blockers->'blockers'='[]'::jsonb
         AND d.qa_blockers->>'required_next_action'='request_human_review'
         AND d.normalized_editorial_revision=p_revision
+        AND b.required_sections=p_revision #> '{normalized,draft,expected_required_sections}'
+        AND s.locale=p_revision #>> '{normalized,draft,locale}'
+        AND d.traceability_manifest->>'llm_provider_key' IS DISTINCT FROM 'deterministic_fallback'
         AND b.status='ready'
         AND btrim(d.truth_snapshot_ref)<>''
         AND NOT EXISTS (

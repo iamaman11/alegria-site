@@ -172,8 +172,8 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
             dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
             VALUES ('native-cms-page','native-cms-scope','native-cms-blueprint',
                 'country_hub_page','informational','review','/review/','published');
-        INSERT INTO site.page_briefs(page_brief_key,page_node_key,blueprint_key,title,meta_description,status)
-            VALUES ('native-cms-brief','native-cms-page','native-cms-blueprint','Review','Terms','ready');
+        INSERT INTO site.page_briefs(page_brief_key,page_node_key,blueprint_key,title,meta_description,status,required_sections)
+            VALUES ('native-cms-brief','native-cms-page','native-cms-blueprint','Review','Terms','ready','["overview"]');
         INSERT INTO site.page_drafts(page_draft_key,page_node_key,page_brief_key,draft_revision,
             body_markdown,truth_snapshot_ref,qa_verdict,traceability_manifest)
             VALUES ('native-cms-old','native-cms-page','native-cms-brief',1,'Old','truth-old','publish_ready','{}'),

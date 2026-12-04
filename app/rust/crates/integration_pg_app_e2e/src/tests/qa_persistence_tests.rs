@@ -471,7 +471,7 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         ..Default::default()
     };
     let markdown = seo_domain::editorial::render_editorial_claim(
-        seo_steps::editorial_wire::claim_view(&claim), "en").unwrap();
+        seo_steps::editorial_wire::claim_view(&claim), "ru").unwrap();
     let bound_key = format!("qa-bound-draft-{key}");
     let bound_brief = format!("qa-bound-brief-{key}");
     let typed_draft = DraftState {
@@ -481,7 +481,7 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         draft_revision: 3,
         body_markdown: format!("# Title\n\n## Timing\n\n{markdown}\n"),
         truth_snapshot_ref: "snapshot".into(),
-        editorial_locale: "en".into(),
+        editorial_locale: "ru".into(),
         schema_markup_json: "{\"@type\":\"Article\"}".into(),
         sections: vec![SeoDraftSectionState {
             section_role: "timing".into(),
@@ -550,7 +550,51 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .bind(&bound_key).fetch_one(&pg.pool).await.unwrap();
     let expected = seo_steps::editorial_wire::normalized_revision_from_qa(
         &typed_input, "Title", "Description").unwrap();
-    assert_eq!(saved, Some(serde_json::to_value(expected).unwrap()));
+    let revision = serde_json::to_value(&expected).unwrap();
+    assert_eq!(saved, Some(revision.clone()));
+
+    // Bind the real persisted QA output to an independently requested CMS
+    // candidate. The pending CMS row is a fixture; the normalized revision
+    // and QA result above came through the production persistence adapter.
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
+        .execute(&pg.pool).await.unwrap();
+    let review_context = format!("qa-review-context-{key}");
+    let review_tenant = format!("qa-review-tenant-{key}");
+    sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+        VALUES ($1,'ZZ','tourist','BY')")
+        .bind(&review_context).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+        .bind(&review_context).bind(&review_tenant).execute(&pg.pool).await.unwrap();
+    sqlx::query("UPDATE site.site_scopes SET context_key=$1 WHERE scope_signature=$2")
+        .bind(&review_context).bind(&scope).execute(&pg.pool).await.unwrap();
+    let pending = format!("qa-review-revision-{key}");
+    sqlx::query("INSERT INTO site.cms_page_revisions(
+        revision_id,page_node_key,page_draft_key,page_brief_key,title,meta_description,h1,
+        blueprint_key,revision_status,body_payload,schema_markup_payload,traceability_manifest)
+        SELECT $1,d.page_node_key,d.page_draft_key,d.page_brief_key,'Title','Description','Title',
+            b.blueprint_key,'review_required',
+            jsonb_build_object('markdown',d.body_markdown,'content_blocks',d.traceability_manifest->'content_blocks',
+                'claim_ledger',d.traceability_manifest->'claim_ledger'),
+            (d.traceability_manifest->>'schema_markup_json')::jsonb,
+            jsonb_build_object('truth_snapshot_ref',d.truth_snapshot_ref,
+                'page_draft_key',d.page_draft_key,'traceability_manifest',d.traceability_manifest)
+        FROM site.page_drafts d JOIN site.page_briefs b USING(page_brief_key)
+        WHERE d.page_draft_key=$2")
+        .bind(&pending).bind(&bound_key).execute(&pg.pool).await.unwrap();
+    let candidate = serde_json::json!({
+        "page_node_key":page,"revision_id":pending,"draft_key":bound_key,
+        "revision_hash":editorial_core::operation_owner_schema_json::cms_revision_hash(&expected).unwrap()
+    });
+    let assessment = serde_json::json!({
+        "page_node_key":page,"revision_id":pending,"status":"conditionally_eligible",
+        "evidence_basis":"caller_supplied","issues":[]
+    });
+    let request_key = "a".repeat(64);
+    let request: serde_json::Value = sqlx::query_scalar(
+        "SELECT pipeline.record_cms_review_request_v1($1,$2,$3,$4,$5,$6)")
+        .bind(&review_tenant).bind(&review_context).bind(&request_key)
+        .bind(&candidate).bind(&revision).bind(&assessment).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(request["candidate"],candidate);
     let mut failed_input = typed_input.clone();
     failed_input.verified_support.clear();
     let failed = seo_steps::draft_qa_step::execute(&failed_input);
@@ -560,5 +604,17 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
         .bind(&bound_key).fetch_one(&pg.pool).await.unwrap();
     assert!(cleared.is_none());
+    let checked = serde_json::json!({
+        "request":request,"decision":{
+            "request_key":request_key,"candidate":candidate,"actor_role":"seo_editor",
+            "decision":"approved","reason":"checked","source":"cms"
+        }
+    });
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(
+        "SELECT pipeline.record_cms_review_decision_v1($1,$2,$3,$4,$5,$6)")
+        .bind(&review_tenant).bind(&review_context).bind("b".repeat(64))
+        .bind("editor-principal").bind(&checked).bind("resolved")
+        .fetch_one(&pg.pool).await.is_err());
     eprintln!("CI_PG_EDITORIAL_QA_CANONICAL_REVISION_BINDING=PASS");
+    eprintln!("CI_PG_EDITORIAL_QA_CMS_REVIEW_INVALIDATION=PASS");
 }

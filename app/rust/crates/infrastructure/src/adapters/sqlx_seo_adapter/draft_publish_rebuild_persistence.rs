@@ -350,6 +350,17 @@ pub async fn persist_draft_qa_output(
     // The QA verdict, page lifecycle, audit failures and projection event are
     // one logical result: a failed late write must not expose half a QA run.
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
+    // CMS and Draft QA use the same parent-before-draft lock order.
+    let locked_page: Option<String> = sqlx::query_scalar(
+        "SELECT page_node_key FROM site.page_nodes WHERE page_node_key=$1 FOR UPDATE",
+    )
+    .bind(&draft.page_node_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(classify_sqlx)?;
+    if locked_page.is_none() {
+        return Err(validation_failure("draft_qa persistence requires an existing page"));
+    }
     // A native CMS review must never infer a complete normalized DTO from
     // the legacy QA label alone. Bind it only when the actual domain QA
     // agrees, all immutable draft fields match, and the persisted brief
@@ -366,6 +377,8 @@ pub async fn persist_draft_qa_output(
                    COALESCE(d.traceability_manifest->>'seo_meta_description', b.meta_description)
             FROM site.page_drafts d
             JOIN site.page_briefs b ON b.page_brief_key=d.page_brief_key
+            JOIN site.page_nodes n ON n.page_node_key=d.page_node_key
+            JOIN site.site_scopes s ON s.scope_signature=n.scope_signature
             WHERE d.page_draft_key=$1 AND d.page_node_key=$2
               AND d.page_brief_key=$3 AND b.page_node_key=d.page_node_key
               AND d.body_markdown=$4 AND d.truth_snapshot_ref=$5
@@ -375,8 +388,10 @@ pub async fn persist_draft_qa_output(
               AND d.traceability_manifest->'claim_ledger'=$9
               AND d.traceability_manifest->'traceability_entries'=$10
               AND d.traceability_manifest->>'editorial_locale'=$11
+              AND s.locale=$11 AND s.status='active'
               AND d.traceability_manifest->>'schema_markup_json'=$12
-            FOR UPDATE OF d,b
+              AND d.traceability_manifest->>'llm_provider_key' IS DISTINCT FROM 'deterministic_fallback'
+            FOR UPDATE OF d,b FOR SHARE OF s
             "#,
         )
         .bind(&draft.page_draft_key)
