@@ -595,6 +595,24 @@ pub async fn check_native_publishing_release_in_tx(
     Ok(())
 }
 
+/// Expected public set, derived only from the canonical immutable bytes.
+/// This is not an observation or evidence of any external request.
+fn expected_native_public_observations(
+    candidate: &seo_steps::publishing_operations::RenderedCandidateV1,
+) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
+    Ok(native_public_release_files(candidate)?.into_iter()
+        .filter(|file| !file.public_route.is_empty())
+        .map(|file| PublicFileObservationV1 {
+            relative_path: file.relative_path,
+            content_hash: publishing_content_hash(&file.bytes),
+            byte_len: file.bytes.len() as u64,
+            http_status: 200,
+        })
+        .collect())
+}
+
 /// Private transactional admission core. It does not expose a SQL capability
 /// to an application LOGIN: the actual Temporal owner must attest the exact
 /// run, input hashes, tenant/context and command before using this core.
@@ -610,8 +628,9 @@ pub async fn record_native_publishing_admission_in_tx(
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::{PublishingFailureV1 as F, ReleaseAdmissionV1};
     check_native_publishing_release_in_tx(tx, tenant, context, origin, release_root, input).await?;
+    let expected = expected_native_public_observations(&input.artifact.candidate)?;
     let Json(admission): Json<ReleaseAdmissionV1> = sqlx::query_scalar(
-        "SELECT pipeline.record_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7)",
+        "SELECT pipeline.record_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(tenant)
     .bind(context)
@@ -620,6 +639,7 @@ pub async fn record_native_publishing_admission_in_tx(
     .bind(&input.artifact.candidate_hash)
     .bind(&input.artifact.materialization_key)
     .bind(Json(&input.approved))
+    .bind(Json(&expected))
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -636,6 +656,61 @@ pub async fn record_native_publishing_admission_in_tx(
         return Err(F::IdentityMismatch);
     }
     Ok(admission)
+}
+
+/// Private independent verification core. Holds the existing publication
+/// lock and corroborates the exact stored delivery before real HTTPS IO.
+/// Only a restricted, authenticated owner may invoke this; proof persistence
+/// alone does not finalize the CMS publication or clear the pending journal.
+pub async fn record_native_publishing_verification_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    release_root: &ReleasePath,
+    input: &seo_steps::publishing_operations::ReleaseVerifyInputV1,
+) -> Result<seo_steps::publishing_operations::ReleaseVerificationV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        validate_release_verification, PublishingFailureV1 as F, ReleaseVerificationV1,
+    };
+    validate_release_verification(input)?;
+    if input.artifact.candidate.base_url != origin {
+        return Err(F::IdentityMismatch);
+    }
+    let public = std::env::var("SEO_STATIC_OUTPUT_DIR")
+        .map_err(|_| F::AuthorityMissing)?;
+    if std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin) {
+        return Err(F::AuthorityMissing);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public)
+        .execute(&mut **tx).await.map_err(|_| F::StorageUnavailable)?;
+    let key: String = sqlx::query_scalar(
+        "SELECT pipeline.require_publishing_delivery_v1($1,$2,$3,$4)",
+    )
+    .bind(tenant).bind(context).bind(origin).bind(Json(&input.delivery))
+    .fetch_one(&mut **tx).await.map_err(|_| F::AuthorityMissing)?;
+    if key != input.delivery.admission.admission_key {
+        return Err(F::IdentityMismatch);
+    }
+    let observations = observe_native_publishing_release(origin, release_root, input).await?;
+    let Json(proof): Json<ReleaseVerificationV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)",
+    )
+    .bind(tenant).bind(context).bind(origin).bind(Json(&input.delivery))
+    .bind(Json(&observations))
+    .fetch_one(&mut **tx).await.map_err(|_| F::StorageUnavailable)?;
+    if proof.delivery_key != input.delivery.delivery_key
+        || proof.release.release_key != input.delivery.release_key
+        || proof.release.revision != input.delivery.admission.revision
+        || proof.release.scope_signature != input.delivery.admission.scope_signature
+        || proof.release.candidate_hash != input.delivery.admission.candidate_hash
+        || proof.observations != observations
+    {
+        return Err(F::IdentityMismatch);
+    }
+    Ok(proof)
 }
 
 // A fresh persistent volume may contain an empty, unmanaged output directory.

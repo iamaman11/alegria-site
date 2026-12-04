@@ -875,7 +875,31 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 2);
+        assert_eq!(entries.len(), sample_operations().len() + 4);
+        for contract in [
+            ValidatePublishingPreview::contract(),
+            DetectPublishingRebuildImpact::contract(),
+        ] {
+            assert_eq!(
+                installed.catalog().contract(&contract.reference),
+                Some(&contract)
+            );
+            let entry = entries
+                .iter()
+                .find(|entry| entry["contract"]["reference"]["id"] == contract.reference.id.as_str())
+                .unwrap();
+            let schemas = seo_steps_owner_schemas().unwrap();
+            let schema = &schemas[&contract.reference];
+            schema.validate(&contract).unwrap();
+            assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
+            assert_eq!(entry["route"]["build_id"], build_id.as_str());
+            assert_eq!(entry["route"]["task_queue"], OWNER_QUEUE_V1);
+            assert_eq!(
+                entry["route"]["workflow_type"],
+                OWNER_OPERATION_CHILD_TYPE_V1
+            );
+            assert_eq!(entry["owner_schema"], serde_json::to_value(schema).unwrap());
+        }
         let check = CheckCmsReviewDecision::contract();
         assert_eq!(installed.catalog().contract(&check.reference), Some(&check));
         seo_steps_owner_schemas().unwrap()[&check.reference]

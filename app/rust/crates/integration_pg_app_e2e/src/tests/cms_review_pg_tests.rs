@@ -314,6 +314,7 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind("native-cms-tenant").bind("native-cms-context")
         .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.unwrap();
     assert!(reserved.1);
+    let delivery_key = reserved.0.clone();
     let duplicate: (String,bool) = sqlx::query_as(reserve_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
         .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.unwrap();
@@ -329,6 +330,59 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     assert!(sqlx::query("UPDATE pipeline.publishing_release_admissions_v1 SET origin='https://other.invalid'")
         .execute(pool).await.is_err());
     eprintln!("CI_PG_PUBLISHING_ADMISSION_REPLAY_AND_RESERVATION=PASS");
+    // Private SQL fixture only: these synthetic observations exercise receipt
+    // transactions, not actual Cloudflare activation or live HTTPS acceptance.
+    let complete_sql = "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)";
+    let require_sql = "SELECT pipeline.require_publishing_delivery_v1($1,$2,$3,$4)";
+    let verify_sql = "SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)";
+    let guessed = serde_json::json!({"delivery_key":delivery_key,"admission":exact});
+    assert!(sqlx::query_scalar::<_,String>(require_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&guessed).fetch_one(pool).await.is_err());
+    let delivery: serde_json::Value = sqlx::query_scalar(complete_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery_key).bind(&exact)
+        .fetch_one(pool).await.unwrap();
+    let replay: serde_json::Value = sqlx::query_scalar(complete_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery_key).bind(&exact)
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(delivery,replay);
+    let _: seo_steps::publishing_operations::DeliveryReceiptV1 =
+        serde_json::from_value(delivery.clone()).unwrap();
+    let mut files = input.artifact.candidate.files.iter()
+        .filter(|file| file.relative_path != "alegria-static-manifest.json")
+        .collect::<Vec<_>>();
+    files.sort_by(|a,b| a.relative_path.cmp(&b.relative_path));
+    let observed = serde_json::Value::Array(files.iter().map(|file| serde_json::json!({
+        "relative_path":file.relative_path,"content_hash":file.content_hash,
+        "byte_len":file.content.len(),"http_status":200
+    })).collect());
+    let mut bad = observed.clone();
+    bad[0]["content_hash"] = serde_json::json!("0".repeat(64));
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(verify_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&bad)
+        .fetch_one(pool).await.is_err());
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(verify_sql)
+        .bind("other-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&observed)
+        .fetch_one(pool).await.is_err());
+    let proof: serde_json::Value = sqlx::query_scalar(verify_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&observed)
+        .fetch_one(pool).await.unwrap();
+    let replay: serde_json::Value = sqlx::query_scalar(verify_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&observed)
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(proof,replay);
+    let typed: seo_steps::publishing_operations::ReleaseVerificationV1 =
+        serde_json::from_value(proof).unwrap();
+    assert_eq!(typed.release.candidate_hash,admission.candidate_hash);
+    assert!(sqlx::query("DELETE FROM pipeline.publishing_verification_receipts_v1")
+        .execute(pool).await.is_err());
+    eprintln!("CI_PG_PUBLISHING_PRIVATE_DELIVERY_AND_VERIFICATION_RECEIPTS=PASS");
     let mut tx = pool.begin().await.unwrap();
     assert!(static_site_builder_adapter::render_native_publishing_candidate_in_tx(
         &mut tx, "other-tenant", "native-cms-context",
