@@ -311,7 +311,9 @@ pub fn validate_pg_cms_request(
     crate::cms_review_contracts::CmsReviewFailureV1,
 > {
     use crate::cms_review_contracts::CmsReviewFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidInput)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidInput)?;
     let contract = pg_cms_contract(&request.operation).ok_or(Failure::InvalidInput)?;
     if request.owner != contract.owner
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidInput)?
@@ -430,7 +432,10 @@ mod cms_contract_tests {
         else {
             panic!("expected prepared review request");
         };
-        assert_eq!(candidate.revision_hash, cms_revision_hash(&revision).unwrap());
+        assert_eq!(
+            candidate.revision_hash,
+            cms_revision_hash(&revision).unwrap()
+        );
         assert_eq!(candidate.revision_id, "revision-1");
         let checked = CmsCheckedDecisionV1 {
             request: CmsReviewRequestV1 {
@@ -449,7 +454,10 @@ mod cms_contract_tests {
         let checked_bytes = serde_json::to_vec(&checked).unwrap();
         let commit_ports = BTreeMap::from([("decision".into(), checked_bytes.as_slice())]);
         assert!(matches!(
-            prepare_cms_effect(&CommitCmsReviewDecision::contract().reference, &commit_ports),
+            prepare_cms_effect(
+                &CommitCmsReviewDecision::contract().reference,
+                &commit_ports
+            ),
             Ok(PreparedCmsEffectV1::Commit(_))
         ));
         let mut receipt = CmsDecisionReceiptV1 {
@@ -473,7 +481,10 @@ mod cms_contract_tests {
         ));
         let mut altered = revision.clone();
         altered.normalized.meta_description = "Changed metadata".into();
-        assert_ne!(cms_revision_hash(&altered).unwrap(), cms_revision_hash(&revision).unwrap());
+        assert_ne!(
+            cms_revision_hash(&altered).unwrap(),
+            cms_revision_hash(&revision).unwrap()
+        );
         assert!(matches!(
             select(&serde_json::to_vec(&altered).unwrap(), &receipt),
             Err(CmsReviewFailureV1::IdentityMismatch)
@@ -484,7 +495,10 @@ mod cms_contract_tests {
             Err(CmsReviewFailureV1::ApprovalRequired)
         ));
         assert!(matches!(
-            prepare_cms_effect(&CommitCmsReviewDecision::contract().reference, &request_ports),
+            prepare_cms_effect(
+                &CommitCmsReviewDecision::contract().reference,
+                &request_ports
+            ),
             Err(CmsReviewFailureV1::InvalidInput)
         ));
     }

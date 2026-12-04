@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{opportunity_build_step, procedural_extraction_step, serp_normalize_step};
 
+pub use editorial_core::cms_review_contracts::{
+    CheckCmsReviewDecision, CmsCheckedDecisionV1, CmsDecisionCheckInputV1,
+};
 use editorial_core::owner_pure_operations::{canonical_editorial_role, pure_contract};
 pub use editorial_core::owner_pure_operations::{
     AssembleEditorialDraft, EditorialAssemblyBlockV1, EditorialAssemblyBriefV1,
@@ -36,9 +39,6 @@ pub use editorial_core::owner_pure_operations::{
     EditorialDraftInputV1, EditorialNormalizationFailureV1, EditorialNormalizedRevisionV1,
     EditorialPageAdmissibilityIssueV1, EditorialPageAdmissibilityOutputV1,
     EditorialPageAdmissibilityStatusV1, EditorialQualityPolicyV1, NormalizeEditorialDraft,
-};
-pub use editorial_core::cms_review_contracts::{
-    CheckCmsReviewDecision, CmsCheckedDecisionV1, CmsDecisionCheckInputV1,
 };
 pub use operation_protocol::OwnerPureOperation;
 
