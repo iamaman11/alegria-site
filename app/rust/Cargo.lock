@@ -1005,6 +1005,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "operation_protocol",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4697,6 +4698,7 @@ dependencies = [
  "schemars_derive",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -5662,6 +5664,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "dataforseo_contracts",
  "editorial_core",
  "futures",
  "futures-util",

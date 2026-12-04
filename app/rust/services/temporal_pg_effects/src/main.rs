@@ -57,6 +57,7 @@ mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
 mod raw_source_owner;
+mod serp_snapshot_owner;
 mod truth_review_request_owner;
 mod truth_source_owner;
 mod verified_truth_commit_owner;
@@ -141,6 +142,7 @@ struct PgTruthReviewActivities {
     review_request: Option<truth_review_request_owner::ReviewRequestOwner>,
     review_submit: Option<truth_review_request_owner::ReviewRequestOwner>,
     raw_source: Option<raw_source_owner::RawSourceOwner>,
+    serp_snapshot: Option<serp_snapshot_owner::SerpSnapshotOwner>,
     verified_commit: Option<verified_truth_commit_owner::VerifiedCommitOwner>,
 }
 
@@ -182,6 +184,19 @@ impl PgTruthReviewActivities {
             .raw_source
             .as_ref()
             .ok_or_else(|| activity_terminal("raw_source.owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_serp_snapshot_owner_v1")]
+    async fn execute_serp_snapshot_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .serp_snapshot
+            .as_ref()
+            .ok_or_else(|| activity_terminal("seo.serp_snapshot.owner_not_installed"))?;
         owner.execute(&ctx, &invocation).await
     }
 
@@ -454,6 +469,8 @@ impl AlegriaOwnerValidateV1Workflow {
             truth_review_request_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == verified_truth_commit_owner::OPERATION_ID {
             verified_truth_commit_owner::validate_preflight(&request)
+        } else if request.operation.id.as_str() == serp_snapshot_owner::OPERATION_ID {
+            serp_snapshot_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == raw_source_owner::OPERATION_ID {
             raw_source_owner::validate_preflight(&request)
         } else {
@@ -523,6 +540,27 @@ impl AlegriaOwnerOperationV1Workflow {
             return Ok(ctx
                 .execute_activity(
                     PgTruthReviewActivities::execute_truth_review_submit_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if invocation.checked_dispatch.operation.id.as_str() == serp_snapshot_owner::OPERATION_ID {
+            serp_snapshot_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_serp_snapshot_owner_v1,
                     invocation,
                     options,
                 )
@@ -936,6 +974,12 @@ async fn main() -> Result<()> {
             println!("{input}");
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-serp-snapshot-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", serp_snapshot_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-raw-source-registration-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1285,6 +1329,13 @@ async fn main() -> Result<()> {
         verified_commit.is_none() || generic_enabled,
         "Verified Truth requires the existing generic PG owner queue"
     );
+    let serp_snapshot =
+        serp_snapshot_owner::SerpSnapshotOwner::from_env(&pool, client.clone(), &namespace)
+            .await?;
+    anyhow::ensure!(
+        serp_snapshot.is_none() || generic_enabled,
+        "SERP snapshot persistence requires the existing generic PG owner queue"
+    );
     let activity_options = WorkerOptions::new(PG_EFFECT_TASK_QUEUE)
         .register_activities(PgTruthReviewActivities {
             pool: Arc::new(pool),
@@ -1294,6 +1345,7 @@ async fn main() -> Result<()> {
             review_submit,
             raw_source,
             verified_commit,
+            serp_snapshot,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)

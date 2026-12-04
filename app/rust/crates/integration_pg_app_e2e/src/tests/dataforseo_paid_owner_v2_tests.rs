@@ -422,7 +422,8 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         .bind(&persist_parent).bind(&persist_hash).bind(&persist_bytes)
         .execute(&governance_pg).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.persist_serp_snapshot_v1(uuid,text,text,text,bytea,bytea) TO {snapshot_writer},{foreign};"
+        "GRANT EXECUTE ON FUNCTION pipeline.persist_serp_snapshot_v1(uuid,text,text,text,bytea,bytea),
+             pipeline.read_serp_snapshot_source_v1(uuid) TO {snapshot_writer},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
     type Snapshot=(Uuid,Uuid,String,Uuid,String,String,String,i32);
     let persist=|bytes:Vec<u8>|sqlx::query_as::<_,Snapshot>(
@@ -448,6 +449,24 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     assert_eq!(first.5,"paid_task_2");
     assert_eq!(first.7,1);
     assert_eq!(persist(typed.clone()).fetch_one(&snapshot_pg).await.unwrap(),first);
+    type SourceProof=(String,String,String,String,String,String,Vec<u8>,Vec<u8>,Vec<u8>,String,Vec<u8>);
+    let source=||sqlx::query_as::<_,SourceProof>(
+        "SELECT * FROM pipeline.read_serp_snapshot_source_v1($1)"
+    ).bind(first.0);
+    assert!(source().fetch_optional(&foreign_pg).await.unwrap().is_none());
+    let proof=source().fetch_one(&snapshot_pg).await.unwrap();
+    assert_eq!(proof.0,parent_workflow_id);
+    assert_eq!(proof.1,parent_run_id);
+    assert_eq!(proof.2,child_workflow_id);
+    assert_eq!(proof.3,child_run_id);
+    assert_eq!(proof.4,instance);
+    assert_eq!(proof.5,parent_sha);
+    assert_eq!(proof.6,command);
+    assert_eq!(proof.7,receipt);
+    assert_eq!(proof.8,typed);
+    assert_eq!(proof.9,input_hash);
+    assert_eq!(proof.10,result_raw);
+    eprintln!("CI_PG_SERP_EXACT_SOURCE_RECEIPT=PASS");
     let stored:(serde_json::Value,String,bool)=sqlx::query_as(
         "SELECT s.raw_result,s.query,s.recorded_at=r.committed_at
          FROM serp.raw_snapshots s JOIN pipeline.dataforseo_paid_owner_receipts_v2 r

@@ -208,4 +208,29 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.persist_serp_snapshot_v1(UUID,TEXT,TEXT,TEXT,BYTEA,BYTEA) FROM PUBLIC;
+-- Resolve the exact source identity only after the canonical snapshot
+-- capability has bound the admitted input and this writer. The Activity
+-- checks the independent completed History before committing the tx.
+CREATE FUNCTION pipeline.read_serp_snapshot_source_v1(p_snapshot UUID)
+RETURNS TABLE(source_parent_id TEXT,source_parent_run TEXT,source_child_id TEXT,
+    source_child_run TEXT,source_instance TEXT,parent_sha256 TEXT,command_bytes BYTEA,
+    receipt_bytes BYTEA,output_bytes BYTEA,source_input_hash TEXT,provider_result_raw_bytes BYTEA)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $
+    SELECT a.parent_workflow_id,a.parent_workflow_run_id,a.child_workflow_id,
+        a.child_workflow_run_id,a.operation_instance,a.parent_sha256,a.command_bytes,
+        r.receipt_bytes,r.output_bytes,a.input_hash,r.provider_result_raw_bytes
+    FROM pipeline.serp_snapshot_receipts_v1 s
+    JOIN pipeline.dataforseo_paid_owner_admissions_v2 a ON a.admission_id=s.source_admission_id
+    JOIN pipeline.dataforseo_paid_owner_receipts_v2 r ON r.admission_id=a.admission_id
+    WHERE s.snapshot_id=p_snapshot AND s.recorded_by=session_user
+      AND s.tenant_id=pipeline.current_session_tenant_v1()
+      AND a.tenant_id=s.tenant_id AND a.context_key=s.context_key
+      AND r.tenant_id=s.tenant_id
+      AND r.output_sha256=s.discovery_sha256
+      AND r.dispatch_execution_key=s.source_dispatch_key
+      AND r.command_sha256=a.command_sha256
+      AND pipeline.one_step_is_separate_login_v1()
+$;
+REVOKE ALL ON FUNCTION pipeline.read_serp_snapshot_source_v1(UUID) FROM PUBLIC;
 COMMIT;

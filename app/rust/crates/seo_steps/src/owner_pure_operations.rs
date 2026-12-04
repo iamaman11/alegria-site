@@ -1573,7 +1573,13 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 12);
+        let reconcile = crate::site_reconcile_operation::ReconcileSite::contract();
+        assert_eq!(reconcile.owner, OperationOwnerId::from("seo_steps"));
+        assert_eq!(reconcile.idempotency, IdempotencyPolicy::Pure);
+        assert!(reconcile.effects.is_empty());
+        assert_eq!(reconcile.inputs.len(), 3);
+        assert_eq!(reconcile.outputs.len(), 1);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 13);
     }
 
     #[test]

@@ -7,6 +7,7 @@ edition = "2021"
 # Native PG-owned effects and the Temporal transport. Never pull
 # runtime_composition, infrastructure, graph_neo4j, vector_qdrant or providers.
 postgres_store = { path = "../../crates/postgres_store" }
+dataforseo_contracts = { path = "../../crates/dataforseo_contracts" }
 projection_contracts = { path = "../../crates/projection_contracts" }
 operation_protocol = { path = "../../crates/operation_protocol" }
 truth_domain = { path = "../../crates/truth_domain" }
