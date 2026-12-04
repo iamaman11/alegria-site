@@ -4,6 +4,44 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
+-- The registration worker reuses the canonical Rust raw snapshot INSERT
+-- in its own transaction. This receipt is finalized before that transaction
+-- commits; the database does not confer source trust or Verified status.
+CREATE TABLE pipeline.raw_source_registration_receipts_v1 (
+    receipt_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_id UUID NOT NULL REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
+    instance_id TEXT NOT NULL CHECK (octet_length(instance_id) BETWEEN 1 AND 128),
+    tenant_id TEXT NOT NULL,
+    parent_run TEXT NOT NULL REFERENCES pipeline.operation_dag_run_governance_v2(parent_workflow_run_id),
+    child_run TEXT NOT NULL CHECK (octet_length(child_run) BETWEEN 1 AND 128),
+    dispatch_key TEXT NOT NULL UNIQUE CHECK (dispatch_key ~ '^[0-9a-f]{64}$'),
+    source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
+    capture_dispatch_key TEXT NOT NULL REFERENCES pipeline.web_owner_receipts_v1(dispatch_key),
+    capture_sha256 TEXT NOT NULL CHECK (capture_sha256 ~ '^[0-9a-f]{64}$'),
+    page_id BIGINT NOT NULL UNIQUE REFERENCES raw.pages(id),
+    section_ids BIGINT[] NOT NULL CHECK (array_position(section_ids,NULL) IS NULL),
+    final_url TEXT NOT NULL,
+    recorded_by NAME NOT NULL DEFAULT session_user,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(run_id,instance_id)
+);
+ALTER TABLE pipeline.raw_source_registration_receipts_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pipeline.raw_source_registration_receipts_v1 FROM PUBLIC;
+
+CREATE FUNCTION pipeline.guard_raw_source_registration_receipt_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'Raw source registration receipt is immutable' USING ERRCODE='AV001';
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_raw_source_registration_receipt_v1() FROM PUBLIC;
+CREATE TRIGGER raw_source_registration_receipt_immutable
+    BEFORE UPDATE OR DELETE ON pipeline.raw_source_registration_receipts_v1
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_raw_source_registration_receipt_v1();
+CREATE TRIGGER raw_source_registration_receipt_no_truncate
+    BEFORE TRUNCATE ON pipeline.raw_source_registration_receipts_v1
+    FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_raw_source_registration_receipt_v1();
+
 CREATE FUNCTION pipeline.read_raw_source_capture_v1(
     p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,
     p_parent BYTEA,p_source BYTEA)
@@ -24,6 +62,7 @@ BEGIN
           SELECT 1 FROM pg_catalog.pg_class rel
           JOIN pg_catalog.pg_namespace ns ON ns.oid=rel.relnamespace
           WHERE (ns.nspname,rel.relname) IN (
+              ('pipeline','raw_source_registration_receipts_v1'),
               ('pipeline','web_owner_attempts_v1'),
               ('pipeline','web_owner_receipts_v1'),
               ('pipeline','web_owner_policies_v1'),
@@ -36,6 +75,7 @@ BEGIN
               OR has_any_column_privilege(session_user,rel.oid,'UPDATE')
               OR has_table_privilege(session_user,rel.oid,'DELETE')
               OR has_table_privilege(session_user,rel.oid,'TRUNCATE')))
+       OR has_any_column_privilege(session_user,'pipeline.raw_source_registration_receipts_v1','SELECT')
        OR has_any_column_privilege(session_user,'pipeline.web_owner_attempts_v1','SELECT')
        OR has_any_column_privilege(session_user,'pipeline.web_owner_receipts_v1','SELECT')
        OR has_function_privilege(session_user,
@@ -68,7 +108,10 @@ BEGIN
     IF g.issued_by=session_user OR b.issued_by=session_user OR g.issued_by=b.issued_by
        OR g.context_key IS DISTINCT FROM v_input->>'context_key'
        OR NOT pipeline.operation_dag_governance_matches_v2(p_run,p_tenant,g.context_key,
-            g.parent_workflow_id,p_parent_run,g.plan_hash,v_parent_sha,TRUE)
+            g.parent_workflow_id,p_parent_run,g.plan_hash,v_parent_sha,
+            NOT EXISTS (SELECT 1 FROM pipeline.raw_source_registration_receipts_v1 rr
+                WHERE rr.run_id=p_run AND rr.instance_id=p_instance
+                  AND rr.recorded_by=session_user))
        OR v_parent->>'schema_revision' IS DISTINCT FROM '6'
        OR v_parent #>> '{plan,hash}' IS DISTINCT FROM g.plan_hash
        OR v_parent #>> '{plan,scope,tenant_id}' IS DISTINCT FROM p_tenant
@@ -120,4 +163,95 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_raw_source_capture_v1(UUID,TEXT,TEXT,TEXT,BYTEA,BYTEA) FROM PUBLIC;
+-- Read or finalize the exact registration receipt, using the SAME authority
+-- and per-run locks as the capture reader. The worker calls this with NULL
+-- page_id before writing; an existing receipt is returned without INSERT.
+-- For a new registration the canonical raw writer inserts page+sections
+-- in that transaction and calls again with its page ID before COMMIT.
+CREATE FUNCTION pipeline.record_raw_source_registration_v1(
+    p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,p_child_run TEXT,
+    p_dispatch TEXT,p_parent BYTEA,p_source BYTEA,p_page_id BIGINT)
+RETURNS TABLE(receipt_id UUID,page_id BIGINT,section_ids BIGINT[],final_url TEXT)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE c RECORD;r RECORD;p RECORD;v_input JSONB;v_capture JSONB;v_page JSONB;
+    v_source_sha TEXT;v_sections BIGINT[];v_final_url TEXT;
+BEGIN
+    IF p_child_run IS NULL OR octet_length(p_child_run) NOT BETWEEN 1 AND 128
+       OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
+       OR (p_page_id IS NOT NULL AND p_page_id<=0)
+       OR has_any_column_privilege(session_user,'raw.pages','UPDATE')
+       OR has_any_column_privilege(session_user,'raw.sections','UPDATE')
+       OR has_table_privilege(session_user,'raw.pages','DELETE')
+       OR has_table_privilege(session_user,'raw.sections','DELETE')
+       OR has_table_privilege(session_user,'raw.pages','TRUNCATE')
+       OR has_table_privilege(session_user,'raw.sections','TRUNCATE')
+    THEN RAISE EXCEPTION 'Raw source receipt owner identity denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO STRICT c FROM pipeline.read_raw_source_capture_v1(
+        p_run,p_instance,p_tenant,p_parent_run,p_parent,p_source);
+    v_input:=convert_from(p_source,'UTF8')::jsonb;
+    v_source_sha:=encode(public.digest(p_source,'sha256'),'hex');
+    SELECT * INTO r FROM pipeline.raw_source_registration_receipts_v1 rr
+        WHERE rr.run_id=p_run AND rr.instance_id=p_instance;
+    IF FOUND THEN
+        IF r.tenant_id<>p_tenant OR r.parent_run<>p_parent_run OR r.child_run<>p_child_run
+           OR r.dispatch_key<>p_dispatch OR r.source_sha256<>v_source_sha
+           OR r.capture_dispatch_key<>v_input->>'capture_dispatch_key'
+           OR r.capture_sha256<>c.capture_sha256 OR r.recorded_by<>session_user
+           OR (p_page_id IS NOT NULL AND p_page_id<>r.page_id)
+        THEN RAISE EXCEPTION 'Raw source registration receipt conflict' USING ERRCODE='AV001'; END IF;
+        RETURN QUERY SELECT r.receipt_id,r.page_id,r.section_ids,r.final_url;
+        RETURN;
+    END IF;
+    IF p_page_id IS NULL THEN RETURN; END IF;
+    -- The trusted native worker checks canonical typed Web result, actual
+    -- History and BLAKE3 of the returned archive bytes. SQL independently
+    -- binds the row to the immutable Web receipt and storage projection.
+    v_capture:=convert_from(c.capture_result,'UTF8')::jsonb;
+    IF v_capture->>'tenant_id' IS DISTINCT FROM p_tenant
+    THEN RAISE EXCEPTION 'Raw source capture tenant mismatch' USING ERRCODE='AV001'; END IF;
+    IF c.capture_operation='web.public_page.fetch' THEN
+        v_page:=v_capture;
+        IF v_page->>'source_url' IS DISTINCT FROM v_input->>'source_url'
+           OR v_page->>'content_hash' IS DISTINCT FROM v_input->>'content_hash'
+        THEN RAISE EXCEPTION 'Raw source page selection denied' USING ERRCODE='AV001'; END IF;
+    ELSE
+        IF (SELECT count(*) FROM jsonb_array_elements(v_capture->'pages') page
+              WHERE page #>> '{target,url}'=v_input->>'source_url'
+                AND page->>'content_hash'=v_input->>'content_hash')<>1
+        THEN RAISE EXCEPTION 'Raw source crawl selection denied' USING ERRCODE='AV001'; END IF;
+        SELECT page INTO v_page FROM jsonb_array_elements(v_capture->'pages') page
+          WHERE page #>> '{target,url}'=v_input->>'source_url'
+            AND page->>'content_hash'=v_input->>'content_hash';
+    END IF;
+    v_final_url:=v_page->>'final_url';
+    SELECT * INTO p FROM raw.pages rp WHERE rp.id=p_page_id FOR UPDATE;
+    IF NOT FOUND OR p.tenant_id IS DISTINCT FROM p_tenant
+       OR p.url IS DISTINCT FROM v_input->>'source_url'
+       OR p.final_url IS DISTINCT FROM v_final_url
+       OR p.content_hash IS DISTINCT FROM v_input->>'content_hash'
+       OR p.raw_html IS NULL OR octet_length(p.raw_html) NOT BETWEEN 1 AND 2097152
+       OR p.raw_html_bytes IS DISTINCT FROM octet_length(p.raw_html)
+       OR p.raw_html_bytes::text IS DISTINCT FROM v_page->>'body_bytes'
+       OR p.source_observation->>'capture_dispatch_key' IS DISTINCT FROM v_input->>'capture_dispatch_key'
+       OR p.source_observation->>'capture_sha256' IS DISTINCT FROM c.capture_sha256
+       OR p.source_observation->>'registration_dispatch_key' IS DISTINCT FROM p_dispatch
+    THEN RAISE EXCEPTION 'Raw source persisted snapshot differs from capture' USING ERRCODE='AV001'; END IF;
+    SELECT coalesce(array_agg(s.id ORDER BY s.section_order,s.id),ARRAY[]::bigint[])
+        INTO v_sections FROM raw.sections s WHERE s.page_id=p_page_id;
+    IF EXISTS (SELECT 1 FROM raw.sections s WHERE s.page_id=p_page_id
+            AND (s.tenant_id IS DISTINCT FROM p_tenant
+              OR s.content_hash IS NULL OR s.content_hash !~ '^[0-9a-f]{64}$'))
+    THEN RAISE EXCEPTION 'Raw source persisted sections denied' USING ERRCODE='AV001'; END IF;
+    INSERT INTO pipeline.raw_source_registration_receipts_v1 AS rr
+        (run_id,instance_id,tenant_id,parent_run,child_run,dispatch_key,source_sha256,
+         capture_dispatch_key,capture_sha256,page_id,section_ids,final_url)
+    VALUES(p_run,p_instance,p_tenant,p_parent_run,p_child_run,p_dispatch,v_source_sha,
+           v_input->>'capture_dispatch_key',c.capture_sha256,p_page_id,v_sections,v_final_url)
+    RETURNING rr.* INTO r;
+    RETURN QUERY SELECT r.receipt_id,r.page_id,r.section_ids,r.final_url;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.record_raw_source_registration_v1(
+    UUID,TEXT,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,BIGINT) FROM PUBLIC;
+
 COMMIT;
