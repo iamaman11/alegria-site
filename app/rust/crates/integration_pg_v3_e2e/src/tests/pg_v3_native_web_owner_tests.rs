@@ -34,7 +34,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     use std::collections::{BTreeMap, BTreeSet};
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
     use web_fetch_contracts::operation_owner_schema_json::web_owner_schemas;
-    use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, WebSiteCrawlV1};
+    use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1};
     use temporalio_client::WorkflowDescribeOptions;
     use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPublicPageFetchV1};
 
@@ -598,7 +598,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             heading_path:"Fee",heading_level:1,section_order:0,section_type:"fees",
             content_md:quote,content_hash:&quote_hash,
         }];
-        let write=RawSnapshotWrite{
+        let mut write=RawSnapshotWrite{
             captured_at:if operation=="web.public_page.fetch" {
                 RawSnapshotTime::CapturedUtc("2026-12-04T00:00:00Z")
             } else {
@@ -610,6 +610,21 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             title:"Fee",meta_desc:"",canonical:"",word_count:5,content:&trace,
             raw_html:html,sections:&sections,
         };
+        // Correct bytes and source identity cannot authorize a fabricated
+        // observation timestamp. Verify both capture formats independently.
+        let original_capture_time=write.captured_at;
+        write.captured_at=RawSnapshotTime::CapturedUtc("2020-01-01T00:00:00Z");
+        let mut rejected_tx=reader_pool.begin().await.unwrap();
+        assert!(receipt(None,&register_child_run).fetch_optional(&mut *rejected_tx).await.unwrap().is_none());
+        let wrong_time=insert_raw_snapshot_in_tx(&mut rejected_tx,&write).await.unwrap();
+        let error=receipt(Some(wrong_time.page_id),&register_child_run)
+            .fetch_one(&mut *rejected_tx).await.expect_err("capture timestamp substitution must fail");
+        assert_eq!(error.as_database_error().and_then(|e|e.code()).as_deref(),Some("AV001"));
+        rejected_tx.rollback().await.unwrap();
+        let persisted:i64=sqlx::query_scalar("SELECT count(*) FROM raw.pages WHERE id=$1")
+            .bind(wrong_time.page_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(persisted,0);
+        write.captured_at=original_capture_time;
         let mut tx=reader_pool.begin().await.unwrap();
         assert!(receipt(None,&register_child_run).fetch_optional(&mut *tx).await.unwrap().is_none());
         let inserted=insert_raw_snapshot_in_tx(&mut tx,&write).await.unwrap();
@@ -650,6 +665,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     }
     eprintln!("CI_PG_RAW_SOURCE_CAPTURE_READ_FENCE=PASS");
     eprintln!("CI_PG_RAW_SOURCE_REGISTRATION_ATOMIC_RECEIPT=PASS");
+    eprintln!("CI_PG_RAW_SOURCE_CAPTURE_TIME_FENCE=PASS");
     for table in ["web_owner_attempts_v1","web_owner_receipts_v1"] {
         let query=sqlx::AssertSqlSafe(format!("SELECT count(*) FROM pipeline.{table}"));
         let count:i64=sqlx::query_scalar(query).fetch_one(&pg.pool).await.unwrap();
@@ -660,13 +676,17 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     if !live_capture {
         return;
     }
-    // Real public HTTPS positive acceptance. No fake response, History,
-    // robots decision or archive. Both owners are independent one-node runs.
+    // Real public HTTPS positive acceptance. Page fetch, site crawl and
+    // raw registration use separate one-node runs with independent authority.
+    // No fabricated response, History, robots decision or archive.
     let web_contract=WebPublicPageFetchV1::contract();
+    let crawl_contract=WebSiteCrawlV1::contract();
     sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
         (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
          timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
         VALUES($1::name,$2,'web.public_page.fetch',ARRAY['example.org'],65536,1,15,1,0,65536,30,
+          clock_timestamp()+interval '10 minutes'),
+          ($1::name,$2,'web.site.crawl',ARRAY['example.org'],65536,1,15,2,1,131072,30,
           clock_timestamp()+interval '10 minutes')")
         .bind(&role).bind(&tenant).execute(&pg.pool).await.unwrap();
 
@@ -745,57 +765,128 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         allowed_hosts:BTreeSet::from(["example.org".into()]),
         max_response_bytes:65536,max_redirects:1,timeout_seconds:15,
     };
-    let (_,captured,_,_)=execute_admitted(web_contract.clone(),
-        routes[&web_contract.reference].clone(),serde_json::to_vec(&capture_request).unwrap()).await;
-    let snapshot:WebPageSnapshotV1=serde_json::from_slice(
-        &captured.artifacts[&"result".into()].payload).unwrap();
-    let capture_dispatch=captured.owner_results[&"one_step".into()].dispatch_execution_key.clone();
-    assert_eq!(snapshot.tenant_id,tenant);
-    let locator=RawSourceCaptureV1{
-        context_key:context.clone(),capture_dispatch_key:capture_dispatch,
-        source_url:snapshot.source_url.clone(),content_hash:snapshot.content_hash.clone(),
+    let crawl_request=SiteCrawlRequestV1 {
+        seed:capture_request.clone(),max_pages:2,max_depth:1,
+        max_total_bytes:131072,max_total_seconds:30,
     };
-    let bytes=serde_json::to_vec(&locator).unwrap();
-    let (run_id,registered,parent_run,parent_bytes)=execute_admitted(raw_contract,raw_route,bytes.clone()).await;
-    let record:RawSourceRecordV1=serde_json::from_slice(&registered.artifacts[&"result".into()].payload).unwrap();
-    assert!(record.matches_capture(&locator));
-    assert_eq!(record.final_url,snapshot.final_url);
-    let (html,hash,stored_tenant):(String,String,String)=sqlx::query_as(
-        "SELECT raw_html,content_hash,tenant_id FROM raw.pages WHERE id=$1")
-        .bind(record.page_id).fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(stored_tenant,tenant);
-    assert_eq!(hash,snapshot.content_hash);
-    assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
-    assert_eq!(html.len(),snapshot.body_bytes as usize);
-    let exact_time:bool=sqlx::query_scalar(
-        "SELECT snapshot_at=$2::text::timestamptz AND crawled_at=snapshot_at
-         FROM raw.pages WHERE id=$1")
-        .bind(record.page_id).bind(&snapshot.captured_at_utc)
-        .fetch_one(&pg.pool).await.unwrap();
-    assert!(exact_time,"registration must preserve original capture time");
-    let (receipt_id,page_id,sections,child_run,dispatch):(Uuid,i64,Vec<i64>,String,String)=sqlx::query_as(
-        "SELECT receipt_id,page_id,section_ids,child_run,dispatch_key
-         FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")
-        .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(page_id,record.page_id);
-    assert_eq!(sections,record.section_ids);
-    assert_eq!(dispatch,registered.owner_results[&"one_step".into()].dispatch_execution_key);
-    let replayed:(Uuid,i64,Vec<i64>,String)=sqlx::query_as(
-        "SELECT * FROM pipeline.record_raw_source_registration_v1($1,$2,$3,$4,$5,$6,$7,$8,NULL)")
-        .bind(run_id).bind("one_step").bind(&tenant).bind(&parent_run).bind(&child_run)
-        .bind(&dispatch).bind(&parent_bytes).bind(&bytes).fetch_one(&reader_pool).await.unwrap();
-    assert_eq!(replayed,(receipt_id,record.page_id,record.section_ids.clone(),record.final_url));
-    let child=client.get_workflow_handle::<UntypedWorkflow>(
-        registered.produced_evidence[&"result".into()].child_workflow_id.clone());
-    let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
-    assert_eq!(scheduled_temporal_activities(&history),
-        vec!["execute_raw_source_registration_owner_v1".to_string()]);
-    fs::write(&files.history,history).unwrap();
-    let replay=Command::new(&pg_worker_bin).arg("--replay-owner-history").arg(&files.history)
-        .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
-        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
-    assert!(replay.status.success(),"successful native raw owner SDK replay failed: {}",
-        String::from_utf8_lossy(&replay.stderr));
-    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
-    eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS");
+    let live_cases=[
+        (web_contract.clone(),serde_json::to_vec(&capture_request).unwrap()),
+        (crawl_contract.clone(),serde_json::to_vec(&crawl_request).unwrap()),
+    ];
+    let mut capture_runs=BTreeSet::new();
+    let mut registration_runs=BTreeSet::new();
+    for (contract,request_bytes) in live_cases {
+        let operation=contract.reference.id.as_str().to_owned();
+        let (capture_run,captured,_,_)=execute_admitted(
+            contract.clone(),routes[&contract.reference].clone(),request_bytes).await;
+        assert!(capture_runs.insert(capture_run));
+        let payload=&captured.artifacts[&"result".into()].payload;
+        let capture_dispatch=captured.owner_results[&"one_step".into()].dispatch_execution_key.clone();
+        let (receipt_operation,receipt_bytes,receipt_sha):(String,Vec<u8>,String)=sqlx::query_as(
+            "SELECT a.operation_id,r.result_bytes,r.result_sha256
+             FROM pipeline.web_owner_attempts_v1 a
+             JOIN pipeline.web_owner_receipts_v1 r USING(dispatch_key)
+             WHERE a.run_id=$1 AND a.dispatch_key=$2")
+            .bind(capture_run).bind(&capture_dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(receipt_operation,operation);
+        assert_eq!(&receipt_bytes,payload);
+        // SQL receipt digest is SHA-256, whereas archive content identity
+        // uses the operation protocol's BLAKE3 hash.
+        let expected_sha:String=sqlx::query_scalar(
+            "SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(payload.as_slice()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(expected_sha,receipt_sha);
+        let web_child=client.get_workflow_handle::<UntypedWorkflow>(
+            captured.produced_evidence[&"result".into()].child_workflow_id.clone());
+        let web_history=web_child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&web_history),
+            vec!["execute_web_owner_v1".to_string()]);
+        fs::write(&files.history,web_history).unwrap();
+        let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
+            .env_remove("WEB_OWNER_DATABASE_URL").env_remove("WEB_OWNER_ARCHIVE_ROOT")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"successful {operation} SDK replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"));
+        let (source_url,final_url,content_hash,body_bytes,captured_utc,captured_millis)=
+            if operation=="web.public_page.fetch" {
+                let snapshot:WebPageSnapshotV1=serde_json::from_slice(payload).unwrap();
+                assert_eq!(snapshot.tenant_id,tenant);
+                assert_eq!(snapshot.source_url,capture_request.source_url);
+                (snapshot.source_url,snapshot.final_url,snapshot.content_hash,snapshot.body_bytes,
+                    Some(snapshot.captured_at_utc),None)
+            } else {
+                let crawl:SiteCrawlResultV1=serde_json::from_slice(payload).unwrap();
+                assert_eq!(crawl.tenant_id,tenant);
+                assert!(!crawl.pages.is_empty(),"live crawl must capture at least the seed");
+                assert!(crawl.pages.len()<=usize::from(crawl_request.max_pages));
+                assert!(crawl.progress.attempted_pages<=crawl_request.max_pages);
+                assert!(crawl.progress.observed_body_bytes<=crawl_request.max_total_bytes);
+                assert!(crawl.pages.iter().all(|page|page.target.depth<=crawl_request.max_depth
+                    && page.body_bytes>0 && !page.snapshot_key.is_empty()
+                    && !page.evidence_key.is_empty()));
+                let seed=crawl.pages.into_iter().find(|page|page.target.depth==0
+                    && page.target.url==crawl_request.seed.source_url).expect("live seed capture");
+                (seed.target.url,seed.final_url,seed.content_hash,seed.body_bytes,None,
+                    Some(i64::try_from(seed.captured_at_unix_millis).unwrap()))
+            };
+        assert!(body_bytes>0);
+        eprintln!("LIVE_TEMPORAL_WEB_OPERATION=PASS operation={operation}");
+
+        // Registration consumes a proven prior artifact in a distinct run.
+        let locator=RawSourceCaptureV1{
+            context_key:context.clone(),capture_dispatch_key:capture_dispatch,
+            source_url,content_hash:content_hash.clone(),
+        };
+        let bytes=serde_json::to_vec(&locator).unwrap();
+        let (run_id,registered,parent_run,parent_bytes)=execute_admitted(raw_contract.clone(),raw_route.clone(),bytes.clone()).await;
+        assert_ne!(run_id,capture_run);
+        assert!(registration_runs.insert(run_id));
+        let record:RawSourceRecordV1=serde_json::from_slice(&registered.artifacts[&"result".into()].payload).unwrap();
+        assert!(record.matches_capture(&locator));
+        assert_eq!(record.final_url,final_url);
+        let (html,hash,stored_tenant):(String,String,String)=sqlx::query_as(
+            "SELECT raw_html,content_hash,tenant_id FROM raw.pages WHERE id=$1")
+            .bind(record.page_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(stored_tenant,tenant);
+        assert_eq!(hash,content_hash);
+        assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
+        assert_eq!(html.len(),body_bytes as usize);
+        let exact_time:bool=sqlx::query_scalar(
+            "SELECT snapshot_at=coalesce($2::text::timestamptz,
+                 to_timestamp($3::bigint::double precision / 1000)) AND crawled_at=snapshot_at
+             FROM raw.pages WHERE id=$1")
+            .bind(record.page_id).bind(captured_utc).bind(captured_millis)
+            .fetch_one(&pg.pool).await.unwrap();
+        assert!(exact_time,"registration must preserve original capture time");
+        let (receipt_id,page_id,sections,child_run,dispatch):(Uuid,i64,Vec<i64>,String,String)=sqlx::query_as(
+            "SELECT receipt_id,page_id,section_ids,child_run,dispatch_key
+             FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(page_id,record.page_id);
+        assert_eq!(sections,record.section_ids);
+        assert_eq!(dispatch,registered.owner_results[&"one_step".into()].dispatch_execution_key);
+        let replayed:(Uuid,i64,Vec<i64>,String)=sqlx::query_as(
+            "SELECT * FROM pipeline.record_raw_source_registration_v1($1,$2,$3,$4,$5,$6,$7,$8,NULL)")
+            .bind(run_id).bind("one_step").bind(&tenant).bind(&parent_run).bind(&child_run)
+            .bind(&dispatch).bind(&parent_bytes).bind(&bytes).fetch_one(&reader_pool).await.unwrap();
+        assert_eq!(replayed,(receipt_id,record.page_id,record.section_ids.clone(),record.final_url));
+        let child=client.get_workflow_handle::<UntypedWorkflow>(
+            registered.produced_evidence[&"result".into()].child_workflow_id.clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),
+            vec!["execute_raw_source_registration_owner_v1".to_string()]);
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&pg_worker_bin).arg("--replay-owner-history").arg(&files.history)
+            .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"successful native raw owner SDK replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS source={operation}");
+    }
+    assert_eq!(capture_runs.len(),2);
+    assert_eq!(registration_runs.len(),2);
+    assert!(capture_runs.is_disjoint(&registration_runs));
 }
