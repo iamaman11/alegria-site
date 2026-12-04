@@ -1273,6 +1273,9 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_knowledge_vector_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
+            "app/db/migrations/20261204_0008_native_site_plan_commit.sql",
+            "app/rust/crates/postgres_store/src/site_plan_commit.rs",
             "app/db/migrations/20261204_0010_knowledge_vector_at_most_once.sql",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/truth_domain/src/source_derivation.rs",
@@ -1826,7 +1829,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 15),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 16),),
 }
 
 

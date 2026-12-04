@@ -32,6 +32,8 @@ PG_V3_E2E_HISTORY_TEST_BOUNDARIES = frozenset({
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
     # Exact vector owner catalog and server History replay fixture only.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_knowledge_vector_owner_tests.rs",
+    # Exact native site plan catalog, typed result and History fixture only.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
     # Exact real Web owner denial/History replay fixture only.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_native_web_owner_tests.rs",
     # Native exact Review request fixture: typed Start, catalog and receipt.

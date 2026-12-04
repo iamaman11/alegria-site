@@ -105,6 +105,7 @@ mod tests {
     include!("tests/pg_v3_manual_editorial_task_tests.rs");
     include!("tests/pg_v3_automatic_editorial_owner_tests.rs");
     include!("tests/pg_v3_knowledge_vector_owner_tests.rs");
+    include!("tests/pg_v3_site_plan_owner_tests.rs");
     include!("tests/pg_v3_native_web_owner_tests.rs");
     include!("tests/pg_v3_admission_race_tests.rs");
     include!("tests/pg_v3_operator_cli_tests.rs");
