@@ -1826,7 +1826,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 14),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 15),),
 }
 
 

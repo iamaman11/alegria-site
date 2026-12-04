@@ -129,11 +129,15 @@ def main() -> int:
 
     # The Temporal link step is a protobuf mapper, not an independent owner of
     # structural page-link scoring or selection priority.
-    links_domain = (RUST / "crates/seo_domain/src/link_recommendation.rs").read_text(encoding="utf-8")
+    links_domain = (RUST / "crates/planning_domain/src/link_recommendation.rs").read_text(encoding="utf-8")
+    links_facade = (RUST / "crates/seo_domain/src/link_recommendation.rs").read_text(encoding="utf-8")
+    links_reconcile = (RUST / "crates/planning_contracts/src/global_reconcile.rs").read_text(encoding="utf-8")
     links_step = (RUST / "crates/seo_steps/src/link_recommend_step.rs").read_text(encoding="utf-8")
     if ("pub fn recommend_links(" not in links_domain
+            or "pub use planning_domain::link_recommendation::*;" not in links_facade
+            or "recommend_required_links(" not in links_reconcile
             or "recommend_links(" not in links_step
-            or re.search(r"\bfn\s+(?:link_kind|linkable_state|semantic_adjacency|topic_overlap|cluster_topics_by_key)\s*\(", links_step)):
+            or re.search(r"\bfn\s+(?:link_kind|linkable_state|semantic_adjacency|topic_overlap|cluster_topics_by_key)\s*\(", links_step + links_facade + links_reconcile)):
         raise ValueError("link scoring and selection must have one typed SEO domain owner")
 
     # Human-review decisions have one pure owner, not a second free-form
