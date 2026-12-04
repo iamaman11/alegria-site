@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use contracts::generated::alegria::sync::v1::{QdrantUpsertCommand, SeoGraphProjectionPayload};
 use contracts::generated::alegria::temporal::v1::{
     ContentContractValidateInputPayload, ContentContractValidateOutputPayload,
     DraftAssembleOutputPayload, DraftNormalizeInputPayload, DraftNormalizeOutputPayload,
@@ -11,14 +10,13 @@ use contracts::generated::alegria::temporal::v1::{
     SerpNormalizeInputPayload, SerpNormalizeOutputPayload,
 };
 use primitives::errors::DomainError;
-use primitives::qdrant_point_id::qdrant_point_id_v1;
 use prost::Message;
 use runtime_models::{
     ContentGap, GraphPlanningContext, GraphPlanningCoverageSignal, GraphPlanningTopicSignal,
     GraphPlanningTripleSignal, KeywordCluster, LinkRecommendation, PageNode,
 };
 use seo_domain::rebuild::{RebuildDetectRequest, RebuildDetectResult, RebuildVerdict};
-use seo_domain::{applicability, identity, rebuild};
+use seo_domain::{identity, rebuild};
 use seo_ports::SectionTemplate;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -30,7 +28,6 @@ use super::proto_runtime_payload_store::{
     RuntimeProtoPayload,
 };
 use super::sqlx_outbox_adapter::{OutboxEnvelope, VERIFIED_RULE_UNCERTAIN_MARKER};
-use super::sqlx_runtime_outbox_adapter::{outbox_emit_many, outbox_emit_many_in_tx};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectionBacklogCounts {

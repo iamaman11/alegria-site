@@ -48,6 +48,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<PrepareOpportunityInput>()?;
     catalog.register::<BuildInformationArchitecture>()?;
     catalog.register::<RecommendInternalLinks>()?;
+    catalog.register::<crate::site_reconcile_operation::ReconcileSite>()?;
     catalog.register::<RedactEditorialPii>()?;
     catalog.register::<AssessEditorialContentContract>()?;
     catalog.register::<AssessEditorialDraftQuality>()?;
@@ -186,33 +187,7 @@ impl OwnerPureOperation for ExtractProceduralRules {
 
 // PL-02: SERP query normalization is an independent pure algorithm. It does
 // not read the Google API or infer that a SERP result was fetched or verified.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlanningScopeV1 {
-    pub market: String,
-    pub locale: String,
-    pub country_code: String,
-    pub visa_type: String,
-    pub applicant_profile: String,
-    #[serde(default)]
-    pub raw_scope_tuple: Option<String>,
-    #[serde(default)]
-    pub scope_signature: Option<String>,
-}
-
-impl From<&PlanningScopeV1> for SeoScopePayload {
-    fn from(scope: &PlanningScopeV1) -> Self {
-        Self {
-            market: scope.market.clone(),
-            locale: scope.locale.clone(),
-            country_code: scope.country_code.clone(),
-            visa_type: scope.visa_type.clone(),
-            applicant_profile: scope.applicant_profile.clone(),
-            raw_scope_tuple: scope.raw_scope_tuple.clone().unwrap_or_default(),
-            scope_signature: scope.scope_signature.clone().unwrap_or_default(),
-        }
-    }
-}
+pub use planning_contracts::PlanningScopeV1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -657,79 +632,9 @@ pub struct IaBuildInputV1 {
     pub keyword_clusters: Vec<OpportunityKeywordClusterV1>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlannedPageV1 {
-    pub page_node_key: String,
-    pub scope_signature: String,
-    pub keyword_cluster_key: String,
-    pub blueprint_key: String,
-    pub page_type_key: String,
-    pub dominant_intent: String,
-    pub canonical_slug: String,
-    pub canonical_url_path: String,
-    pub lifecycle_state: String,
-    pub parent_page_node_key: String,
-    pub hierarchy_depth: u32,
-    pub menu_group: String,
-    pub breadcrumb_policy: String,
-    pub canonical_url_family: String,
-}
-
-impl From<PageNodeState> for PlannedPageV1 {
-    fn from(page: PageNodeState) -> Self {
-        Self {
-            page_node_key: page.page_node_key,
-            scope_signature: page.scope_signature,
-            keyword_cluster_key: page.keyword_cluster_key,
-            blueprint_key: page.blueprint_key,
-            page_type_key: page.page_type_key,
-            dominant_intent: page.dominant_intent,
-            canonical_slug: page.canonical_slug,
-            canonical_url_path: page.canonical_url_path,
-            lifecycle_state: page.lifecycle_state,
-            parent_page_node_key: page.parent_page_node_key,
-            hierarchy_depth: page.hierarchy_depth,
-            menu_group: page.menu_group,
-            breadcrumb_policy: page.breadcrumb_policy,
-            canonical_url_family: page.canonical_url_family,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlannedBlueprintV1 {
-    pub blueprint_key: String,
-    pub page_type_key: String,
-    pub dominant_intent: String,
-    pub scope_class: String,
-    pub blueprint_version: u32,
-    pub status: String,
-    pub required_sections: Vec<String>,
-    pub title_pattern: String,
-    pub canonical_url_family: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlanningConflictV1 {
-    pub conflict_key: String,
-    pub scope_signature: String,
-    pub page_key_a: String,
-    pub page_key_b: String,
-    pub conflict_reason: String,
-    pub severity: String,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct IaBuildOutputV1 {
-    pub page_nodes: Vec<PlannedPageV1>,
-    pub page_blueprints: Vec<PlannedBlueprintV1>,
-    pub cannibalization_conflicts: Vec<PlanningConflictV1>,
-}
+pub use planning_contracts::{
+    IaBuildOutputV1, PlannedBlueprintV1, PlannedPageV1, PlanningConflictV1,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
@@ -859,28 +764,7 @@ pub struct LinkPlanInputV1 {
     pub topics_by_cluster: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlannedLinkV1 {
-    pub key: String,
-    pub scope_signature: String,
-    pub source_key: String,
-    pub target_key: String,
-    pub role: String,
-    pub anchor_strategy: String,
-    pub required: bool,
-    pub score: f64,
-    pub status: String,
-    pub reason: String,
-    pub shared_topics: Vec<String>,
-    pub graph_confidence: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LinkPlanOutputV1 {
-    pub links: Vec<PlannedLinkV1>,
-}
+pub use planning_contracts::{LinkPlanOutputV1, PlannedLinkV1};
 
 pub struct RecommendInternalLinks;
 
@@ -1572,7 +1456,13 @@ mod tests {
             assert_eq!(contract.outputs.len(), 1);
             assert!(contract.fingerprint().is_ok());
         }
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 12);
+        let reconcile = crate::site_reconcile_operation::ReconcileSite::contract();
+        assert_eq!(reconcile.owner, OperationOwnerId::from("seo_steps"));
+        assert_eq!(reconcile.idempotency, IdempotencyPolicy::Pure);
+        assert!(reconcile.effects.is_empty());
+        assert_eq!(reconcile.inputs.len(), 3);
+        assert_eq!(reconcile.outputs.len(), 1);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 13);
     }
 
     #[test]

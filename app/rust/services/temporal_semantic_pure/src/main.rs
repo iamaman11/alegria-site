@@ -18,9 +18,12 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
     TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use seo_application::operation_adapter::knowledge_wire::{
+    canonical_enrichment_contract, execute_canonical_enrichment, validate_enrichment_port,
+};
 use seo_application::operation_adapter::{
     commercial_signal_extraction_registry, execute_semantic_operation, execute_signal_operation,
-    semantic_extraction_owner_schemas, semantic_extraction_registry,
+    knowledge_owner_schemas, semantic_extraction_owner_schemas, semantic_extraction_registry,
     seo_signal_extraction_registry, signal_extraction_owner_schemas,
     validate_semantic_operation_input, validate_signal_operation_input,
 };
@@ -97,7 +100,11 @@ impl WorkerKind {
 
     fn owner_schemas(self) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>> {
         let mut schemas = match self {
-            Self::Semantic => semantic_extraction_owner_schemas()?,
+            Self::Semantic => {
+                let mut schemas = semantic_extraction_owner_schemas()?;
+                schemas.extend(knowledge_owner_schemas()?);
+                schemas
+            }
             Self::SeoSignals | Self::CommercialSignals => signal_extraction_owner_schemas()?,
         };
         schemas.retain(|_, schema| schema.schema.owner.as_str() == self.owner());
@@ -153,6 +160,10 @@ fn installed_catalog() -> Result<&'static TrustedRouteCatalog> {
         .context("semantic owner catalog is unavailable")
 }
 
+fn is_canonical_enrichment(operation: &OperationRef) -> bool {
+    operation.revision == 1 && operation.id.as_str() == "knowledge.canonical_enrich"
+}
+
 fn is_entity_spans(operation: &OperationRef) -> bool {
     operation.revision == 1 && operation.id.as_str() == "semantic.entity_spans"
 }
@@ -189,18 +200,31 @@ fn verify_validation(
         pinned.len() == 1 && pinned[0].task_queue == kind.queue(),
         "ValidateOnly cannot execute on another owner's queue"
     );
-    for artifact in request.external_inputs.values() {
-        kind.validate(&request.operation, &artifact.payload)?;
+    if is_canonical_enrichment(&request.operation) {
+        ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
+        let inputs = request
+            .external_inputs
+            .iter()
+            .map(|(port, artifact)| {
+                validate_enrichment_port(port, &artifact.payload)?;
+                Ok((port.clone(), artifact.payload.clone()))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        execute_canonical_enrichment(&inputs)?;
+    } else {
+        for artifact in request.external_inputs.values() {
+            kind.validate(&request.operation, &artifact.payload)?;
+        }
     }
     Ok(())
 }
 
-fn checked_input<'a>(
+fn checked_input(
     kind: WorkerKind,
     catalog: &TrustedRouteCatalog,
-    invocation: &'a OwnerInvocationV1,
+    invocation: &OwnerInvocationV1,
     spans_produced_enabled: bool,
-) -> Result<&'a AdmittedArtifactV1> {
+) -> Result<()> {
     invocation.verify_integrity(catalog)?;
     let checked = &invocation.checked_dispatch;
     ensure!(
@@ -212,32 +236,64 @@ fn checked_input<'a>(
             && invocation.command_bytes == b"{}",
         "semantic owner expects a pure V2 invocation with empty settings"
     );
-    let input = invocation
-        .bound_inputs
-        .get(&PortId::from("input"))
-        .context("semantic input port is absent")?;
-    ensure!(
-        matches!(input.source, ArtifactBinding::External { .. })
-            || supports_produced(&checked.operation, spans_produced_enabled),
-        "semantic owner cannot accept this Produced binding"
-    );
-    Ok(&input.artifact)
+    if is_canonical_enrichment(&checked.operation) {
+        ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
+        ensure!(
+            invocation.bound_inputs.len() == 2
+                && invocation
+                    .bound_inputs
+                    .contains_key(&PortId::from("mentions"))
+                && invocation
+                    .bound_inputs
+                    .contains_key(&PortId::from("matches"))
+                && invocation
+                    .bound_inputs
+                    .values()
+                    .all(|input| { matches!(input.source, ArtifactBinding::External { .. }) }),
+            "Knowledge enrichment requires both independently admitted external ports"
+        );
+    } else {
+        let input = invocation
+            .bound_inputs
+            .get(&PortId::from("input"))
+            .context("semantic input port is absent")?;
+        ensure!(
+            matches!(input.source, ArtifactBinding::External { .. })
+                || supports_produced(&checked.operation, spans_produced_enabled),
+            "semantic owner cannot accept this Produced binding"
+        );
+    }
+    Ok(())
 }
 
 fn execute_checked(
     kind: WorkerKind,
     catalog: &TrustedRouteCatalog,
     invocation: &OwnerInvocationV1,
-    input: &AdmittedArtifactV1,
 ) -> Result<OwnerResultV1> {
     let dispatch = &invocation.checked_dispatch;
-    let output = PortId::from("output");
+    let enrichment = is_canonical_enrichment(&dispatch.operation);
+    let output = PortId::from(if enrichment { "mapping" } else { "output" });
     let schema = catalog
         .catalog()
         .contract(&dispatch.operation)
         .and_then(|contract| contract.outputs.get(&output))
         .context("semantic output schema is absent")?;
-    let payload = kind.execute(&dispatch.operation, &input.payload)?;
+    let payload = if enrichment {
+        ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
+        let inputs = invocation
+            .bound_inputs
+            .iter()
+            .map(|(port, input)| (port.clone(), input.artifact.payload.clone()))
+            .collect();
+        execute_canonical_enrichment(&inputs)?
+    } else {
+        let input = invocation
+            .bound_inputs
+            .get(&PortId::from("input"))
+            .context("semantic input port is absent")?;
+        kind.execute(&dispatch.operation, &input.artifact.payload)?
+    };
     let receipt = serde_json::to_vec(&(
         1u16,
         &dispatch.operation,
@@ -322,8 +378,7 @@ impl AlegriaOwnerOperationV1Workflow {
                 .any(|bound| matches!(bound.source, ArtifactBinding::Produced { .. }))
             && ctx.patched(ENTITY_SPANS_PRODUCED_PATCH);
         let kind = installed_kind().map_err(fail)?;
-        let input =
-            checked_input(kind, catalog, &invocation, spans_produced_enabled).map_err(fail)?;
+        checked_input(kind, catalog, &invocation, spans_produced_enabled).map_err(fail)?;
         if ctx.info().workflow_id()
             != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
         {
@@ -342,7 +397,7 @@ impl AlegriaOwnerOperationV1Workflow {
             options,
         )
         .await?;
-        execute_checked(kind, catalog, &invocation, input).map_err(fail)
+        execute_checked(kind, catalog, &invocation).map_err(fail)
     }
 }
 
@@ -440,7 +495,12 @@ fn build_catalog(
     let mut schemas = kind.owner_schemas()?;
     let mut catalog = TrustedRouteCatalog::default();
     let mut entries = Vec::new();
-    for contract in registry.catalog().contracts() {
+    let mut contracts: Vec<_> = registry.catalog().contracts().cloned().collect();
+    if kind == WorkerKind::Semantic {
+        contracts.push(canonical_enrichment_contract());
+    }
+    contracts.sort_by(|left, right| left.reference.cmp(&right.reference));
+    for contract in &contracts {
         ensure!(
             contract.owner.as_str() == kind.owner(),
             "pure owner must not export a different owner's contract"
@@ -633,6 +693,7 @@ mod tests {
             (
                 WorkerKind::Semantic,
                 &[
+                    "knowledge.canonical_enrich",
                     "semantic.canonicalize_mentions",
                     "semantic.editorial_topics",
                     "semantic.entity_spans",
@@ -671,6 +732,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn knowledge_enrichment_uses_two_ports_and_is_not_a_signal_owner() {
+        let (_, document) = build_catalog(WorkerKind::Semantic, &"a".repeat(40)).unwrap();
+        let entry = document
+            .entries
+            .iter()
+            .find(|entry| is_canonical_enrichment(&entry.contract.reference))
+            .unwrap();
+        assert_eq!(entry.contract.inputs.len(), 2);
+        assert!(entry
+            .contract
+            .inputs
+            .contains_key(&PortId::from("mentions")));
+        assert!(entry.contract.inputs.contains_key(&PortId::from("matches")));
+        assert!(entry
+            .contract
+            .outputs
+            .contains_key(&PortId::from("mapping")));
+        assert!(entry.contract.effects.is_empty());
+        assert!(!supports_produced(&entry.contract.reference, true));
+        for kind in [WorkerKind::SeoSignals, WorkerKind::CommercialSignals] {
+            let (_, document) = build_catalog(kind, &"a".repeat(40)).unwrap();
+            assert!(document
+                .entries
+                .iter()
+                .all(|entry| !is_canonical_enrichment(&entry.contract.reference)));
+        }
+        let inputs = BTreeMap::from([
+            ("mentions".into(), br#"{"mappings":[]}"#.to_vec()),
+            (
+                "matches".into(),
+                br#"{"collection":"kb_canonical_4","embedding_model":"voyage-4-large","groups":[]}"#
+                    .to_vec(),
+            ),
+        ]);
+        assert_eq!(
+            execute_canonical_enrichment(&inputs).unwrap(),
+            br#"{"mappings":[]}"#
+        );
     }
 
     #[test]

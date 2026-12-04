@@ -46,7 +46,7 @@ impl VoyageSearchSurface {
     }
 }
 
-fn env_voyage_model(surface: VoyageSearchSurface) -> String {
+pub(super) fn env_voyage_model(surface: VoyageSearchSurface) -> String {
     match surface {
         VoyageSearchSurface::Standard => {
             std::env::var("VOYAGE_MODEL").unwrap_or_else(|_| surface.default_model().to_string())
@@ -162,11 +162,22 @@ pub async fn search_by_text_with_surface(
     limit: u64,
     surface: VoyageSearchSurface,
 ) -> Result<Vec<SearchResultRecord>> {
+    search_by_text_with_model(query, collection, limit, surface, env_voyage_model(surface)).await
+}
+
+/// Explicit model identity for the new independent Knowledge owner. The
+/// legacy callers still use their original environment-selected model.
+pub(super) async fn search_by_text_with_model(
+    query: &str,
+    collection: &str,
+    limit: u64,
+    surface: VoyageSearchSurface,
+    voyage_model: String,
+) -> Result<Vec<SearchResultRecord>> {
     let qdrant_url =
         std::env::var("QDRANT_URL").unwrap_or_else(|_| "http://localhost:6334".to_string());
     let voyage_api_key =
         std::env::var("VOYAGE_API_KEY").map_err(|_| anyhow!("VOYAGE_API_KEY is not set"))?;
-    let voyage_model = env_voyage_model(surface);
 
     let client = qdrant::connect_qdrant(&qdrant_url).await?;
     let voyage = VoyageClient::new(voyage_api_key, voyage_model);

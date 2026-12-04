@@ -11,7 +11,7 @@ import unittest
 
 from check_reliability_contracts import (
     CANONICAL_VERIFIED_WRITER, GENERIC_OUTBOX_WRITER, PG_TOMBSTONE_WRITER, POSTGRES_OUTBOX,
-    REVISION_MIGRATION, SCHEMA, SQLX_VERIFIED_WRITER,
+    REVISION_MIGRATION, SCHEMA, SQLX_VERIFIED_WRITER, LEGACY_OUTBOX_SINGLE_WRITER,
     causal_revision_contract_failures,
 )
 
@@ -23,13 +23,19 @@ SOURCES = (
 )
 
 
+def read_sources() -> list[str]:
+    sources = [path.read_text(encoding="utf-8") for path in SOURCES]
+    sources[3] += "\n" + LEGACY_OUTBOX_SINGLE_WRITER.read_text(encoding="utf-8")
+    return sources
+
+
 class CausalRevisionSourceGuardTests(unittest.TestCase):
     def test_current_repository_satisfies_transactional_causal_contract(self) -> None:
-        source = [path.read_text(encoding="utf-8") for path in SOURCES]
+        source = read_sources()
         self.assertEqual(causal_revision_contract_failures(*source), [])
 
     def test_invariants_reject_migration_ordering_and_writer_bypasses(self) -> None:
-        sources = [path.read_text(encoding="utf-8") for path in SOURCES]
+        sources = read_sources()
         mutations = (
             (0, "CREATE TABLE IF NOT EXISTS system.verified_rule_projection_heads",
              "CREATE TABLE IF NOT EXISTS system.unsafe_projection_heads"),
@@ -41,6 +47,8 @@ class CausalRevisionSourceGuardTests(unittest.TestCase):
              "current_revision=1"),
             (2, "projection_revision IS NULL", "projection_revision IS NOT NULL"),
             (3, "insert_verified_rule_outbox_in_tx(", "unsafe_outbox_insert("),
+            (3, "verified-rule Qdrant Outbox events require atomic Truth staging",
+             "unsafe standalone effect permitted"),
             (4, "sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx(tx, &events)",
              "unsafe_standalone_outbox_emit(&events)"),
             (5, "lock_and_reject_projected_legacy_truth_write_in_tx(",

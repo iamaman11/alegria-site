@@ -1,0 +1,294 @@
+//! Independent Knowledge operations: retrieval is an external effect,
+//! canonical enrichment is a pure decision. Neither grants Truth authority.
+use std::collections::{BTreeMap, BTreeSet};
+
+use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::canonical_mapping::{
+    resolve_vector_candidates, CanonicalMappingOutput, CanonicalVectorCandidate, MappingResult,
+    MatchingStage,
+};
+
+use truth_domain::vector_candidates_contract::{
+    valid_candidate_text as valid_text, valid_canonical_key,
+};
+pub use truth_domain::vector_candidates_contract::{
+    CandidateGroupV1, CandidateHitV1, CandidateMatchesV1, CandidateQueryV1, CandidateRankingV1,
+    SearchCanonicalVectorCandidates, MAX_CANONICAL_CANDIDATES, MAX_CANONICAL_QUERY_TEXTS,
+};
+
+/// The Rust evaluator assembles these two values only after their separate
+/// artifact ports have been checked. This is not a wrapper artifact schema.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CanonicalEnrichmentInputV1 {
+    pub mentions: CanonicalMappingOutput,
+    pub matches: CandidateMatchesV1,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CanonicalEnrichedMappingV1 {
+    pub mappings: Vec<MappingResult>,
+}
+
+use truth_domain::verified_support_contract::contract;
+pub use truth_domain::verified_support_contract::{
+    KnowledgeFailureV1, LoadVerifiedRules, SupportResolutionReasonV1, VerifiedSupportDiagnosticV1,
+    VerifiedSupportFactV1, VerifiedSupportResultV1, VerifiedSupportScopeV1,
+};
+
+pub struct EnrichCanonicalMappings;
+
+impl Operation for EnrichCanonicalMappings {
+    type Input = CanonicalEnrichmentInputV1;
+    type Output = CanonicalEnrichedMappingV1;
+    type Failure = KnowledgeFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "knowledge.canonical_enrich",
+            "semantic_extraction",
+            &[
+                ("mentions", "semantic.canonical_mapping_output"),
+                ("matches", "knowledge.candidate_matches"),
+            ],
+            ("mapping", "knowledge.enriched_mapping"),
+            None,
+        )
+    }
+}
+
+/// Validate the exact output shape of the symbolic stage, not a previously
+/// enriched result supplied as a new candidate. Non-vector aliases are never
+/// overridden. This does not certify external semantic provenance.
+pub fn unresolved_texts(
+    mentions: &CanonicalMappingOutput,
+) -> Result<BTreeSet<&str>, KnowledgeFailureV1> {
+    let mut unresolved = BTreeSet::new();
+    for mapping in &mentions.mappings {
+        if !valid_text(&mapping.raw_text)
+            || !(0.0..=1.0).contains(&mapping.confidence)
+            || mapping.qdrant_score.is_some()
+        {
+            return Err(KnowledgeFailureV1::InvalidMentions);
+        }
+        let expected = match mapping.matching_stage {
+            MatchingStage::TypedEntity => ("typed_entity", "typed_entity"),
+            MatchingStage::ExactAlias => ("alias", "exact_alias"),
+            MatchingStage::NormalizedAlias => ("alias", "normalized_alias"),
+            MatchingStage::LexiconToken => ("lexicon_token", "lexicon_token"),
+            MatchingStage::VectorQdrant => {
+                if mapping.mapping_type != "vector_required"
+                    || mapping.match_method != "vector_qdrant_required"
+                    || !mapping.needs_hitl
+                    || mapping.confidence != 0.0
+                {
+                    return Err(KnowledgeFailureV1::InvalidMentions);
+                }
+                unresolved.insert(mapping.raw_text.as_str());
+                continue;
+            }
+        };
+        if mapping.mapping_type != expected.0
+            || mapping.match_method != expected.1
+            || mapping.needs_hitl
+            || !mapping
+                .canonical_key
+                .as_deref()
+                .is_some_and(valid_canonical_key)
+        {
+            return Err(KnowledgeFailureV1::InvalidMentions);
+        }
+    }
+    Ok(unresolved)
+}
+
+impl OwnerPureOperation for EnrichCanonicalMappings {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        input.matches.validate()?;
+        let expected = unresolved_texts(&input.mentions)?;
+        let groups: BTreeMap<_, _> = input
+            .matches
+            .groups
+            .iter()
+            .map(|group| (group.text.as_str(), group))
+            .collect();
+        if expected.iter().any(|text| !groups.contains_key(text)) {
+            return Err(KnowledgeFailureV1::MissingMatches);
+        }
+        if groups.keys().any(|text| !expected.contains(text)) {
+            return Err(KnowledgeFailureV1::ForeignMatches);
+        }
+        let mappings = input
+            .mentions
+            .mappings
+            .iter()
+            .map(|mapping| {
+                let Some(group) = groups.get(mapping.raw_text.as_str()) else {
+                    return mapping.clone();
+                };
+                let candidates = group
+                    .candidates
+                    .iter()
+                    .map(|hit| CanonicalVectorCandidate {
+                        canonical_key: Some(hit.canonical_key.clone()),
+                        score: hit.score,
+                    })
+                    .collect::<Vec<_>>();
+                resolve_vector_candidates(mapping, &candidates)
+            })
+            .collect();
+        Ok(CanonicalEnrichedMappingV1 { mappings })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canonical_mapping::{map_mentions, MentionForMapping};
+    use operation_protocol::{EffectId, IdempotencyPolicy};
+
+    fn input() -> CanonicalEnrichmentInputV1 {
+        let mentions = ["паспорт", "unknown credential", "unknown credential"]
+            .into_iter()
+            .map(|raw_text| MentionForMapping {
+                raw_text: raw_text.into(),
+                entity_type: "concept".into(),
+            })
+            .collect::<Vec<_>>();
+        CanonicalEnrichmentInputV1 {
+            mentions: map_mentions(&mentions),
+            matches: CandidateMatchesV1 {
+                collection: "kb_canonical_4".into(),
+                embedding_model: "voyage-4-large".into(),
+                groups: vec![CandidateGroupV1 {
+                    text: "unknown credential".into(),
+                    ranking: CandidateRankingV1::Reranked,
+                    candidates: vec![
+                        CandidateHitV1 {
+                            canonical_key: "credential".into(),
+                            score: 0.94,
+                        },
+                        CandidateHitV1 {
+                            canonical_key: "other".into(),
+                            score: 0.80,
+                        },
+                    ],
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn exact_independent_ports_and_existing_decision_policy() {
+        let search = SearchCanonicalVectorCandidates::contract();
+        let enrich = EnrichCanonicalMappings::contract();
+        assert_eq!(
+            search.outputs[&"matches".into()],
+            enrich.inputs[&"matches".into()]
+        );
+        assert_eq!(enrich.inputs.len(), 2);
+        assert!(enrich.effects.is_empty());
+        assert_eq!(search.idempotency, IdempotencyPolicy::AtMostOnce);
+        let value = input();
+        let result = EnrichCanonicalMappings::evaluate(&value).unwrap();
+        assert_eq!(result.mappings.len(), 3);
+        assert_eq!(
+            result.mappings[0].canonical_key.as_deref(),
+            Some("passport")
+        );
+        for mapping in &result.mappings[1..] {
+            assert_eq!(mapping.canonical_key.as_deref(), Some("credential"));
+            assert!(!mapping.needs_hitl);
+        }
+    }
+
+    #[test]
+    fn empty_hits_are_a_real_unresolved_result_not_missing_coverage() {
+        let mut value = input();
+        value.matches.groups[0].candidates.clear();
+        let result = EnrichCanonicalMappings::evaluate(&value).unwrap();
+        assert!(result.mappings[1].needs_hitl);
+        assert!(result.mappings[1].canonical_key.is_none());
+        value.matches.groups.clear();
+        assert_eq!(
+            EnrichCanonicalMappings::evaluate(&value).unwrap_err(),
+            KnowledgeFailureV1::MissingMatches
+        );
+    }
+
+    #[test]
+    fn foreign_duplicate_unordered_and_nonfinite_results_are_rejected() {
+        let mut value = input();
+        let mut extra = value.matches.groups[0].clone();
+        extra.text = "different text".into();
+        value.matches.groups.push(extra);
+        assert_eq!(
+            EnrichCanonicalMappings::evaluate(&value).unwrap_err(),
+            KnowledgeFailureV1::ForeignMatches
+        );
+        let mut value = input();
+        value.matches.groups[0].candidates.reverse();
+        assert_eq!(
+            EnrichCanonicalMappings::evaluate(&value).unwrap_err(),
+            KnowledgeFailureV1::InvalidMatches
+        );
+        let mut value = input();
+        value.matches.groups[0].candidates[1].score = f32::NAN;
+        assert!(EnrichCanonicalMappings::evaluate(&value).is_err());
+        let mut value = input();
+        value.matches.groups[0].candidates[1].canonical_key = "credential".into();
+        assert!(EnrichCanonicalMappings::evaluate(&value).is_err());
+    }
+
+    #[test]
+    fn query_and_returned_groups_are_exact() {
+        let value = input();
+        let mut query = CandidateQueryV1 {
+            texts: vec!["unknown credential".into()],
+        };
+        assert!(value.matches.validate_for(&query).is_ok());
+        query.texts[0].push(' ');
+        assert!(value.matches.validate_for(&query).is_err());
+        query.texts.push(query.texts[0].clone());
+        assert_eq!(query.validate(), Err(KnowledgeFailureV1::InvalidQuery));
+    }
+
+    #[test]
+    fn verified_support_scope_is_canonical_and_has_a_read_effect_only() {
+        let mut scope = VerifiedSupportScopeV1 {
+            tenant_id: "tenant-1".into(),
+            context_key: "es:tourist:by".into(),
+            market: "alegria".into(),
+            locale: "ru-RU".into(),
+            country_code: "ES".into(),
+            visa_type: "tourist".into(),
+            applicant_profile: "standard".into(),
+        };
+        let canonical = scope.validate().unwrap();
+        assert_eq!(canonical.applicant_profile, "standard");
+        let operation = LoadVerifiedRules::contract();
+        assert_eq!(operation.inputs.len(), 1);
+        assert!(operation.invalidates.is_empty());
+        assert_eq!(
+            operation.effects,
+            BTreeSet::from([EffectId::from("postgres.verified_support.read")])
+        );
+        scope.applicant_profile = " Standard ".into();
+        assert!(scope.validate().is_err());
+        assert!(SupportResolutionReasonV1::from_code("unknown_reason").is_err());
+    }
+
+    #[test]
+    fn previously_enriched_mapping_is_not_symbolic_input() {
+        let mut value = input();
+        value.mentions.mappings[1].qdrant_score = Some(0.94);
+        assert_eq!(
+            EnrichCanonicalMappings::evaluate(&value).unwrap_err(),
+            KnowledgeFailureV1::InvalidMentions
+        );
+    }
+}

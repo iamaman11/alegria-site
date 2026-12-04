@@ -23,6 +23,7 @@ pub mod seo_identity;
 pub mod seo_step_support;
 pub mod serp_ingest_step;
 pub mod serp_normalize_step;
+pub mod site_reconcile_operation;
 pub mod triple_builder_step;
 
 #[cfg(test)]

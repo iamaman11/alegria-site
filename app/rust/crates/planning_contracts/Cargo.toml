@@ -1,0 +1,14 @@
+[package]
+name = "planning_contracts"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+contracts = { path = "../contracts" }
+operation_protocol = { path = "../operation_protocol" }
+planning_domain = { path = "../planning_domain" }
+primitives = { path = "../primitives" }
+truth_domain = { path = "../truth_domain" }
+schemars = { version = "1.2.3" }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "knowledge_vector_core"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+anyhow = { workspace = true }
+truth_domain = { path = "../truth_domain" }
+vector_qdrant = { path = "../vector_qdrant" }
+voyage_api = { path = "../voyage_api" }

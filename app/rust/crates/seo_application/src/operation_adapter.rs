@@ -37,7 +37,10 @@ pub use effectful_v5::{
     ADMITTED_DAG_RECEIPT_SCHEMA_V5,
 };
 pub use operation_protocol::{GenericDagError, OperationDagMachine, OperationDagReceiptV1};
-pub use owner_dto_schema::{semantic_extraction_owner_schemas, signal_extraction_owner_schemas};
+pub use owner_dto_schema::{
+    knowledge_owner_schemas, semantic_extraction_owner_schemas, signal_extraction_owner_schemas,
+};
+pub mod knowledge_wire;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

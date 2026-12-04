@@ -28,7 +28,8 @@ LEGACY_SOURCE_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "sr
 LEGACY_RAW_CRAWL_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "raw_crawl_adapter" / "truth_candidate_mapping.rs"
 CANONICAL_VERIFIED_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "verified_rule_projection_adapter.rs"
 SQLX_VERIFIED_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "verified_truth_write.rs"
-GENERIC_OUTBOX_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_runtime_outbox_adapter.rs"
+GENERIC_OUTBOX_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "runtime_outbox_write.rs"
+LEGACY_OUTBOX_SINGLE_WRITER = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_runtime_outbox_adapter.rs"
 CANONICAL_TRUTH_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "verified_truth_state.rs"
 PG_TOMBSTONE_WRITER = ROOT / "app" / "rust" / "crates" / "postgres_store" / "src" / "verified_truth_projection.rs"
 TRUTH_PREFLIGHT = ROOT / "app" / "rust" / "crates" / "infrastructure" / "src" / "adapters" / "sqlx_truth_write_adapter" / "preflight.rs"
@@ -353,7 +354,7 @@ def causal_revision_contract_failures(
         transactional = generic_writer[transactional_start:transactional_end]
     require(transactional, "generic Outbox writer", (
         'event.target_system == "qdrant" && event.aggregate_type == "rule_instance"',
-        "postgres_store::sqlx_outbox_adapter::insert_verified_rule_outbox_in_tx(",
+        "crate::sqlx_outbox_adapter::insert_verified_rule_outbox_in_tx(",
         "continue;",
     ))
     require(generic_writer, "standalone Outbox writer", (
@@ -775,14 +776,22 @@ def main() -> int:
         SCHEMA, REVISION_MIGRATION, POSTGRES_OUTBOX,
         GENERIC_OUTBOX_WRITER, CANONICAL_VERIFIED_WRITER, SQLX_VERIFIED_WRITER, PG_TOMBSTONE_WRITER,
     )
-    absent_revision = [path for path in revision_paths if not path.is_file()]
+    absent_revision = [path for path in (*revision_paths, LEGACY_OUTBOX_SINGLE_WRITER) if not path.is_file()]
     if absent_revision:
         failures.extend(
             f"missing causal revision owner: {path.relative_to(ROOT)}" for path in absent_revision
         )
     else:
+        # The canonical multi-event writer moved to postgres_store. Its
+        # existing single-event facade still has the same standalone denial.
+        legacy_writer = LEGACY_OUTBOX_SINGLE_WRITER.read_text(encoding="utf-8")
+        if ("pub use postgres_store::runtime_outbox_write::{outbox_emit_many, outbox_emit_many_in_tx};" not in legacy_writer
+                or "pub async fn outbox_emit_many_in_tx(" in legacy_writer
+                or "pub async fn outbox_emit_many(" in legacy_writer):
+            failures.append("legacy Outbox facade must delegate to the single canonical PG writer")
         failures.extend(causal_revision_contract_failures(
-            *(path.read_text(encoding="utf-8") for path in revision_paths)
+            *(path.read_text(encoding="utf-8") + ("\n" + legacy_writer if path == GENERIC_OUTBOX_WRITER else "")
+              for path in revision_paths)
         ))
 
     neo4j_paths = (

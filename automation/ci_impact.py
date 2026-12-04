@@ -351,6 +351,8 @@ PLANNING_ATOMICITY_PATHS = {
     "app/rust/crates/integration_harness/src/tests/provider_runtime_surface_tests.rs",
     "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
     "app/rust/crates/integration_pg_app_e2e/src/tests/planning_atomic_pg_tests.rs",
+    "app/rust/crates/infrastructure/src/adapters/sqlx_seo_adapter/site_plan_commit.rs",
+    "app/rust/crates/seo_steps/src/site_reconcile_operation.rs",
 }
 
 
@@ -399,8 +401,10 @@ PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
     "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider", "-p", "temporal_web_fetch",
+    "-p", "temporal_knowledge_vector",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider", "--bin", "temporal_web_fetch",
+    "--bin", "temporal_knowledge_vector",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -510,6 +514,7 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
     "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
     "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
+    "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
     "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
 }
 
@@ -593,6 +598,7 @@ SUITE_OWNERS = {
     "dataforseo_paid_owner_pg_v2": {
         "paths": {
             "app/db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql",
+            "app/db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql",
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/dataforseo_paid_owner_v2_tests.rs",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
@@ -1267,6 +1273,11 @@ SUITE_OWNERS = {
             "app/db/migrations/20261203_0011_web_owner_effect_fence.sql",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_knowledge_vector_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
+            "app/db/migrations/20261204_0008_native_site_plan_commit.sql",
+            "app/rust/crates/postgres_store/src/site_plan_commit.rs",
+            "app/db/migrations/20261204_0010_knowledge_vector_at_most_once.sql",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/truth_domain/src/source_derivation.rs",
             "app/rust/crates/source_section_contracts/src/lib.rs",
@@ -1305,6 +1316,9 @@ SUITE_OWNERS = {
             "app/rust/crates/editorial_domain/",
             "app/rust/services/temporal_pg_effects/",
             "app/rust/services/temporal_editorial_provider/",
+            "app/rust/services/temporal_knowledge_vector/",
+            "app/rust/crates/knowledge_vector_core/",
+            "app/rust/crates/voyage_api/",
             "app/rust/services/temporal_web_fetch/",
             "app/rust/crates/web_fetch_contracts/",
             "app/rust/crates/http_client/",
@@ -1317,6 +1331,7 @@ SUITE_OWNERS = {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
             "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts",
+            "temporal_knowledge_vector", "knowledge_vector_core", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.
@@ -1808,14 +1823,14 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("one_step_grant_pg_v1", "one_step_grant_pg_", 1),
     ),
     "pg_app_cms": (("cms_review_revision", "cms_revision_", 4),),
-    "pg_app_planning": (("planning_atomicity", "planning_atomic_", 6),),
+    "pg_app_planning": (("planning_atomicity", "planning_atomic_", 7),),
     "pg_app_delivery": (
         ("draft_qa_pg_persistence", "draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft", 1),
         ("publishing_a17", "publishing_a17_postgres_outbox_http_faults_and_recovery", 1),
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 14),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 16),),
 }
 
 

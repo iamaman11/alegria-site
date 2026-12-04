@@ -53,13 +53,7 @@ pub struct SeoScopeBootstrapReport {
     pub seeded_registry_count: u64,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct GlobalNavigationReport {
-    pub navigation_tree_key: String,
-    pub scope_count: u64,
-    pub page_item_count: u64,
-    pub silo_group_count: u64,
-}
+pub use postgres_store::planning_navigation::GlobalNavigationReport;
 
 #[derive(Debug, Clone, Default)]
 pub struct ProjectionSyncStatus {
@@ -241,21 +235,4 @@ async fn read_graph_projection_statuses_filtered(
             lag_seconds: row.get("lag_seconds"),
         })
         .collect())
-}
-
-#[derive(Debug, Clone)]
-struct ActivePageForNavigation {
-    page_node_key: String,
-    scope_signature: String,
-    parent_page_node_key: String,
-    page_type_key: String,
-    canonical_slug: String,
-    canonical_url_path: String,
-    hierarchy_depth: i32,
-    menu_group: String,
-    market: String,
-    locale: String,
-    country_code: Option<String>,
-    visa_type: Option<String>,
-    applicant_profile: Option<String>,
 }

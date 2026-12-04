@@ -958,3 +958,321 @@ async fn planning_atomic_global_reconcile_late_navigation_failure_rolls_back_eve
     .unwrap();
     assert_eq!(gap_qdrant, 1, "the same Qdrant content must not multiply on replay");
 }
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
+    use infrastructure::adapters::sqlx_seo_adapter::commit_site_plan;
+    use operation_protocol::{
+        AdmittedArtifactV1, ArtifactBinding, ContractCatalog, ExecutionPlan, ExternalArtifact,
+        Operation, OperationDagRunV6, OperationNode, OwnerCommandWireV1, PinnedOwnerRouteV1,
+        PlanHash, RunScope, TrustedRouteCatalog, OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+        OWNER_OPERATION_CHILD_TYPE_V1, PLAN_SCHEMA_REVISION,
+    };
+    use seo_steps::owner_pure_operations::{
+        BuildInformationArchitecture, IaBuildInputV1, IaBuildOutputV1, LinkPlanOutputV1,
+        OwnerPureOperation, PlanningScopeV1,
+    };
+    use seo_steps::site_reconcile_operation::{
+        CommitSitePlan, ReconcileSite, SiteReconcileInputV1, SiteSnapshotV1,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let pg = PostgresHarness::start().await.unwrap();
+    for migration in [
+        include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261125_0018_pg_generic_owner_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0019_qdrant_generic_owner_v3.sql"),
+        include_str!("../../../../../db/migrations/20261125_0020_operation_dag_run_governance_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0021_pg_vector_projection_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0022_pg_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261125_0023_qdrant_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0001_dataforseo_owner_v1_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
+        include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
+        include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql"),
+        include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql"),
+        include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql"),
+        include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
+        include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
+        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+
+    let tenant = "planning-tenant";
+    let context = "planning-context";
+    let business = "plan_business";
+    let governance = "plan_governance";
+    let writer = "plan_writer";
+    let foreign = "plan_foreign";
+    let password = "disposable_planning_test_password";
+    let approval = "plan_approval";
+    let issuer = "plan_issuer";
+    let reserver = "plan_reserver";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
+             GRANT CONNECT ON DATABASE alegria TO {role};
+             GRANT USAGE ON SCHEMA pipeline TO {role};"
+        )))
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+            .bind(role)
+            .bind(if role == foreign { "foreign-tenant" } else { tenant })
+            .execute(&pg.pool).await.unwrap();
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO {business};
+         GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
+         GRANT INSERT ON pipeline.operation_dag_one_step_request_approvals_v1 TO {approval};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_approvals_v1,
+             pipeline.operation_dag_one_step_principal_policies_v1 TO {issuer};
+         GRANT INSERT,SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {issuer};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {reserver};
+         GRANT EXECUTE ON FUNCTION pipeline.one_step_limits_valid_v1(jsonb),
+             pipeline.one_step_expected_valid_v1(jsonb,text) TO {approval},{issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(uuid,uuid,text,text,text,text,text,uuid),
+             pipeline.mark_operation_dag_one_step_start_unknown_v1(uuid,uuid),
+             pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
+         GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text),
+             pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[]) TO {writer},{foreign};
+         GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
+         GRANT SELECT ON site.site_scopes,site.keyword_clusters,site.cms_pages TO {writer};
+         GRANT INSERT(scope_signature,market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at)
+             ON site.site_scopes TO {writer};
+         GRANT UPDATE(market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at,updated_at)
+             ON site.site_scopes TO {writer};
+         GRANT SELECT,INSERT,UPDATE ON site.page_blueprints,site.page_nodes,
+             site.link_recommendations,site.cannibalization_conflicts,site.navigation_trees,
+             site.silo_groups,monitoring.seo_rebuild_dependencies,system.sync_outbox TO {writer};
+         GRANT SELECT,INSERT,UPDATE,DELETE ON site.navigation_items TO {writer};"
+    ))).execute(&pg.pool).await.unwrap();
+    let pool_for = |role: &str| {
+        sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
+            "postgres://postgres:postgres_password@",
+            &format!("postgres://{role}:{password}@"),
+            1,
+        )).unwrap()
+    };
+    let business_pg = pool_for(business);
+    let governance_pg = pool_for(governance);
+    let writer_pg = pool_for(writer);
+    let foreign_pg = pool_for(foreign);
+    let approval_pg = pool_for(approval);
+    let issuer_pg = pool_for(issuer);
+    let start_pg = pool_for(reserver);
+
+    let scope = PlanningScopeV1 {
+        market: "planning-site".into(),
+        locale: "ru-RU".into(),
+        country_code: "ES".into(),
+        visa_type: "tourist".into(),
+        applicant_profile: "standard".into(),
+        raw_scope_tuple: None,
+        scope_signature: None,
+    };
+    let signature = seo_steps::seo_step_support::scope_signature(Some(&(&scope).into())).unwrap();
+    sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES ($1,'ES','tourist','BY')")
+        .bind(context).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES ($1,$2)")
+        .bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO site.site_scopes(scope_signature,market,locale,country_code,visa_type,applicant_profile,context_key)
+         VALUES($1,$2,$3,$4,$5,$6,$7)"
+    ).bind(&signature).bind(&scope.market).bind(&scope.locale)
+        .bind(&scope.country_code).bind(&scope.visa_type).bind(&scope.applicant_profile)
+        .bind(context).execute(&pg.pool).await.unwrap();
+    let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
+        max_admitted_source_bytes: 524288,
+        max_effect_dispatches: 1,
+        max_provider_requests: 0,
+        currency_code: "USD".into(),
+        max_charge_minor_units: 0,
+    }).unwrap();
+    for (query,role) in [
+        ("INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
+          (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+          VALUES ($1::name,$2,$3,'ci-planning-principal','ci-plan-v1',$4::jsonb)",approval),
+        ("INSERT INTO pipeline.operation_dag_one_step_start_principals_v1
+          (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+          VALUES ($1::name,$2,$3,'ci-planning-principal','ci-plan-v1',$4::jsonb)",reserver),
+    ] {
+        sqlx::query(query).bind(role).bind(context).bind(tenant).bind(&limits)
+            .execute(&pg.pool).await.unwrap();
+    }
+    let tree = BuildInformationArchitecture::evaluate(&IaBuildInputV1 {
+        scope: scope.clone(),
+        keyword_clusters: Vec::new(),
+    }).unwrap();
+    let changes = ReconcileSite::evaluate(&SiteReconcileInputV1 {
+        tree,
+        links: LinkPlanOutputV1 { links: Vec::new() },
+        current: SiteSnapshotV1 {
+            scope,
+            tree: IaBuildOutputV1 {
+                page_nodes: Vec::new(),
+                page_blueprints: Vec::new(),
+                cannibalization_conflicts: Vec::new(),
+            },
+            links: LinkPlanOutputV1 { links: Vec::new() },
+            published_page_keys: Vec::new(),
+        },
+    }).unwrap();
+    let changes_bytes = serde_json::to_vec(&changes).unwrap();
+    let contract = CommitSitePlan::contract();
+    let mut catalog = ContractCatalog::default();
+    catalog.register_contract(contract.clone()).unwrap();
+    let mut routes = TrustedRouteCatalog::default();
+    routes.register(contract.clone(), PinnedOwnerRouteV1 {
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        contract_hash: contract.fingerprint().unwrap(),
+        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+        task_queue: "alegria-pg-effects-owner-v1".into(),
+        build_id: "a".repeat(40),
+    }).unwrap();
+    let input_schema = contract.inputs[&"changes".into()].clone();
+    let mut runs = Vec::new();
+    for case in 0..3 {
+        let run_id = Uuid::new_v4();
+        let run_scope = RunScope { tenant_id: tenant.into(), run_id: run_id.to_string() };
+        let plan = ExecutionPlan {
+            schema_revision: PLAN_SCHEMA_REVISION,
+            scope: run_scope.clone(),
+            allowed_effects: contract.effects.clone(),
+            external_artifacts: BTreeMap::from([("source".into(), ExternalArtifact {
+                schema: input_schema.clone(), scope: run_scope.clone(), provenance: "ci-planning-fixture".into(),
+            })]),
+            pinned_contracts: Vec::new(),
+            nodes: vec![OperationNode {
+                instance: "commit".into(),
+                operation: contract.reference.clone(),
+                inputs: BTreeMap::from([("changes".into(), ArtifactBinding::External { artifact: "source".into() })]),
+                outputs: BTreeMap::from([("receipt".into(), "result".into())]),
+                after: BTreeSet::new(),
+                permitted_effects: contract.effects.clone(),
+            }],
+            hash: PlanHash(String::new()),
+        }.seal(&catalog).unwrap();
+        let run = OperationDagRunV6 {
+            schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            admitted: BTreeMap::from([("source".into(), AdmittedArtifactV1 {
+                schema: input_schema.clone(), scope: run_scope, provenance: "ci-planning-fixture".into(),
+                payload: changes_bytes.clone(),
+            })]),
+            owner_commands: BTreeMap::from([("commit".into(), OwnerCommandWireV1 {
+                operation: contract.reference.clone(), owner: contract.owner.clone(),
+                contract_hash: contract.fingerprint().unwrap(), command_bytes: b"{}".to_vec(),
+            })]),
+            pinned_routes: routes.trusted_snapshot_for([&contract.reference]).unwrap(),
+            plan,
+        };
+        let bytes = serde_json::to_vec(&run).unwrap();
+        let parent = format!("alegria-operation-dag-v2-{run_id}");
+        let parent_run = format!("ci-plan-parent-{run_id}");
+        sqlx::query(
+            "INSERT INTO pipeline.operation_dag_business_runs_v1
+             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+             VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')"
+        ).bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
+            .execute(&business_pg).await.unwrap();
+        // Exact user-approved change set. The third case has real
+        // governance but no grant, and must never mutate the canonical plan.
+        let request_id=Uuid::new_v4();
+        let event_id=Uuid::new_v4();
+        let nonce=Uuid::new_v4();
+        if case<2 {
+            let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1 {
+                schema_revision: operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+                plan_hash: run.plan.hash.clone(),
+                command_hashes: BTreeMap::from([("commit".into(),operation_protocol::owner_content_hash(b"{}"))]),
+                source_payload_hashes: BTreeMap::from([("source".into(),operation_protocol::owner_content_hash(&changes_bytes))]),
+            }).unwrap();
+            for (query,pool) in [
+                ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
+                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+                  VALUES ($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '5 minutes')",&approval_pg),
+                ("INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
+                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+                  VALUES ($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '4 minutes')",&issuer_pg),
+            ] {
+                sqlx::query(query).bind(event_id).bind(request_id).bind(run_id).bind(tenant)
+                    .bind(context).bind(contract.reference.id.as_str()).bind(&parent)
+                    .bind(run.plan.hash.as_str()).bind(&expected).bind(&limits)
+                    .execute(pool).await.unwrap();
+            }
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,'ci-planning-principal','ci-plan-v1',$4,$5,$6)")
+                .bind(request_id).bind(run_id).bind(tenant).bind(context)
+                .bind(run.plan.hash.as_str()).bind(nonce).fetch_one(&start_pg).await.unwrap());
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+                .bind(request_id).bind(nonce).fetch_one(&start_pg).await.unwrap());
+        }
+        sqlx::query(
+            "INSERT INTO pipeline.operation_dag_run_governance_v2
+             (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
+              parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+             VALUES($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow','alegria-operation-dag-v2',
+                    $6,encode(public.digest($7,'sha256'),'hex'),clock_timestamp()+interval '5 minutes')"
+        ).bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
+            .bind(run.plan.hash.as_str()).bind(&bytes).execute(&governance_pg).await.unwrap();
+        if case<2 {
+            let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                .bind(&bytes).fetch_one(&pg.pool).await.unwrap();
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+                .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
+                .fetch_one(&start_pg).await.unwrap());
+        }
+        runs.push((run_id, parent_run, bytes));
+    }
+    let (missing_run, missing_parent, missing_bytes) = &runs[2];
+    assert!(commit_site_plan(&writer_pg,*missing_run,"commit",tenant,missing_parent,missing_bytes,&changes_bytes).await.is_err());
+    let (run_id, parent_run, parent_bytes) = &runs[0];
+    assert!(commit_site_plan(&foreign_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.is_err());
+    let mut forged = changes.clone();
+    forged.tree.page_nodes[0].canonical_slug = "forged".into();
+    assert!(commit_site_plan(&writer_pg,*run_id,"commit",tenant,parent_run,parent_bytes,
+        &serde_json::to_vec(&forged).unwrap()).await.is_err());
+
+    sqlx::query("ALTER TABLE system.sync_outbox ADD CONSTRAINT native_site_plan_fault CHECK(aggregate_type<>'link_recommendation')")
+        .execute(&pg.pool).await.unwrap();
+    assert!(commit_site_plan(&writer_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.is_err());
+    let empty: (i64,i64,i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM site.page_nodes WHERE scope_signature=$1),
+                (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE run_id=$2),
+                (SELECT count(*) FROM system.sync_outbox WHERE run_id=$3)"
+    ).bind(&signature).bind(run_id).bind(run_id.to_string()).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(empty,(0,0,0));
+    sqlx::query("ALTER TABLE system.sync_outbox DROP CONSTRAINT native_site_plan_fault")
+        .execute(&pg.pool).await.unwrap();
+    let receipt=commit_site_plan(&writer_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.unwrap();
+    assert_eq!(receipt.page_count,2);
+    assert_eq!(receipt.link_count,2);
+    let saved=commit_site_plan(&writer_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.unwrap();
+    assert_eq!(receipt,saved);
+    let (stale_run, stale_parent, stale_bytes)=&runs[1];
+    let stale=commit_site_plan(&writer_pg,*stale_run,"commit",tenant,stale_parent,stale_bytes,&changes_bytes).await;
+    assert!(stale.unwrap_err().to_string().contains("StaleSnapshot"));
+    let counts:(i64,i64,i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM site.page_nodes WHERE scope_signature=$1),
+                (SELECT count(*) FROM site.link_recommendations WHERE scope_signature=$1),
+                (SELECT count(*) FROM site.navigation_items WHERE scope_signature=$1),
+                (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE scope_signature=$1)"
+    ).bind(&signature).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(counts,(2,2,2,1));
+    eprintln!("CI_PG_SITE_PLAN_ATOMIC_RECEIPT=PASS");
+}

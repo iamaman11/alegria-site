@@ -1,0 +1,282 @@
+//! Shared planning wire types for independent pure and PostgreSQL owners.
+//! No provider, database, workflow runtime, or SEO application dependency.
+//! Protobuf conversions retain the existing transport identities exactly.
+pub mod global_reconcile;
+pub mod link_wire;
+pub mod operation_owner_schema_json;
+pub mod reconcile;
+pub mod scope;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use contracts::generated::alegria::temporal::v1::{PageNodeState, SeoScopePayload};
+use operation_protocol::{
+    ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningScopeV1 {
+    pub market: String,
+    pub locale: String,
+    pub country_code: String,
+    pub visa_type: String,
+    pub applicant_profile: String,
+    #[serde(default)]
+    pub raw_scope_tuple: Option<String>,
+    #[serde(default)]
+    pub scope_signature: Option<String>,
+}
+
+impl From<&PlanningScopeV1> for SeoScopePayload {
+    fn from(scope: &PlanningScopeV1) -> Self {
+        Self {
+            market: scope.market.clone(),
+            locale: scope.locale.clone(),
+            country_code: scope.country_code.clone(),
+            visa_type: scope.visa_type.clone(),
+            applicant_profile: scope.applicant_profile.clone(),
+            raw_scope_tuple: scope.raw_scope_tuple.clone().unwrap_or_default(),
+            scope_signature: scope.scope_signature.clone().unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedPageV1 {
+    pub page_node_key: String,
+    pub scope_signature: String,
+    pub keyword_cluster_key: String,
+    pub blueprint_key: String,
+    pub page_type_key: String,
+    pub dominant_intent: String,
+    pub canonical_slug: String,
+    pub canonical_url_path: String,
+    pub lifecycle_state: String,
+    pub parent_page_node_key: String,
+    pub hierarchy_depth: u32,
+    pub menu_group: String,
+    pub breadcrumb_policy: String,
+    pub canonical_url_family: String,
+}
+
+impl From<PageNodeState> for PlannedPageV1 {
+    fn from(page: PageNodeState) -> Self {
+        Self {
+            page_node_key: page.page_node_key,
+            scope_signature: page.scope_signature,
+            keyword_cluster_key: page.keyword_cluster_key,
+            blueprint_key: page.blueprint_key,
+            page_type_key: page.page_type_key,
+            dominant_intent: page.dominant_intent,
+            canonical_slug: page.canonical_slug,
+            canonical_url_path: page.canonical_url_path,
+            lifecycle_state: page.lifecycle_state,
+            parent_page_node_key: page.parent_page_node_key,
+            hierarchy_depth: page.hierarchy_depth,
+            menu_group: page.menu_group,
+            breadcrumb_policy: page.breadcrumb_policy,
+            canonical_url_family: page.canonical_url_family,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedBlueprintV1 {
+    pub blueprint_key: String,
+    pub page_type_key: String,
+    pub dominant_intent: String,
+    pub scope_class: String,
+    pub blueprint_version: u32,
+    pub status: String,
+    pub required_sections: Vec<String>,
+    pub title_pattern: String,
+    pub canonical_url_family: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningConflictV1 {
+    pub conflict_key: String,
+    pub scope_signature: String,
+    pub page_key_a: String,
+    pub page_key_b: String,
+    pub conflict_reason: String,
+    pub severity: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IaBuildOutputV1 {
+    pub page_nodes: Vec<PlannedPageV1>,
+    pub page_blueprints: Vec<PlannedBlueprintV1>,
+    pub cannibalization_conflicts: Vec<PlanningConflictV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedLinkV1 {
+    pub key: String,
+    pub scope_signature: String,
+    pub source_key: String,
+    pub target_key: String,
+    pub role: String,
+    pub anchor_strategy: String,
+    pub required: bool,
+    pub score: f64,
+    pub status: String,
+    pub reason: String,
+    pub shared_topics: Vec<String>,
+    pub graph_confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPlanOutputV1 {
+    pub links: Vec<PlannedLinkV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteSnapshotV1 {
+    pub scope: PlanningScopeV1,
+    pub tree: IaBuildOutputV1,
+    pub links: LinkPlanOutputV1,
+    /// Exact public identities in the observed current snapshot.
+    pub published_page_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteReconcileInputV1 {
+    pub tree: IaBuildOutputV1,
+    pub links: LinkPlanOutputV1,
+    pub current: SiteSnapshotV1,
+}
+
+/// The change set carries the original snapshot and desired input so that a
+/// later authoritative writer can re-read the database and recompute it.
+/// A caller-provided snapshot is not a trusted revision fence by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteChangesV1 {
+    pub source: SiteReconcileInputV1,
+    pub tree: IaBuildOutputV1,
+    pub links: LinkPlanOutputV1,
+    pub retired_page_keys: Vec<String>,
+    pub orphan_page_keys: Vec<String>,
+    pub conflict_keys: Vec<String>,
+}
+
+fn schema(id: &str) -> ArtifactSchema {
+    ArtifactSchema {
+        id: id.into(),
+        revision: 1,
+    }
+}
+
+/// Independent effect; the writer must re-read and compare the actual
+/// canonical snapshot under its transaction fence. A pure change set does
+/// not confer write authority, and may be supplied independently.
+pub struct CommitSitePlan;
+
+pub const SITE_PLAN_COMMIT_EFFECT_V1: &str = "postgres.site_plan.commit";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SitePlanReceiptV1 {
+    pub receipt_id: String,
+    pub scope_signature: String,
+    pub changes_sha256: String,
+    pub page_count: u32,
+    pub link_count: u32,
+    pub retired_page_count: u32,
+    /// Suppressed IA candidates have no canonical page row and cannot be
+    /// inserted into the FK-backed conflict table. Retain their diagnostics.
+    pub diagnostic_conflict_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SitePlanCommitFailureV1 {
+    InvalidChanges,
+    StaleSnapshot,
+    ScopeDenied,
+    PublishedIdentityChanged,
+    PersistenceUnavailable,
+}
+
+impl std::fmt::Display for SitePlanCommitFailureV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "planning.site_plan.commit: {self:?}")
+    }
+}
+
+impl std::error::Error for SitePlanCommitFailureV1 {}
+
+impl Operation for CommitSitePlan {
+    type Input = SiteChangesV1;
+    type Output = SitePlanReceiptV1;
+    type Failure = SitePlanCommitFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "planning.site_plan.commit".into(),
+                revision: 1,
+            },
+            owner: "postgres_store".into(),
+            inputs: BTreeMap::from([("changes".into(), schema("planning.site_changes"))]),
+            outputs: BTreeMap::from([("receipt".into(), schema("planning.plan_receipt"))]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from([EffectId::from(SITE_PLAN_COMMIT_EFFECT_V1)]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_is_an_independent_single_effect_with_exact_ports() {
+        let contract = CommitSitePlan::contract();
+        assert_eq!(contract.owner.0, "postgres_store");
+        assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
+        assert_eq!(
+            contract.inputs,
+            BTreeMap::from([("changes".into(), schema("planning.site_changes"))])
+        );
+        assert_eq!(
+            contract.outputs,
+            BTreeMap::from([("receipt".into(), schema("planning.plan_receipt"))])
+        );
+        assert_eq!(
+            contract.effects,
+            BTreeSet::from([EffectId::from(SITE_PLAN_COMMIT_EFFECT_V1)])
+        );
+    }
+
+    #[test]
+    fn scope_wire_conversion_keeps_explicit_identity_and_optional_fields() {
+        let scope = PlanningScopeV1 {
+            market: "alegria-site".into(),
+            locale: "ru-RU".into(),
+            country_code: "ES".into(),
+            visa_type: "tourist".into(),
+            applicant_profile: "standard".into(),
+            raw_scope_tuple: None,
+            scope_signature: Some("exact-scope".into()),
+        };
+        let wire = SeoScopePayload::from(&scope);
+        assert!(wire.raw_scope_tuple.is_empty());
+        assert_eq!(wire.scope_signature, "exact-scope");
+        assert_eq!(wire.country_code, "ES");
+    }
+}

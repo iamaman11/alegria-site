@@ -1005,6 +1005,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "operation_protocol",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2363,6 +2364,7 @@ dependencies = [
  "contracts",
  "editorial_core",
  "operation_protocol",
+ "planning_contracts",
  "postgres_store",
  "serde_json",
  "serial_test",
@@ -2721,6 +2723,16 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "knowledge_vector_core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "truth_domain",
+ "vector_qdrant",
+ "voyage_api",
 ]
 
 [[package]]
@@ -3690,6 +3702,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "planning_contracts"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "operation_protocol",
+ "planning_domain",
+ "primitives",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "truth_domain",
+]
+
+[[package]]
+name = "planning_domain"
+version = "0.1.0"
+dependencies = [
+ "primitives",
+]
+
+[[package]]
 name = "policies"
 version = "0.1.0"
 dependencies = [
@@ -3751,8 +3784,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "contracts",
  "operation_protocol",
+ "planning_contracts",
+ "planning_domain",
  "primitives",
+ "prost",
  "projection_contracts",
  "runtime_models",
  "serde",
@@ -4486,6 +4523,7 @@ dependencies = [
  "graph_capability",
  "graph_neo4j",
  "infrastructure",
+ "knowledge_vector_core",
  "pg_runtime_ports",
  "postgres_store",
  "primitives",
@@ -4697,6 +4735,7 @@ dependencies = [
  "schemars_derive",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -4810,11 +4849,13 @@ version = "0.1.0"
 dependencies = [
  "editorial_domain",
  "operation_protocol",
+ "planning_domain",
  "primitives",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "source_section_contracts",
+ "truth_domain",
 ]
 
 [[package]]
@@ -4839,6 +4880,7 @@ dependencies = [
  "contracts",
  "editorial_core",
  "operation_protocol",
+ "planning_contracts",
  "primitives",
  "projection_contracts",
  "prost",
@@ -5617,6 +5659,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "temporal_knowledge_vector"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "knowledge_vector_core",
+ "operation_protocol",
+ "sqlx",
+ "temporal_owner_history",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-macros",
+ "temporalio-sdk",
+ "temporalio-workflow",
+ "tokio",
+ "trusted_owner_catalog",
+ "truth_domain",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "temporal_orchestrator"
 version = "0.1.0"
 dependencies = [
@@ -5662,11 +5726,13 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "dataforseo_contracts",
  "editorial_core",
  "futures",
  "futures-util",
  "libc",
  "operation_protocol",
+ "planning_contracts",
  "postgres_store",
  "projection_contracts",
  "schemars 1.2.3",
@@ -6604,6 +6670,7 @@ dependencies = [
 name = "truth_domain"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "operation_protocol",
  "regex",
  "schemars 1.2.3",

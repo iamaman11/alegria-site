@@ -1,7 +1,6 @@
-// Physical DataForSEO **stub-only** owner proof. The generic V2 parent, a
-// separate operator LOGIN, the child Activity LOGIN, PostgreSQL's immutable
-// attempt ledger and a real TCP POST/GET server all run in this test. No
-// credential or public/paid provider endpoint is available to the worker.
+// Physical DataForSEO fixture restart and ambiguous POST, plus a paid
+// History/SQL admission and over-budget denial before any external request.
+// The paid case uses disposable invalid credentials, never a real account.
 
 #[cfg(feature = "e2e")]
 fn dataforseo_v2_fixture(
@@ -127,11 +126,39 @@ impl Drop for DataForSeoNativeRoles {
 }
 
 #[cfg(feature = "e2e")]
-async fn dataforseo_native_roles(pg: &PostgresHarness, tenant: &str) -> DataForSeoNativeRoles {
+async fn dataforseo_native_roles(
+    pg: &PostgresHarness,
+    tenant: &str,
+    paid: bool,
+) -> DataForSeoNativeRoles {
     let nonce = Uuid::new_v4().simple().to_string();
     let issuer = format!("dfs_issuer_{nonce}");
     let worker = format!("dfs_worker_{nonce}");
     const PASSWORD: &str = "disposable_dataforseo_owner_password";
+    let capabilities = if paid {
+        format!(
+            "GRANT INSERT ON pipeline.dataforseo_paid_owner_admissions_v2 TO {issuer};
+             GRANT EXECUTE ON FUNCTION pipeline.lookup_dataforseo_paid_owner_admission_v2(
+                 TEXT,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT),
+                 pipeline.begin_dataforseo_paid_owner_v2(UUID,BYTEA,TEXT,BIGINT),
+                 pipeline.record_dataforseo_paid_task_v2(UUID,BYTEA,TEXT,TEXT,BYTEA,BIGINT),
+                 pipeline.read_dataforseo_paid_evidence_v2(UUID,BYTEA,TEXT),
+                 pipeline.confirm_dataforseo_paid_owner_v2(
+                     UUID,BYTEA,TEXT,TEXT,BYTEA,BYTEA,BYTEA,BIGINT) TO {worker};"
+        )
+    } else {
+        format!(
+            "GRANT INSERT ON pipeline.dataforseo_owner_admissions_v1 TO {issuer};
+             GRANT EXECUTE ON FUNCTION pipeline.lookup_dataforseo_owner_admission_v1(
+                 TEXT,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT),
+                 pipeline.begin_dataforseo_owner_v1(UUID,BYTEA,TEXT,BIGINT),
+                 pipeline.record_stub_dataforseo_task_v1(UUID,BYTEA,TEXT,TEXT),
+                 pipeline.lookup_stub_dataforseo_task_v1(UUID,BYTEA,TEXT),
+                 pipeline.confirm_dataforseo_owner_v1(UUID,BYTEA,TEXT,TEXT,BYTEA,BYTEA,BIGINT),
+                 pipeline.read_confirmed_dataforseo_owner_receipt_v1(UUID,BYTEA,TEXT)
+               TO {worker};"
+        )
+    };
     // Only fixed ASCII prefixes and UUID hex enter these disposable DDL names.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {issuer} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
@@ -139,17 +166,9 @@ async fn dataforseo_native_roles(pg: &PostgresHarness, tenant: &str) -> DataForS
          GRANT CONNECT ON DATABASE alegria TO {issuer},{worker};
          GRANT USAGE ON SCHEMA pipeline TO {issuer},{worker};
          GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {issuer};
-         GRANT INSERT ON pipeline.dataforseo_owner_admissions_v1 TO {issuer};
          GRANT EXECUTE ON FUNCTION pipeline.operation_dag_governance_matches_v2(
              UUID,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BOOLEAN) TO {issuer};
-         GRANT EXECUTE ON FUNCTION pipeline.lookup_dataforseo_owner_admission_v1(
-             TEXT,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT),
-             pipeline.begin_dataforseo_owner_v1(UUID,BYTEA,TEXT,BIGINT),
-             pipeline.record_stub_dataforseo_task_v1(UUID,BYTEA,TEXT,TEXT),
-             pipeline.lookup_stub_dataforseo_task_v1(UUID,BYTEA,TEXT),
-             pipeline.confirm_dataforseo_owner_v1(UUID,BYTEA,TEXT,TEXT,BYTEA,BYTEA,BIGINT),
-             pipeline.read_confirmed_dataforseo_owner_receipt_v1(UUID,BYTEA,TEXT)
-           TO {worker};"
+         {capabilities}"
     )))
     .execute(&pg.pool)
     .await
@@ -174,6 +193,189 @@ async fn dataforseo_native_roles(pg: &PostgresHarness, tenant: &str) -> DataForS
         operator_secret: secret("ci-dataforseo-independent-issuer", &url(&issuer)),
         worker_secret: secret("ci-dataforseo-effect-worker", &url(&worker)),
         tenant: tenant.into(),
+    }
+}
+
+#[cfg(feature = "e2e")]
+struct PaidStartGrant {
+    request_id: Uuid,
+    nonce: Uuid,
+    starter: sqlx::PgPool,
+}
+
+#[cfg(feature = "e2e")]
+async fn reserve_paid_query_grant(
+    pg: &PostgresHarness,
+    run: &operation_protocol::OperationDagRunV6,
+    context: &str,
+    parent_id: &str,
+) -> PaidStartGrant {
+    use operation_protocol::owner_content_hash;
+
+    let suffix = Uuid::new_v4().simple().to_string();
+    let approver = format!("dfs_approver_{suffix}");
+    let issuer = format!("dfs_grant_{suffix}");
+    let starter = format!("dfs_start_{suffix}");
+    const PASSWORD: &str = "disposable_paid_start_password";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {approver} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {issuer} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         CREATE ROLE {starter} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT CONNECT ON DATABASE alegria TO {approver},{issuer},{starter};
+         GRANT USAGE ON SCHEMA pipeline TO {approver},{issuer},{starter};
+         GRANT INSERT ON pipeline.operation_dag_one_step_request_approvals_v1 TO {approver};
+         GRANT SELECT ON pipeline.operation_dag_one_step_request_approvals_v1,
+             pipeline.operation_dag_one_step_principal_policies_v1 TO {issuer};
+         GRANT INSERT,SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO {issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.one_step_limits_valid_v1(jsonb),
+             pipeline.one_step_expected_valid_v1(jsonb,text) TO {approver},{issuer};
+         GRANT EXECUTE ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
+             uuid,uuid,text,text,text,text,text,uuid),
+             pipeline.mark_operation_dag_one_step_start_unknown_v1(uuid,uuid),
+             pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text)
+             TO {starter};"
+    )))
+    .execute(&pg.pool)
+    .await
+    .expect("independent paid Start principals");
+    let tenant = &run.plan.scope.tenant_id;
+    for role in [&approver, &issuer, &starter] {
+        sqlx::query(
+            "INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)",
+        )
+        .bind(role)
+        .bind(tenant)
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+    }
+    let pool_for = |role: &str| {
+        sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
+            "postgres://postgres:postgres_password@",
+            &format!("postgres://{role}:{PASSWORD}@"),
+            1,
+        ))
+        .unwrap()
+    };
+    let approval_pool = pool_for(&approver);
+    let issuer_pool = pool_for(&issuer);
+    let starter_pool = pool_for(&starter);
+    let limits = serde_json::json!({
+        "max_admitted_source_bytes": 65536,
+        "max_effect_dispatches": 1,
+        "max_provider_requests": 1,
+        "currency_code": "USD",
+        "max_charge_minor_units": 10
+    });
+    let expected = serde_json::json!({
+        "schema_revision": 1,
+        "plan_hash": run.plan.hash,
+        "command_hashes": {
+            "serp_search": owner_content_hash(&run.owner_commands[&"serp_search".into()].command_bytes)
+        },
+        "source_payload_hashes": {
+            "external_serp_query": owner_content_hash(&run.admitted[&"external_serp_query".into()].payload)
+        }
+    });
+    assert_eq!(
+        expected["command_hashes"]["serp_search"],
+        expected["source_payload_hashes"]["external_serp_query"]
+    );
+    for (statement, role) in [
+        (
+            "INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
+             (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+             VALUES ($1::name,$2,$3,'ci-user','ci-paid',$4::jsonb)",
+            &approver,
+        ),
+        (
+            "INSERT INTO pipeline.operation_dag_one_step_start_principals_v1
+             (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+             VALUES ($1::name,$2,$3,'ci-user','ci-paid',$4::jsonb)",
+            &starter,
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(role)
+            .bind(context)
+            .bind(tenant)
+            .bind(limits.to_string())
+            .execute(&pg.pool)
+            .await
+            .unwrap();
+    }
+    let request_id = Uuid::new_v4();
+    let auth_id = Uuid::new_v4();
+    let run_id = Uuid::parse_str(&run.plan.scope.run_id).unwrap();
+    for (statement, pool) in [
+        (
+            "INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
+               (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                context_key,operation_id,operation_revision,parent_workflow_id,
+                plan_hash,expected_start,limits,expires_at)
+             VALUES ($1,$2,$3,$4,'ci-user','ci-paid',$5,
+                 'dataforseo.google_organic.search',1,$6,$7,$8::jsonb,$9::jsonb,
+                 clock_timestamp()+interval '5 minutes')",
+            &approval_pool,
+        ),
+        (
+            "INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
+               (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+                context_key,operation_id,operation_revision,parent_workflow_id,
+                plan_hash,expected_start,limits,expires_at)
+             VALUES ($1,$2,$3,$4,'ci-user','ci-paid',$5,
+                 'dataforseo.google_organic.search',1,$6,$7,$8::jsonb,$9::jsonb,
+                 clock_timestamp()+interval '4 minutes')",
+            &issuer_pool,
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(auth_id)
+            .bind(request_id)
+            .bind(run_id)
+            .bind(tenant)
+            .bind(context)
+            .bind(parent_id)
+            .bind(run.plan.hash.as_str())
+            .bind(expected.to_string())
+            .bind(limits.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let nonce = Uuid::new_v4();
+    let reserved: bool = sqlx::query_scalar(
+        "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(request_id)
+    .bind(run_id)
+    .bind(tenant)
+    .bind("ci-user")
+    .bind("ci-paid")
+    .bind(context)
+    .bind(run.plan.hash.as_str())
+    .bind(nonce)
+    .fetch_one(&starter_pool)
+    .await
+    .unwrap();
+    assert!(
+        reserved,
+        "exact independent query must reserve without fake source"
+    );
+    let unknown: bool =
+        sqlx::query_scalar("SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+            .bind(request_id)
+            .bind(nonce)
+            .fetch_one(&starter_pool)
+            .await
+            .unwrap();
+    assert!(unknown);
+    approval_pool.close().await;
+    issuer_pool.close().await;
+    PaidStartGrant {
+        request_id,
+        nonce,
+        starter: starter_pool,
     }
 }
 
@@ -337,6 +539,17 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
     .execute(&pg.pool)
     .await
     .expect("DataForSEO isolated stub-only SQL admission migration");
+    for migration in [
+        include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
+        include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
+        include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql"),
+        include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
     let temporal = TemporalHarness::start()
         .await
         .expect("physical DataForSEO Temporal server");
@@ -349,11 +562,13 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
     let tenant = "ci-dataforseo-native-tenant";
     let success_id = Uuid::new_v4();
     let ambiguous_id = Uuid::new_v4();
+    let paid_id = Uuid::new_v4();
+    let paid_context = format!("ci-dataforseo-paid-{paid_id}");
     let success_context = format!("ci-dataforseo-success-{success_id}");
     let ambiguous_context = format!("ci-dataforseo-ambiguous-{ambiguous_id}");
     // The business-run issuer derives tenant authority from the existing
     // canonical context registry, not from the requested Temporal plan.
-    for context in [&success_context, &ambiguous_context] {
+    for context in [&success_context, &ambiguous_context, &paid_context] {
         sqlx::query(
             "INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
              VALUES ($1,'US','tourist','BY')",
@@ -375,17 +590,22 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
         dataforseo_v2_fixture(success_id, tenant, "reliable owner task", &build_id);
     let (ambiguous, ambiguous_routes) =
         dataforseo_v2_fixture(ambiguous_id, tenant, "ambiguous owner task", &build_id);
+    let (paid_run, paid_routes) =
+        dataforseo_v2_fixture(paid_id, tenant, "independent paid query", &build_id);
     let catalog = mixed_v2_install_ci_trusted_catalog(&[
         (&success, &success_routes),
         (&ambiguous, &ambiguous_routes),
+        (&paid_run, &paid_routes),
     ]);
     let catalogs = [
         mixed_v6_governance_issuer_catalog(&success, &success_routes),
         mixed_v6_governance_issuer_catalog(&ambiguous, &ambiguous_routes),
+        mixed_v6_governance_issuer_catalog(&paid_run, &paid_routes),
     ];
     let base_roles = mixed_v6_native_owner_roles(&pg, tenant).await;
     let roots = mixed_v2_native_roles(&pg, tenant, &base_roles).await;
-    let roles = dataforseo_native_roles(&pg, tenant).await;
+    let roles = dataforseo_native_roles(&pg, tenant, false).await;
+    let paid_roles = dataforseo_native_roles(&pg, tenant, true).await;
     let locators = MixedV2PrivateLocatorFiles::new();
     let _parent_guard = ChildGuard(Some(
         Command::new(&parent_bin)
@@ -438,9 +658,40 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             &ambiguous_context,
             &catalogs[1],
         ),
+        ("paid", paid_id, &paid_run, &paid_context, &catalogs[2]),
     ] {
         let admission_id = Uuid::new_v4();
         let parent_id = operation_dag_parent_workflow_id_v2(&business_id.to_string());
+        let grant = if case == "paid" {
+            let mut previous = worker.0.take().unwrap();
+            previous.kill().unwrap();
+            previous.wait().unwrap();
+            let credentials = locators.request(
+                "invalid-paid-credentials",
+                "ci-invalid-login:ci-invalid-password",
+            );
+            worker.0 = Some(
+                Command::new(&dataforseo_bin)
+                    .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
+                    .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2", "true")
+                    .env(
+                        "DATAFORSEO_OWNER_DATABASE_URL_FILE",
+                        &paid_roles.worker_secret,
+                    )
+                    .env("DATAFORSEO_OWNER_TENANT_ID", tenant)
+                    .env("DATAFORSEO_PAID_CREDENTIALS_FILE", credentials)
+                    .env("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS", "200000")
+                    .env("TEMPORAL_URL", &temporal.temporal_url)
+                    .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+                    .env_remove("DATABASE_URL")
+                    .spawn()
+                    .expect("physical paid owner with deliberately over-cap price"),
+            );
+            mixed_v2_authorize_business_root(&roots, run, context, &parent_id).await;
+            Some(reserve_paid_query_grant(&pg, run, context, &parent_id).await)
+        } else {
+            None
+        };
         let parent = client
             .start_workflow(
                 UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -454,7 +705,9 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             .run_id
             .clone()
             .expect("server-issued parent run ID");
-        mixed_v2_authorize_business_root(&roots, run, context, &parent_id).await;
+        if grant.is_none() {
+            mixed_v2_authorize_business_root(&roots, run, context, &parent_id).await;
+        }
         let root_locator = locators.request(
             "dataforseo-governance",
             &serde_json::json!({
@@ -496,6 +749,25 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             "{case}: business/History root: {}",
             String::from_utf8_lossy(&governance.stderr)
         );
+        if let Some(grant) = &grant {
+            let parent_sha: String =
+                sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                    .bind(serde_json::to_vec(run).unwrap())
+                    .fetch_one(&pg.pool)
+                    .await
+                    .unwrap();
+            let confirmed: bool = sqlx::query_scalar(
+                "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)",
+            )
+            .bind(grant.request_id)
+            .bind(grant.nonce)
+            .bind(&parent_run_id)
+            .bind(parent_sha)
+            .fetch_one(&grant.starter)
+            .await
+            .unwrap();
+            assert!(confirmed, "grant must bind real governed parent History");
+        }
         let (child_id, child_run_id) = timeout(Duration::from_secs(75), async {
             loop {
                 let history = parent
@@ -548,6 +820,110 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
         })
         .await
         .expect("DataForSEO V2 ValidateOnly and effect Child not observed");
+
+        if let Some(grant) = grant {
+            use temporalio_client::WorkflowExecutionInfo;
+
+            let paid_locator = |grant_id: Uuid| {
+                locators.request(
+                    "dataforseo-paid-child",
+                    &serde_json::json!({
+                        "locator": {
+                            "admission_id": admission_id, "canonical_run_id": business_id,
+                            "parent_workflow_id": parent_id, "parent_workflow_run_id": parent_run_id,
+                            "child_workflow_id": child_id, "child_workflow_run_id": child_run_id,
+                            "expires_in_seconds": 180
+                        },
+                        "grant_request_id": grant_id
+                    })
+                    .to_string(),
+                )
+            };
+            let issue = |path: &PathBuf| {
+                Command::new(&dataforseo_bin)
+                    .arg("--issue-paid-admission")
+                    .arg(path)
+                    .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OPERATOR_V1")
+                    .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OPERATOR_V2", "true")
+                    .env("DATAFORSEO_OPERATOR_TRUSTED_BUILD_ID", &build_id)
+                    .env(
+                        "DATAFORSEO_OPERATOR_DATABASE_URL_FILE",
+                        &paid_roles.operator_secret,
+                    )
+                    .env("DATAFORSEO_OPERATOR_TENANT_ID", tenant)
+                    .env("DATAFORSEO_OPERATOR_TEMPORAL_URL", &temporal.temporal_url)
+                    .env(
+                        "DATAFORSEO_OPERATOR_TEMPORAL_NAMESPACE",
+                        &temporal.namespace,
+                    )
+                    .env_remove("DATABASE_URL")
+                    .output()
+                    .unwrap()
+            };
+            let denied = issue(&paid_locator(Uuid::new_v4()));
+            assert!(!denied.status.success(), "unrelated grant must fail closed");
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE admission_id=$1",
+            )
+            .bind(admission_id)
+            .fetch_one(&pg.pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 0);
+            let accepted = issue(&paid_locator(grant.request_id));
+            assert!(
+                accepted.status.success(),
+                "paid exact History issuer: {}",
+                String::from_utf8_lossy(&accepted.stderr)
+            );
+            let failed = timeout(
+                Duration::from_secs(75),
+                parent.get_result(WorkflowGetResultOptions::default()),
+            )
+            .await
+            .expect("paid budget rejection must terminate");
+            assert!(
+                failed.is_err(),
+                "over-cap paid quote must not produce discovery"
+            );
+            let child = WorkflowExecutionInfo::builder()
+                .namespace(temporal.namespace.clone())
+                .workflow_id(child_id)
+                .run_id(child_run_id)
+                .build()
+                .bind_untyped(client.clone());
+            let history = child
+                .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .into_events()
+                .await
+                .unwrap();
+            assert!(history.iter().any(|event| matches!(
+                &event.attributes,
+                Some(Attributes::ActivityTaskFailedEventAttributes(attrs))
+                    if attrs.failure.as_ref().is_some_and(|failure|
+                        failure.message.contains("dataforseo.paid.budget_denied"))
+            )), "paid Activity History must contain the typed budget denial");
+            let counts: (i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT
+                   (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2
+                    WHERE admission_id=$1),
+                   (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2
+                    WHERE admission_id=$1),
+                   (SELECT count(*) FROM pipeline.dataforseo_paid_owner_posted_tasks_v2
+                    WHERE admission_id=$1),
+                   (SELECT count(*) FROM pipeline.dataforseo_paid_owner_receipts_v2
+                    WHERE admission_id=$1)",
+            )
+            .bind(admission_id)
+            .fetch_one(&pg.pool)
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 0, 0, 0));
+            assert_eq!(stub.count("POST ", "independent paid query"), 0);
+            grant.starter.close().await;
+            eprintln!("CI_DATAFORSEO_PAID_NATIVE_HISTORY_BUDGET_DENIAL=PASS");
+            continue;
+        }
 
         let make_locator = |child_run: String| {
             locators.request(

@@ -11,6 +11,7 @@ contracts = { path = "../contracts" }
 graph_neo4j = { path = "../graph_neo4j" }
 graph_capability = { path = "../graph_capability" }
 infrastructure = { path = "../infrastructure" }
+knowledge_vector_core = { path = "../knowledge_vector_core" }
 postgres_store = { path = "../postgres_store" }
 pg_runtime_ports = { path = "../pg_runtime_ports" }
 primitives = { path = "../primitives" }

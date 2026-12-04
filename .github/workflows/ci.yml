@@ -378,7 +378,7 @@ jobs:
         env:
           SQLX_OFFLINE: "true"
         working-directory: app/rust
-        run: cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider -p temporal_web_fetch --bins
+        run: cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector --bins
 
       # Reuse the independently compiled owner as an exact-source artifact.
       # The pure Temporal/PG binary job must never recompile or transitively
@@ -409,6 +409,20 @@ jobs:
         with:
           name: rust-e2e-editorial-provider-${{ github.sha }}
           path: automation/reports/rust-ci-artifacts/editorial_provider/
+          if-no-files-found: error
+
+      - name: Pack independent knowledge vector owner for native E2E
+        if: needs.impact.outputs.cargo_scope == 'full'
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind knowledge_vector --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/knowledge_vector
+
+      - name: Publish independently compiled knowledge vector E2E artifact
+        if: needs.impact.outputs.cargo_scope == 'full'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-knowledge-vector-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/knowledge_vector/
           if-no-files-found: error
 
       - name: Pack independent Web owner for native E2E
@@ -2158,6 +2172,11 @@ jobs:
       - uses: actions/download-artifact@v7
         if: matrix.shard == 'verify_d'
         with:
+          name: rust-e2e-knowledge-vector-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/knowledge_vector
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 'verify_d'
+        with:
           name: rust-e2e-web-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/web_owner
       - name: Authenticate PG and generic and historical parent executables from exact source
@@ -2193,6 +2212,12 @@ jobs:
           python3 automation/rust_ci_artifacts.py install \
             --kind editorial_provider --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/editorial_provider"
+      - name: Authenticate exact independent knowledge vector executable
+        if: matrix.shard == 'verify_d'
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind knowledge_vector --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/knowledge_vector"
       - name: Authenticate exact independent Web executable
         if: matrix.shard == 'verify_d'
         run: |

@@ -41,6 +41,21 @@ pub(crate) fn normalized_wire_json_value<T: Serialize>(
     parse_unique_json_bytes(&wire)
 }
 
+/// Decode a typed artifact without losing or changing any authored field.
+pub(crate) fn decode_lossless<T: serde::de::DeserializeOwned + Serialize>(
+    bytes: &[u8],
+) -> Result<T, serde_json::Error> {
+    let authored = parse_unique_json_bytes(bytes)?;
+    let value = serde_json::from_slice(bytes)?;
+    let normalized = normalized_wire_json_value(&value)?;
+    if !preserves_authored_fields(&authored, &normalized) {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "typed input discarded or altered an authored JSON field",
+        ));
+    }
+    Ok(value)
+}
+
 /// `serde_json::Value` silently keeps the last repeated object key. Inspect
 /// the complete raw wire before that lossy map conversion, at every depth.
 pub(crate) struct UniqueJsonValue(pub(crate) Value);

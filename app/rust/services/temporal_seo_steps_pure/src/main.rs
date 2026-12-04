@@ -20,11 +20,13 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::operation_owner_schema_json::{
-    execute_seo_steps_pure, seo_steps_owner_schemas, validate_seo_steps_pure_input,
+    execute_seo_steps_pure, execute_site_reconcile_ports, seo_steps_owner_schemas,
+    validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, PrepareOpportunityInput,
 };
+use seo_steps::site_reconcile_operation::ReconcileSite;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{activities, workflow, workflow_methods};
@@ -96,10 +98,25 @@ fn verify_owner_validation_with_produced(
             "SEO Produced validation is outside the installed owner route or parent"
         );
     }
-    for (port, external) in &request.external_inputs {
-        ensure!(port == &PortId::from("input"), "foreign SEO steps port");
-        validate_seo_steps_pure_input(&request.operation, &external.payload)
-            .map_err(|error| anyhow::anyhow!("invalid SEO steps typed input: {error:?}"))?;
+    if request.operation == ReconcileSite::contract().reference {
+        ensure!(
+            request.parent.workflow_id
+                == operation_dag_parent_workflow_id_v2(&request.scope.run_id),
+            "unexpected planning parent identity"
+        );
+        let inputs = request
+            .external_inputs
+            .iter()
+            .map(|(port, artifact)| (port.clone(), artifact.payload.clone()))
+            .collect();
+        execute_site_reconcile_ports(&inputs)
+            .map_err(|error| anyhow::anyhow!("invalid site reconciliation ports: {error:?}"))?;
+    } else {
+        for (port, external) in &request.external_inputs {
+            ensure!(port == &PortId::from("input"), "foreign SEO steps port");
+            validate_seo_steps_pure_input(&request.operation, &external.payload)
+                .map_err(|error| anyhow::anyhow!("invalid SEO steps typed input: {error:?}"))?;
+        }
     }
     Ok(())
 }
@@ -112,11 +129,7 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
 fn checked_invocation(
     invocation: &OwnerInvocationV1,
     produced_enabled: bool,
-) -> Result<(
-    &'static TrustedRouteCatalog,
-    OperationContract,
-    &AdmittedArtifactV1,
-)> {
+) -> Result<(&'static TrustedRouteCatalog, OperationContract)> {
     let catalog = TRUSTED_SEO_STEPS
         .get()
         .context("SEO steps owner catalog is not installed")?;
@@ -143,21 +156,33 @@ fn checked_invocation(
             && invocation.command_bytes == b"{}",
         "SEO steps owner refuses foreign scope, owner or settings"
     );
-    let source = invocation
-        .bound_inputs
-        .get(&PortId::from("input"))
-        .context("SEO steps owner requires one typed input artifact")?;
-    Ok((catalog, installed, &source.artifact))
+    Ok((catalog, installed))
 }
 
 fn execute_checked(
     invocation: &OwnerInvocationV1,
     catalog: &TrustedRouteCatalog,
     installed: &OperationContract,
-    source: &AdmittedArtifactV1,
 ) -> Result<OwnerResultV1> {
     let checked = &invocation.checked_dispatch;
-    let output_bytes = execute_seo_steps_pure(&checked.operation, &source.payload)
+    let (output_port, output_bytes) = if checked.operation == ReconcileSite::contract().reference {
+        let inputs = invocation
+            .bound_inputs
+            .iter()
+            .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
+            .collect();
+        ("changes", execute_site_reconcile_ports(&inputs))
+    } else {
+        let source = invocation
+            .bound_inputs
+            .get(&PortId::from("input"))
+            .context("SEO steps owner requires one typed input artifact")?;
+        (
+            "output",
+            execute_seo_steps_pure(&checked.operation, &source.artifact.payload),
+        )
+    };
+    let output_bytes = output_bytes
         .map_err(|error| anyhow::anyhow!("SEO steps pure execution rejected: {error:?}"))?;
     let output_hash = owner_content_hash(&output_bytes);
     // A deterministic *pure* receipt, not a durable provider receipt or
@@ -171,12 +196,12 @@ fn execute_checked(
     ))?;
     let output_schema = installed
         .outputs
-        .get(&PortId::from("output"))
+        .get(&PortId::from(output_port))
         .context("SEO steps output schema missing")?;
     let result = OwnerResultV1 {
         dispatch_execution_key: checked.execution_key.clone(),
         outputs: BTreeMap::from([(
-            PortId::from("output"),
+            PortId::from(output_port),
             AdmittedArtifactV1 {
                 schema: output_schema.clone(),
                 scope: checked.scope.clone(),
@@ -192,8 +217,8 @@ fn execute_checked(
 
 #[cfg(test)]
 fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
-    let (catalog, installed, source) = checked_invocation(invocation, false)?;
-    execute_checked(invocation, catalog, &installed, source)
+    let (catalog, installed) = checked_invocation(invocation, false)?;
+    execute_checked(invocation, catalog, &installed)
 }
 
 #[workflow]
@@ -214,7 +239,7 @@ impl AlegriaOwnerValidateV1Workflow {
         let produced_enabled = !request.produced_input_ports.is_empty()
             && supports_produced(&request.operation)
             && ctx.patched(PRODUCED_HISTORY_PATCH);
-        if produced_enabled
+        if (produced_enabled || request.operation == ReconcileSite::contract().reference)
             && ctx.info().workflow_id()
                 != owner_validation_child_workflow_id_v1(
                     &request.parent,
@@ -252,14 +277,16 @@ impl AlegriaOwnerOperationV1Workflow {
             .any(|bound| matches!(&bound.source, ArtifactBinding::Produced { .. }))
             && supports_produced(&invocation.checked_dispatch.operation)
             && ctx.patched(PRODUCED_HISTORY_PATCH);
-        let (catalog, installed, source) =
+        let (catalog, installed) =
             checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
-        if produced_enabled {
-            if ctx.info().workflow_id()
+        if (produced_enabled
+            || invocation.checked_dispatch.operation == ReconcileSite::contract().reference)
+            && ctx.info().workflow_id()
                 != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
-            {
-                return Err(invalid_input("unexpected SEO operation Child identity"));
-            }
+        {
+            return Err(invalid_input("unexpected SEO operation Child identity"));
+        }
+        if produced_enabled {
             let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
             options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
                 schedule_to_close: Duration::from_secs(45),
@@ -273,7 +300,7 @@ impl AlegriaOwnerOperationV1Workflow {
             )
             .await?;
         }
-        execute_checked(&invocation, catalog, &installed, source).map_err(invalid_input)
+        execute_checked(&invocation, catalog, &installed).map_err(invalid_input)
     }
 }
 
@@ -304,7 +331,7 @@ impl SeoStepsHistoryActivities {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<()> {
-        let (catalog, _, _) = checked_invocation(invocation, true)?;
+        let (catalog, _) = checked_invocation(invocation, true)?;
         ensure!(
             supports_produced(&invocation.checked_dispatch.operation)
                 && invocation
@@ -821,7 +848,15 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len());
+        assert_eq!(entries.len(), sample_operations().len() + 1);
+        let reconcile = ReconcileSite::contract();
+        assert_eq!(
+            installed.catalog().contract(&reconcile.reference),
+            Some(&reconcile)
+        );
+        seo_steps_owner_schemas().unwrap()[&reconcile.reference]
+            .validate(&reconcile)
+            .unwrap();
         for (operation, _) in sample_operations() {
             let contract = contract(&operation).unwrap();
             assert_eq!(

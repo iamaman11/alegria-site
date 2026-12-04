@@ -55,7 +55,7 @@ pub struct DataForSeoGoogleOrganicSearchInputV1 {
 /// A discovery result is NOT a verified claim about a website or consumer.
 /// Actual page observations must originate from separately authenticated
 /// fetches, not SERP titles and snippets.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DataForSeoSourceStatusV1 {
     SerpDiscoveryOnly,
@@ -63,7 +63,7 @@ pub enum DataForSeoSourceStatusV1 {
     StubFixtureOnly,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataForSeoOrganicHitV1 {
     pub rank: u32,
@@ -75,7 +75,7 @@ pub struct DataForSeoOrganicHitV1 {
 
 /// Result shape for a future independently admitted provider owner. A
 /// provider response hash is not proof of source/owner authenticity by itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataForSeoGoogleOrganicSearchOutputV1 {
     pub schema_revision: u16,
@@ -323,6 +323,17 @@ pub fn validate_discovery_shape_only(
         blake3::hash(&serde_json::to_vec(request).map_err(DataForSeoContractError::Encoding)?)
             .to_hex()
             .to_string();
+    if result.input_hash != expected_hash {
+        return Err(DataForSeoContractError::InvalidDiscovery);
+    }
+    validate_discovery_bounds(result, request.depth, request.max_cost_usd_micros)
+}
+
+fn validate_discovery_bounds(
+    result: &DataForSeoGoogleOrganicSearchOutputV1,
+    depth: u32,
+    max_cost: u64,
+) -> Result<(), DataForSeoContractError> {
     let canonical_hash = |hash: &str| {
         hash.len() == 64
             && hash
@@ -336,7 +347,7 @@ pub fn validate_discovery_shape_only(
         .map(|hit| hit.rank)
         .collect::<BTreeSet<_>>();
     if result.schema_revision != SCHEMA_REVISION
-        || result.input_hash != expected_hash
+        || !canonical_hash(&result.input_hash)
         || !canonical_hash(&result.provider_response_hash)
         || task_id.is_empty()
         || task_id.len() > 128
@@ -352,14 +363,14 @@ pub fn validate_discovery_shape_only(
                 })
             }
         })
-        || result.organic_results.len() > usize::try_from(request.depth).unwrap_or(0)
+        || result.organic_results.len() > usize::try_from(depth).unwrap_or(0)
         || distinct_ranks.len() != result.organic_results.len()
         // Even a discovery-only result must report its provider cost. A
         // nullable cost cannot silently imply that a real paid task was free.
         || result.provider_reported_cost_usd_micros.is_none()
         || result
             .provider_reported_cost_usd_micros
-            .is_some_and(|amount| amount > request.max_cost_usd_micros)
+            .is_some_and(|amount| amount > max_cost)
         || (result.source_status == DataForSeoSourceStatusV1::StubFixtureOnly
             && result.provider_reported_cost_usd_micros != Some(0))
         || result.organic_results.iter().any(|hit| {
@@ -376,7 +387,7 @@ pub fn validate_discovery_shape_only(
                     })
             });
             hit.rank == 0
-                || hit.rank > request.depth
+                || hit.rank > depth
                 || hit.title.len() > 4_096
                 || hit.snippet.len() > 8_192
                 || hit.source_url.len() > 2_048
@@ -392,6 +403,124 @@ pub fn validate_discovery_shape_only(
         return Err(DataForSeoContractError::InvalidDiscovery);
     }
     Ok(())
+}
+
+/// Independently persist a completed, authenticated discovery. The PG owner
+/// must recover the original typed command and the immutable provider receipt
+/// from the same tenant/context; caller-provided hashes are not authority.
+pub struct PersistSerpSnapshotV1;
+
+pub const SERP_PERSIST_EFFECT_V1: &str = "postgres.serp_snapshot.persist";
+pub const SERP_PERSIST_OPERATION_ID: &str = "seo.serp_snapshot.persist";
+
+/// Validate the externally authored discovery before looking up its original
+/// request. A shape check does not authenticate the result or grant a write.
+pub fn decode_serp_persist_input(
+    bytes: &[u8],
+) -> Result<DataForSeoGoogleOrganicSearchOutputV1, SerpPersistFailureV1> {
+    use SerpPersistFailureV1 as F;
+    if bytes.len() > MAX_DISCOVERY_OUTPUT_BYTES {
+        return Err(F::InvalidDiscovery);
+    }
+    let value =
+        operation_protocol::decode_unique_schema_json(bytes).map_err(|_| F::InvalidDiscovery)?;
+    let result: DataForSeoGoogleOrganicSearchOutputV1 =
+        serde_json::from_value(value).map_err(|_| F::InvalidDiscovery)?;
+    if result.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
+        return Err(F::FixtureDenied);
+    }
+    // The exact depth, input hash and cost limit are verified again
+    // against the independently recovered source command before commit.
+    validate_discovery_bounds(&result, 100, MAX_REQUEST_COST_USD_MICROS)
+        .map_err(|_| F::InvalidDiscovery)?;
+    Ok(result)
+}
+
+pub fn decode_serp_original_request(
+    bytes: &[u8],
+) -> Result<DataForSeoGoogleOrganicSearchInputV1, SerpPersistFailureV1> {
+    if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
+        return Err(SerpPersistFailureV1::InvalidDiscovery);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
+    serde_json::from_value(value).map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SerpSnapshotV1 {
+    pub snapshot_id: uuid::Uuid,
+    pub source_run_id: uuid::Uuid,
+    pub source_dispatch_key: String,
+    pub source_admission_id: uuid::Uuid,
+    pub query: String,
+    pub provider_task_id: String,
+    pub discovery_sha256: String,
+    pub organic_result_count: u32,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SerpPersistFailureV1 {
+    #[error("SERP snapshot requires a real provider discovery, not a stub")]
+    FixtureDenied,
+    #[error("SERP discovery does not match the confirmed provider command")]
+    InvalidDiscovery,
+    #[error("SERP snapshot source receipt or tenant/context authority denied")]
+    SourceDenied,
+    #[error("SERP snapshot persistence unavailable")]
+    PersistenceUnavailable,
+}
+
+impl Operation for PersistSerpSnapshotV1 {
+    type Input = DataForSeoGoogleOrganicSearchOutputV1;
+    type Output = SerpSnapshotV1;
+    type Failure = SerpPersistFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: SERP_PERSIST_OPERATION_ID.into(),
+                revision: 1,
+            },
+            owner: "postgres_store".into(),
+            inputs: BTreeMap::from([(
+                "discovery".into(),
+                ArtifactSchema {
+                    id: OUTPUT_ARTIFACT_TYPE.into(),
+                    revision: 1,
+                },
+            )]),
+            outputs: BTreeMap::from([(
+                "snapshot".into(),
+                ArtifactSchema {
+                    id: "seo.serp_snapshot".into(),
+                    revision: 1,
+                },
+            )]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
+}
+
+/// Shape and original request binding only. This function performs no
+/// persistence and does not verify the provider's durable SQL/History proof.
+pub fn validate_serp_snapshot_discovery(
+    discovery: &DataForSeoGoogleOrganicSearchOutputV1,
+    original: &DataForSeoGoogleOrganicSearchInputV1,
+) -> Result<(), SerpPersistFailureV1> {
+    if discovery.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
+        return Err(SerpPersistFailureV1::FixtureDenied);
+    }
+    validate_parameters_only(original, &original.scope)
+        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
+    validate_discovery_shape_only(discovery, original)
+        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
 }
 
 #[cfg(test)]
@@ -571,6 +700,44 @@ mod tests {
         assert_eq!(contract.inputs[&PortId(INPUT_PORT.into())].revision, 1);
         assert_eq!(contract.outputs[&PortId(OUTPUT_PORT.into())].revision, 1);
         assert_eq!(contract.fingerprint().unwrap().as_str().len(), 64);
+    }
+
+    #[test]
+    fn snapshot_persist_uses_exact_discovery_type_and_denies_fixture() {
+        let request = valid_input();
+        let contract = PersistSerpSnapshotV1::contract();
+        assert_eq!(
+            contract.inputs[&"discovery".into()],
+            DataForSeoGoogleOrganicSearchV1::contract().outputs[&OUTPUT_PORT.into()]
+        );
+        assert_eq!(contract.owner.as_str(), "postgres_store");
+        assert_eq!(
+            contract.effects,
+            BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)])
+        );
+        assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
+        let mut discovery = DataForSeoGoogleOrganicSearchOutputV1 {
+            schema_revision: SCHEMA_REVISION,
+            source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
+            provider_task_id: "paid-task-1".into(),
+            provider_response_hash: "a".repeat(64),
+            input_hash: validate_parameters_only(&request, &request.scope)
+                .unwrap()
+                .parameter_hash,
+            provider_reported_cost_usd_micros: Some(50_000),
+            organic_results: Vec::new(),
+        };
+        assert!(validate_serp_snapshot_discovery(&discovery, &request).is_ok());
+        discovery.input_hash = "b".repeat(64);
+        assert_eq!(
+            validate_serp_snapshot_discovery(&discovery, &request),
+            Err(SerpPersistFailureV1::InvalidDiscovery)
+        );
+        discovery.source_status = DataForSeoSourceStatusV1::StubFixtureOnly;
+        assert_eq!(
+            validate_serp_snapshot_discovery(&discovery, &request),
+            Err(SerpPersistFailureV1::FixtureDenied)
+        );
     }
 
     #[test]

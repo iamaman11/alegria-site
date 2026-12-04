@@ -9,8 +9,8 @@ use std::convert::Infallible;
 
 use operation_protocol::{
     ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, DAG_MAX_INPUT_BYTES,
-    DAG_MAX_RESULT_BYTES,
+    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
+    PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -143,7 +143,112 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
     Ok(bytes)
 }
 
+use crate::owner_pure_operations::{IaBuildOutputV1, LinkPlanOutputV1};
+use crate::site_reconcile_operation::{
+    CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1, SiteReconcileFailureV1,
+    SiteReconcileInputV1, SiteSnapshotV1,
+};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
+
+/// Three independent artifact ports. The envelope exists only inside the
+/// owner and is never registered as an additional artifact type.
+pub fn execute_site_reconcile_ports(
+    ports: &BTreeMap<PortId, Vec<u8>>,
+) -> Result<Vec<u8>, SeoStepsPureWireError> {
+    if ports.len() != 3 {
+        return Err(SeoStepsPureWireError::InvalidInput);
+    }
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    fn decode<T: DeserializeOwned>(
+        ports: &BTreeMap<PortId, Vec<u8>>,
+        name: &str,
+    ) -> Result<T, SeoStepsPureWireError> {
+        let bytes = ports
+            .get(&PortId::from(name))
+            .ok_or(SeoStepsPureWireError::InvalidInput)?;
+        let value = operation_protocol::decode_unique_schema_json(bytes)
+            .map_err(|_| SeoStepsPureWireError::InvalidInput)?;
+        serde_json::from_value(value).map_err(|_| SeoStepsPureWireError::InvalidInput)
+    }
+    let input = SiteReconcileInputV1 {
+        tree: decode(ports, "tree")?,
+        links: decode(ports, "links")?,
+        current: decode(ports, "current")?,
+    };
+    let output = ReconcileSite::evaluate(&input).map_err(|failure| {
+        serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
+            SeoStepsPureWireError::DomainFailure {
+                operation: ReconcileSite::contract().reference,
+                failure_json,
+            }
+        })
+    })?;
+    serialize_output(&output)
+}
+
+fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = ReconcileSite::contract();
+    let input = |port: &str| {
+        contract
+            .inputs
+            .get(&PortId::from(port))
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+    };
+    let output = contract
+        .outputs
+        .get(&PortId::from("changes"))
+        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                "tree".into(),
+                descriptor::<IaBuildOutputV1>(input("tree")?, WireRole::DeserializeInput)?,
+            ),
+            (
+                "links".into(),
+                descriptor::<LinkPlanOutputV1>(input("links")?, WireRole::DeserializeInput)?,
+            ),
+            (
+                "current".into(),
+                descriptor::<SiteSnapshotV1>(input("current")?, WireRole::DeserializeInput)?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            "changes".into(),
+            descriptor::<SiteChangesV1>(output, WireRole::SerializeOutput)?,
+        )]),
+        failure: descriptor::<SiteReconcileFailureV1>(
+            &ArtifactSchema {
+                id: "planning.site_reconcile_failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?,
+    }
+    .seal(&contract)
+}
+
+/// Effect descriptor belongs to the PostgreSQL writer, not the pure catalog.
+pub fn site_plan_commit_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    owner_schema::<CommitSitePlan>(descriptor::<SitePlanCommitFailureV1>(
+        &ArtifactSchema {
+            id: "planning.site_plan_commit_failure".into(),
+            revision: 1,
+        },
+        WireRole::SerializeFailure,
+    )?)
+}
+
+pub use planning_contracts::operation_owner_schema_json::decode_site_plan_changes;
 
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
@@ -226,6 +331,7 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
+        site_reconcile_schema()?,
         owner_schema::<NormalizeEditorialDraft>(descriptor::<EditorialNormalizationFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("editorial.draft_normalization_failure"),
@@ -432,7 +538,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 12);
+        assert_eq!(schemas.len(), 13);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -441,6 +547,7 @@ mod tests {
                 PrepareOpportunityInput::contract(),
                 BuildInformationArchitecture::contract(),
                 RecommendInternalLinks::contract(),
+                ReconcileSite::contract(),
                 RedactEditorialPii::contract(),
                 AssessEditorialContentContract::contract(),
                 AssessEditorialDraftQuality::contract(),
@@ -479,6 +586,7 @@ mod tests {
             PrepareOpportunityInput::contract().reference,
             BuildInformationArchitecture::contract().reference,
             RecommendInternalLinks::contract().reference,
+            ReconcileSite::contract().reference,
             RedactEditorialPii::contract().reference,
             AssessEditorialContentContract::contract().reference,
             AssessEditorialDraftQuality::contract().reference,

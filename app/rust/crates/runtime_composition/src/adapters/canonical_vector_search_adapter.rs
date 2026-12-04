@@ -4,6 +4,7 @@
 use async_trait::async_trait;
 use primitives::errors::DomainError;
 use seo_domain::canonical_mapping::CanonicalVectorCandidate;
+use seo_domain::knowledge_operations::{CandidateMatchesV1, CandidateQueryV1};
 use seo_ports::{knowledge::CanonicalVectorLookup, CanonicalVectorSearchPort};
 
 use super::semantic_search_adapter::{self, SearchResultRecord, VoyageSearchSurface};
@@ -38,6 +39,49 @@ fn canonical_candidate(record: SearchResultRecord) -> CanonicalVectorCandidate {
     CanonicalVectorCandidate {
         canonical_key: key,
         score: record.score,
+    }
+}
+
+/// Independent strict retrieval delegates to the narrow effect core.
+impl CanonicalVectorSearchAdapter {
+    pub async fn execute_candidate_search(
+        &self,
+        query: &CandidateQueryV1,
+        admission: &knowledge_vector_core::budget::SearchBudget,
+    ) -> Result<CandidateMatchesV1, DomainError> {
+        query
+            .validate()
+            .map_err(|error| DomainError::ValidationFailure {
+                message: error.to_string(),
+            })?;
+        let collection = std::env::var("VOYAGE_CANONICAL_COLLECTION")
+            .unwrap_or_else(|_| "kb_canonical_4".to_string());
+        let embedding_model =
+            semantic_search_adapter::env_voyage_model(VoyageSearchSurface::Standard);
+        let rerank_model =
+            std::env::var("VOYAGE_RERANK_MODEL").unwrap_or_else(|_| "rerank-2.5".to_string());
+        let qdrant_url =
+            std::env::var("QDRANT_URL").unwrap_or_else(|_| "http://localhost:6334".to_string());
+        let api_key =
+            std::env::var("VOYAGE_API_KEY").map_err(|_| DomainError::InfraUnavailable {
+                message: "VOYAGE_API_KEY is not set".into(),
+            })?;
+        knowledge_vector_core::execute_admitted_search(
+            query,
+            &knowledge_vector_core::SearchConfig {
+                qdrant_url: &qdrant_url,
+                collection: &collection,
+                embedding_model: &embedding_model,
+                rerank_model: &rerank_model,
+                voyage_api_key: &api_key,
+            },
+            admission,
+        )
+        .await
+        .map(|result| result.matches)
+        .map_err(|error| DomainError::InfraUnavailable {
+            message: format!("{error:#}"),
+        })
     }
 }
 

@@ -12,8 +12,24 @@ fn seo_steps_native_v2_case(
     operation_protocol::OperationDagRunV6,
     operation_protocol::TrustedRouteCatalog,
 ) {
+    seo_steps_native_v2_ports_case(
+        contract,
+        std::collections::BTreeMap::from([("input".into(), payload)]),
+        build_id,
+    )
+}
+
+#[cfg(feature = "e2e")]
+fn seo_steps_native_v2_ports_case(
+    contract: operation_protocol::OperationContract,
+    inputs: std::collections::BTreeMap<operation_protocol::PortId, Vec<u8>>,
+    build_id: &str,
+) -> (
+    operation_protocol::OperationDagRunV6,
+    operation_protocol::TrustedRouteCatalog,
+) {
     use operation_protocol::{
-        AdmittedArtifactV1, ArtifactBinding, ContractCatalog, ExecutionPlan, ExternalArtifact,
+        AdmittedArtifactV1, ArtifactBinding, ArtifactId, ContractCatalog, ExecutionPlan, ExternalArtifact,
         OperationDagRunV6, OperationNode, OwnerCommandWireV1, PinnedOwnerRouteV1, PlanHash,
         RunScope, TrustedRouteCatalog, OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
         OWNER_OPERATION_CHILD_TYPE_V1, PLAN_SCHEMA_REVISION,
@@ -24,32 +40,32 @@ fn seo_steps_native_v2_case(
         tenant_id: "ci-native-seo-steps-owner".to_owned(),
         run_id: Uuid::new_v4().to_string(),
     };
-    let input_schema = contract.inputs[&"input".into()].clone();
+    let output_port = contract.outputs.keys().next().unwrap().clone();
     let mut contracts = ContractCatalog::default();
     contracts.register_contract(contract.clone()).unwrap();
     let plan = ExecutionPlan {
         schema_revision: PLAN_SCHEMA_REVISION,
         scope: scope.clone(),
         allowed_effects: BTreeSet::new(),
-        external_artifacts: BTreeMap::from([(
-            "source".into(),
+        external_artifacts: inputs.keys().map(|port| (
+            ArtifactId::from(port.as_str()),
             ExternalArtifact {
-                schema: input_schema.clone(),
+                schema: contract.inputs[port].clone(),
                 scope: scope.clone(),
                 provenance: "ci-unattested-external-seo-source".into(),
             },
-        )]),
+        )).collect(),
         pinned_contracts: Vec::new(),
         nodes: vec![OperationNode {
             instance: "one_step".into(),
             operation: contract.reference.clone(),
-            inputs: BTreeMap::from([(
-                "input".into(),
+            inputs: inputs.keys().map(|port| (
+                port.clone(),
                 ArtifactBinding::External {
-                    artifact: "source".into(),
+                    artifact: ArtifactId::from(port.as_str()),
                 },
-            )]),
-            outputs: BTreeMap::from([("output".into(), "result".into())]),
+            )).collect(),
+            outputs: BTreeMap::from([(output_port, "result".into())]),
             after: BTreeSet::new(),
             permitted_effects: BTreeSet::new(),
         }],
@@ -71,15 +87,15 @@ fn seo_steps_native_v2_case(
     ).unwrap();
     let run = OperationDagRunV6 {
         schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
-        admitted: BTreeMap::from([(
-            "source".into(),
+        admitted: inputs.into_iter().map(|(port, payload)| (
+            ArtifactId::from(port.as_str()),
             AdmittedArtifactV1 {
-                schema: input_schema,
-                scope,
+                schema: contract.inputs[&port].clone(),
+                scope: scope.clone(),
                 provenance: "ci-unattested-external-seo-source".into(),
                 payload,
             },
-        )]),
+        )).collect(),
         owner_commands: BTreeMap::from([(
             "one_step".into(),
             OwnerCommandWireV1 {
@@ -124,11 +140,28 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 12);
+    assert_eq!(schemas.len(), 13);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
-    let tree = BuildInformationArchitecture::evaluate(
-        &serde_json::from_slice::<IaBuildInputV1>(ia_input).unwrap(),
-    ).unwrap();
+    use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
+    let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
+    let tree = BuildInformationArchitecture::evaluate(&ia_request).unwrap();
+    let reconcile_input = SiteReconcileInputV1 {
+        tree: tree.clone(),
+        links: LinkPlanOutputV1 { links: Vec::new() },
+        current: SiteSnapshotV1 {
+            scope: ia_request.scope,
+            tree: IaBuildOutputV1 {
+                page_nodes: Vec::new(), page_blueprints: Vec::new(), cannibalization_conflicts: Vec::new(),
+            },
+            links: LinkPlanOutputV1 { links: Vec::new() },
+            published_page_keys: Default::default(),
+        },
+    };
+    let reconcile_ports = |input: &SiteReconcileInputV1| std::collections::BTreeMap::from([
+        ("tree".into(), serde_json::to_vec(&input.tree).unwrap()),
+        ("links".into(), serde_json::to_vec(&input.links).unwrap()),
+        ("current".into(), serde_json::to_vec(&input.current).unwrap()),
+    ]);
     let link_input = serde_json::to_vec(&LinkPlanInputV1 {
         tree,
         max_optional_per_page: 2,
@@ -186,6 +219,9 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             NormalizeEditorialDraft::contract(),
             br###"{"page_node_key":"kitchen","draft_key":"draft-1","title":"Kitchen warranty","meta_description":"Warranty terms","draft":{"body_markdown":"# Kitchen warranty\r\n\r\n## Coverage\r\n\r\nFive years\r\n","locale":"en","truth_snapshot_ref":"snapshot-1","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Five years","support_refs":["source-1"],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"incorrect","heading":"Coverage","markdown":"Five years","support_refs":["source-1"],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###.to_vec(),
             &build_id,
+        ),
+        seo_steps_native_v2_ports_case(
+            ReconcileSite::contract(), reconcile_ports(&reconcile_input), &build_id,
         ),
     ];
     let entries = cases.iter()
@@ -256,13 +292,14 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         assert_eq!(result.produced_evidence.len(), 1);
         assert_eq!(result.artifacts[&"result".into()].scope, run.plan.scope);
         let owner_result = &result.owner_results[&"one_step".into()];
+        let output_port = run.plan.nodes[0].outputs.keys().next().unwrap();
         assert_eq!(
-            owner_result.outputs[&"output".into()],
+            owner_result.outputs[output_port],
             result.artifacts[&"result".into()]
         );
         let proof = &result.produced_evidence[&"result".into()];
         assert_eq!(proof.producer, "one_step".into());
-        assert_eq!(proof.port, "output".into());
+        assert_eq!(&proof.port, output_port);
         assert_eq!(
             proof.dispatch_execution_key,
             owner_result.dispatch_execution_key
@@ -343,6 +380,15 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.normalized.draft.body_markdown, "# Kitchen warranty\n\n## Coverage\n\nFive years\n");
                 assert_eq!(output.body_blake3.len(), 64);
                 assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
+            },
+            12 => {
+                let output: SiteChangesV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.tree.page_nodes.len(), 2);
+                assert_eq!(output.links.links.len(), 2);
+                assert!(output.links.links.iter().all(|link| link.required));
+                assert!(output.retired_page_keys.is_empty());
+                assert_eq!(payload, &serde_json::to_vec(&ReconcileSite::evaluate(&reconcile_input).unwrap()).unwrap());
+                eprintln!("CI_TEMPORAL_SITE_RECONCILE_INDEPENDENT=PASS");
             },
             _ => unreachable!(),
         }
@@ -521,7 +567,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     // Every independently selectable SEO operation must be denied by its
     // *own* ValidateOnly Child on malformed nested DTO or semantic failure.
     // None may launch an executable Child after preflight refusal.
-    for (contract, invalid_payload) in [
+    let mut invalid_cases = [
         (
             ExtractProceduralRules::contract(),
             br#"{"section_id":"s","raw_text":"fee","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9,"injected":true}]}"#.as_slice(),
@@ -538,12 +584,14 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             PrepareOpportunityInput::contract(),
             br#"{"scope_signature":"fixture","normalized_query_count":1,"serp_patterns":[]}"#.as_slice(),
         ),
-    ] {
-        let (invalid, _) = seo_steps_native_v2_case(
-            contract,
-            invalid_payload.to_vec(),
-            &build_id,
-        );
+    ].into_iter().map(|(contract,payload)| seo_steps_native_v2_case(contract,payload.to_vec(),&build_id))
+        .collect::<Vec<_>>();
+    let mut invalid_reconcile = reconcile_input.clone();
+    invalid_reconcile.tree.page_nodes[0].scope_signature = "foreign".into();
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        ReconcileSite::contract(), reconcile_ports(&invalid_reconcile), &build_id,
+    ));
+    for (invalid, _) in invalid_cases {
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
         let denied = client.start_workflow(
             UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),

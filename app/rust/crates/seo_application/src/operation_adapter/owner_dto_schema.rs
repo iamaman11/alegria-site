@@ -142,6 +142,130 @@ pub fn signal_extraction_owner_schemas(
         .collect())
 }
 
+/// Source-owned descriptors for independent Knowledge ports. Unlike the
+/// historical one-port helper, the enrichment input is two actual artifacts.
+pub fn knowledge_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    use seo_domain::canonical_mapping::CanonicalMappingOutput;
+    use seo_domain::knowledge_operations::{
+        CandidateMatchesV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings,
+        KnowledgeFailureV1, LoadVerifiedRules, SearchCanonicalVectorCandidates,
+        VerifiedSupportResultV1, VerifiedSupportScopeV1,
+    };
+
+    let search = SearchCanonicalVectorCandidates::contract();
+    let enrich = EnrichCanonicalMappings::contract();
+    let read = LoadVerifiedRules::contract();
+    let failure = || {
+        descriptor_from_dto::<KnowledgeFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.failure".into(),
+                revision: 1,
+            },
+            DtoWireRole::OutputSerialize,
+        )
+    };
+    let input = |contract: &operation_protocol::OperationContract, port: &str| {
+        contract
+            .inputs
+            .get(&PortId::from(port))
+            .cloned()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+    };
+    let output = |contract: &operation_protocol::OperationContract, port: &str| {
+        contract
+            .outputs
+            .get(&PortId::from(port))
+            .cloned()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+    };
+    let search_schema = truth_domain::operation_owner_schema_json::knowledge_vector_owner_schema()?;
+    let enrich_schema = OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: enrich.reference.clone(),
+        owner: enrich.owner.clone(),
+        v2_contract_fingerprint: enrich.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                "mentions".into(),
+                descriptor_from_dto::<CanonicalMappingOutput>(
+                    &input(&enrich, "mentions")?,
+                    DtoWireRole::InputDeserialize,
+                )?,
+            ),
+            (
+                "matches".into(),
+                descriptor_from_dto::<CandidateMatchesV1>(
+                    &input(&enrich, "matches")?,
+                    DtoWireRole::InputDeserialize,
+                )?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            "mapping".into(),
+            descriptor_from_dto::<CanonicalEnrichedMappingV1>(
+                &output(&enrich, "mapping")?,
+                DtoWireRole::OutputSerialize,
+            )?,
+        )]),
+        failure: failure()?,
+    }
+    .seal(&enrich)?;
+    let read_schema = OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: read.reference.clone(),
+        owner: read.owner.clone(),
+        v2_contract_fingerprint: read.fingerprint()?,
+        inputs: BTreeMap::from([(
+            "scope".into(),
+            descriptor_from_dto::<VerifiedSupportScopeV1>(
+                &input(&read, "scope")?,
+                DtoWireRole::InputDeserialize,
+            )?,
+        )]),
+        outputs: BTreeMap::from([(
+            "support".into(),
+            descriptor_from_dto::<VerifiedSupportResultV1>(
+                &output(&read, "support")?,
+                DtoWireRole::OutputSerialize,
+            )?,
+        )]),
+        failure: failure()?,
+    }
+    .seal(&read)?;
+    Ok(BTreeMap::from([
+        (search.reference, search_schema),
+        (enrich.reference, enrich_schema),
+        (read.reference, read_schema),
+    ]))
+}
+
+#[cfg(test)]
+mod knowledge_schema_tests {
+    use super::*;
+    use seo_domain::knowledge_operations::{
+        EnrichCanonicalMappings, LoadVerifiedRules, SearchCanonicalVectorCandidates,
+    };
+
+    #[test]
+    fn exact_separate_input_descriptors_match_existing_artifact_identity() {
+        let schemas = knowledge_owner_schemas().unwrap();
+        let search = SearchCanonicalVectorCandidates::contract();
+        let enrich = EnrichCanonicalMappings::contract();
+        schemas[&search.reference].validate(&search).unwrap();
+        schemas[&enrich.reference].validate(&enrich).unwrap();
+        let read = LoadVerifiedRules::contract();
+        schemas[&read.reference].validate(&read).unwrap();
+        assert_eq!(schemas[&read.reference].schema.inputs.len(), 1);
+        assert_eq!(schemas[&enrich.reference].schema.inputs.len(), 2);
+        let semantic = CanonicalizeMentions::contract();
+        assert_eq!(
+            semantic.outputs[&"output".into()],
+            enrich.inputs[&"mentions".into()]
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "owner_dto_json.rs"]
 mod tests;

@@ -70,6 +70,8 @@ TRUTH_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_truth_pure" / "C
 SEMANTIC_PURE_OWNER_MANIFEST = TEMPORAL_SEMANTIC_PURE_SRC.parent / "Cargo.toml"
 EDITORIAL_PROVIDER_MANIFEST = (RUST_ROOT / "services" / "temporal_editorial_provider" / "Cargo.toml").resolve()
 EDITORIAL_PROVIDER_SOURCE = (EDITORIAL_PROVIDER_MANIFEST.parent / "src" / "main.rs").resolve()
+KNOWLEDGE_VECTOR_MANIFEST = (RUST_ROOT / "services" / "temporal_knowledge_vector" / "Cargo.toml").resolve()
+KNOWLEDGE_VECTOR_SOURCE = (KNOWLEDGE_VECTOR_MANIFEST.parent / "src" / "main.rs").resolve()
 EDITORIAL_PROVIDER_SDKS = frozenset({"sqlx", "temporalio-client", "temporalio-common", "temporalio-macros", "temporalio-sdk"})
 OWNER_HISTORY_MANIFEST = (RUST_ROOT / "crates" / "temporal_owner_history" / "Cargo.toml").resolve()
 OWNER_HISTORY_SOURCE = (OWNER_HISTORY_MANIFEST.parent / "src" / "lib.rs").resolve()
@@ -97,6 +99,7 @@ ORCHESTRATOR_MANIFEST = RUST_ROOT / "services" / "temporal_orchestrator" / "Carg
 DAG_PROVIDER_CRATES = frozenset({
     "postgres_store", "graph_neo4j", "vector_qdrant", "qdrant_contracts",
     "qdrant_effects_core", "pg_runtime_ports", "runtime_composition", "infrastructure",
+    "knowledge_vector_core",
 })
 # The *default* generic parent is compiled from only these two local crates.
 # The two frozen replay packages remain optional and can be linked only in an
@@ -219,6 +222,7 @@ MANIFEST_DEP_EXCEPTIONS = {
     SEMANTIC_PURE_OWNER_MANIFEST.resolve(): ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     OWNER_HISTORY_MANIFEST: OWNER_HISTORY_SDKS,
     EDITORIAL_PROVIDER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
+    KNOWLEDGE_VECTOR_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     WEB_FETCH_OWNER_MANIFEST: WEB_FETCH_OWNER_RUNTIME_SDKS | {"reqwest"},
     (INTEGRATION_HARNESS_DIR / "Cargo.toml").resolve(): {
         "neo4rs",
@@ -635,7 +639,7 @@ def acquisition_pure_owner_direct_sdk_allowed(file_path: Path, pattern: re.Patte
 
 def new_site_architect_owner_sdk_allowed(file_path: Path, pattern: re.Pattern[str]) -> bool:
     return exact_temporal_sdk_source_allowed(
-        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE}),
+        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE, KNOWLEDGE_VECTOR_SOURCE}),
         sdk_set=EDITORIAL_PROVIDER_SDKS,
     ) or exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=PURE_OWNER_RUNTIME_SOURCE_FILES,
@@ -820,6 +824,18 @@ def main() -> int:
             "trusted_owner_catalog",
         }):
             violations.append(f"editorial provider owner links unexpected local crate `{dependency}`")
+        vector_owner_closure, vector_owner_direct = workspace_dependency_closure(KNOWLEDGE_VECTOR_MANIFEST)
+        for dependency in sorted(vector_owner_closure & (
+            (DAG_PROVIDER_CRATES - {"knowledge_vector_core", "vector_qdrant"})
+            | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"temporal_worker", "temporal_gateway", "temporal_orchestrator", "editorial_core"}
+        )):
+            violations.append(f"knowledge vector owner links unrelated `{dependency}`")
+        if vector_owner_direct != {
+            "knowledge_vector_core", "operation_protocol", "temporal_owner_history",
+            "trusted_owner_catalog", "truth_domain",
+        }:
+            violations.append("knowledge vector owner must use only its exact narrow local dependencies")
         for manifest in (SEO_STEPS_PURE_OWNER_MANIFEST, TRUTH_PURE_OWNER_MANIFEST):
             pure_closure, _ = workspace_dependency_closure(manifest)
             for dependency in sorted(pure_closure & (
@@ -860,6 +876,36 @@ def main() -> int:
             violations.extend(generic_dag_source_failures(source, {
                 "postgres_store", "pg_runtime_ports", "graph_neo4j",
             }))
+        planning_closure, planning_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/planning_contracts/Cargo.toml"
+        )
+        if planning_direct != {
+            "contracts", "operation_protocol", "planning_domain", "primitives", "truth_domain",
+        }:
+            violations.append("planning contracts require only shared pure planning and wire contracts")
+        planning_domain_closure, planning_domain_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/planning_domain/Cargo.toml"
+        )
+        if planning_domain_direct != {"primitives"} or planning_domain_closure != {
+            "planning_domain", "primitives",
+        }:
+            violations.append("planning domain must remain independent of transport and providers")
+        for dependency in sorted(planning_closure & (
+            DAG_PROVIDER_CRATES | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"seo_steps", "temporal_worker", "temporal_orchestrator", "editorial_core"}
+        )):
+            violations.append(f"planning contract links unrelated `{dependency}`")
+        vector_core_closure, vector_core_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/knowledge_vector_core/Cargo.toml"
+        )
+        for dependency in sorted(vector_core_closure & (
+            NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME | {"postgres_store", "pg_runtime_ports",
+            "graph_neo4j", "runtime_composition", "infrastructure", "temporal_orchestrator",
+            "temporal_worker"}
+        )):
+            violations.append(f"knowledge vector effect core links unrelated `{dependency}`")
+        if vector_core_direct != {"truth_domain", "vector_qdrant", "voyage_api"}:
+            violations.append("knowledge vector effect core must link only its typed contract and provider adapters")
         infra_closure, infra_direct = workspace_dependency_closure(INFRA_MANIFEST)
         composition_closure, composition_direct = workspace_dependency_closure(COMPOSITION_MANIFEST)
         pg_runtime_closure, pg_runtime_direct = workspace_dependency_closure(PG_RUNTIME_MANIFEST)

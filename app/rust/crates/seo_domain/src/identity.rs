@@ -1,8 +1,28 @@
 use primitives::{context_key, errors::DomainError};
 
-use crate::artifact_identity::{canonical_scope_tuple, scope_signature};
+pub use truth_domain::site_scope::ValidatedSeoScope;
 
-const ALLOWED_APPLICANT_PROFILES: &[&str] = &["standard", "minor", "student", "family"];
+pub fn normalize_applicant_profile(value: &str) -> Result<String, DomainError> {
+    truth_domain::site_scope::normalize_applicant_profile(value)
+        .map_err(|error| validation_failure(error.to_string()))
+}
+
+pub fn derive_scope(
+    market: &str,
+    locale: &str,
+    country_code: &str,
+    visa_type: &str,
+    applicant_profile: &str,
+) -> Result<ValidatedSeoScope, DomainError> {
+    truth_domain::site_scope::derive_scope(
+        market,
+        locale,
+        country_code,
+        visa_type,
+        applicant_profile,
+    )
+    .map_err(|error| validation_failure(error.to_string()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedTruthIdentity {
@@ -11,17 +31,6 @@ pub struct ValidatedTruthIdentity {
     pub visa_subtype: String,
     pub citizenship_code: String,
     pub context_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedSeoScope {
-    pub market: String,
-    pub locale: String,
-    pub country_code: String,
-    pub visa_type: String,
-    pub applicant_profile: String,
-    pub raw_scope_tuple: String,
-    pub scope_signature: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,21 +50,6 @@ fn require_non_empty(value: &str, label: &str) -> Result<(), DomainError> {
         return Err(validation_failure(format!("{label} is required")));
     }
     Ok(())
-}
-
-pub fn normalize_applicant_profile(value: &str) -> Result<String, DomainError> {
-    let normalized = value.trim().to_ascii_lowercase();
-    if normalized.is_empty() {
-        return Err(validation_failure("SEO applicant_profile is required"));
-    }
-    if !ALLOWED_APPLICANT_PROFILES.contains(&normalized.as_str()) {
-        return Err(validation_failure(format!(
-            "unsupported applicant_profile `{}`; allowed: {}",
-            value.trim(),
-            ALLOWED_APPLICANT_PROFILES.join(", ")
-        )));
-    }
-    Ok(normalized)
 }
 
 pub fn normalize_optional_subtype(value: Option<&str>) -> Option<String> {
@@ -102,47 +96,6 @@ pub fn truth_identity_tuple(truth: &ValidatedTruthIdentity) -> String {
         "country_code={}|visa_family={}|visa_subtype={}|citizenship_code={}",
         truth.country_code, truth.visa_family, truth.visa_subtype, truth.citizenship_code
     )
-}
-
-pub fn derive_scope(
-    market: &str,
-    locale: &str,
-    country_code: &str,
-    visa_type: &str,
-    applicant_profile: &str,
-) -> Result<ValidatedSeoScope, DomainError> {
-    let market = market.trim().to_string();
-    let locale = locale.trim().to_string();
-    let country_code = country_code.trim().to_ascii_uppercase();
-    let visa_type = visa_type.trim().to_ascii_lowercase();
-    let applicant_profile = normalize_applicant_profile(applicant_profile)?;
-    require_non_empty(&market, "SEO market")?;
-    require_non_empty(&locale, "SEO locale")?;
-    require_non_empty(&country_code, "SEO country_code")?;
-    require_non_empty(&visa_type, "SEO visa_type")?;
-    let raw_scope_tuple = canonical_scope_tuple(&[
-        ("market", &market),
-        ("locale", &locale),
-        ("country_code", &country_code),
-        ("visa_type", &visa_type),
-        ("applicant_profile", &applicant_profile),
-    ]);
-    let scope_signature = scope_signature(&[
-        ("market", &market),
-        ("locale", &locale),
-        ("country_code", &country_code),
-        ("visa_type", &visa_type),
-        ("applicant_profile", &applicant_profile),
-    ]);
-    Ok(ValidatedSeoScope {
-        market,
-        locale,
-        country_code,
-        visa_type,
-        applicant_profile,
-        raw_scope_tuple,
-        scope_signature,
-    })
 }
 
 pub fn assert_scope_matches_context(

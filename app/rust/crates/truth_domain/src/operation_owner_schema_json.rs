@@ -23,6 +23,8 @@ use crate::operations::{
 };
 
 use crate::review_write_contract::TruthReviewWriteFailureV1;
+use crate::vector_candidates_contract::{CandidateMatchesV1, CandidateQueryV1};
+use crate::verified_support_contract::KnowledgeFailureV1;
 
 fn descriptor<T: JsonSchema>(
     artifact: &ArtifactSchema,
@@ -124,6 +126,327 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
         },
     }
     .seal(&contract)
+}
+
+/// Independent vector owner schema. Both the caller and native owner consume
+/// this exact descriptor generated from the same provider-free DTOs.
+pub fn knowledge_vector_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+
+    let contract = SearchCanonicalVectorCandidates::contract();
+    let query = PortId::from("query");
+    let matches = PortId::from("matches");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            query.clone(),
+            descriptor::<CandidateQueryV1>(&contract.inputs[&query], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            matches.clone(),
+            descriptor::<CandidateMatchesV1>(&contract.outputs[&matches], true)?,
+        )]),
+        failure: descriptor::<KnowledgeFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_candidate_query(bytes: &[u8]) -> Result<CandidateQueryV1, KnowledgeFailureV1> {
+    use crate::verified_support_contract::KnowledgeFailureV1 as Failure;
+
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::WireInvalid);
+    }
+    let query: CandidateQueryV1 = decode_unique_input(bytes).map_err(|_| Failure::WireInvalid)?;
+    query.validate()?;
+    Ok(query)
+}
+
+pub fn encode_candidate_matches(
+    query: &CandidateQueryV1,
+    matches: &CandidateMatchesV1,
+) -> Result<Vec<u8>, KnowledgeFailureV1> {
+    use crate::verified_support_contract::KnowledgeFailureV1 as Failure;
+
+    matches.validate_for(query)?;
+    let bytes = serde_json::to_vec(matches).map_err(|_| Failure::WireInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(Failure::ResultTooLarge);
+    }
+    Ok(bytes)
+}
+
+/// The native owner exports its own exact generated descriptor.
+pub fn encode_vector_search_catalog(
+    route: &operation_protocol::PinnedOwnerRouteV1,
+) -> Result<String, KnowledgeFailureV1> {
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+
+    let contract = SearchCanonicalVectorCandidates::contract();
+    let schema = knowledge_vector_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    serde_json::to_string(&serde_json::json!({
+        "schema_revision": 3,
+        "entries": [{
+            "contract": contract,
+            "route": route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": schema,
+        }],
+    }))
+    .map_err(|_| KnowledgeFailureV1::WireInvalid)
+}
+
+/// Revalidate stored typed bytes before returning an immutable receipt.
+pub fn decode_vector_search_result(
+    query: &CandidateQueryV1,
+    bytes: &[u8],
+) -> Result<CandidateMatchesV1, KnowledgeFailureV1> {
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(KnowledgeFailureV1::ResultTooLarge);
+    }
+    let matches: CandidateMatchesV1 =
+        decode_unique_input(bytes).map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    if encode_candidate_matches(query, &matches)? != bytes {
+        return Err(KnowledgeFailureV1::WireInvalid);
+    }
+    Ok(matches)
+}
+
+#[derive(Debug, Serialize)]
+pub struct VectorSearchReceiptV1<'a> {
+    pub grant_id: &'a str,
+    pub dispatch_execution_key: &'a str,
+    pub source_content_hash: &'a str,
+    pub result_sha256: &'a str,
+    pub result_content_hash: &'a str,
+    pub collection: &'a str,
+    pub embedding_model: &'a str,
+    pub rerank_model: &'a str,
+    pub embedding_call_tokens: &'a [u64],
+    pub rerank_call_tokens: &'a [u64],
+    pub calculated_cost_usd_micros: u64,
+}
+
+pub fn encode_vector_search_receipt(
+    receipt: &VectorSearchReceiptV1<'_>,
+) -> Result<Vec<u8>, KnowledgeFailureV1> {
+    let bytes = serde_json::to_vec(receipt).map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(KnowledgeFailureV1::ResultTooLarge);
+    }
+    Ok(bytes)
+}
+
+/// A checked exact input for the independent vector effect. This is not a
+/// send permit: the native owner must separately attest History, check the
+/// current grant and tariff, and commit its one-dispatch fence.
+pub struct PreparedVectorSearchV1 {
+    query: CandidateQueryV1,
+    source_bytes: usize,
+    source_hash: String,
+}
+
+impl PreparedVectorSearchV1 {
+    fn from_source(source: &[u8]) -> Result<Self, KnowledgeFailureV1> {
+        Ok(Self {
+            query: decode_candidate_query(source)?,
+            source_bytes: source.len(),
+            source_hash: operation_protocol::owner_content_hash(source),
+        })
+    }
+
+    pub fn query(&self) -> &CandidateQueryV1 {
+        &self.query
+    }
+
+    pub fn source_hash(&self) -> &str {
+        &self.source_hash
+    }
+
+    /// Check only the structural resource ceiling of an independently
+    /// loaded grant. Monetary admission remains a separate provider check.
+    pub fn check_resource_limits(
+        &self,
+        limits: &operation_protocol::OneStepResourceLimitsV1,
+    ) -> Result<(), KnowledgeFailureV1> {
+        if self.source_bytes > limits.max_admitted_source_bytes as usize
+            || limits.max_effect_dispatches != 1
+            || self.query.max_paid_requests()? > limits.max_provider_requests
+            || limits.currency_code != "USD"
+        {
+            return Err(KnowledgeFailureV1::ReadDenied);
+        }
+        Ok(())
+    }
+}
+
+/// ValidateOnly never acquires credentials, calls Qdrant or spends money.
+/// Gate A accepts an independent external typed query; Produced input will
+/// be enabled only with the separately verified composition admission.
+pub fn validate_vector_search_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, KnowledgeFailureV1> {
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+    use crate::verified_support_contract::KnowledgeFailureV1 as Failure;
+
+    request.validate_shape().map_err(|_| Failure::WireInvalid)?;
+    let contract = SearchCanonicalVectorCandidates::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::WireInvalid)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+        || request.external_inputs.len() != 1
+    {
+        return Err(Failure::WireInvalid);
+    }
+    let input = request
+        .external_inputs
+        .get(&PortId::from("query"))
+        .ok_or(Failure::WireInvalid)?;
+    PreparedVectorSearchV1::from_source(&input.payload)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request).map_err(|_| Failure::WireInvalid)
+}
+
+/// Check the actual invocation against the installed trusted route before
+/// the native effect owner attempts any external admission.
+pub fn prepare_vector_search_invocation(
+    invocation: &operation_protocol::OwnerInvocationV1,
+    routes: &operation_protocol::TrustedRouteCatalog,
+) -> Result<PreparedVectorSearchV1, KnowledgeFailureV1> {
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+    use crate::verified_support_contract::KnowledgeFailureV1 as Failure;
+    use operation_protocol::ArtifactBinding;
+
+    invocation
+        .verify_integrity(routes)
+        .map_err(|_| Failure::WireInvalid)?;
+    let contract = SearchCanonicalVectorCandidates::contract();
+    let checked = &invocation.checked_dispatch;
+    let port = PortId::from("query");
+    let bound = invocation
+        .bound_inputs
+        .get(&port)
+        .ok_or(Failure::WireInvalid)?;
+    if checked.operation != contract.reference
+        || checked.owner != contract.owner
+        || checked.effects != contract.effects
+        || checked.idempotency != contract.idempotency
+        || invocation.command_bytes != b"{}"
+        || invocation.bound_inputs.len() != 1
+        || !matches!(&bound.source, ArtifactBinding::External { artifact }
+            if artifact == &bound.artifact_id)
+        || bound.produced_evidence.is_some()
+        || bound.artifact.scope != checked.scope
+        || bound.artifact.schema != contract.inputs[&port]
+    {
+        return Err(Failure::WireInvalid);
+    }
+    PreparedVectorSearchV1::from_source(&bound.artifact.payload)
+}
+
+#[cfg(test)]
+mod vector_owner_wire_tests {
+    use super::*;
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, OneStepResourceLimitsV1,
+        OwnerValidationRequestV1, PlanHash, RunScope, TemporalExecutionIdentityV4,
+        OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    };
+
+    fn request(payload: &[u8]) -> OwnerValidationRequestV1 {
+        let contract = SearchCanonicalVectorCandidates::contract();
+        let scope = RunScope {
+            tenant_id: "tenant-1".into(),
+            run_id: "run-1".into(),
+        };
+        let query = PortId::from("query");
+        OwnerValidationRequestV1 {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                run_id: "parent-run".into(),
+            },
+            plan_hash: PlanHash("sealed".into()),
+            scope: scope.clone(),
+            instance: "search".into(),
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            command_bytes: b"{}".to_vec(),
+            input_schemas: contract.inputs.clone(),
+            external_inputs: BTreeMap::from([(
+                query.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.inputs[&query].clone(),
+                    scope,
+                    provenance: "independent-query".into(),
+                    payload: payload.to_vec(),
+                },
+            )]),
+            produced_input_ports: Default::default(),
+        }
+    }
+
+    #[test]
+    fn vector_validate_only_accepts_exact_input_without_provider() {
+        let request = request(br#"{"texts":["passport"]}"#);
+        let result = validate_vector_search_request(&request).unwrap();
+        result.verify_success(&request).unwrap();
+
+        let mut wrong = request.clone();
+        wrong.command_bytes = br#"{"model":"untrusted"}"#.to_vec();
+        assert!(validate_vector_search_request(&wrong).is_err());
+        let mut wrong = request.clone();
+        wrong.external_inputs.clear();
+        wrong.produced_input_ports.insert("query".into());
+        assert!(validate_vector_search_request(&wrong).is_err());
+        let mut wrong = request.clone();
+        wrong
+            .external_inputs
+            .get_mut(&"query".into())
+            .unwrap()
+            .payload = br#"{"texts":["x"],"texts":["y"]}"#.to_vec();
+        assert!(validate_vector_search_request(&wrong).is_err());
+    }
+
+    #[test]
+    fn exact_source_and_request_ceiling_cannot_be_replaced_by_caller_labels() {
+        let source = br#"{"texts":["passport","fee"]}"#;
+        let prepared = PreparedVectorSearchV1::from_source(source).unwrap();
+        assert_eq!(
+            prepared.source_hash(),
+            operation_protocol::owner_content_hash(source)
+        );
+        assert_eq!(prepared.query().max_paid_requests().unwrap(), 4);
+        let mut limits = OneStepResourceLimitsV1 {
+            max_admitted_source_bytes: source.len() as u32,
+            max_effect_dispatches: 1,
+            max_provider_requests: 4,
+            currency_code: "USD".into(),
+            max_charge_minor_units: 1,
+        };
+        assert!(prepared.check_resource_limits(&limits).is_ok());
+        limits.max_provider_requests = 3;
+        assert!(prepared.check_resource_limits(&limits).is_err());
+        limits.max_provider_requests = 4;
+        limits.max_admitted_source_bytes -= 1;
+        assert!(prepared.check_resource_limits(&limits).is_err());
+        limits.max_admitted_source_bytes += 1;
+        limits.max_effect_dispatches = 0;
+        assert!(prepared.check_resource_limits(&limits).is_err());
+    }
 }
 
 /// Structural descriptors for the independently installed PG read owner.

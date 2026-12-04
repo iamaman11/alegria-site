@@ -4,7 +4,12 @@
 //! Reconciliation mutates *PostgreSQL outbox state*, not the target projections.
 //! Other SQLx adapters can migrate into this owner as their dependencies allow.
 
+pub mod planning_navigation;
+pub mod planning_projection;
+pub mod planning_write;
 pub mod raw_snapshot_write;
+pub mod runtime_outbox_write;
+pub mod site_plan_commit;
 pub mod sqlx_adapter;
 pub mod sqlx_error;
 pub mod sqlx_outbox_adapter;
@@ -20,6 +25,7 @@ pub mod truth_source_fence;
 pub mod truth_source_observation;
 pub mod truth_source_registry;
 pub mod vector_projection_owner_v1;
+pub mod verified_support;
 pub mod verified_truth_commit;
 pub mod verified_truth_projection;
 pub mod verified_truth_state;

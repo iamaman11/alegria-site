@@ -15,7 +15,10 @@ use dataforseo_contracts::{
     SCHEMA_REVISION,
 };
 use reqwest::{Client, Url};
-use serde_json::{json, Value};
+use serde::Serialize;
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 const PROVIDER_ORIGIN: &str = "https://api.dataforseo.com/";
 const POST_PATH: &str = "v3/serp/google/organic/task_post";
@@ -374,6 +377,103 @@ pub(super) fn validated_output(
     Ok(result)
 }
 
+/// A deployment-owned price ceiling for the fixed Standard/normal request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StandardTariff {
+    pub normal_page_ceiling_usd_micros: u64,
+}
+
+/// The exact typed provider wire request. The number of potentially billed
+/// pages is bounded at the provider, not only after receiving its receipt.
+#[derive(Debug, Serialize)]
+struct StandardPostRequest<'a> {
+    keyword: &'a str,
+    language_code: &'a str,
+    location_code: i64,
+    depth: u32,
+    max_crawl_pages: u32,
+    priority: u8,
+}
+
+pub(super) struct PreparedStandardPost<'a> {
+    input: &'a DataForSeoGoogleOrganicSearchInputV1,
+    wire: StandardPostRequest<'a>,
+    pub maximum_quoted_cost_usd_micros: u64,
+}
+
+impl<'a> PreparedStandardPost<'a> {
+    pub(super) fn prepare(
+        input: &'a DataForSeoGoogleOrganicSearchInputV1,
+        tariff: StandardTariff,
+    ) -> Result<Self> {
+        dataforseo_contracts::validate_parameters_only(input, &input.scope)?;
+        // Provider pricing (checked 2026-12-04):
+        // https://dataforseo.com/pricing/google-serp/google-organic-serp-api
+        // Standard queue: $0.0006/page; documented Google search operators
+        // increase the price. Use a conservative full-price page ceiling
+        // and a multiplicative bound for each recognized operator, never
+        // assume discounts or refunds. The operator must independently
+        // verify the installed account tariff before enabling live calls.
+        ensure!(
+            tariff.normal_page_ceiling_usd_micros >= 600,
+            "DataForSEO verified Standard tariff missing or below documented base"
+        );
+        let pages = input.depth.div_ceil(10);
+        let keyword = input.keyword.to_ascii_lowercase();
+        let operator_names = [
+            "site:",
+            "inurl:",
+            "intitle:",
+            "intext:",
+            "filetype:",
+            "link:",
+            "define:",
+            "id:",
+            "info:",
+            "inanchor:",
+            "allinurl:",
+            "allintitle:",
+            "allintext:",
+            "allinanchor:",
+        ];
+        // Count each colon ending a recognized operator, even if preceded
+        // by punctuation. This is intentionally conservative about quoted
+        // operators; the same colon cannot count twice (e.g. allinurl:).
+        let operator_count = keyword
+            .match_indices(':')
+            .filter(|(index, _)| {
+                let prefix = &keyword[..=*index];
+                operator_names.iter().any(|name| prefix.ends_with(*name))
+            })
+            .count();
+        let multiplier = (0..operator_count).try_fold(1_u64, |cost, _| {
+            cost.checked_mul(5)
+                .context("DataForSEO keyword operator quote overflow")
+        })?;
+        let maximum_quoted_cost_usd_micros = tariff
+            .normal_page_ceiling_usd_micros
+            .checked_mul(u64::from(pages))
+            .and_then(|amount| amount.checked_mul(multiplier))
+            .context("DataForSEO maximum quote overflow")?;
+        ensure!(
+            maximum_quoted_cost_usd_micros <= input.max_cost_usd_micros,
+            "DataForSEO maximum quoted charge exceeds approved cap"
+        );
+        Ok(Self {
+            input,
+            wire: StandardPostRequest {
+                keyword: &input.keyword,
+                language_code: &input.language_code,
+                location_code: input.location_code,
+                depth: input.depth,
+                max_crawl_pages: pages,
+                priority: 1,
+            },
+            maximum_quoted_cost_usd_micros,
+        })
+    }
+}
+
 /// The only future live network client. It must be called strictly after a
 /// committed V2 paid ledger claim and a verified one-time operator grant.
 pub(super) struct LiveDataForSeoHttp {
@@ -388,6 +488,7 @@ impl LiveDataForSeoHttp {
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(18))
                 .build()?,
@@ -400,25 +501,24 @@ impl LiveDataForSeoHttp {
     /// The owner caller, not this HTTP primitive, owns durable SQL fencing.
     pub(super) async fn post_once(
         &self,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        prepared: &PreparedStandardPost<'_>,
     ) -> Result<PostedTask> {
         let url = self.origin.join(POST_PATH)?;
         let response = self
             .client
             .post(url)
             .basic_auth(&self.credentials.login, Some(&self.credentials.password))
-            .json(&vec![json!({
-                "keyword": input.keyword,
-                "language_code": input.language_code,
-                "location_code": input.location_code,
-                "depth": input.depth,
-                "priority": 1,
-            })])
+            .json(&[&prepared.wire])
             .send()
             .await?
             .error_for_status()?;
         let bytes = read_bounded(response, MAX_POST_BYTES).await?;
-        parse_post_receipt(&bytes, input)
+        let posted = parse_post_receipt(&bytes, prepared.input)?;
+        ensure!(
+            posted.reported_cost_usd_micros <= prepared.maximum_quoted_cost_usd_micros,
+            "DataForSEO provider charge exceeds verified tariff quote"
+        );
+        Ok(posted)
     }
 
     /// Safe GET-only continuation after a durable provider task ID exists.
@@ -481,6 +581,43 @@ mod tests {
     fn get() -> Vec<u8> {
         br#"{"status_code":20000,"tasks":[{"status_code":20000,"id":"11151548-1307-0066-0000-aecf8c56ea58","cost":0,"result":[{"items":[{"type":"organic","rank_group":1,"rank_absolute":3,"title":"Kitchens","url":"https://example.com/kitchens","description":"Sample"}]}]}]}"#
             .to_vec()
+    }
+
+    #[test]
+    fn standard_quote_bounds_provider_pages_and_search_operators_before_post() {
+        let mut input = query();
+        let tariff = StandardTariff {
+            normal_page_ceiling_usd_micros: 600,
+        };
+        input.depth = 11;
+        input.max_cost_usd_micros = 1199;
+        assert!(PreparedStandardPost::prepare(&input, tariff).is_err());
+        input.max_cost_usd_micros = 1200;
+        let prepared = PreparedStandardPost::prepare(&input, tariff).unwrap();
+        assert_eq!(prepared.maximum_quoted_cost_usd_micros, 1200);
+        let wire = serde_json::to_value(&prepared.wire).unwrap();
+        assert_eq!(wire["max_crawl_pages"], 2);
+        assert_eq!(wire["depth"], 11);
+        assert_eq!(wire["priority"], 1);
+        assert_eq!(wire.as_object().unwrap().len(), 6);
+
+        input.keyword = "[SITE:example.org] (allintitle:kitchens)".into();
+        input.max_cost_usd_micros = 29999;
+        assert!(PreparedStandardPost::prepare(&input, tariff).is_err());
+        input.max_cost_usd_micros = 30000;
+        assert_eq!(
+            PreparedStandardPost::prepare(&input, tariff)
+                .unwrap()
+                .maximum_quoted_cost_usd_micros,
+            30000
+        );
+        assert!(PreparedStandardPost::prepare(
+            &input,
+            StandardTariff {
+                normal_page_ceiling_usd_micros: 0
+            },
+        )
+        .is_err());
     }
 
     #[test]

@@ -30,6 +30,10 @@ PG_V3_E2E_HISTORY_TEST_BOUNDARIES = frozenset({
     # owner catalog, typed Start payload and real Temporal History. No
     # production owner, domain, or other integration file is exempted.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+    # Exact vector owner catalog and server History replay fixture only.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_knowledge_vector_owner_tests.rs",
+    # Exact native site plan catalog, typed result and History fixture only.
+    "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
     # Exact real Web owner denial/History replay fixture only.
     "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_native_web_owner_tests.rs",
     # Native exact Review request fixture: typed Start, catalog and receipt.
@@ -66,6 +70,10 @@ V3_TYPED_EFFECT_JSON_BOUNDARIES = frozenset({
 # from the previously permitted infrastructure/runtime adapter directories.
 # Explicit file grants keep new modules in these crates deny-by-default.
 EXTRACTED_OWNER_JSON_BOUNDARIES = frozenset({
+    # Existing PostgreSQL JSONB and Outbox wire boundaries moved from infrastructure.
+    "app/rust/crates/postgres_store/src/planning_projection.rs",
+    "app/rust/crates/postgres_store/src/planning_write.rs",
+    "app/rust/crates/postgres_store/src/planning_navigation.rs",
     # SQLx adapter serializes captured DataForSEO rows to their canonical
     # JSONB wire representation. No other new PG port file gets a free grant.
     "app/rust/crates/pg_runtime_ports/src/planning_ports.rs",
@@ -299,6 +307,7 @@ PURE_OWNER_LOCAL_JSON_BOUNDARIES = frozenset({
     # Temporal wire fixtures. No sibling business policy or protocol modules
     # gain permission to parse untrusted JSON.
     "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
+    "app/rust/crates/planning_contracts/src/operation_owner_schema_json.rs",
     "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_seo_steps_pure/src/main.rs",
     "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",

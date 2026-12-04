@@ -11,6 +11,7 @@ projection_contracts = { path = "../projection_contracts" }
 contracts = { path = "../contracts" }
 seo_domain = { path = "../seo_domain" }
 operation_protocol = { path = "../operation_protocol" }
+planning_contracts = { path = "../planning_contracts" }
 anyhow = { workspace = true }
 tokio = { workspace = true }
 prost = { workspace = true }
