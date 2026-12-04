@@ -41,13 +41,18 @@ class PgTruthReviewOwnerBoundaryTests(unittest.TestCase):
 
     def test_v1_truth_write_cannot_shed_atomic_review_reconcile(self) -> None:
         original = boundary.TRUTH_WRITE.read_text(encoding="utf-8")
-        self.assertEqual([], boundary.check_atomic_v1_truth_write(original))
-        altered = original.replace(
-            "reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id)",
-            "reconcile_truth_candidate_reviews(&pool, context_key, run_id)",
-            1,
-        )
-        self.assertTrue(boundary.check_atomic_v1_truth_write(altered))
+        owner = boundary.PG_TRUTH_MUTATION.read_text(encoding="utf-8")
+        self.assertEqual([], boundary.check_atomic_v1_truth_write(original, owner))
+        for old, new in [
+            ("reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id)",
+             "reconcile_truth_candidate_reviews(&pool, context_key, run_id)"),
+            ("stage_rule_point_deletes_in_tx(", "unsafe_projection_delete("),
+            ("    Ok(AppliedTruthRows {", "    tx.commit().await?;\n    Ok(AppliedTruthRows {"),
+        ]:
+            self.assertIn(old, owner)
+            self.assertTrue(boundary.check_atomic_v1_truth_write(
+                original, owner.replace(old, new, 1)
+            ))
         for old, new in [
             ("apply_verified_truth_state_in_tx(\n        &mut tx,",
              "apply_verified_truth_state_in_tx(\n        &mut other_tx,"),
@@ -55,10 +60,14 @@ class PgTruthReviewOwnerBoundaryTests(unittest.TestCase):
              "complete_step_execution_with_output_in_tx(\n        &mut other_tx,"),
             ("async fn apply_verified_truth_state_in_tx(",
              "async fn apply_verified_truth_state_in_tx_disabled("),
+            ("apply_verified_truth_rows_in_tx(\n        tx,",
+             "apply_verified_truth_rows_in_tx(\n        other_tx,"),
             ("    Ok(AppliedTruthState {", "    tx.commit().await?;\n    Ok(AppliedTruthState {"),
         ]:
             self.assertIn(old, original)
-            self.assertTrue(boundary.check_atomic_v1_truth_write(original.replace(old, new, 1)))
+            self.assertTrue(boundary.check_atomic_v1_truth_write(
+                original.replace(old, new, 1), owner
+            ))
 
     def test_canonical_reconcile_cannot_verify_truth_or_remove_snapshot_fence(self) -> None:
         original = boundary.RECONCILE_MIGRATION.read_text(encoding="utf-8")
