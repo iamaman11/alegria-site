@@ -67,8 +67,7 @@ fn candidate_from_payload(
 /// At most one embedding and one rerank per input text. The Qdrant read
 /// is separate; this bound counts paid Voyage requests only.
 pub fn max_paid_requests(query: &CandidateQueryV1) -> Result<u32> {
-    query.validate()?;
-    Ok(2 * query.texts.len() as u32)
+    Ok(query.max_paid_requests()?)
 }
 
 pub async fn execute_admitted_search(

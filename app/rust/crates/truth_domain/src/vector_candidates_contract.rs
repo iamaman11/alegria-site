@@ -82,6 +82,13 @@ pub fn valid_canonical_key(value: &str) -> bool {
 }
 
 impl CandidateQueryV1 {
+    /// Worst-case paid calls: one embedding and at most one rerank per text.
+    /// This does not attest provider pricing or authorize a send.
+    pub fn max_paid_requests(&self) -> Result<u32, KnowledgeFailureV1> {
+        self.validate()?;
+        Ok(2 * self.texts.len() as u32)
+    }
+
     pub fn validate(&self) -> Result<(), KnowledgeFailureV1> {
         let mut texts = BTreeSet::new();
         if self.texts.is_empty()
