@@ -351,7 +351,7 @@ struct CmsSqlCall<'a> {
 }
 
 impl CmsSqlCall<'_> {
-    async fn execute<T: DeserializeOwned + Send + Unpin>(
+    async fn execute<T: DeserializeOwned + Send + Unpin + 'static>(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         first: &[u8],
