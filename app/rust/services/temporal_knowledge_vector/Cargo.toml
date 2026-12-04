@@ -1,0 +1,22 @@
+[package]
+name = "temporal_knowledge_vector"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+anyhow = { workspace = true }
+knowledge_vector_core = { path = "../../crates/knowledge_vector_core" }
+futures = { workspace = true }
+operation_protocol = { path = "../../crates/operation_protocol" }
+sqlx = { workspace = true }
+temporal_owner_history = { path = "../../crates/temporal_owner_history" }
+temporalio-client = { workspace = true }
+temporalio-common = { workspace = true }
+temporalio-macros = { workspace = true }
+temporalio-sdk = { workspace = true }
+temporalio-workflow = { workspace = true }
+tokio = { workspace = true }
+trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
+truth_domain = { path = "../../crates/truth_domain" }
+url = { workspace = true }
+uuid = { workspace = true }

@@ -76,6 +76,39 @@ impl SearchBudget {
         Ok(cost)
     }
 
+    /// Recalculate a committed receipt from each call rather than trusting
+    /// aggregated token counts or a caller-provided total.
+    pub fn verify_usage(
+        &self,
+        query: &CandidateQueryV1,
+        embedding_tokens: &[u64],
+        rerank_tokens: &[u64],
+        expected_rerank_count: usize,
+        expected_cost: u64,
+    ) -> Result<SearchUsage> {
+        ensure!(
+            embedding_tokens.len() == query.texts.len()
+                && rerank_tokens.len() == expected_rerank_count
+                && rerank_tokens.len() <= query.texts.len(),
+            "Voyage receipt call count differs"
+        );
+        let mut meter = self.prepare(query, &self.embedding.model, &self.rerank.model)?;
+        for tokens in embedding_tokens {
+            meter.before_embedding()?;
+            meter.record_embedding(*tokens)?;
+        }
+        for tokens in rerank_tokens {
+            meter.before_rerank()?;
+            meter.record_rerank(*tokens)?;
+        }
+        let usage = meter.finish()?;
+        ensure!(
+            usage.cost_usd_micros == expected_cost,
+            "Voyage receipt cost differs"
+        );
+        Ok(usage)
+    }
+
     pub(crate) fn prepare(
         &self,
         query: &CandidateQueryV1,
@@ -221,6 +254,12 @@ mod tests {
         assert_eq!(usage.cost_usd_micros, 4);
         assert_eq!(usage.embedding_call_tokens, vec![7]);
         assert_eq!(usage.rerank_call_tokens, vec![12]);
+        assert_eq!(
+            budget.verify_usage(&query(), &[7], &[12], 1, 4).unwrap(),
+            usage
+        );
+        assert!(budget.verify_usage(&query(), &[7], &[12], 0, 4).is_err());
+        assert!(budget.verify_usage(&query(), &[7], &[12], 1, 5).is_err());
     }
 
     #[test]

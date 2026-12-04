@@ -5631,6 +5631,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "temporal_knowledge_vector"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "knowledge_vector_core",
+ "operation_protocol",
+ "sqlx",
+ "temporal_owner_history",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-macros",
+ "temporalio-sdk",
+ "temporalio-workflow",
+ "tokio",
+ "trusted_owner_catalog",
+ "truth_domain",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "temporal_orchestrator"
 version = "0.1.0"
 dependencies = [

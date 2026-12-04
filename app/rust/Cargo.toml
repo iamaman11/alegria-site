@@ -61,6 +61,7 @@ members = [
   "services/temporal_qdrant_effects",
   "services/temporal_dataforseo",
   "services/temporal_editorial_provider",
+  "services/temporal_knowledge_vector",
   "services/outbox_worker",
   "services/reconcile",
   "services/cli_tools",

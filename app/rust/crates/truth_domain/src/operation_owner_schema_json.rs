@@ -185,6 +185,67 @@ pub fn encode_candidate_matches(
     Ok(bytes)
 }
 
+/// The native owner exports its own exact generated descriptor.
+pub fn encode_vector_search_catalog(
+    route: &operation_protocol::PinnedOwnerRouteV1,
+) -> Result<String, KnowledgeFailureV1> {
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+
+    let contract = SearchCanonicalVectorCandidates::contract();
+    let schema = knowledge_vector_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    serde_json::to_string(&serde_json::json!({
+        "schema_revision": 3,
+        "entries": [{
+            "contract": contract,
+            "route": route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": schema,
+        }],
+    }))
+    .map_err(|_| KnowledgeFailureV1::WireInvalid)
+}
+
+/// Revalidate stored typed bytes before returning an immutable receipt.
+pub fn decode_vector_search_result(
+    query: &CandidateQueryV1,
+    bytes: &[u8],
+) -> Result<CandidateMatchesV1, KnowledgeFailureV1> {
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(KnowledgeFailureV1::ResultTooLarge);
+    }
+    let matches: CandidateMatchesV1 =
+        decode_unique_input(bytes).map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    if encode_candidate_matches(query, &matches)? != bytes {
+        return Err(KnowledgeFailureV1::WireInvalid);
+    }
+    Ok(matches)
+}
+
+#[derive(Debug, Serialize)]
+pub struct VectorSearchReceiptV1<'a> {
+    pub grant_id: &'a str,
+    pub dispatch_execution_key: &'a str,
+    pub source_content_hash: &'a str,
+    pub result_sha256: &'a str,
+    pub result_content_hash: &'a str,
+    pub collection: &'a str,
+    pub embedding_model: &'a str,
+    pub rerank_model: &'a str,
+    pub embedding_call_tokens: &'a [u64],
+    pub rerank_call_tokens: &'a [u64],
+    pub calculated_cost_usd_micros: u64,
+}
+
+pub fn encode_vector_search_receipt(
+    receipt: &VectorSearchReceiptV1<'_>,
+) -> Result<Vec<u8>, KnowledgeFailureV1> {
+    let bytes = serde_json::to_vec(receipt).map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(KnowledgeFailureV1::ResultTooLarge);
+    }
+    Ok(bytes)
+}
+
 /// A checked exact input for the independent vector effect. This is not a
 /// send permit: the native owner must separately attest History, check the
 /// current grant and tariff, and commit its one-dispatch fence.
