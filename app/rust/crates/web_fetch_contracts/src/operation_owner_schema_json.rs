@@ -401,8 +401,7 @@ mod tests {
     #[test]
     fn registration_selects_exact_page_and_rejects_ambiguous_crawl_receipt() {
         use crate::site_crawl::{
-            ArchivedCrawlPageV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
-            SiteCrawlResultV1,
+            ArchivedCrawlPageV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1, SiteCrawlResultV1,
         };
         use crate::WebPageSnapshotV1;
 
@@ -428,8 +427,7 @@ mod tests {
         );
         assert!(select_web_capture_v1(&page_request, &bytes, "foreign", url, &hash).is_err());
         assert!(
-            select_web_capture_v1(&page_request, &bytes, "tenant-a", url, &"d".repeat(64))
-                .is_err()
+            select_web_capture_v1(&page_request, &bytes, "tenant-a", url, &"d".repeat(64)).is_err()
         );
         let crawl_request = parse(&WebSiteCrawlV1::contract().reference, &crawl()).unwrap();
         let captured = ArchivedCrawlPageV1 {
