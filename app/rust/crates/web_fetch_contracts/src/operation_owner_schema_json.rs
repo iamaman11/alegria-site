@@ -249,6 +249,70 @@ pub fn decode_web_result_bytes(
     }
 }
 
+/// An exact page selected from a typed, committed Web result. Selection
+/// alone does not establish the result's provenance or the archive's integrity.
+/// The native registration owner must independently attest both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectedWebCaptureV1 {
+    Page(crate::WebPageSnapshotV1),
+    Crawl {
+        tenant_id: String,
+        page: crate::site_crawl::ArchivedCrawlPageV1,
+    },
+}
+
+/// The request must come from the original authenticated Web execution,
+/// not from the new registration caller. Both operations remain independent.
+pub fn select_web_capture_v1(
+    request: &WebRequestV1,
+    result_bytes: &[u8],
+    tenant_id: &str,
+    source_url: &str,
+    content_hash: &str,
+) -> Result<SelectedWebCaptureV1, WebPreflightError> {
+    if tenant_id.is_empty()
+        || source_url.is_empty()
+        || content_hash.len() != 64
+        || !content_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(WebPreflightError::InvalidInput);
+    }
+    match decode_web_result_bytes(request, result_bytes)? {
+        WebResultV1::Page(page) => {
+            if page.tenant_id != tenant_id {
+                return Err(WebPreflightError::TenantMismatch);
+            }
+            if page.source_url != source_url
+                || page.content_hash != content_hash
+                || page.body_bytes == 0
+            {
+                return Err(WebPreflightError::InvalidInput);
+            }
+            Ok(SelectedWebCaptureV1::Page(page))
+        }
+        WebResultV1::Crawl(result) => {
+            if result.tenant_id != tenant_id {
+                return Err(WebPreflightError::TenantMismatch);
+            }
+            let mut matching = result.pages.into_iter().filter(|page| {
+                page.target.url == source_url
+                    && page.content_hash == content_hash
+                    && page.body_bytes > 0
+            });
+            let page = matching.next().ok_or(WebPreflightError::InvalidInput)?;
+            if matching.next().is_some() {
+                return Err(WebPreflightError::InvalidInput);
+            }
+            Ok(SelectedWebCaptureV1::Crawl {
+                tenant_id: result.tenant_id,
+                page,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +396,86 @@ mod tests {
             decode_web_request(&site, duplicate, &scope()),
             Err(WebPreflightError::InvalidInput)
         );
+    }
+
+    #[test]
+    fn registration_selects_exact_page_and_rejects_ambiguous_crawl_receipt() {
+        use crate::site_crawl::{
+            ArchivedCrawlPageV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
+            SiteCrawlResultV1,
+        };
+        use crate::WebPageSnapshotV1;
+
+        let hash = "a".repeat(64);
+        let url = "https://example.org/";
+        let page_request = parse(&WebPublicPageFetchV1::contract().reference, &page()).unwrap();
+        let snapshot = WebPageSnapshotV1 {
+            tenant_id: "tenant-a".into(),
+            snapshot_key: "snapshot".into(),
+            evidence_key: "evidence".into(),
+            source_url: url.into(),
+            final_url: url.into(),
+            content_hash: hash.clone(),
+            captured_at_utc: "2026-12-04T00:00:00Z".into(),
+            body_bytes: 10,
+            robots_evidence_hash: "b".repeat(64),
+            redirect_chain_hash: "c".repeat(64),
+        };
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        assert_eq!(
+            select_web_capture_v1(&page_request, &bytes, "tenant-a", url, &hash).unwrap(),
+            SelectedWebCaptureV1::Page(snapshot)
+        );
+        assert!(select_web_capture_v1(&page_request, &bytes, "foreign", url, &hash).is_err());
+        assert!(
+            select_web_capture_v1(&page_request, &bytes, "tenant-a", url, &"d".repeat(64))
+                .is_err()
+        );
+        let crawl_request = parse(&WebSiteCrawlV1::contract().reference, &crawl()).unwrap();
+        let captured = ArchivedCrawlPageV1 {
+            target: CrawlTargetV1 {
+                url: url.into(),
+                depth: 0,
+            },
+            final_url: url.into(),
+            captured_at_unix_millis: 1,
+            snapshot_key: "snapshot".into(),
+            evidence_key: "evidence".into(),
+            content_hash: hash.clone(),
+            body_bytes: 10,
+            robots_evidence_hash: "b".repeat(64),
+            redirect_chain_hash: "c".repeat(64),
+        };
+        let mut result = SiteCrawlResultV1 {
+            tenant_id: "tenant-a".into(),
+            pages: vec![captured.clone()],
+            progress: CrawlProgressV1 {
+                attempted_pages: 1,
+                observed_body_bytes: 10,
+                elapsed_millis: 1,
+                queued_pages: 0,
+            },
+            stop: CrawlStopV1::FrontierExhausted,
+        };
+        let bytes = serde_json::to_vec(&result).unwrap();
+        assert_eq!(
+            select_web_capture_v1(&crawl_request, &bytes, "tenant-a", url, &hash).unwrap(),
+            SelectedWebCaptureV1::Crawl {
+                tenant_id: "tenant-a".into(),
+                page: captured.clone(),
+            }
+        );
+        result.pages.push(captured);
+        result.progress.attempted_pages = 2;
+        result.progress.observed_body_bytes = 20;
+        assert!(select_web_capture_v1(
+            &crawl_request,
+            &serde_json::to_vec(&result).unwrap(),
+            "tenant-a",
+            url,
+            &hash,
+        )
+        .is_err());
     }
 
     #[test]
