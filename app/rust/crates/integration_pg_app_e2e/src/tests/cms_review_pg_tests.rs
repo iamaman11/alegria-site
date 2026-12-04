@@ -159,7 +159,7 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     let pool = &pg.pool;
     sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
         .execute(pool).await.unwrap();
-    sqlx::raw_sql(r#"
+    sqlx::raw_sql(r###"
         INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
             VALUES ('native-cms-context','ZZ','tourist','BY');
         INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
@@ -189,7 +189,7 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
             page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status,published_at)
             VALUES ('native-cms-page','native-cms-scope','/review/','en','country_hub_page',
                 'informational','native-cms-document','native-cms-live','published',now());
-    "#).execute(pool).await.unwrap();
+    "###).execute(pool).await.unwrap();
     // Real normalized wire DTO; still a private SQL transaction test.
     let draft: EditorialDraftInputV1 = serde_json::from_slice(
         br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
