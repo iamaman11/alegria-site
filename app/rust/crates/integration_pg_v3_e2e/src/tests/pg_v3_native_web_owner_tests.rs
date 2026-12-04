@@ -575,7 +575,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(read(locator_bytes.clone(),&tenant).fetch_one(&owner_pool).await.is_err());
 
         use postgres_store::raw_snapshot_write::{
-            insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,
+            insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime,
         };
         let register_child_run=Uuid::new_v4().to_string();
         let register_dispatch=operation_protocol::owner_content_hash(register_child_run.as_bytes());
@@ -599,6 +599,11 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             content_md:quote,content_hash:&quote_hash,
         }];
         let write=RawSnapshotWrite{
+            captured_at:if operation=="web.public_page.fetch" {
+                RawSnapshotTime::CapturedUtc("2026-12-04T00:00:00Z")
+            } else {
+                RawSnapshotTime::CapturedUnixMillis(1)
+            },
             source_url:"https://example.org/",domain:"example.org",dtype:"organic_competitor",
             status_code:200,content_type:"text/html",final_url:"https://example.org/",
             redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
@@ -762,6 +767,12 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert_eq!(hash,snapshot.content_hash);
     assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
     assert_eq!(html.len(),snapshot.body_bytes as usize);
+    let exact_time:bool=sqlx::query_scalar(
+        "SELECT snapshot_at=$2::text::timestamptz AND crawled_at=snapshot_at
+         FROM raw.pages WHERE id=$1")
+        .bind(record.page_id).bind(&snapshot.captured_at_utc)
+        .fetch_one(&pg.pool).await.unwrap();
+    assert!(exact_time,"registration must preserve original capture time");
     let (receipt_id,page_id,sections,child_run,dispatch):(Uuid,i64,Vec<i64>,String,String)=sqlx::query_as(
         "SELECT receipt_id,page_id,section_ids,child_run,dispatch_key
          FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")

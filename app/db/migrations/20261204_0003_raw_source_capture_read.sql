@@ -206,7 +206,7 @@ CREATE FUNCTION pipeline.record_raw_source_registration_v1(
 RETURNS TABLE(receipt_id UUID,page_id BIGINT,section_ids BIGINT[],final_url TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE c RECORD;r RECORD;p RECORD;v_input JSONB;v_capture JSONB;v_page JSONB;
-    v_source_sha TEXT;v_sections BIGINT[];v_final_url TEXT;
+    v_source_sha TEXT;v_sections BIGINT[];v_final_url TEXT;v_captured_at TIMESTAMPTZ;
 BEGIN
     IF p_child_run IS NULL OR octet_length(p_child_run) NOT BETWEEN 1 AND 128
        OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
@@ -256,11 +256,22 @@ BEGIN
             AND page->>'content_hash'=v_input->>'content_hash';
     END IF;
     v_final_url:=v_page->>'final_url';
+    IF c.capture_operation='web.public_page.fetch' THEN
+        IF v_page->>'captured_at_utc' IS NULL OR right(v_page->>'captured_at_utc',1)<>'Z'
+        THEN RAISE EXCEPTION 'Raw source capture UTC timestamp missing' USING ERRCODE='AV001'; END IF;
+        v_captured_at:=(v_page->>'captured_at_utc')::timestamptz;
+    ELSE
+        v_captured_at:=to_timestamp((v_page->>'captured_at_unix_millis')::bigint::double precision / 1000);
+    END IF;
+    IF v_captured_at IS NULL OR NOT isfinite(v_captured_at) OR v_captured_at>clock_timestamp()
+    THEN RAISE EXCEPTION 'Raw source capture timestamp denied' USING ERRCODE='AV001'; END IF;
     SELECT rp.*,rp.xmin AS write_xid INTO p FROM raw.pages rp WHERE rp.id=p_page_id FOR UPDATE;
     IF NOT FOUND OR p.write_xid IS DISTINCT FROM pg_current_xact_id()::xid
        OR p.tenant_id IS DISTINCT FROM p_tenant
        OR p.url IS DISTINCT FROM v_input->>'source_url'
        OR p.final_url IS DISTINCT FROM v_final_url
+       OR p.snapshot_at IS DISTINCT FROM v_captured_at
+       OR p.crawled_at IS DISTINCT FROM v_captured_at
        OR p.content_hash IS DISTINCT FROM v_input->>'content_hash'
        OR p.raw_html IS NULL OR octet_length(p.raw_html) NOT BETWEEN 1 AND 2097152
        OR p.raw_html_bytes IS DISTINCT FROM octet_length(p.raw_html)

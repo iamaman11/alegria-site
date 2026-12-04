@@ -352,6 +352,7 @@ pub async fn save_crawled_html(
     let inserted = postgres_store::raw_snapshot_write::insert_raw_snapshot_in_tx(
         &mut tx,
         &postgres_store::raw_snapshot_write::RawSnapshotWrite {
+            captured_at: postgres_store::raw_snapshot_write::RawSnapshotTime::ObservedNow,
             source_url,
             domain: &domain,
             dtype,

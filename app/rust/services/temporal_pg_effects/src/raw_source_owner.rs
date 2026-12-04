@@ -16,7 +16,9 @@ use operation_protocol::{
     OWNER_OPERATION_CHILD_TYPE_V1, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 use postgres_store::{
-    raw_snapshot_write::{insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotWrite},
+    raw_snapshot_write::{
+        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotTime, RawSnapshotWrite,
+    },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
@@ -501,7 +503,7 @@ impl RawSourceOwner {
             let selected = self.capture(&mut tx, &row, &input, tenant).await?;
             let root = self.archive_root.clone();
             let locator = input.clone();
-            let (archive, prepared) = tokio::task::spawn_blocking(move || {
+            let (archive, prepared, captured_at) = tokio::task::spawn_blocking(move || {
                 let archive = web_capture_archive::read_selected_capture_v1(&root, &selected)
                     .map_err(|_| Failure::ArchiveUnavailable)?;
                 let html =
@@ -523,7 +525,11 @@ impl RawSourceOwner {
                 let prepared = prepare_raw_source_registration_v1(
                     &locator, url, final_url, hash, length, html,
                 )?;
-                Ok::<_, Failure>((archive, prepared))
+                let captured_at = match selected {
+                    SelectedWebCaptureV1::Page(page) => Ok(page.captured_at_utc),
+                    SelectedWebCaptureV1::Crawl { page, .. } => Err(page.captured_at_unix_millis),
+                };
+                Ok::<_, Failure>((archive, prepared, captured_at))
             })
             .await
             .map_err(|_| terminal(Failure::ArchiveUnavailable))?
@@ -567,6 +573,10 @@ impl RawSourceOwner {
                     domain: &prepared.domain,
                     dtype: "unclassified",
                     status_code: i32::from(evidence.status_code),
+                    captured_at: match &captured_at {
+                        Ok(utc) => RawSnapshotTime::CapturedUtc(utc),
+                        Err(millis) => RawSnapshotTime::CapturedUnixMillis(*millis),
+                    },
                     content_type: &evidence.content_type,
                     final_url: &prepared.final_url,
                     redirect_chain: &evidence.visited_urls,

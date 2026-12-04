@@ -17,6 +17,15 @@ pub struct RawSectionWrite<'a> {
     pub content_hash: &'a str,
 }
 
+/// Acquisition time is separate from transaction time. An archived page
+/// must retain its observed timestamp when registered days or years later.
+#[derive(Debug, Clone, Copy)]
+pub enum RawSnapshotTime<'a> {
+    ObservedNow,
+    CapturedUtc(&'a str),
+    CapturedUnixMillis(u64),
+}
+
 /// JSONB storage projections are typed serialization inputs; the database
 /// adapter has no arbitrary JSON business interface.
 pub struct RawSnapshotWrite<'a, R, O, C> {
@@ -24,6 +33,7 @@ pub struct RawSnapshotWrite<'a, R, O, C> {
     pub domain: &'a str,
     pub dtype: &'a str,
     pub status_code: i32,
+    pub captured_at: RawSnapshotTime<'a>,
     pub content_type: &'a str,
     pub final_url: &'a str,
     pub redirect_chain: &'a [String],
@@ -79,13 +89,27 @@ where
         }
     }
 
+    let (utc, millis) = match input.captured_at {
+        RawSnapshotTime::ObservedNow => (None, None),
+        RawSnapshotTime::CapturedUtc(value) if value.ends_with('Z') && value.len() <= 40 => {
+            (Some(value), None)
+        }
+        RawSnapshotTime::CapturedUnixMillis(value) if value > 0 => (
+            None,
+            Some(i64::try_from(value).map_err(|_| invalid("invalid capture timestamp"))?),
+        ),
+        _ => return Err(invalid("invalid capture timestamp")),
+    };
     let content_hash = content_hash_v1(input.raw_html);
     let page_id: i64 = sqlx::query_scalar(
         "INSERT INTO raw.pages
-         (url, domain, dtype, status_code, content_type, crawled_at, final_url, redirect_chain, robots_trace,
+         (url, domain, dtype, status_code, content_type, crawled_at, snapshot_at, final_url, redirect_chain, robots_trace,
           source_observation, title, meta_desc, canonical, word_count, content, raw_html, raw_html_bytes,
           content_hash, processed)
-         VALUES ($1, $2, $3, $4, $5, now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false)
+         SELECT $1, $2, $3, $4, $5, observed, observed, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false
+         FROM (SELECT coalesce($18::text::timestamptz,
+                     to_timestamp($19::bigint::double precision / 1000), now()) AS observed) t
+         WHERE isfinite(observed) AND observed <= clock_timestamp()
          RETURNING id",
     )
     .bind(input.source_url)
@@ -105,6 +129,8 @@ where
     .bind(input.raw_html)
     .bind(body_bytes)
     .bind(&content_hash)
+    .bind(utc)
+    .bind(millis)
     .fetch_one(&mut **tx)
     .await
     .map_err(classify_sqlx)?;

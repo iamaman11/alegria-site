@@ -1245,6 +1245,7 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
     let mut tx = postgres.pool.begin().await.unwrap();
     let invalid_sections = [section];
     let invalid = RawSnapshotWrite {
+        captured_at: postgres_store::raw_snapshot_write::RawSnapshotTime::ObservedNow,
         source_url: url,
         domain: "raw-registration.example.test",
         dtype: "organic_competitor",
