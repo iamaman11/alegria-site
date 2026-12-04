@@ -94,6 +94,8 @@ mod tests {
         NativePageCaptureV1 {
             checked_transport: WebFetchTransportResultV1 {
                 final_url: request.source_url.clone(),
+                status_code: 200,
+                content_type: "text/html".into(),
                 content_hash: blake3::hash(bytes).to_hex().to_string(),
                 validated_redirects: 0,
                 decoded_body_bytes: bytes.len() as u64,

@@ -42,6 +42,8 @@ pub fn check_archive_root(root: &Path) -> io::Result<()> {
 #[serde(deny_unknown_fields)]
 pub struct ReadSourceEvidenceV1 {
     pub revision: u16,
+    pub status_code: u16,
+    pub content_type: String,
     pub visited_urls: Vec<String>,
     pub robots_by_url: std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
 }
@@ -139,8 +141,17 @@ fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedA
         .map_err(|_| invalid_data("invalid robots evidence"))?;
     let redirects = serde_json::to_vec(&evidence.visited_urls)
         .map_err(|_| invalid_data("invalid redirect evidence"))?;
+    let mime = evidence
+        .content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     if canonical != bytes
         || evidence.revision != 1
+        || !(200..=299).contains(&evidence.status_code)
+        || (mime != "text/html" && mime != "application/xhtml+xml")
         || evidence.visited_urls.first().map(String::as_str) != Some(snapshot.source_url)
         || evidence.visited_urls.last().map(String::as_str) != Some(snapshot.final_url)
         || evidence.robots_by_url.len() != evidence.visited_urls.len()

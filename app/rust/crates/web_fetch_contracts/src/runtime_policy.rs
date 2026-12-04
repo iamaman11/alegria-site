@@ -157,6 +157,8 @@ pub trait WebFetchOwnerTransportV1 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebFetchTransportResultV1 {
     pub final_url: String,
+    pub status_code: u16,
+    pub content_type: String,
     pub content_hash: String,
     pub validated_redirects: u8,
     pub decoded_body_bytes: u64,
@@ -449,6 +451,8 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                     .ok_or(RuntimeWebFetchError::InvalidContentHash)?;
                 return Ok(WebFetchTransportResultV1 {
                     final_url: target,
+                    status_code: response.status_code,
+                    content_type: response.content_type,
                     content_hash,
                     validated_redirects: redirect_number,
                     decoded_body_bytes: response.decoded_body_bytes,

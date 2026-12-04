@@ -31,6 +31,8 @@ pub struct StoredPageBytesV1 {
 #[serde(deny_unknown_fields)]
 struct SourceEvidenceV1<'a> {
     revision: u16,
+    status_code: u16,
+    content_type: &'a str,
     visited_urls: &'a [String],
     robots_by_url:
         &'a std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
@@ -86,6 +88,8 @@ pub fn persist_captured_html_v1(
     let redirect_chain_hash = blake3::hash(&redirect_bytes).to_hex().to_string();
     let evidence = SourceEvidenceV1 {
         revision: 1,
+        status_code: result.status_code,
+        content_type: &result.content_type,
         visited_urls: &result.visited_urls,
         robots_by_url: &capture.robots_by_url,
     };
@@ -273,6 +277,8 @@ mod tests {
         NativePageCaptureV1 {
             checked_transport: WebFetchTransportResultV1 {
                 final_url: "https://www.example.com/".to_owned(),
+                status_code: 200,
+                content_type: "text/html".into(),
                 content_hash: blake3::hash(bytes).to_hex().to_string(),
                 validated_redirects: 0,
                 decoded_body_bytes: bytes.len() as u64,
@@ -389,6 +395,8 @@ mod tests {
         let verified = read(&snapshot).unwrap();
         assert_eq!(verified.html(), page.html_bytes);
         assert_eq!(verified.evidence().visited_urls, vec![url.clone()]);
+        assert_eq!(verified.evidence().status_code, 200);
+        assert_eq!(verified.evidence().content_type, "text/html");
         assert_eq!(verified.evidence().robots_by_url[&url].status_code, 404);
         snapshot.tenant_id = "foreign".into();
         assert!(read(&snapshot).is_err());
