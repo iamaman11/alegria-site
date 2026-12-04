@@ -49,7 +49,10 @@ impl std::error::Error for PaidFailure {}
 
 impl PaidFailure {
     pub(super) fn retryable(self) -> bool {
-        matches!(self, Self::Pending | Self::ReadUnavailable | Self::LedgerUnavailable)
+        matches!(
+            self,
+            Self::Pending | Self::ReadUnavailable | Self::LedgerUnavailable
+        )
     }
 
     fn from_sql(error: sqlx::Error) -> Self {
@@ -57,15 +60,21 @@ impl PaidFailure {
             sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001") => {
                 Self::AdmissionDenied
             }
-            sqlx::Error::Database(db) if db.code().as_deref() == Some("P0002") => {
-                Self::Pending
-            }
+            sqlx::Error::Database(db) if db.code().as_deref() == Some("P0002") => Self::Pending,
             sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
                 Self::LedgerUnavailable
             }
-            sqlx::Error::Database(db) if db.code().is_some_and(|code|
-                code.starts_with("08") || matches!(code.as_ref(), "40001" | "40003" | "40P01" | "55P03" | "57P01" | "57P02" | "57P03")
-            ) => Self::LedgerUnavailable,
+            sqlx::Error::Database(db)
+                if db.code().is_some_and(|code| {
+                    code.starts_with("08")
+                        || matches!(
+                            code.as_ref(),
+                            "40001" | "40003" | "40P01" | "55P03" | "57P01" | "57P02" | "57P03"
+                        )
+                }) =>
+            {
+                Self::LedgerUnavailable
+            }
             _ => Self::EvidenceInvalid,
         }
     }
@@ -113,9 +122,10 @@ fn result_from_provider(
     post: &PostedTask,
     complete: &CompletedTask,
 ) -> Result<(OwnerResultV1, i64), PaidFailure> {
-    let output = validated_output(input, post, complete)
-        .map_err(|_| PaidFailure::EvidenceInvalid)?;
-    let cost = output.provider_reported_cost_usd_micros
+    let output =
+        validated_output(input, post, complete).map_err(|_| PaidFailure::EvidenceInvalid)?;
+    let cost = output
+        .provider_reported_cost_usd_micros
         .and_then(|amount| i64::try_from(amount).ok())
         .ok_or(PaidFailure::EvidenceInvalid)?;
     let payload = serde_json::to_vec(&output).map_err(|_| PaidFailure::EvidenceInvalid)?;
@@ -133,7 +143,9 @@ fn result_from_provider(
         )]),
         receipt_bytes: payload,
     };
-    if serde_json::to_vec(&result).map_err(|_| PaidFailure::EvidenceInvalid)?.len()
+    if serde_json::to_vec(&result)
+        .map_err(|_| PaidFailure::EvidenceInvalid)?
+        .len()
         > MAX_LEDGER_RECEIPT_BYTES
     {
         return Err(PaidFailure::EvidenceInvalid);
@@ -146,8 +158,8 @@ fn verify_evidence(
     dispatch_key: &str,
     evidence: StoredEvidence,
 ) -> Result<VerifiedEvidence, PaidFailure> {
-    let post = parse_post_receipt(&evidence.post_raw, input)
-        .map_err(|_| PaidFailure::EvidenceInvalid)?;
+    let post =
+        parse_post_receipt(&evidence.post_raw, input).map_err(|_| PaidFailure::EvidenceInvalid)?;
     if post.task_id != evidence.task_id
         || i64::try_from(post.reported_cost_usd_micros).ok() != Some(evidence.post_cost)
     {
@@ -188,7 +200,11 @@ pub(super) struct PaidRuntime {
 
 impl PaidRuntime {
     pub(super) fn new(pool: PgPool, provider: LiveDataForSeoHttp, tariff: StandardTariff) -> Self {
-        Self { pool, provider, tariff }
+        Self {
+            pool,
+            provider,
+            tariff,
+        }
     }
 
     async fn evidence(
@@ -217,16 +233,15 @@ impl PaidRuntime {
         cap: u64,
     ) -> Result<Claim, PaidFailure> {
         let mut tx = self.pool.begin().await.map_err(PaidFailure::from_sql)?;
-        let state: String = sqlx::query_scalar(
-            "SELECT pipeline.begin_dataforseo_paid_owner_v2($1,$2,$3,$4)",
-        )
-        .bind(admission)
-        .bind(&invocation.command_bytes)
-        .bind(&invocation.checked_dispatch.execution_key)
-        .bind(i64::try_from(cap).map_err(|_| PaidFailure::BudgetDenied)?)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(PaidFailure::from_sql)?;
+        let state: String =
+            sqlx::query_scalar("SELECT pipeline.begin_dataforseo_paid_owner_v2($1,$2,$3,$4)")
+                .bind(admission)
+                .bind(&invocation.command_bytes)
+                .bind(&invocation.checked_dispatch.execution_key)
+                .bind(i64::try_from(cap).map_err(|_| PaidFailure::BudgetDenied)?)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(PaidFailure::from_sql)?;
         // A failed/ambiguous COMMIT may leave an unknown attempt, but cannot
         // supply a send permit. A replay must read the same durable ledger.
         tx.commit().await.map_err(PaidFailure::from_sql)?;
@@ -247,17 +262,25 @@ impl PaidRuntime {
         }
         let prepared = PreparedStandardPost::prepare(&input, self.tariff)
             .map_err(|_| PaidFailure::BudgetDenied)?;
-        match self.begin(admission, invocation, input.max_cost_usd_micros).await? {
+        match self
+            .begin(admission, invocation, input.max_cost_usd_micros)
+            .await?
+        {
             Claim::Unknown => Err(PaidFailure::OutcomeUnknown),
             Claim::Posted | Claim::Confirmed => {
-                let evidence = self.evidence(admission, invocation, &input).await?
+                let evidence = self
+                    .evidence(admission, invocation, &input)
+                    .await?
                     .ok_or(PaidFailure::EvidenceInvalid)?;
                 self.resume(admission, invocation, &input, evidence).await
             }
             Claim::Started => {
                 // Only this committed state grants one POST. No retry loop
                 // and no fixture substitution if the response is ambiguous.
-                let post = self.provider.post_once(&prepared).await
+                let post = self
+                    .provider
+                    .post_once(&prepared)
+                    .await
                     .map_err(|_| PaidFailure::OutcomeUnknown)?;
                 let recorded: bool = sqlx::query_scalar(
                     "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)",
@@ -267,15 +290,23 @@ impl PaidRuntime {
                 .bind(&invocation.checked_dispatch.execution_key)
                 .bind(&post.task_id)
                 .bind(&post.raw_bytes)
-                .bind(i64::try_from(post.reported_cost_usd_micros)
-                    .map_err(|_| PaidFailure::OutcomeUnknown)?)
+                .bind(
+                    i64::try_from(post.reported_cost_usd_micros)
+                        .map_err(|_| PaidFailure::OutcomeUnknown)?,
+                )
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|_| PaidFailure::OutcomeUnknown)?;
                 if !recorded {
                     return Err(PaidFailure::OutcomeUnknown);
                 }
-                self.resume(admission, invocation, &input, VerifiedEvidence::Posted(post)).await
+                self.resume(
+                    admission,
+                    invocation,
+                    &input,
+                    VerifiedEvidence::Posted(post),
+                )
+                .await
             }
         }
     }
@@ -296,7 +327,9 @@ impl PaidRuntime {
         let complete = match self.provider.get_posted(&post.task_id, input).await {
             Ok(TaskRead::Completed(complete)) => complete,
             Ok(TaskRead::Pending) => return Err(PaidFailure::Pending),
-            Err(error) if super::retryable_posted_get(&error) => return Err(PaidFailure::ReadUnavailable),
+            Err(error) if super::retryable_posted_get(&error) => {
+                return Err(PaidFailure::ReadUnavailable)
+            }
             Err(_) => return Err(PaidFailure::EvidenceInvalid),
         };
         let dispatch = &invocation.checked_dispatch.execution_key;
@@ -380,25 +413,49 @@ mod tests {
         let dispatch = "a".repeat(64);
         let mut evidence = posted();
         let VerifiedEvidence::Posted(post) = verify_evidence(&input, &dispatch, posted()).unwrap()
-        else { panic!("expected posted task") };
+        else {
+            panic!("expected posted task")
+        };
         let raw = br#"{"status_code":20000,"tasks":[{"status_code":20000,"id":"fixture-paid-task","cost":0,"result":[{"items":[{"type":"organic","rank_group":1,"title":"Source","url":"https://example.org/","description":"Discovery"}]}]}]}"#;
         let TaskRead::Completed(complete) = parse_get_response(raw, &post.task_id, &input).unwrap()
-        else { panic!("expected completed provider response") };
+        else {
+            panic!("expected completed provider response")
+        };
         let (result, cost) = result_from_provider(&input, &dispatch, &post, &complete).unwrap();
         evidence.result_raw = Some(raw.to_vec());
         evidence.output_bytes = Some(result.receipt_bytes.clone());
         evidence.receipt_bytes = Some(serde_json::to_vec(&result).unwrap());
         evidence.actual_cost = Some(cost);
-        let VerifiedEvidence::Confirmed(replayed) = verify_evidence(&input, &dispatch, StoredEvidence {
-            task_id:evidence.task_id.clone(),post_raw:evidence.post_raw.clone(),post_cost:evidence.post_cost,
-            result_raw:evidence.result_raw.clone(),output_bytes:evidence.output_bytes.clone(),
-            receipt_bytes:evidence.receipt_bytes.clone(),actual_cost:evidence.actual_cost,
-        }).unwrap() else { panic!("expected confirmed") };
-        assert_eq!(serde_json::to_vec(&replayed).unwrap(),serde_json::to_vec(&result).unwrap());
-        evidence.actual_cost = Some(cost-1);
-        assert!(matches!(verify_evidence(&input,&dispatch,evidence),Err(PaidFailure::EvidenceInvalid)));
+        let VerifiedEvidence::Confirmed(replayed) = verify_evidence(
+            &input,
+            &dispatch,
+            StoredEvidence {
+                task_id: evidence.task_id.clone(),
+                post_raw: evidence.post_raw.clone(),
+                post_cost: evidence.post_cost,
+                result_raw: evidence.result_raw.clone(),
+                output_bytes: evidence.output_bytes.clone(),
+                receipt_bytes: evidence.receipt_bytes.clone(),
+                actual_cost: evidence.actual_cost,
+            },
+        )
+        .unwrap() else {
+            panic!("expected confirmed")
+        };
+        assert_eq!(
+            serde_json::to_vec(&replayed).unwrap(),
+            serde_json::to_vec(&result).unwrap()
+        );
+        evidence.actual_cost = Some(cost - 1);
+        assert!(matches!(
+            verify_evidence(&input, &dispatch, evidence),
+            Err(PaidFailure::EvidenceInvalid)
+        ));
         let mut partial = posted();
-        partial.actual_cost=Some(600);
-        assert!(matches!(verify_evidence(&input,&dispatch,partial),Err(PaidFailure::EvidenceInvalid)));
+        partial.actual_cost = Some(600);
+        assert!(matches!(
+            verify_evidence(&input, &dispatch, partial),
+            Err(PaidFailure::EvidenceInvalid)
+        ));
     }
 }
