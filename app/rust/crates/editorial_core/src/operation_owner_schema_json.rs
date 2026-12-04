@@ -1174,6 +1174,30 @@ pub fn publishing_candidate_hash(
     Ok(operation_protocol::owner_content_hash(&bytes))
 }
 
+/// Prepare the exact bounded storage locator. This has no filesystem effect.
+/// The runtime must independently establish admission and verify stored bytes.
+pub fn prepare_publishing_materialization(
+    candidate: &crate::publishing_contracts::RenderedCandidateV1,
+) -> Result<
+    crate::publishing_contracts::ReleaseArtifactV1,
+    crate::publishing_contracts::PublishingFailureV1,
+> {
+    use crate::publishing_contracts::{
+        validate_rendered_candidate, PublishingFailureV1 as F, ReleaseArtifactV1,
+    };
+    validate_rendered_candidate(candidate)?;
+    let candidate_hash = publishing_candidate_hash(candidate)?;
+    let artifact = ReleaseArtifactV1 {
+        materialization_key: format!("candidate-{candidate_hash}"),
+        candidate_hash,
+        candidate: candidate.clone(),
+    };
+    let bytes = serde_json::to_vec(&artifact).map_err(|_| F::InvalidInput)?;
+    if bytes.len() > DAG_MAX_INPUT_BYTES.min(DAG_MAX_RESULT_BYTES) {
+        return Err(F::InputTooLarge);
+    }
+    Ok(artifact)
+}
 
 /// Schema declarations for the six independent effect operations. These
 /// descriptors are not installed routes and do not authorize any effect.
@@ -1281,8 +1305,8 @@ pub fn prepare_publishing_effect(
         port: &str,
     ) -> Result<T, PublishingFailureV1> {
         let bytes = inputs.get(&PortId::from(port)).ok_or(F::InvalidInput)?;
-        let value = operation_protocol::decode_unique_schema_json(bytes)
-            .map_err(|_| F::InvalidInput)?;
+        let value =
+            operation_protocol::decode_unique_schema_json(bytes).map_err(|_| F::InvalidInput)?;
         serde_json::from_value(value).map_err(|_| F::InvalidInput)
     }
     let size = inputs
@@ -1299,8 +1323,7 @@ pub fn prepare_publishing_effect(
     }
     if operation == &MaterializePublishingArtifact::contract().reference && inputs.len() == 1 {
         let input = decode(inputs, "candidate")?;
-        validate_rendered_candidate(&input)?;
-        publishing_candidate_hash(&input)?;
+        prepare_publishing_materialization(&input)?;
         return Ok(Prepared::Materialize(Box::new(input)));
     }
     if operation == &CheckPublishingRelease::contract().reference && inputs.len() == 3 {

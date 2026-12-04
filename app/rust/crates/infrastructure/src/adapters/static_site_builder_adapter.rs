@@ -957,13 +957,9 @@ pub async fn build_static_site_candidate_incremental(
     target_page_node_key: &str,
     target_revision_id: &str,
 ) -> Result<StaticBuildResult> {
-    let (artifacts, all_previews) = render_static_site_candidate(
-        pool,
-        base_url,
-        target_page_node_key,
-        target_revision_id,
-    )
-    .await?;
+    let (artifacts, all_previews) =
+        render_static_site_candidate(pool, base_url, target_page_node_key, target_revision_id)
+            .await?;
     write_static_artifacts(output_dir, &artifacts)?;
     let previews = all_previews
         .into_iter()

@@ -400,9 +400,23 @@ fn create_immutable_release(
         candidate.file_name().and_then(|n| n.to_str()).ok_or("invalid candidate release id")?
     );
     let release = base.join(&release_name);
-    if release.exists() {
-        verify_existing_immutable_release(&release, files)?;
-        return Ok(release);
+    write_immutable_release(&release, files)?;
+    Ok(release)
+}
+
+fn write_immutable_release(
+    release: &ReleasePath,
+    files: &[ReleaseArtifact],
+) -> Result<(), String> {
+    let base = release.parent().ok_or("release has no root")?;
+    let release_name = release
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid immutable release name")?;
+    match std::fs::symlink_metadata(release) {
+        Ok(_) => return verify_existing_immutable_release(release, files),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect immutable release: {error}")),
     }
     let stage = base.join(format!(".{release_name}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&stage).map_err(|err| format!("create release stage: {err}"))?;
@@ -415,7 +429,7 @@ fn create_immutable_release(
         }
         std::fs::write(stage.join(".alegria_static_site"), b"alegria_immutable_release@1\n")
             .map_err(|err| format!("write release marker: {err}"))?;
-        std::fs::rename(&stage, &release)
+        std::fs::rename(&stage, release)
             .map_err(|err| format!("commit immutable release: {err}"))?;
         Ok(())
     })();
@@ -423,7 +437,70 @@ fn create_immutable_release(
         let _ = std::fs::remove_dir_all(stage);
     }
     result?;
-    Ok(release)
+    Ok(())
+}
+
+// The release root must be selected by the authenticated owner, never from a
+// caller DTO. Materialization creates no publication, authority or CMS state.
+pub fn materialize_publishing_candidate(
+    release_root: &ReleasePath,
+    candidate: &seo_steps::publishing_operations::RenderedCandidateV1,
+) -> Result<seo_steps::publishing_operations::ReleaseArtifactV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        prepare_publishing_materialization, PublishingFailureV1 as Failure,
+    };
+    let artifact = prepare_publishing_materialization(candidate)?;
+    let root = std::fs::symlink_metadata(release_root)
+        .map_err(|_| Failure::StorageUnavailable)?;
+    if !root.is_dir() || root.file_type().is_symlink() {
+        return Err(Failure::StorageUnavailable);
+    }
+    let files = candidate_storage_files(candidate);
+    let release = release_root.join(&artifact.materialization_key);
+    write_immutable_release(&release, &files).map_err(|_| Failure::StorageUnavailable)?;
+    verify_existing_immutable_release(&release, &files)
+        .map_err(|_| Failure::ContentMismatch)?;
+    Ok(artifact)
+}
+
+fn candidate_storage_files(
+    candidate: &seo_steps::publishing_operations::RenderedCandidateV1,
+) -> Vec<ReleaseArtifact> {
+    candidate
+        .files
+        .iter()
+        .map(|file| ReleaseArtifact {
+            relative_path: file.relative_path.clone(),
+            public_route: String::new(),
+            bytes: file.content.as_bytes().to_vec(),
+        })
+        .collect()
+}
+
+/// Recheck the exact immutable storage locator and all stored bytes. The
+/// receipt is not a permission to deliver or to mark a revision published.
+pub fn verify_materialized_publishing_candidate(
+    release_root: &ReleasePath,
+    artifact: &seo_steps::publishing_operations::ReleaseArtifactV1,
+) -> Result<(), seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        prepare_publishing_materialization, PublishingFailureV1 as Failure,
+    };
+    let expected = prepare_publishing_materialization(&artifact.candidate)?;
+    if &expected != artifact {
+        return Err(Failure::IdentityMismatch);
+    }
+    let root = std::fs::symlink_metadata(release_root)
+        .map_err(|_| Failure::StorageUnavailable)?;
+    if !root.is_dir() || root.file_type().is_symlink() {
+        return Err(Failure::StorageUnavailable);
+    }
+    verify_existing_immutable_release(
+        &release_root.join(&expected.materialization_key),
+        &candidate_storage_files(&artifact.candidate),
+    )
+    .map_err(|_| Failure::ContentMismatch)
 }
 
 // A fresh persistent volume may contain an empty, unmanaged output directory.
@@ -1286,6 +1363,57 @@ mod publication_release_tests {
 
         std::fs::write(release.join(".alegria_static_site"), b"tampered").unwrap();
         assert!(create_immutable_release(&candidate, &files).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn typed_candidate_materialization_is_immutable_and_not_publication() {
+        use seo_steps::publishing_operations::{
+            CmsRevisionIdentityV1, ReleasePreviewPageV1, RenderedCandidateV1,
+            RenderedReleaseFileV1,
+        };
+        let root = std::env::temp_dir().join(format!(
+            "alegria-typed-materialization-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let candidate = RenderedCandidateV1 {
+            revision: CmsRevisionIdentityV1 {
+                page_node_key: "page".into(),
+                revision_id: "revision".into(),
+                draft_key: "draft".into(),
+                revision_hash: "a".repeat(64),
+            },
+            decision_key: "decision".into(),
+            scope_signature: "scope".into(),
+            builder_version: "builder".into(),
+            base_url: "https://example.test".into(),
+            files: vec![RenderedReleaseFileV1::from_text(
+                "index.html".into(),
+                "exact candidate bytes".into(),
+            )],
+            pages: vec![ReleasePreviewPageV1 {
+                page_node_key: "page".into(),
+                revision_id: "revision".into(),
+                canonical_url_path: "/".into(),
+                relative_path: "index.html".into(),
+                required_link_paths: Vec::new(),
+            }],
+        };
+        let artifact = materialize_publishing_candidate(&root, &candidate).unwrap();
+        assert_eq!(
+            materialize_publishing_candidate(&root, &candidate).unwrap(),
+            artifact
+        );
+        verify_materialized_publishing_candidate(&root, &artifact).unwrap();
+        let mut forged = artifact.clone();
+        forged.materialization_key = "../outside".into();
+        assert!(verify_materialized_publishing_candidate(&root, &forged).is_err());
+        let release = root.join(&artifact.materialization_key);
+        std::fs::write(release.join("index.html"), b"modified").unwrap();
+        assert!(verify_materialized_publishing_candidate(&root, &artifact).is_err());
+        assert!(materialize_publishing_candidate(&root, &candidate).is_err());
+        assert!(!root.join("live").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

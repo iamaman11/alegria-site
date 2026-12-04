@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use editorial_core::cms_review_contracts::CmsRevisionIdentityV1;
-pub use editorial_core::operation_owner_schema_json::publishing_candidate_hash;
+pub use editorial_core::operation_owner_schema_json::{
+    prepare_publishing_materialization, publishing_candidate_hash,
+};
 use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
 use editorial_core::publishing_contracts::{
     publishing_contract, publishing_key as key, validate_release_artifact,

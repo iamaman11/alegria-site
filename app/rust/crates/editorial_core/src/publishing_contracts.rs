@@ -23,6 +23,17 @@ pub struct RenderedReleaseFileV1 {
     pub content_hash: String,
 }
 
+impl RenderedReleaseFileV1 {
+    pub fn from_text(relative_path: String, content: String) -> Self {
+        let content_hash = operation_protocol::owner_content_hash(content.as_bytes());
+        Self {
+            relative_path,
+            content,
+            content_hash,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReleasePreviewPageV1 {
@@ -295,7 +306,26 @@ fn relative_path(value: &str) -> bool {
                 && segment != ".."
                 && !segment.ends_with('.')
                 && !segment.eq_ignore_ascii_case(".alegria_static_site")
+                && !reserved_device_name(segment)
         })
+}
+
+fn reserved_device_name(segment: &str) -> bool {
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").is_some_and(device_number)
+        || stem.strip_prefix("LPT").is_some_and(device_number)
+}
+
+fn device_number(value: &str) -> bool {
+    matches!(
+        value,
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+    )
 }
 
 fn page_path(canonical: &str) -> Option<String> {
@@ -389,7 +419,9 @@ pub fn validate_rendered_candidate(
         }
     }
     if !contains_approved
-        || files.iter().any(|path| path.ends_with(".html") && !paths.contains(path))
+        || files
+            .iter()
+            .any(|path| path.ends_with(".html") && !paths.contains(path))
     {
         return Err(F::IdentityMismatch);
     }
@@ -416,8 +448,8 @@ pub fn validate_publishing_approval(
 ) -> Result<(), PublishingFailureV1> {
     use crate::cms_review_contracts::{validate_selection, CmsApprovedRevisionInputV1};
     use crate::operation_owner_schema_json::cms_revision_hash;
-    let hash = cms_revision_hash(&approved.revision)
-        .map_err(|_| PublishingFailureV1::IdentityMismatch)?;
+    let hash =
+        cms_revision_hash(&approved.revision).map_err(|_| PublishingFailureV1::IdentityMismatch)?;
     validate_selection(
         &CmsApprovedRevisionInputV1 {
             revision: approved.revision.clone(),
@@ -499,12 +531,16 @@ fn validate_delivery_receipt(delivery: &DeliveryReceiptV1) -> Result<(), Publish
     Ok(())
 }
 
-pub fn validate_release_verification(input: &ReleaseVerifyInputV1) -> Result<(), PublishingFailureV1> {
+pub fn validate_release_verification(
+    input: &ReleaseVerifyInputV1,
+) -> Result<(), PublishingFailureV1> {
     validate_delivery_receipt(&input.delivery)?;
     validate_admission_artifact(&input.delivery.admission, &input.artifact)
 }
 
-pub fn validate_release_rollback(input: &ReleaseRollbackInputV1) -> Result<(), PublishingFailureV1> {
+pub fn validate_release_rollback(
+    input: &ReleaseRollbackInputV1,
+) -> Result<(), PublishingFailureV1> {
     use PublishingFailureV1 as F;
     validate_delivery_receipt(&input.delivery)?;
     let previous = &input.previous.release;

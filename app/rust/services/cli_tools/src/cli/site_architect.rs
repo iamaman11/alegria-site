@@ -984,12 +984,12 @@ mod site_architect_cli_tests {
     }
 
     #[test]
-    fn planned_and_source_declared_actions_can_be_inspected_without_becoming_runnable() {
+    fn source_declared_actions_can_be_inspected_without_becoming_runnable() {
         let catalog = site_architect_installed_catalog().unwrap();
         for (id, expected_status) in [
             ("web.public_page.fetch", "source_declared"),
             ("acquisition.pdf.parse", "source_declared"),
-            ("publishing.rebuild_impact.detect", "planned"),
+            ("publishing.rebuild_impact.detect", "source_declared"),
         ] {
             let operation: OperationRef = serde_json::from_value(json!({
                 "id": id, "revision": 1
