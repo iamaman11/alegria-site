@@ -6,9 +6,9 @@ use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, Wire
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
     ArtifactBinding, ArtifactSchema, Operation, OperationContract, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
+    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
     truth_review_effect_v3::{
@@ -137,7 +137,10 @@ pub(crate) fn prepare_invocation(
     let contract = LoadVerifiedRules::contract();
     let checked = &invocation.checked_dispatch;
     let port = PortId::from("scope");
-    let bound = invocation.bound_inputs.get(&port).ok_or(Failure::InvalidScope)?;
+    let bound = invocation
+        .bound_inputs
+        .get(&port)
+        .ok_or(Failure::InvalidScope)?;
     if checked.operation != contract.reference
         || checked.owner != contract.owner
         || checked.effects != contract.effects
@@ -192,7 +195,10 @@ impl VerifiedSupportOwner {
         let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
             .fetch_one(effect_pool)
             .await?;
-        ensure!(login != effect_login, "Verified support requires separate LOGIN");
+        ensure!(
+            login != effect_login,
+            "Verified support requires separate LOGIN"
+        );
         let rights: bool = sqlx::query_scalar(
             "SELECT has_function_privilege(current_user,
                  'pipeline.read_verified_support_for_run_v1(uuid,text,text,text,text,text,text,text,text,bytea,bytea)','EXECUTE')
@@ -209,7 +215,10 @@ impl VerifiedSupportOwner {
         )
         .fetch_one(&pool)
         .await?;
-        ensure!(rights, "Verified support reader requires exact read capability only");
+        ensure!(
+            rights,
+            "Verified support reader requires exact read capability only"
+        );
         let build = std::env::var("WORKER_BUILD_ID")?;
         let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("Verified support requires installed route catalog")?;
@@ -245,8 +254,14 @@ impl VerifiedSupportOwner {
             return Err(terminal(Failure::ReadDenied));
         }
         let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info.workflow_id.clone().ok_or_else(|| terminal(Failure::ReadDenied))?,
-            run_id: info.workflow_run_id.clone().ok_or_else(|| terminal(Failure::ReadDenied))?,
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .ok_or_else(|| terminal(Failure::ReadDenied))?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .ok_or_else(|| terminal(Failure::ReadDenied))?,
         };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
             &self.client,
@@ -331,7 +346,9 @@ mod tests {
         assert_eq!(contract.inputs.len(), 1);
         assert!(contract.inputs.contains_key(&PortId::from("scope")));
         assert!(contract.outputs.contains_key(&PortId::from("support")));
-        assert!(catalog_document(&"a".repeat(40)).unwrap().contains(OPERATION_ID));
+        assert!(catalog_document(&"a".repeat(40))
+            .unwrap()
+            .contains(OPERATION_ID));
         assert!(decode(br#"{"tenant_id":"a","tenant_id":"b"}"#, "a").is_err());
         assert!(catalog_document("dev").is_err());
     }

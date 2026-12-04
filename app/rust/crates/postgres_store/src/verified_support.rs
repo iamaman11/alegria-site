@@ -43,7 +43,6 @@ mod verified_fragment_tests {
     }
 }
 
-
 pub async fn resolve_verified_fact_support<'e>(
     executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     context_key: &str,
@@ -69,16 +68,28 @@ fn resolve_rows(
     let mut semantic_key_by_id = BTreeMap::<String, (String, String)>::new();
     for row in rows {
         let rule_instance_id: String = row.try_get("rule_instance_id").map_err(classify_sqlx)?;
-        let has_profile_overrides: bool = row.try_get("has_profile_overrides").map_err(classify_sqlx)?;
+        let has_profile_overrides: bool = row
+            .try_get("has_profile_overrides")
+            .map_err(classify_sqlx)?;
         let has_apply_profile: bool = row.try_get("has_apply_profile").map_err(classify_sqlx)?;
-        let has_conditional_profile: bool = row.try_get("has_conditional_profile").map_err(classify_sqlx)?;
-        let has_exclude_profile: bool = row.try_get("has_exclude_profile").map_err(classify_sqlx)?;
-        let has_waive_exception: bool = row.try_get("has_waive_exception").map_err(classify_sqlx)?;
-        let has_remove_exception: bool = row.try_get("has_remove_exception").map_err(classify_sqlx)?;
-        let has_replace_exception: bool = row.try_get("has_replace_exception").map_err(classify_sqlx)?;
-        let has_add_requirement_exception: bool = row.try_get("has_add_requirement_exception").map_err(classify_sqlx)?;
-        let has_unresolved_exception_conditions: bool =
-            row.try_get("has_unresolved_exception_conditions").map_err(classify_sqlx)?;
+        let has_conditional_profile: bool = row
+            .try_get("has_conditional_profile")
+            .map_err(classify_sqlx)?;
+        let has_exclude_profile: bool =
+            row.try_get("has_exclude_profile").map_err(classify_sqlx)?;
+        let has_waive_exception: bool =
+            row.try_get("has_waive_exception").map_err(classify_sqlx)?;
+        let has_remove_exception: bool =
+            row.try_get("has_remove_exception").map_err(classify_sqlx)?;
+        let has_replace_exception: bool = row
+            .try_get("has_replace_exception")
+            .map_err(classify_sqlx)?;
+        let has_add_requirement_exception: bool = row
+            .try_get("has_add_requirement_exception")
+            .map_err(classify_sqlx)?;
+        let has_unresolved_exception_conditions: bool = row
+            .try_get("has_unresolved_exception_conditions")
+            .map_err(classify_sqlx)?;
         let role_type: String = row.try_get("role_type").map_err(classify_sqlx)?;
         let concept_key: String = row.try_get("concept_key").map_err(classify_sqlx)?;
         semantic_key_by_id.insert(rule_instance_id.clone(), (role_type.clone(), concept_key));
@@ -92,11 +103,15 @@ fn resolve_rows(
             _ => "editorial_reference",
         };
         let effective_to = row
-            .try_get::<Option<String>, _>("effective_to").map_err(classify_sqlx)?
+            .try_get::<Option<String>, _>("effective_to")
+            .map_err(classify_sqlx)?
             .unwrap_or_default();
         let freshness_class: String = row.try_get("freshness_class").map_err(classify_sqlx)?;
         let support = VerifiedSupportFactV1 {
-            fragment_text: verified_support_fragment(&row.try_get::<String, _>("evidence_quote").map_err(classify_sqlx)?),
+            fragment_text: verified_support_fragment(
+                &row.try_get::<String, _>("evidence_quote")
+                    .map_err(classify_sqlx)?,
+            ),
             support_ref: rule_instance_id.clone(),
             role_type,
             source_label: row.try_get("source_label").map_err(classify_sqlx)?,
@@ -104,7 +119,8 @@ fn resolve_rows(
             source_tier: source_tier.to_string(),
             freshness_class,
             observed_at: row
-                .try_get::<Option<String>, _>("effective_from").map_err(classify_sqlx)?
+                .try_get::<Option<String>, _>("effective_from")
+                .map_err(classify_sqlx)?
                 .unwrap_or_default(),
             valid_until: effective_to,
         };
@@ -150,13 +166,13 @@ fn resolve_rows(
             resolution
                 .unresolved_rules
                 .push(applicability::overlapping_truth_diagnostic(
-                    rule_instance_id, applicant_profile,
+                    rule_instance_id,
+                    applicant_profile,
                 ));
         }
     }
     Ok(resolution)
 }
-
 
 /// Exact native History seal. The owner constructs this only after checking
 /// the actual reciprocal parent/Child; SQL independently checks governance.
@@ -203,8 +219,7 @@ pub async fn read_verified_support_for_run(
         .fetch_one(&mut *tx)
         .await
         .map_err(read_error)?;
-    let resolution = resolve_rows(rows, &scope.applicant_profile)
-        .map_err(|_| F::InvalidSupport)?;
+    let resolution = resolve_rows(rows, &scope.applicant_profile).map_err(|_| F::InvalidSupport)?;
     let diagnostics = |entries: Vec<applicability::SupportResolutionDiagnostic>| {
         entries
             .into_iter()
@@ -232,7 +247,8 @@ pub async fn read_verified_support_for_run(
 
 fn read_error(error: sqlx::Error) -> KnowledgeFailureV1 {
     if error.as_database_error().is_some_and(|db| {
-        db.code().is_some_and(|code| code == "AV001" || code == "42501")
+        db.code()
+            .is_some_and(|code| code == "AV001" || code == "42501")
     }) {
         KnowledgeFailureV1::ReadDenied
     } else {

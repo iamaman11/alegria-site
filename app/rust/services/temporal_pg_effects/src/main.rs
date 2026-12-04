@@ -562,7 +562,8 @@ impl AlegriaOwnerOperationV1Workflow {
                 )
                 .await?);
         }
-        if invocation.checked_dispatch.operation.id.as_str() == verified_support_owner::OPERATION_ID {
+        if invocation.checked_dispatch.operation.id.as_str() == verified_support_owner::OPERATION_ID
+        {
             verified_support_owner::prepare_invocation(&invocation).map_err(|failure| {
                 temporalio_sdk::WorkflowTermination::failed_application(
                     ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
