@@ -5,61 +5,21 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use editorial_core::cms_review_contracts::CmsRevisionIdentityV1;
 pub use editorial_core::operation_owner_schema_json::publishing_candidate_hash;
 use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
-use editorial_core::publishing_contracts::publishing_contract;
+use editorial_core::publishing_contracts::{
+    publishing_contract, publishing_key as key, validate_release_artifact,
+};
 pub use editorial_core::publishing_contracts::{
     PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1, PublishedPageLineageV1,
     PublishingArtifactLineageV1, PublishingFailureV1, PublishingPageImpactV1,
     PublishingRebuildImpactV1, PublishingRebuildInputV1, PublishingSourceChangeV1,
     ReleaseArtifactV1, ReleasePreviewPageV1, RenderedCandidateV1, RenderedReleaseFileV1,
 };
-use operation_protocol::{owner_content_hash, Operation, OperationContract, OwnerPureOperation};
+#[cfg(test)]
+use operation_protocol::owner_content_hash;
+use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use seo_domain::render_preview::{validate_render_preview, RenderedPage};
 
-const MAX_FILES: usize = 1024;
 const MAX_KEYS: usize = 4096;
-
-fn key(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 512
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
-}
-
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-fn relative_path(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 1024
-        && !value.contains(['\\', ':', '?', '#', '%', '<', '>', '"', '|', '*'])
-        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
-        && value.split('/').all(|segment| {
-            !segment.is_empty() && segment != "." && segment != ".." && !segment.ends_with('.')
-        })
-}
-
-fn page_path(canonical: &str) -> Option<String> {
-    if canonical == "/" {
-        return Some("index.html".into());
-    }
-    let path = canonical.strip_prefix('/')?.trim_end_matches('/');
-    relative_path(path).then(|| format!("{path}/index.html"))
-}
-
-fn safe_origin(value: &str) -> bool {
-    value.strip_prefix("https://").is_some_and(|host| {
-        !host.is_empty()
-            && host.len() <= 253
-            && host.contains('.')
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-    })
-}
 
 pub struct ValidatePublishingPreview;
 
@@ -81,65 +41,19 @@ impl Operation for ValidatePublishingPreview {
 
 impl OwnerPureOperation for ValidatePublishingPreview {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
-        use PublishingFailureV1 as F;
+        validate_release_artifact(input)?;
         let candidate = &input.candidate;
-        if !key(&input.materialization_key)
-            || !key(&candidate.revision.page_node_key)
-            || !key(&candidate.revision.revision_id)
-            || !key(&candidate.revision.draft_key)
-            || !digest(&candidate.revision.revision_hash)
-            || !key(&candidate.decision_key)
-            || !key(&candidate.scope_signature)
-            || !key(&candidate.builder_version)
-            || !safe_origin(&candidate.base_url)
-            || candidate.files.is_empty()
-            || candidate.pages.is_empty()
-            || candidate.files.len() > MAX_FILES
-            || candidate.pages.len() > MAX_FILES
-        {
-            return Err(F::InvalidInput);
-        }
-        if publishing_candidate_hash(candidate)? != input.candidate_hash {
-            return Err(F::ContentMismatch);
-        }
-        let mut files = BTreeMap::new();
-        let mut casefold = BTreeSet::new();
-        for file in &candidate.files {
-            if !relative_path(&file.relative_path)
-                || !casefold.insert(file.relative_path.to_ascii_lowercase())
-            {
-                return Err(F::InvalidPath);
-            }
-            if owner_content_hash(file.content.as_bytes()) != file.content_hash {
-                return Err(F::ContentMismatch);
-            }
-            files.insert(file.relative_path.as_str(), file.content.as_str());
-        }
-        let mut ids = BTreeSet::new();
-        let mut paths = BTreeSet::new();
+        let files = candidate
+            .files
+            .iter()
+            .map(|file| (file.relative_path.as_str(), file.content.as_str()))
+            .collect::<BTreeMap<_, _>>();
         let mut pages = Vec::new();
-        let mut contains_approved = false;
         let mut canonical_mismatch = false;
         for page in &candidate.pages {
-            if !key(&page.page_node_key)
-                || !key(&page.revision_id)
-                || !ids.insert(&page.page_node_key)
-                || !paths.insert(&page.relative_path)
-                || page_path(&page.canonical_url_path).as_deref()
-                    != Some(page.relative_path.as_str())
-                || page.required_link_paths.len() > MAX_FILES
-            {
-                return Err(F::IdentityMismatch);
-            }
-            if page.page_node_key == candidate.revision.page_node_key {
-                if page.revision_id != candidate.revision.revision_id {
-                    return Err(F::IdentityMismatch);
-                }
-                contains_approved = true;
-            }
             let html = files
                 .get(page.relative_path.as_str())
-                .ok_or(F::ContentMismatch)?;
+                .ok_or(PublishingFailureV1::ContentMismatch)?;
             let canonical = if page.canonical_url_path == "/" {
                 "/"
             } else {
@@ -149,12 +63,7 @@ impl OwnerPureOperation for ValidatePublishingPreview {
                 format!("{}{}", candidate.base_url, canonical).replace('&', "&amp;");
             canonical_mismatch |=
                 !html.contains(&format!("<link rel=\"canonical\" href=\"{canonical_url}\""));
-            let mut required = BTreeSet::new();
-            for path in &page.required_link_paths {
-                if page_path(path).is_none() || !required.insert(path.as_str()) {
-                    return Err(F::InvalidPath);
-                }
-            }
+            let required = &page.required_link_paths;
             let observed_links = required
                 .iter()
                 .filter(|path| html.contains(&format!("href=\"{}\"", path.replace('&', "&amp;"))))
@@ -166,14 +75,6 @@ impl OwnerPureOperation for ValidatePublishingPreview {
                 required_link_count: required.len() as u32,
                 rendered_link_count: observed_links as u32,
             });
-        }
-        if !contains_approved
-            || files
-                .keys()
-                .filter(|path| path.ends_with(".html"))
-                .any(|path| !paths.iter().any(|preview| preview.as_str() == *path))
-        {
-            return Err(F::IdentityMismatch);
         }
         let mut diagnostics = validate_render_preview(&pages)
             .into_iter()

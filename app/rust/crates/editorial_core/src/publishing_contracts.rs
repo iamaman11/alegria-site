@@ -159,7 +159,7 @@ pub struct ReleaseVerificationV1 {
 #[serde(deny_unknown_fields)]
 pub struct ReleaseRollbackInputV1 {
     pub delivery: DeliveryReceiptV1,
-    pub previous: VerifiedReleaseV1,
+    pub previous: ReleaseVerificationV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -268,6 +268,277 @@ pub fn publishing_contract(
             IdempotencyPolicy::Pure
         },
     }
+}
+
+pub fn publishing_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 512
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn relative_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 1024
+        && !value.contains(['\\', ':', '?', '#', '%', '<', '>', '"', '|', '*'])
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        && value.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && !segment.ends_with('.')
+                && !segment.eq_ignore_ascii_case(".alegria_static_site")
+        })
+}
+
+fn page_path(canonical: &str) -> Option<String> {
+    if canonical == "/" {
+        return Some("index.html".into());
+    }
+    let path = canonical.strip_prefix('/')?.trim_end_matches('/');
+    relative_path(path).then(|| format!("{path}/index.html"))
+}
+
+fn safe_origin(value: &str) -> bool {
+    value.strip_prefix("https://").is_some_and(|host| {
+        !host.is_empty()
+            && host.len() <= 253
+            && host.contains('.')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    })
+}
+
+const MAX_FILES: usize = 1024;
+
+/// Content and identity preflight only. No filesystem, provider or SQL authority.
+pub fn validate_rendered_candidate(
+    candidate: &RenderedCandidateV1,
+) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    if !publishing_key(&candidate.revision.page_node_key)
+        || !publishing_key(&candidate.revision.revision_id)
+        || !publishing_key(&candidate.revision.draft_key)
+        || !digest(&candidate.revision.revision_hash)
+        || !publishing_key(&candidate.decision_key)
+        || !publishing_key(&candidate.scope_signature)
+        || !publishing_key(&candidate.builder_version)
+        || !safe_origin(&candidate.base_url)
+        || candidate.files.is_empty()
+        || candidate.pages.is_empty()
+        || candidate.files.len() > MAX_FILES
+        || candidate.pages.len() > MAX_FILES
+    {
+        return Err(F::InvalidInput);
+    }
+    let mut files = BTreeSet::new();
+    let mut casefold = BTreeSet::new();
+    for file in &candidate.files {
+        if !relative_path(&file.relative_path)
+            || !casefold.insert(file.relative_path.to_ascii_lowercase())
+        {
+            return Err(F::InvalidPath);
+        }
+        if operation_protocol::owner_content_hash(file.content.as_bytes()) != file.content_hash {
+            return Err(F::ContentMismatch);
+        }
+        files.insert(file.relative_path.as_str());
+    }
+    for path in &casefold {
+        for (offset, _) in path.match_indices('/') {
+            if casefold.contains(&path[..offset]) {
+                return Err(F::InvalidPath);
+            }
+        }
+    }
+    let mut ids = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    let mut contains_approved = false;
+    for page in &candidate.pages {
+        if !publishing_key(&page.page_node_key)
+            || !publishing_key(&page.revision_id)
+            || !ids.insert(&page.page_node_key)
+            || !paths.insert(page.relative_path.as_str())
+            || page_path(&page.canonical_url_path).as_deref() != Some(page.relative_path.as_str())
+            || page.required_link_paths.len() > MAX_FILES
+        {
+            return Err(F::IdentityMismatch);
+        }
+        if page.page_node_key == candidate.revision.page_node_key {
+            if page.revision_id != candidate.revision.revision_id {
+                return Err(F::IdentityMismatch);
+            }
+            contains_approved = true;
+        }
+        if !files.contains(page.relative_path.as_str()) {
+            return Err(F::ContentMismatch);
+        }
+        let mut required = BTreeSet::new();
+        for path in &page.required_link_paths {
+            if page_path(path).is_none() || !required.insert(path.as_str()) {
+                return Err(F::InvalidPath);
+            }
+        }
+    }
+    if !contains_approved
+        || files.iter().any(|path| path.ends_with(".html") && !paths.contains(path))
+    {
+        return Err(F::IdentityMismatch);
+    }
+    Ok(())
+}
+
+pub fn validate_release_artifact(input: &ReleaseArtifactV1) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    if !publishing_key(&input.materialization_key) {
+        return Err(F::InvalidInput);
+    }
+    if crate::operation_owner_schema_json::publishing_candidate_hash(&input.candidate)?
+        != input.candidate_hash
+    {
+        return Err(F::ContentMismatch);
+    }
+    validate_rendered_candidate(&input.candidate)
+}
+
+/// A supplied approval is only a typed locator. A native owner must resolve
+/// the exact durable current approval from PostgreSQL before rendering.
+pub fn validate_publishing_approval(
+    approved: &CmsApprovedRevisionV1,
+) -> Result<(), PublishingFailureV1> {
+    use crate::cms_review_contracts::{validate_selection, CmsApprovedRevisionInputV1};
+    use crate::operation_owner_schema_json::cms_revision_hash;
+    let hash = cms_revision_hash(&approved.revision)
+        .map_err(|_| PublishingFailureV1::IdentityMismatch)?;
+    validate_selection(
+        &CmsApprovedRevisionInputV1 {
+            revision: approved.revision.clone(),
+            decision: approved.decision.clone(),
+        },
+        &hash,
+    )
+    .map_err(|_| PublishingFailureV1::AuthorityMissing)
+}
+
+pub fn validate_release_check(input: &ReleaseCheckInputV1) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    validate_publishing_approval(&input.approved)?;
+    validate_release_artifact(&input.artifact)?;
+    let candidate = &input.artifact.candidate;
+    if candidate.revision != input.approved.decision.checked.request.candidate
+        || candidate.decision_key != input.approved.decision.decision_key
+        || input.preview.candidate_hash != input.artifact.candidate_hash
+        || input.preview.materialization_key != input.artifact.materialization_key
+    {
+        return Err(F::IdentityMismatch);
+    }
+    if input.preview.status != PreviewStatusV1::ConditionallyReady
+        || !input.preview.diagnostics.is_empty()
+    {
+        return Err(F::AuthorityMissing);
+    }
+    Ok(())
+}
+
+fn validate_admission(admission: &ReleaseAdmissionV1) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    if !publishing_key(&admission.admission_key)
+        || !publishing_key(&admission.revision.page_node_key)
+        || !publishing_key(&admission.revision.revision_id)
+        || !publishing_key(&admission.revision.draft_key)
+        || !digest(&admission.revision.revision_hash)
+        || !publishing_key(&admission.decision_key)
+        || !publishing_key(&admission.scope_signature)
+        || !digest(&admission.candidate_hash)
+        || !publishing_key(&admission.materialization_key)
+        || !publishing_key(&admission.checked_at)
+    {
+        return Err(F::InvalidInput);
+    }
+    Ok(())
+}
+
+fn validate_admission_artifact(
+    admission: &ReleaseAdmissionV1,
+    artifact: &ReleaseArtifactV1,
+) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    validate_admission(admission)?;
+    validate_release_artifact(artifact)?;
+    if admission.revision != artifact.candidate.revision
+        || admission.decision_key != artifact.candidate.decision_key
+        || admission.scope_signature != artifact.candidate.scope_signature
+        || admission.candidate_hash != artifact.candidate_hash
+        || admission.materialization_key != artifact.materialization_key
+    {
+        return Err(F::IdentityMismatch);
+    }
+    Ok(())
+}
+
+pub fn validate_release_delivery(input: &ReleaseDeliverInputV1) -> Result<(), PublishingFailureV1> {
+    validate_admission_artifact(&input.admission, &input.artifact)
+}
+
+fn validate_delivery_receipt(delivery: &DeliveryReceiptV1) -> Result<(), PublishingFailureV1> {
+    validate_admission(&delivery.admission)?;
+    if !publishing_key(&delivery.delivery_key)
+        || !publishing_key(&delivery.release_key)
+        || !publishing_key(&delivery.activated_at)
+    {
+        return Err(PublishingFailureV1::InvalidInput);
+    }
+    Ok(())
+}
+
+pub fn validate_release_verification(input: &ReleaseVerifyInputV1) -> Result<(), PublishingFailureV1> {
+    validate_delivery_receipt(&input.delivery)?;
+    validate_admission_artifact(&input.delivery.admission, &input.artifact)
+}
+
+pub fn validate_release_rollback(input: &ReleaseRollbackInputV1) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    validate_delivery_receipt(&input.delivery)?;
+    let previous = &input.previous.release;
+    if !publishing_key(&input.previous.delivery_key)
+        || !publishing_key(&previous.release_key)
+        || !publishing_key(&previous.verification_key)
+        || !publishing_key(&previous.verified_at)
+        || !publishing_key(&previous.revision.page_node_key)
+        || !publishing_key(&previous.revision.revision_id)
+        || !publishing_key(&previous.revision.draft_key)
+        || !digest(&previous.revision.revision_hash)
+        || !digest(&previous.candidate_hash)
+        || input.previous.observations.is_empty()
+        || input.previous.observations.len() > MAX_FILES
+    {
+        return Err(F::InvalidInput);
+    }
+    if previous.scope_signature != input.delivery.admission.scope_signature
+        || previous.release_key == input.delivery.release_key
+        || input.previous.delivery_key == input.delivery.delivery_key
+    {
+        return Err(F::IdentityMismatch);
+    }
+    let mut paths = BTreeSet::new();
+    for observation in &input.previous.observations {
+        if !relative_path(&observation.relative_path)
+            || !paths.insert(observation.relative_path.to_ascii_lowercase())
+            || !digest(&observation.content_hash)
+            || observation.http_status != 200
+        {
+            return Err(F::ReadbackMismatch);
+        }
+    }
+    Ok(())
 }
 
 pub struct RenderPublishingCandidate;
@@ -383,7 +654,7 @@ impl Operation for RollbackPublishingRelease {
             "publication_runtime",
             &[
                 ("delivery", "publishing.delivery_receipt"),
-                ("previous", "publishing.verified_release"),
+                ("previous", "publishing.release_verification"),
             ],
             ("receipt", "publishing.rollback_receipt"),
             Some("publication.rollback"),
