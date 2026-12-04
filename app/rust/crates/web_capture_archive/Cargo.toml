@@ -1,0 +1,10 @@
+[package]
+name = "web_capture_archive"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+web_fetch_contracts = { path = "../web_fetch_contracts" }

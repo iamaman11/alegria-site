@@ -3,7 +3,7 @@
 //! provider attestation, an authorization grant, or a successful DAG result.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,9 +13,6 @@ use crate::transport::NativePageCaptureV1;
 use web_fetch_contracts::site_crawl::{
     ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
 };
-
-const ARCHIVE_DIRECTORY: &str = "web-page-snapshots-v1";
-const MAX_EVIDENCE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,216 +171,10 @@ pub(crate) fn persist_captured_site_v1(
     Ok(result)
 }
 
-/// Validate the private archive before admitting a network effect.
-pub fn check_archive_root(root: &Path) -> io::Result<()> {
-    if !root.is_absolute() {
-        return Err(invalid_data("operator archive root must be absolute"));
-    }
-    validate_private_archive_root(root)
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadSourceEvidenceV1 {
-    pub revision: u16,
-    pub visited_urls: Vec<String>,
-    pub robots_by_url:
-        std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
-}
-
-/// Bytes and evidence verified together against an immutable archive reference.
-/// Private fields keep callers from constructing an unchecked archive read.
-#[derive(Debug)]
-pub struct VerifiedArchivedPageV1 {
-    html: Vec<u8>,
-    evidence: ReadSourceEvidenceV1,
-}
-
-impl VerifiedArchivedPageV1 {
-    pub fn html(&self) -> &[u8] {
-        &self.html
-    }
-
-    pub fn evidence(&self) -> &ReadSourceEvidenceV1 {
-        &self.evidence
-    }
-}
-
-struct SnapshotRef<'a> {
-    tenant: &'a str,
-    source_url: &'a str,
-    final_url: &'a str,
-    snapshot_key: &'a str,
-    evidence_key: &'a str,
-    content_hash: &'a str,
-    body_bytes: u32,
-    robots_hash: &'a str,
-    redirect_hash: &'a str,
-}
-
-fn canonical_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-/// Recheck content-addressed paths, raw bytes and the complete source
-/// evidence. No caller path, symlink or network read can substitute for
-/// the originally persisted page. Used before first receipt and readback.
-fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedArchivedPageV1> {
-    check_archive_root(root)?;
-    if !canonical_digest(snapshot.content_hash)
-        || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
-    {
-        return Err(invalid_data("invalid archived snapshot identity"));
-    }
-    let tenant = blake3::hash(snapshot.tenant.as_bytes())
-        .to_hex()
-        .to_string();
-    let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
-    let expected_key = format!("{prefix}{}.html", snapshot.content_hash);
-    if snapshot.snapshot_key != expected_key {
-        return Err(invalid_data("snapshot key differs from tenant and digest"));
-    }
-    let evidence_hash = snapshot
-        .evidence_key
-        .strip_prefix(&prefix)
-        .and_then(|value| value.strip_suffix(".evidence.json"))
-        .filter(|value| canonical_digest(value))
-        .ok_or_else(|| invalid_data("evidence key differs from tenant and digest"))?;
-    validate_private_archive_root(&root.join(ARCHIVE_DIRECTORY))?;
-    validate_private_archive_root(&root.join(ARCHIVE_DIRECTORY).join(&tenant))?;
-    let html = root.join(&expected_key);
-    let evidence_path = root.join(snapshot.evidence_key);
-    if !fs::symlink_metadata(&html)?.file_type().is_file()
-        || !fs::symlink_metadata(&evidence_path)?.file_type().is_file()
-    {
-        return Err(invalid_data("archive entries must be regular files"));
-    }
-    let html = read_existing(&html, snapshot.content_hash, snapshot.body_bytes as usize)?;
-    let evidence_file = File::open(evidence_path)?;
-    let evidence_size = evidence_file.metadata()?.len();
-    if evidence_size == 0 || evidence_size > MAX_EVIDENCE_BYTES {
-        return Err(invalid_data("invalid archive evidence size"));
-    }
-    let mut bytes = Vec::with_capacity(evidence_size as usize);
-    evidence_file
-        .take(evidence_size + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != evidence_size
-        || blake3::hash(&bytes).to_hex().as_str() != evidence_hash
-    {
-        return Err(invalid_data("archive evidence digest mismatch"));
-    }
-    let evidence: ReadSourceEvidenceV1 =
-        serde_json::from_slice(&bytes).map_err(|_| invalid_data("invalid source evidence"))?;
-    let canonical =
-        serde_json::to_vec(&evidence).map_err(|_| invalid_data("invalid source evidence"))?;
-    let robots = serde_json::to_vec(&evidence.robots_by_url)
-        .map_err(|_| invalid_data("invalid robots evidence"))?;
-    let redirects = serde_json::to_vec(&evidence.visited_urls)
-        .map_err(|_| invalid_data("invalid redirect evidence"))?;
-    if canonical != bytes
-        || evidence.revision != 1
-        || evidence.visited_urls.first().map(String::as_str) != Some(snapshot.source_url)
-        || evidence.visited_urls.last().map(String::as_str) != Some(snapshot.final_url)
-        || evidence.robots_by_url.len() != evidence.visited_urls.len()
-        || evidence
-            .visited_urls
-            .iter()
-            .any(|url| !evidence.robots_by_url.contains_key(url))
-        || blake3::hash(&robots).to_hex().as_str() != snapshot.robots_hash
-        || blake3::hash(&redirects).to_hex().as_str() != snapshot.redirect_hash
-    {
-        return Err(invalid_data("archive source evidence mismatch"));
-    }
-    Ok(VerifiedArchivedPageV1 { html, evidence })
-}
-
-fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
-    read_snapshot(root, snapshot).map(|_| ())
-}
-
-/// Read exactly one already selected capture without fetching its URL.
-/// The caller still must independently verify the Web execution History,
-/// database receipt, tenant and registration authority.
-pub fn read_selected_capture_v1(
-    root: &Path,
-    selected: &web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1,
-) -> io::Result<VerifiedArchivedPageV1> {
-    use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
-
-    let snapshot = match selected {
-        SelectedWebCaptureV1::Page(page) => SnapshotRef {
-            tenant: &page.tenant_id,
-            source_url: &page.source_url,
-            final_url: &page.final_url,
-            snapshot_key: &page.snapshot_key,
-            evidence_key: &page.evidence_key,
-            content_hash: &page.content_hash,
-            body_bytes: page.body_bytes,
-            robots_hash: &page.robots_evidence_hash,
-            redirect_hash: &page.redirect_chain_hash,
-        },
-        SelectedWebCaptureV1::Crawl { tenant_id, page } => SnapshotRef {
-            tenant: tenant_id,
-            source_url: &page.target.url,
-            final_url: &page.final_url,
-            snapshot_key: &page.snapshot_key,
-            evidence_key: &page.evidence_key,
-            content_hash: &page.content_hash,
-            body_bytes: page.body_bytes,
-            robots_hash: &page.robots_evidence_hash,
-            redirect_hash: &page.redirect_chain_hash,
-        },
-    };
-    read_snapshot(root, snapshot)
-}
-
-pub fn verify_archived_output_v1(
-    root: &Path,
-    output: &web_fetch_contracts::operation_owner_schema_json::WebResultV1,
-) -> io::Result<()> {
-    use web_fetch_contracts::operation_owner_schema_json::WebResultV1;
-
-    match output {
-        WebResultV1::Page(page) => verify_snapshot(
-            root,
-            SnapshotRef {
-                tenant: &page.tenant_id,
-                source_url: &page.source_url,
-                final_url: &page.final_url,
-                snapshot_key: &page.snapshot_key,
-                evidence_key: &page.evidence_key,
-                content_hash: &page.content_hash,
-                body_bytes: page.body_bytes,
-                robots_hash: &page.robots_evidence_hash,
-                redirect_hash: &page.redirect_chain_hash,
-            },
-        ),
-        WebResultV1::Crawl(crawl) => {
-            check_archive_root(root)?;
-            for page in &crawl.pages {
-                verify_snapshot(
-                    root,
-                    SnapshotRef {
-                        tenant: &crawl.tenant_id,
-                        source_url: &page.target.url,
-                        final_url: &page.final_url,
-                        snapshot_key: &page.snapshot_key,
-                        evidence_key: &page.evidence_key,
-                        content_hash: &page.content_hash,
-                        body_bytes: page.body_bytes,
-                        robots_hash: &page.robots_evidence_hash,
-                        redirect_hash: &page.redirect_chain_hash,
-                    },
-                )?;
-            }
-            Ok(())
-        }
-    }
-}
+pub use web_capture_archive::{
+    check_archive_root, read_selected_capture_v1, verify_archived_output_v1,
+};
+use web_capture_archive::{verify_existing, ARCHIVE_DIRECTORY};
 
 fn persist_immutable_bytes(
     directory: &Path,
@@ -420,25 +211,6 @@ fn persist_immutable_bytes(
     Ok(())
 }
 
-fn verify_existing(target: &Path, digest: &str, body_bytes: usize) -> io::Result<()> {
-    read_existing(target, digest, body_bytes).map(|_| ())
-}
-
-fn read_existing(target: &Path, digest: &str, body_bytes: usize) -> io::Result<Vec<u8>> {
-    let file = File::open(target)?;
-    if file.metadata()?.len() != body_bytes as u64 {
-        return Err(invalid_data("immutable snapshot collision or torn write"));
-    }
-    let mut bytes = Vec::with_capacity(body_bytes);
-    file.take(body_bytes as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() != body_bytes || blake3::hash(&bytes).to_hex().as_str() != digest {
-        return Err(invalid_data(
-            "immutable snapshot content differs from digest",
-        ));
-    }
-    Ok(bytes)
-}
-
 fn sync_archive_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -451,27 +223,6 @@ fn sync_archive_directory(directory: &Path) -> io::Result<()> {
         let _ = directory;
         Ok(())
     }
-}
-
-#[cfg(unix)]
-fn validate_private_archive_root(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "trusted archive root must be a private directory, never a symlink",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn validate_private_archive_root(path: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(path)?.file_type().is_dir() {
-        return Err(invalid_data("operator archive root must be a directory"));
-    }
-    Ok(())
 }
 
 #[cfg(unix)]

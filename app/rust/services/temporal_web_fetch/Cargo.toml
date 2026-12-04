@@ -17,6 +17,7 @@ temporalio-sdk = { workspace = true }
 temporalio-workflow = { workspace = true }
 tokio = { workspace = true }
 trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
+web_capture_archive = { path = "../../crates/web_capture_archive" }
 web_fetch_contracts = { path = "../../crates/web_fetch_contracts" }
 reqwest = { workspace = true, features = ["blocking"] }
 scraper = { workspace = true }

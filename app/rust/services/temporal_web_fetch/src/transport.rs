@@ -17,7 +17,6 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{
     ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION, USER_AGENT,
 };
-use serde::{Deserialize, Serialize};
 use url::Url;
 use web_fetch_contracts::runtime_policy::{
     drive_owner_web_fetch_v1, is_public_egress_ip_v1, OperatorFetchPolicyV1, PinnedWebFetchHopV1,
@@ -39,22 +38,7 @@ pub struct NativePageCaptureV1 {
     pub robots_by_url: BTreeMap<String, RobotsResponseEvidenceV1>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RobotsResponseEvidenceV1 {
-    pub status_code: u16,
-    pub body: Vec<u8>,
-}
-
-impl RobotsResponseEvidenceV1 {
-    pub fn digest(&self) -> String {
-        if self.status_code == 404 {
-            blake3::hash(b"robots.txt:404").to_hex().to_string()
-        } else {
-            blake3::hash(&self.body).to_hex().to_string()
-        }
-    }
-}
+pub use web_capture_archive::RobotsResponseEvidenceV1;
 
 /// Run only after a separate admission owner has issued this exact tenant's
 /// operator policy. The result must be durably stored and checked against the
