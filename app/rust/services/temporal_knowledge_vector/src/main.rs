@@ -60,7 +60,9 @@ fn terminal(code: &str) -> ActivityError {
     )))
 }
 
-fn workflow_error(_: truth_domain::verified_support_contract::KnowledgeFailureV1) -> WorkflowTermination {
+fn workflow_error(
+    _: truth_domain::verified_support_contract::KnowledgeFailureV1,
+) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
         std::io::Error::other("knowledge.vector_search.invalid_request"),
     ))
@@ -274,7 +276,6 @@ fn read_error(error: sqlx::Error) -> ActivityError {
     }
 }
 
-
 impl VectorActivities {
     async fn result_sha(&self, bytes: &[u8]) -> Result<String, ActivityError> {
         sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
@@ -315,7 +316,10 @@ impl VectorActivities {
                 AdmittedArtifactV1 {
                     schema: SearchCanonicalVectorCandidates::contract().outputs[&port].clone(),
                     scope: checked.scope.clone(),
-                    provenance: format!("knowledge.vector_candidates.search:{}", admission.grant_id),
+                    provenance: format!(
+                        "knowledge.vector_candidates.search:{}",
+                        admission.grant_id
+                    ),
                     payload: bytes,
                 },
             )]),
@@ -362,7 +366,9 @@ impl VectorActivities {
         .map_err(|_| terminal("knowledge.vector_search.history_unverified"))?;
         let prepared = prepare_vector_search_invocation(invocation, &self.routes)
             .map_err(|_| terminal("knowledge.vector_search.invalid_request"))?;
-        let source = &invocation.bound_inputs[&PortId::from("query")].artifact.payload;
+        let source = &invocation.bound_inputs[&PortId::from("query")]
+            .artifact
+            .payload;
         let checked = &invocation.checked_dispatch;
         let run = Uuid::parse_str(&checked.scope.run_id)
             .map_err(|_| terminal("knowledge.vector_search.invalid_scope"))?;
@@ -560,14 +566,11 @@ async fn run_worker() -> Result<()> {
             && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route(&build)?],
         "installed knowledge vector route mismatch"
     );
-    bundle.verify_caller_schema(
-        &contract.reference,
-        &knowledge_vector_owner_schema()?,
-    )?;
+    bundle.verify_caller_schema(&contract.reference, &knowledge_vector_owner_schema()?)?;
     // The deployment must inject these secrets only into this dedicated
     // worker's process. No caller/plan or catalog contains credentials.
-    let dsn = std::env::var("KNOWLEDGE_VECTOR_DATABASE_URL")
-        .context("independent owner DSN required")?;
+    let dsn =
+        std::env::var("KNOWLEDGE_VECTOR_DATABASE_URL").context("independent owner DSN required")?;
     let provider = InstalledProvider::from_env()?;
     let pool = PgPool::connect(&dsn)
         .await
@@ -584,10 +587,7 @@ async fn run_worker() -> Result<()> {
          AND NOT has_any_column_privilege(current_user,'pipeline.knowledge_vector_attempts_v1','SELECT')
          AND NOT has_any_column_privilege(current_user,'pipeline.knowledge_vector_admissions_v1','INSERT')")
         .fetch_one(&pool).await.map_err(|_|anyhow::anyhow!("knowledge vector owner privileges unavailable"))?;
-    ensure!(
-        rights,
-        "independent knowledge vector role not provisioned"
-    );
+    ensure!(rights, "independent knowledge vector role not provisioned");
     let endpoint = std::env::var("TEMPORAL_URL")?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     let runtime = Runtime::from_current_tokio(
