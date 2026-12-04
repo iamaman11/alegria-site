@@ -2,7 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use contracts::generated::alegria::temporal::v1::{
-    IaBuildInputPayload, IaBuildOutputPayload, LinkRecommendInputPayload, LinkRecommendOutputPayload,
+    IaBuildInputPayload, IaBuildOutputPayload, LinkRecommendInputPayload,
+    LinkRecommendOutputPayload,
 };
 use primitives::errors::DomainError;
 use serde_json::json;
@@ -139,7 +140,10 @@ pub async fn persist_ia_build_output_in_tx(
             "SELECT canonical_url_path FROM site.cms_pages WHERE page_node_key=$1 AND published_at IS NOT NULL",
         )
         .bind(&page.page_node_key).fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
-        if published_path.as_ref().is_some_and(|path| path != &page.canonical_url_path) {
+        if published_path
+            .as_ref()
+            .is_some_and(|path| path != &page.canonical_url_path)
+        {
             return Err(DomainError::ValidationFailure {
                 message: "IA cannot rename a committed public page".into(),
             });
@@ -403,7 +407,10 @@ pub async fn persist_ia_build_output_in_tx(
 /// Retire only invalid, unpublished legacy plans within the reconciled scope.
 /// Keep their identity for diagnosis; never delete pages, evidence or CMS revisions.
 pub async fn retire_opaque_unpublished_plans(
-    pool: &PgPool, run_id: &str, scope: &str, current_keys: &[String],
+    pool: &PgPool,
+    run_id: &str,
+    scope: &str,
+    current_keys: &[String],
 ) -> Result<(), DomainError> {
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
     retire_opaque_unpublished_plans_in_tx(&mut tx, run_id, scope, current_keys).await?;
@@ -427,14 +434,22 @@ pub async fn retire_opaque_unpublished_plans_in_tx(
            AND lifecycle_state IN ('candidate','planned','blocked','stale','needs_rebuild')
            AND NOT EXISTS (SELECT 1 FROM site.cms_pages c WHERE c.page_node_key=p.page_node_key)
          ORDER BY page_node_key",
-    ).bind(scope).bind(current_keys).fetch_all(&mut **tx).await.map_err(classify_sqlx)?;
+    )
+    .bind(scope)
+    .bind(current_keys)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(classify_sqlx)?;
     let mut events = Vec::new();
     for row in rows {
         let key: String = row.get("page_node_key");
         let slug: String = row.get("canonical_slug");
         let path: String = row.get("canonical_url_path");
         if !planning_domain::identity::is_opaque_topic_identifier(&slug)
-            && !path.split('/').any(planning_domain::identity::is_opaque_topic_identifier) {
+            && !path
+                .split('/')
+                .any(planning_domain::identity::is_opaque_topic_identifier)
+        {
             continue;
         }
         let result = sqlx::query(
@@ -445,7 +460,10 @@ pub async fn retire_opaque_unpublished_plans_in_tx(
         ).bind(&key).bind(scope).execute(&mut **tx).await.map_err(classify_sqlx)?;
         if result.rows_affected() != 0 {
             events.push(seo_graph_projection_event_with_revision(
-                "page_node", &key, scope, "deprecated:opaque_legacy_plan",
+                "page_node",
+                &key,
+                scope,
+                "deprecated:opaque_legacy_plan",
             ));
         }
     }
@@ -485,10 +503,8 @@ pub async fn persist_link_recommend_output_in_tx(
         if link.required_flag
             && matches!(link.status.as_str(), "candidate" | "accepted" | "applied")
         {
-            live_required_pairs.insert(
-                pair,
-                (link.link_role.clone(), link.anchor_strategy.clone()),
-            );
+            live_required_pairs
+                .insert(pair, (link.link_role.clone(), link.anchor_strategy.clone()));
         }
         sqlx::query(
             r#"

@@ -15,7 +15,6 @@ pub struct GlobalNavigationReport {
     pub silo_group_count: u64,
 }
 
-
 #[derive(Debug, Clone)]
 struct ActivePageForNavigation {
     page_node_key: String,

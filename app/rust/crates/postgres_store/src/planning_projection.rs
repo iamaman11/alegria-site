@@ -263,10 +263,16 @@ mod qdrant_projection_identity_tests {
             ("truth_snapshot_ref".to_string(), "truth-1".to_string()),
         ]);
         let original = command("run-1", fields.clone());
-        assert_ne!(original.idempotency_key, command("run-2", fields.clone()).idempotency_key);
+        assert_ne!(
+            original.idempotency_key,
+            command("run-2", fields.clone()).idempotency_key
+        );
         let mut revised = fields;
         revised.insert("truth_snapshot_ref".to_string(), "truth-2".to_string());
-        assert_ne!(original.idempotency_key, command("run-1", revised).idempotency_key);
+        assert_ne!(
+            original.idempotency_key,
+            command("run-1", revised).idempotency_key
+        );
         assert_ne!(
             original.idempotency_key,
             command_with_body(

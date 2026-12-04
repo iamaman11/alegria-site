@@ -14,11 +14,15 @@ use crate::planning_write::{
 use crate::sqlx_error::classify_sqlx;
 
 fn validation_failure(message: impl Into<String>) -> DomainError {
-    DomainError::ValidationFailure { message: message.into() }
+    DomainError::ValidationFailure {
+        message: message.into(),
+    }
 }
 
 fn contract_violation(message: impl Into<String>) -> DomainError {
-    DomainError::ContractViolation { message: message.into() }
+    DomainError::ContractViolation {
+        message: message.into(),
+    }
 }
 
 /// Read precisely the canonical planning fields, not a legacy runtime JSON
@@ -217,8 +221,10 @@ pub async fn commit_site_plan(
             receipt_id: receipt_id.to_string(),
             scope_signature: scope.scope_signature,
             changes_sha256,
-            page_count: u32::try_from(pages).map_err(|_| contract_violation("negative page count"))?,
-            link_count: u32::try_from(links).map_err(|_| contract_violation("negative link count"))?,
+            page_count: u32::try_from(pages)
+                .map_err(|_| contract_violation("negative page count"))?,
+            link_count: u32::try_from(links)
+                .map_err(|_| contract_violation("negative link count"))?,
             retired_page_count: u32::try_from(retired)
                 .map_err(|_| contract_violation("negative retirement count"))?,
             diagnostic_conflict_keys: diagnostics,
@@ -227,12 +233,8 @@ pub async fn commit_site_plan(
     let current = load_site_plan_snapshot_in_tx(&mut tx, &scope.scope_signature).await?;
     let mut prepared = prepare_site_plan_write(&changes, &current)
         .map_err(|error| validation_failure(error.to_string()))?;
-    let shared = check_site_plan_write_identities_in_tx(
-        &mut tx,
-        &scope.scope_signature,
-        &changes,
-    )
-    .await?;
+    let shared =
+        check_site_plan_write_identities_in_tx(&mut tx, &scope.scope_signature, &changes).await?;
     prepared
         .ia
         .page_blueprints
@@ -256,13 +258,8 @@ pub async fn commit_site_plan(
         .iter()
         .map(|page| page.page_node_key.clone())
         .collect::<Vec<_>>();
-    retire_opaque_unpublished_plans_in_tx(
-        &mut tx,
-        &run,
-        &scope.scope_signature,
-        &page_keys,
-    )
-    .await?;
+    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &scope.scope_signature, &page_keys)
+        .await?;
     let retired_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM site.page_nodes
          WHERE scope_signature=$1 AND page_node_key=ANY($2) AND lifecycle_state='deprecated'",
@@ -277,12 +274,8 @@ pub async fn commit_site_plan(
     }
     // The existing market/locale-wide navigation owner runs in this same
     // transaction only after the SQL capability has checked its whole scope.
-    persist_global_navigation_from_active_pages_in_tx(
-        &mut tx,
-        &scope.market,
-        &scope.locale,
-    )
-    .await?;
+    persist_global_navigation_from_active_pages_in_tx(&mut tx, &scope.market, &scope.locale)
+        .await?;
     let pages = i32::try_from(prepared.ia.page_nodes.len())
         .map_err(|_| contract_violation("site plan page count overflow"))?;
     let links = i32::try_from(prepared.links.link_recommendations.len())

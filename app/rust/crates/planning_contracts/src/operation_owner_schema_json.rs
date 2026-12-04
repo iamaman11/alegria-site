@@ -17,8 +17,8 @@ pub fn decode_site_plan_changes(bytes: &[u8]) -> Result<SiteChangesV1, SitePlanC
 pub fn encode_site_plan_receipt(
     receipt: &SitePlanReceiptV1,
 ) -> Result<Vec<u8>, SitePlanCommitFailureV1> {
-    let bytes = serde_json::to_vec(receipt)
-        .map_err(|_| SitePlanCommitFailureV1::PersistenceUnavailable)?;
+    let bytes =
+        serde_json::to_vec(receipt).map_err(|_| SitePlanCommitFailureV1::PersistenceUnavailable)?;
     if bytes.len() > DAG_MAX_RESULT_BYTES {
         return Err(SitePlanCommitFailureV1::PersistenceUnavailable);
     }
