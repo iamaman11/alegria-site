@@ -1092,10 +1092,13 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     ).bind(&signature).bind(&scope.market).bind(&scope.locale)
         .bind(&scope.country_code).bind(&scope.visa_type).bind(&scope.applicant_profile)
         .bind(context).execute(&pg.pool).await.unwrap();
-    let limits = serde_json::json!({
-        "max_admitted_source_bytes":524288,"max_effect_dispatches":1,
-        "max_provider_requests":0,"currency_code":"USD","max_charge_minor_units":0
-    }).to_string();
+    let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
+        max_admitted_source_bytes: 524288,
+        max_effect_dispatches: 1,
+        max_provider_requests: 0,
+        currency_code: "USD".into(),
+        max_charge_minor_units: 0,
+    }).unwrap();
     for (query,role) in [
         ("INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
           (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
@@ -1189,11 +1192,12 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         let event_id=Uuid::new_v4();
         let nonce=Uuid::new_v4();
         if case<2 {
-            let expected=serde_json::json!({
-                "schema_revision":1,"plan_hash":run.plan.hash,
-                "command_hashes":{"commit":operation_protocol::owner_content_hash(b"{}")},
-                "source_payload_hashes":{"source":operation_protocol::owner_content_hash(&changes_bytes)}
-            }).to_string();
+            let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1 {
+                schema_revision: operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+                plan_hash: run.plan.hash.clone(),
+                command_hashes: BTreeMap::from([("commit".into(),operation_protocol::owner_content_hash(b"{}"))]),
+                source_payload_hashes: BTreeMap::from([("source".into(),operation_protocol::owner_content_hash(&changes_bytes))]),
+            }).unwrap();
             for (query,pool) in [
                 ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
                   (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
