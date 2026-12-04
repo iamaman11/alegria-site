@@ -97,7 +97,9 @@ pub struct VerifiedSupportScopeV1 {
 }
 
 impl VerifiedSupportScopeV1 {
-    pub fn validate(&self) -> Result<primitives::site_scope::ValidatedSeoScope, KnowledgeFailureV1> {
+    pub fn validate(
+        &self,
+    ) -> Result<primitives::site_scope::ValidatedSeoScope, KnowledgeFailureV1> {
         if !valid_identity(&self.tenant_id) || !valid_identity(&self.context_key) {
             return Err(KnowledgeFailureV1::InvalidScope);
         }

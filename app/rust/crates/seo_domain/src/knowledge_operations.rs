@@ -274,8 +274,8 @@ impl OwnerPureOperation for EnrichCanonicalMappings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use operation_protocol::{EffectId, IdempotencyPolicy};
     use crate::canonical_mapping::{map_mentions, MentionForMapping};
+    use operation_protocol::{EffectId, IdempotencyPolicy};
 
     fn input() -> CanonicalEnrichmentInputV1 {
         let mentions = ["паспорт", "unknown credential", "unknown credential"]

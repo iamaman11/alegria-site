@@ -16,15 +16,15 @@ use postgres_store::{
     },
     verified_support::{read_verified_support_for_run, VerifiedSupportRun},
 };
-use truth_domain::verified_support_contract::{
-    KnowledgeFailureV1 as Failure, LoadVerifiedRules, VerifiedSupportScopeV1,
-};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use temporalio_client::Client;
 use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
+};
+use truth_domain::verified_support_contract::{
+    KnowledgeFailureV1 as Failure, LoadVerifiedRules, VerifiedSupportScopeV1,
 };
 use uuid::Uuid;
 

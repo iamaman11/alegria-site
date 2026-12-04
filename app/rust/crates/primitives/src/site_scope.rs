@@ -118,8 +118,7 @@ mod tests {
 
     #[test]
     fn site_identity_is_canonical_and_stable_across_callers() {
-        let normalized = derive_scope(" alegria ", "ru-RU", "es", "Tourist", " Standard ")
-            .unwrap();
+        let normalized = derive_scope(" alegria ", "ru-RU", "es", "Tourist", " Standard ").unwrap();
         let canonical = derive_scope("alegria", "ru-RU", "ES", "tourist", "standard").unwrap();
         assert_eq!(normalized, canonical);
         assert_eq!(
