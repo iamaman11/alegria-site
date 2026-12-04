@@ -378,11 +378,38 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .fetch_one(pool).await.unwrap();
     assert_eq!(proof,replay);
     let typed: seo_steps::publishing_operations::ReleaseVerificationV1 =
-        serde_json::from_value(proof).unwrap();
+        serde_json::from_value(proof.clone()).unwrap();
     assert_eq!(typed.release.candidate_hash,admission.candidate_hash);
     assert!(sqlx::query("DELETE FROM pipeline.publishing_verification_receipts_v1")
         .execute(pool).await.is_err());
     eprintln!("CI_PG_PUBLISHING_PRIVATE_DELIVERY_AND_VERIFICATION_RECEIPTS=PASS");
+    // Deliberately omit the Outbox event: the deferred constraint must
+    // abort the entire private finalization. This is not a live publish.
+    let mut tx = pool.begin().await.unwrap();
+    let manifest = serde_json::json!({
+        "native_delivery_key": delivery_key,
+        "native_candidate_hash": admission.candidate_hash,
+        "base_url": "https://staging.alegria.by",
+        "page_node_key": "native-cms-page",
+        "revision_id": "native-cms-revision"
+    });
+    let result: (String,bool) = sqlx::query_as(
+        "SELECT * FROM pipeline.finalize_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&proof)
+        .bind("fixture-immutable-release").bind(&manifest)
+        .bind("fixture-run").bind("fixture-outbox-key").bind("a".repeat(64))
+        .fetch_one(&mut *tx).await.unwrap();
+    assert!(result.1);
+    assert!(tx.commit().await.is_err());
+    let status: String = sqlx::query_scalar(
+        "SELECT revision_status FROM site.cms_page_revisions WHERE revision_id='native-cms-revision'")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(status,"review_required");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_finalizations_v1")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(count,0);
+    eprintln!("CI_PG_PUBLISHING_FINALIZATION_WITHOUT_OUTBOX_ROLLS_BACK=PASS");
     let mut tx = pool.begin().await.unwrap();
     assert!(static_site_builder_adapter::render_native_publishing_candidate_in_tx(
         &mut tx, "other-tenant", "native-cms-context",

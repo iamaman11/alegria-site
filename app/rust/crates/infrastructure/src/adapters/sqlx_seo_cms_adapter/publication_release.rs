@@ -713,6 +713,80 @@ pub async fn record_native_publishing_verification_in_tx(
     Ok(proof)
 }
 
+/// Private canonical finalization. The caller supplies the attested
+/// operation run ID, never a caller DTO value. The native deployment
+/// owner must establish the final release layout before installing routes.
+#[cfg(unix)]
+pub async fn finalize_native_publishing_release_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    release_root: &ReleasePath,
+    run_id: &str,
+    input: &seo_steps::publishing_operations::ReleaseVerifyInputV1,
+) -> Result<seo_steps::publishing_operations::ReleaseVerificationV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let proof = record_native_publishing_verification_in_tx(
+        tx, tenant, context, origin, release_root, input,
+    ).await?;
+    let release = release_root.join(&input.delivery.release_key);
+    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    if std::fs::read_link(&public).ok().as_deref() != Some(release.as_path()) {
+        return Err(F::StaleRelease);
+    }
+    for file in native_public_release_files(&input.artifact.candidate)? {
+        if !file.public_route.is_empty() {
+            let actual = release_file(&release, &file.relative_path, &file.public_route)
+                .map_err(|_| F::StorageUnavailable)?;
+            if actual.bytes != file.bytes {
+                return Err(F::ContentMismatch);
+            }
+        }
+    }
+    let identity = &input.delivery.admission.revision;
+    let event_key = format!("cms-published-{}", input.delivery.delivery_key);
+    let event = SeoCmsEventPayload {
+        event_key: event_key.clone(),
+        event_type: "seo_page_published".into(),
+        page_node_key: identity.page_node_key.clone(),
+        scope_signature: input.delivery.admission.scope_signature.clone(),
+        revision_id: identity.revision_id.clone(),
+        actor_role: "seo_system".into(),
+        causal_step: "publishing.release.verify".into(),
+        occurred_at: proof.release.verified_at.clone(),
+        payload_version: "seo_cms_event@1".into(),
+        metadata: HashMap::from([("verdict".into(), "published".into())]),
+    };
+    let envelope = cms_event_outbox(&event, run_id);
+    let payload_hash = primitives::hash::blake3_hex(envelope.payload_bytes());
+    let manifest = json!({
+        "native_delivery_key": input.delivery.delivery_key,
+        "native_candidate_hash": input.delivery.admission.candidate_hash,
+        "base_url": origin,
+        "page_node_key": identity.page_node_key,
+        "revision_id": identity.revision_id,
+    });
+    let uri = release.to_str().ok_or(F::InvalidPath)?;
+    let (key, inserted): (String, bool) = sqlx::query_as(
+        "SELECT * FROM pipeline.finalize_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    )
+    .bind(tenant).bind(context).bind(origin).bind(Json(&input.delivery))
+    .bind(Json(&proof)).bind(uri).bind(Json(&manifest)).bind(run_id)
+    .bind(&envelope.idempotency_key).bind(&payload_hash)
+    .fetch_one(&mut **tx).await.map_err(|_| F::StorageUnavailable)?;
+    if key != event_key {
+        return Err(F::IdentityMismatch);
+    }
+    if inserted && outbox_emit_many_in_tx(tx, &[envelope]).await
+        .map_err(|_| F::StorageUnavailable)? != 1
+    {
+        return Err(F::IdentityMismatch);
+    }
+    Ok(proof)
+}
+
 // A fresh persistent volume may contain an empty, unmanaged output directory.
 // Only the first publication may remove it, and remove_dir refuses nonempty
 // directories atomically. Never recursively delete or replace unknown content.

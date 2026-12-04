@@ -886,7 +886,9 @@ mod tests {
             );
             let entry = entries
                 .iter()
-                .find(|entry| entry["contract"]["reference"]["id"] == contract.reference.id.as_str())
+                .find(|entry| {
+                    entry["contract"]["reference"]["id"] == contract.reference.id.as_str()
+                })
                 .unwrap();
             let schemas = seo_steps_owner_schemas().unwrap();
             let schema = &schemas[&contract.reference];

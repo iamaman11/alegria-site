@@ -139,9 +139,8 @@ CREATE TRIGGER publishing_attempt_no_truncate BEFORE TRUNCATE
     ON pipeline.publishing_delivery_attempts_v1 FOR EACH STATEMENT
     EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
 
--- A successful observation does not yet finalize canonical CMS state.
--- Until the canonical transaction and recovery protocol are connected, the
--- private reservation core refuses another origin delivery. No route is installed.
+-- An unresolved reservation prevents further delivery at that origin.
+-- Only a committed canonical finalization closes it.
 CREATE INDEX publishing_delivery_origin_v1
     ON pipeline.publishing_delivery_attempts_v1(origin);
 
@@ -162,15 +161,17 @@ BEGIN
        OR a.context_key IS DISTINCT FROM p_context OR a.origin IS DISTINCT FROM p_origin
        OR a.result_payload IS DISTINCT FROM p_admission
     THEN RAISE EXCEPTION 'publishing exact admission missing' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
     v_selected:=pipeline.select_cms_approved_revision_v1(
         p_tenant,p_context,a.approved_payload->'revision',a.approved_payload->'decision');
     IF v_selected IS DISTINCT FROM a.approved_payload
     THEN RAISE EXCEPTION 'publishing approval no longer current' USING ERRCODE='AV001'; END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
     SELECT d.delivery_key INTO v_existing FROM pipeline.publishing_delivery_attempts_v1 d
         WHERE d.admission_key=a.admission_key;
     IF FOUND THEN RETURN QUERY SELECT v_existing,FALSE; RETURN; END IF;
-    IF EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d WHERE d.origin=p_origin)
+    IF EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+        WHERE d.origin=p_origin AND NOT EXISTS (
+            SELECT 1 FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=d.delivery_key))
     THEN RAISE EXCEPTION 'publishing delivery outcome unresolved' USING ERRCODE='AV001'; END IF;
     v_key:=encode(public.digest('publishing-delivery-v1|'||a.admission_key,'sha256'),'hex');
     INSERT INTO pipeline.publishing_delivery_attempts_v1(delivery_key,admission_key,origin)
@@ -202,7 +203,7 @@ CREATE TRIGGER publishing_delivery_receipt_no_truncate BEFORE TRUNCATE
 CREATE TABLE pipeline.publishing_verification_receipts_v1 (
     delivery_key TEXT PRIMARY KEY
         REFERENCES pipeline.publishing_delivery_receipts_v1(delivery_key),
-    verification_key TEXT NOT NULL UNIQUE CHECK(verification_key ~ '^[0-9a-f]{64}),
+    verification_key TEXT NOT NULL UNIQUE CHECK(verification_key ~ '^[0-9a-f]{64}$'),
     result_payload JSONB NOT NULL CHECK(jsonb_typeof(result_payload)='object'),
     verified_at TIMESTAMPTZ NOT NULL,
     recorded_by NAME NOT NULL DEFAULT session_user,
@@ -223,13 +224,13 @@ CREATE TRIGGER publishing_verification_no_truncate BEFORE TRUNCATE
 -- capability. The original reservation cannot authorize another upload.
 CREATE FUNCTION pipeline.record_publishing_delivery_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery TEXT,p_admission JSONB)
-RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
     v_result JSONB;v_at TIMESTAMPTZ;v_release TEXT;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
-       OR p_origin IS NULL OR p_delivery IS NULL OR p_delivery !~ '^[0-9a-f]{64}
+       OR p_origin IS NULL OR p_delivery IS NULL OR p_delivery !~ '^[0-9a-f]{64}$'
     THEN RAISE EXCEPTION 'publishing delivery completion denied' USING ERRCODE='AV001'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
     SELECT ad.* INTO a FROM pipeline.publishing_delivery_attempts_v1 d
@@ -252,7 +253,7 @@ BEGIN
     VALUES(p_delivery,v_release,v_result,v_at);
     RETURN v_result;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.record_publishing_delivery_v1(TEXT,TEXT,TEXT,TEXT,JSONB) FROM PUBLIC;
 
 -- Corroborate the exact stored delivery BEFORE making a network request.
@@ -260,7 +261,7 @@ REVOKE ALL ON FUNCTION pipeline.record_publishing_delivery_v1(TEXT,TEXT,TEXT,TEX
 -- The existing site-wide publication lock must also be held by the runtime.
 CREATE FUNCTION pipeline.require_publishing_delivery_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB)
-RETURNS TEXT LANGUAGE plpgsql SET search_path=pg_catalog AS $
+RETURNS TEXT LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE v_admission TEXT;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
@@ -282,7 +283,7 @@ BEGIN
     THEN RAISE EXCEPTION 'publishing delivery proof not current or absent' USING ERRCODE='AV001'; END IF;
     RETURN v_admission;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.require_publishing_delivery_v1(TEXT,TEXT,TEXT,JSONB) FROM PUBLIC;
 
 -- Only the runtime that actually compared public bytes may call this core.
@@ -290,7 +291,7 @@ REVOKE ALL ON FUNCTION pipeline.require_publishing_delivery_v1(TEXT,TEXT,TEXT,JS
 -- evidence of network IO at an untrusted SQL boundary.
 CREATE FUNCTION pipeline.record_publishing_verification_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_observations JSONB)
-RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
     v_admission TEXT;v_delivery TEXT;v_key TEXT;v_at TIMESTAMPTZ;v_result JSONB;
@@ -317,6 +318,121 @@ BEGIN
     VALUES(v_delivery,v_key,v_result,v_at);
     RETURN v_result;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.record_publishing_verification_v1(TEXT,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
+-- The finalization, canonical CMS state, event, artifact and Outbox belong
+-- to ONE transaction. No grant to an application LOGIN is installed.
+CREATE TABLE pipeline.publishing_finalizations_v1 (
+    delivery_key TEXT PRIMARY KEY
+        REFERENCES pipeline.publishing_verification_receipts_v1(delivery_key),
+    event_key TEXT NOT NULL UNIQUE REFERENCES site.cms_publish_events(event_key),
+    run_id TEXT NOT NULL CHECK(btrim(run_id)<>''),
+    outbox_idempotency_key TEXT NOT NULL CHECK(btrim(outbox_idempotency_key)<>''),
+    outbox_payload_hash TEXT NOT NULL CHECK(outbox_payload_hash ~ '^[0-9a-f]{64}$'),
+    finalized_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE pipeline.publishing_finalizations_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pipeline.publishing_finalizations_v1 FROM PUBLIC;
+CREATE TRIGGER publishing_finalization_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.publishing_finalizations_v1 FOR EACH ROW
+    EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_finalization_no_truncate BEFORE TRUNCATE
+    ON pipeline.publishing_finalizations_v1 FOR EACH STATEMENT
+    EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+
+-- Private SQL transaction core. The trusted runtime must additionally hold
+-- the site-wide lock, verify the live pointer and immutable release bytes,
+-- perform independent HTTPS readback and attest the actual operation run.
+CREATE FUNCTION pipeline.finalize_publishing_release_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_verification JSONB,
+    p_artifact_uri TEXT,p_manifest JSONB,p_run TEXT,p_outbox_key TEXT,p_payload_hash TEXT)
+RETURNS TABLE(event_key TEXT,newly_finalized BOOLEAN)
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    a pipeline.publishing_release_admissions_v1%ROWTYPE;
+    v_admission TEXT;v_delivery TEXT;v_key TEXT;v_selected JSONB;
+    v_artifact TEXT;
+BEGIN
+    v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
+    SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
+        WHERE admission_key=v_admission;
+    v_delivery:=p_delivery->>'delivery_key';
+    IF NOT EXISTS(SELECT 1 FROM pipeline.publishing_verification_receipts_v1 v
+        WHERE v.delivery_key=v_delivery AND v.result_payload=p_verification)
+    THEN RAISE EXCEPTION 'publishing exact verification missing' USING ERRCODE='AV001'; END IF;
+    SELECT f.event_key INTO v_key FROM pipeline.publishing_finalizations_v1 f
+        WHERE f.delivery_key=v_delivery;
+    IF FOUND THEN RETURN QUERY SELECT v_key,FALSE; RETURN; END IF;
+    IF p_artifact_uri IS NULL OR btrim(p_artifact_uri)=''
+       OR p_manifest IS NULL OR jsonb_typeof(p_manifest)<>'object'
+       OR p_manifest->>'native_delivery_key' IS DISTINCT FROM v_delivery
+       OR p_manifest->>'native_candidate_hash' IS DISTINCT FROM a.candidate_hash
+       OR p_manifest->>'base_url' IS DISTINCT FROM a.origin
+       OR p_manifest->>'page_node_key' IS DISTINCT FROM a.page_node_key
+       OR p_manifest->>'revision_id' IS DISTINCT FROM a.revision_id
+    THEN RAISE EXCEPTION 'publishing exact artifact metadata denied' USING ERRCODE='AV001'; END IF;
+    v_selected:=pipeline.select_cms_approved_revision_v1(
+        p_tenant,p_context,a.approved_payload->'revision',a.approved_payload->'decision');
+    IF v_selected IS DISTINCT FROM a.approved_payload
+    THEN RAISE EXCEPTION 'publishing current approval differs' USING ERRCODE='AV001'; END IF;
+    v_key:='cms-published-'||v_delivery;
+    v_artifact:='publishing-'||v_delivery;
+    INSERT INTO site.publish_artifacts(artifact_key,page_node_key,revision_id,
+        artifact_type,artifact_uri,manifest_json,status)
+    VALUES(v_artifact,a.page_node_key,a.revision_id,'static_manifest',p_artifact_uri,p_manifest,'ready');
+    INSERT INTO site.publish_artifact_entries(artifact_entry_key,artifact_key,relative_path,entry_type,status)
+    SELECT 'publishing-entry-'||encode(public.digest(v_artifact||'|'||(item->>'relative_path'),'sha256'),'hex'),
+        v_artifact,item->>'relative_path',
+        CASE item->>'relative_path' WHEN 'sitemap.xml' THEN 'sitemap'
+            WHEN 'robots.txt' THEN 'robots' ELSE 'page' END,'ready'
+    FROM jsonb_array_elements(a.expected_observations) item;
+    UPDATE site.cms_page_revisions SET revision_status='published',updated_at=clock_timestamp()
+        WHERE revision_id=a.revision_id AND page_node_key=a.page_node_key;
+    UPDATE site.cms_pages SET
+        rollback_revision_id=CASE WHEN current_status='published'
+            AND current_revision_id IS DISTINCT FROM a.revision_id
+            THEN current_revision_id ELSE rollback_revision_id END,
+        current_revision_id=a.revision_id,current_status='published',
+        published_at=COALESCE(published_at,clock_timestamp()),updated_at=clock_timestamp()
+        WHERE page_node_key=a.page_node_key;
+    UPDATE site.page_nodes SET lifecycle_state='published',updated_at=clock_timestamp()
+        WHERE page_node_key=a.page_node_key;
+    INSERT INTO site.cms_publish_events(event_key,event_type,page_node_key,scope_signature,
+        revision_id,actor_role,causal_step,payload_version,event_payload)
+    VALUES(v_key,'seo_page_published',a.page_node_key,a.scope_signature,a.revision_id,
+        'seo_system','publishing.release.verify','seo_cms_event@1',
+        jsonb_build_object('verdict','published','delivery_key',v_delivery,
+            'verification_key',p_verification #>> '{release,verification_key}'));
+    INSERT INTO pipeline.publishing_finalizations_v1(delivery_key,event_key,run_id,
+        outbox_idempotency_key,outbox_payload_hash)
+    VALUES(v_delivery,v_key,p_run,p_outbox_key,p_payload_hash);
+    RETURN QUERY SELECT v_key,TRUE;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.finalize_publishing_release_v1(
+    TEXT,TEXT,TEXT,JSONB,JSONB,TEXT,JSONB,TEXT,TEXT,TEXT) FROM PUBLIC;
+
+-- Prevent an accidental partial canonical commit without the existing
+-- protobuf CMS Outbox row, with the exact identity computed by its owner.
+CREATE FUNCTION pipeline.assert_publishing_outbox_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS(
+        SELECT 1 FROM site.cms_publish_events e
+        JOIN system.sync_outbox o ON o.aggregate_key=e.page_node_key
+        WHERE e.event_key=NEW.event_key AND o.aggregate_type='cms_page'
+          AND o.target_system='cms' AND o.event_type='seo_page_published'
+          AND o.payload_type='alegria.outbox.seo_cms_event.v1'
+          AND o.idempotency_key=NEW.outbox_idempotency_key
+          AND o.payload_hash=NEW.outbox_payload_hash AND octet_length(o.payload_bytes)>0
+          AND o.run_id=NEW.run_id
+    ) THEN RAISE EXCEPTION 'publishing canonical outbox missing' USING ERRCODE='AV001'; END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.assert_publishing_outbox_v1() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER publishing_finalization_requires_outbox
+    AFTER INSERT ON pipeline.publishing_finalizations_v1
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    EXECUTE FUNCTION pipeline.assert_publishing_outbox_v1();
 COMMIT;
