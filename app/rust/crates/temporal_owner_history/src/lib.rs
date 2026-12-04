@@ -716,6 +716,160 @@ pub async fn attest_owner_invocation_with_producers(
     })
 }
 
+/// A completed independent owner execution, read from the exact server
+/// parent and child histories. Not a substitute for the owner's durable
+/// SQL receipt or source bytes. No caller-supplied result can construct it.
+pub struct ObservedCompletedOwnerV1 {
+    invocation: OwnerInvocationV1,
+    result: OwnerResultV1,
+    parent_start_bytes: Vec<u8>,
+}
+
+impl ObservedCompletedOwnerV1 {
+    pub fn invocation(&self) -> &OwnerInvocationV1 {
+        &self.invocation
+    }
+
+    pub fn result(&self) -> &OwnerResultV1 {
+        &self.result
+    }
+
+    pub fn parent_start_bytes(&self) -> &[u8] {
+        &self.parent_start_bytes
+    }
+}
+
+/// Read a previously completed *independent* execution using identifiers
+/// loaded from the restricted durable owner receipt. Do not start or retry
+/// anything. Reuse the same parent/child, plan and validation proof used by
+/// the live Activity boundary. The caller must compare the exact result
+/// payload, receipt and original context against its database observation.
+pub async fn attest_completed_owner_v1(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    parent_id: &TemporalExecutionIdentityV4,
+    child_id: &TemporalExecutionIdentityV4,
+    routes: &TrustedRouteCatalog,
+) -> Result<ObservedCompletedOwnerV1> {
+    let parent = history(client, namespace, parent_id).await?;
+    let (_, parent_bytes) = start(
+        &parent,
+        OPERATION_DAG_PARENT_TYPE_V2,
+        OPERATION_DAG_PARENT_QUEUE_V2,
+    )?;
+    let run: OperationDagRunV6 = serde_json::from_slice(parent_bytes)?;
+    ensure!(
+        serde_json::to_vec(&run)? == parent_bytes
+            && run.plan.hash == run.plan.canonical_hash()?
+            && parent_id.workflow_id
+                == operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id),
+        "noncanonical completed owner parent"
+    );
+    routes.validate_run_routes(&run)?;
+    run.plan.validate(routes.catalog())?;
+    let child = history(client, namespace, child_id).await?;
+    let started = child.events.first().context("missing owner start")?;
+    let Some(Attributes::WorkflowExecutionStartedEventAttributes(attrs)) = &started.attributes
+    else {
+        bail!("missing owner start")
+    };
+    let invocation_bytes = payload(attrs.input.as_ref())?;
+    let invocation: OwnerInvocationV1 = serde_json::from_slice(invocation_bytes)?;
+    ensure!(
+        serde_json::to_vec(&invocation)? == invocation_bytes
+            && invocation.parent == *parent_id
+            && invocation.checked_dispatch.plan_hash == run.plan.hash
+            && invocation.checked_dispatch.scope == run.plan.scope
+            && child_id.workflow_id
+                == owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
+            && invocation
+                .bound_inputs
+                .values()
+                .all(|bound| matches!(&bound.source, ArtifactBinding::External { .. })
+                    && bound.produced_evidence.is_none()),
+        "completed independent owner invocation mismatch"
+    );
+    verify_plan_invocation(&run, &invocation, routes)?;
+    let route = routes.route_for_dispatch(&invocation.checked_dispatch)?;
+    validation_barrier(client, namespace, &parent, parent_id, &run).await?;
+    let initiated = pair(
+        &parent,
+        &child,
+        parent_id,
+        child_id,
+        OWNER_OPERATION_CHILD_TYPE_V1,
+        &route.task_queue,
+    )?;
+    let result = completed_owner_result(&parent, &child, child_id, initiated)?;
+    result.verify_integrity(&invocation.checked_dispatch, routes)?;
+    Ok(ObservedCompletedOwnerV1 {
+        invocation,
+        result,
+        parent_start_bytes: parent_bytes.to_vec(),
+    })
+}
+
+fn completed_owner_result(
+    parent: &History,
+    child: &History,
+    child_id: &TemporalExecutionIdentityV4,
+    initiated: i64,
+) -> Result<OwnerResultV1> {
+    let starts: Vec<_> = parent
+        .events
+        .iter()
+        .filter_map(|event| match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))
+                if a.initiated_event_id == initiated =>
+            {
+                Some(event.event_id)
+            }
+            _ => None,
+        })
+        .collect();
+    let completions: Vec<_> = parent
+        .events
+        .iter()
+        .filter_map(|event| match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(a))
+                if a.initiated_event_id == initiated =>
+            {
+                Some((event.event_id, a))
+            }
+            _ => None,
+        })
+        .collect();
+    ensure!(
+        starts.len() == 1
+            && completions.len() == 1
+            && starts[0] < completions[0].0
+            && completions[0].1.started_event_id == starts[0]
+            && completions[0]
+                .1
+                .workflow_execution
+                .as_ref()
+                .is_some_and(|v| v.workflow_id == child_id.workflow_id
+                    && v.run_id == child_id.run_id),
+        "completed owner identity differs from parent"
+    );
+    let Some(Attributes::WorkflowExecutionCompletedEventAttributes(done)) = &child
+        .events
+        .last()
+        .context("empty completed owner History")?
+        .attributes
+    else {
+        bail!("owner did not complete")
+    };
+    let bytes = payload(done.result.as_ref())?;
+    ensure!(
+        bytes == payload(completions[0].1.result.as_ref())?,
+        "owner result differs across Histories"
+    );
+    let result: OwnerResultV1 = serde_json::from_slice(bytes)?;
+    ensure!(serde_json::to_vec(&result)? == bytes, "noncanonical owner result");
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
