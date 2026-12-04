@@ -17,7 +17,8 @@ use crate::{
     verified_truth_write::{
         demote_verified_rule_instance_in_tx, lock_truth_rule_projections_in_tx,
         upsert_extracted_rule_candidate_from_adjudication_in_tx,
-        upsert_verified_rule_instance_in_tx, VerifiedRuleInstanceWrite,
+        upsert_existing_verified_rule_instance_in_tx, upsert_verified_rule_instance_in_tx,
+        VerifiedRuleInstanceWrite,
         VerifiedTruthCandidateWrite,
     },
 };
@@ -332,9 +333,7 @@ async fn apply_truth_rows(
         match outcome {
             SemanticTruthWriteOutcome::Verified(decision) => {
                 let role_type = decision.role.to_ascii_lowercase();
-                upsert_verified_rule_instance_in_tx(
-                    tx,
-                    &VerifiedRuleInstanceWrite {
+                let rule = VerifiedRuleInstanceWrite {
                         rule_instance_id: rule_instance_id.clone(),
                         context_key: context_key.to_string(),
                         rule_type_key: role_type.clone(),
@@ -366,9 +365,12 @@ async fn apply_truth_rows(
                         publish_admissibility: decision.publish_admissibility.clone(),
                         freshness_class: decision.freshness_class.clone(),
                         completeness_class: decision.completeness_class.clone(),
-                    },
-                )
-                .await?;
+                    };
+                if existing_candidates {
+                    upsert_existing_verified_rule_instance_in_tx(tx, &rule).await?;
+                } else {
+                    upsert_verified_rule_instance_in_tx(tx, &rule).await?;
+                }
                 verified_rule_count += 1;
                 if !matches!(
                     truth_domain::truth_candidates::truth_scope_target(&decision.scope),

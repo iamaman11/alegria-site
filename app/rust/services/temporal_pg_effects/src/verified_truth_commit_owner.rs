@@ -11,7 +11,7 @@ use operation_protocol::{
     DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
-    truth_review_effect_v3::{assert_unprivileged_pg_effect_role, PG_OWNER_TASK_QUEUE_V1},
+    truth_review_effect_v3::{assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
     verified_truth_commit::{
         execute_verified_truth_commit_in_tx, prepare_verified_truth_commit_in_tx,
         VerifiedTruthCommitExecution,
@@ -173,7 +173,9 @@ impl VerifiedCommitOwner {
              AND has_function_privilege(current_user,
                 'pipeline.read_verified_truth_commit_snapshot_v1(text,text)','EXECUTE')
              AND has_function_privilege(current_user,
-                'pipeline.reconcile_verified_truth_commit_reviews_v1(text,text)','EXECUTE')",
+                'pipeline.reconcile_verified_truth_commit_reviews_v1(text,text)','EXECUTE')
+             AND has_function_privilege(current_user,
+                'pipeline.lock_verified_truth_commit_profile_v1(text,text)','EXECUTE')",
         )
         .fetch_one(&pool)
         .await?;
@@ -205,6 +207,12 @@ impl VerifiedCommitOwner {
         invocation
             .verify_integrity(&self.routes)
             .map_err(|_| terminal(Failure::InvalidEnvelope))?;
+        let info = ctx.info();
+        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
+            || info.task_queue != PG_EFFECT_TASK_QUEUE
+        {
+            return Err(terminal(Failure::HistoryUnverified));
+        }
         let execution = TemporalExecutionIdentityV4 {
             workflow_id: info
                 .workflow_id

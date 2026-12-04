@@ -410,6 +410,21 @@ pub async fn upsert_verified_rule_instance_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     rule: &VerifiedRuleInstanceWrite,
 ) -> Result<(), DomainError> {
+    apply_verified_rule_instance_in_tx(tx, rule, false).await
+}
+
+pub(crate) async fn upsert_existing_verified_rule_instance_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rule: &VerifiedRuleInstanceWrite,
+) -> Result<(), DomainError> {
+    apply_verified_rule_instance_in_tx(tx, rule, true).await
+}
+
+async fn apply_verified_rule_instance_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rule: &VerifiedRuleInstanceWrite,
+    native: bool,
+) -> Result<(), DomainError> {
     // Validate the precise scope BEFORE any SQL mutation.
     let target = validate_verified_rule_instance_write(rule)?;
     // This public low-level writer can also be called without the enclosing
@@ -424,15 +439,27 @@ pub async fn upsert_verified_rule_instance_in_tx(
         message: format!("verified Truth upsert blocked by Qdrant uncertainty fence: {err}"),
     })?;
     if let truth_domain::truth_candidates::TruthScopeTarget::ApplicantProfile(profile) = &target {
-        let registered: Option<String> = sqlx::query_scalar(
-            "SELECT profile_key FROM kb.applicant_profiles
-             WHERE profile_key = $1 AND status = 'active' FOR SHARE",
-        )
-        .bind(profile)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(classify_sqlx)?;
-        if registered.is_none() {
+        let registered = if native {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT pipeline.lock_verified_truth_commit_profile_v1($1,$2)",
+            )
+            .bind(&rule.context_key)
+            .bind(profile)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(classify_sqlx)?
+        } else {
+            sqlx::query_scalar::<_, String>(
+                "SELECT profile_key FROM kb.applicant_profiles
+                 WHERE profile_key = $1 AND status = 'active' FOR SHARE",
+            )
+            .bind(profile)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(classify_sqlx)?
+            .is_some()
+        };
+        if !registered {
             return Err(validation_failure(format!(
                 "unregistered or inactive verified applicant_profile: {profile}"
             )));

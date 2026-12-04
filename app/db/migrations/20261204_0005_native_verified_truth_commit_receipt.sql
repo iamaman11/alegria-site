@@ -286,6 +286,25 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.reconcile_verified_truth_commit_reviews_v1(TEXT,TEXT) FROM PUBLIC;
 
+-- Lock the exact registered profile through COMMIT without granting
+-- UPDATE on the profile ontology to the native writer.
+CREATE FUNCTION pipeline.lock_verified_truth_commit_profile_v1(p_context TEXT,p_profile TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+BEGIN
+    PERFORM pipeline.assert_verified_truth_commit_writer_v1();
+    IF NOT EXISTS (SELECT 1 FROM pipeline.verified_truth_commit_receipts_v1 r
+        WHERE r.context_key=p_context AND r.tenant_id=pipeline.current_session_tenant_v1()
+          AND r.recorded_by=session_user AND r.staged_xid=pg_current_xact_id()
+          AND r.result_bytes IS NULL)
+    THEN RAISE EXCEPTION 'Verified Truth profile lock lacks pending receipt' USING ERRCODE='AV001'; END IF;
+    PERFORM p.profile_key FROM kb.applicant_profiles p
+        WHERE p.profile_key=p_profile AND p.status='active' FOR SHARE;
+    RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.lock_verified_truth_commit_profile_v1(TEXT,TEXT) FROM PUBLIC;
+
 -- Enforce exact context even on direct DML by this restricted native
 -- credential. Other existing writers retain their own canonical fences.
 CREATE FUNCTION pipeline.guard_native_verified_truth_scope_v1()

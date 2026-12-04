@@ -1362,6 +1362,9 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
         include_str!("../../../../../db/migrations/20261203_0013_native_truth_review_request_receipt.sql"),
         include_str!("../../../../../db/migrations/20261204_0002_native_truth_review_submit_receipt.sql"),
+        include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql"),
+        include_str!("../../../../../db/migrations/20261204_0004_verified_truth_commit_snapshot.sql"),
+        include_str!("../../../../../db/migrations/20261204_0005_native_verified_truth_commit_receipt.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -1386,6 +1389,9 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let governance=format!("rr_governance_{marker}");
     let owner=format!("rr_owner_{marker}");
     let submit_owner=format!("rs_owner_{marker}");
+    let commit_owner=format!("vc_owner_{marker}");
+    let commit_reader=format!("vc_reader_{marker}");
+    let curator=format!("vc_curator_{marker}");
     let approver=format!("rs_approver_{marker}");
     let issuer=format!("rs_issuer_{marker}");
     let starter=format!("rs_starter_{marker}");
@@ -1395,10 +1401,30 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
          CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {owner} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {submit_owner} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {commit_owner} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {commit_reader} LOGIN NOINHERIT PASSWORD '{password}';
+         CREATE ROLE {curator} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {approver} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {issuer} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {starter} LOGIN NOINHERIT PASSWORD '{password}';
-         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{owner},{submit_owner},{approver},{issuer},{starter};
+         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{owner},{submit_owner},{approver},{issuer},{starter},{commit_owner},{commit_reader},{curator};
+         GRANT USAGE ON SCHEMA raw,extracted,verified,kb,system TO {commit_owner};
+         GRANT SELECT ON raw.pages,raw.sections,extracted.rule_candidates,verified.rule_instances,
+           verified.rule_instance_profiles,kb.qdrant_points,system.sync_outbox,
+           system.verified_rule_projection_heads TO {commit_owner};
+         GRANT UPDATE(epistemic_status,updated_at) ON extracted.rule_candidates TO {commit_owner};
+         GRANT INSERT,UPDATE ON verified.rule_instances,system.verified_rule_projection_heads TO {commit_owner};
+         GRANT INSERT ON verified.rule_instance_profiles,system.sync_outbox TO {commit_owner};
+         GRANT DELETE ON kb.qdrant_points TO {commit_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.assert_verified_truth_commit_writer_v1(),
+           pipeline.prepare_verified_truth_commit_v1(uuid,text,text,text,text,text,bytea,bytea),
+           pipeline.finish_verified_truth_commit_v1(uuid,text,bytea),
+           pipeline.reconcile_verified_truth_commit_reviews_v1(text,text),
+           pipeline.lock_verified_truth_commit_profile_v1(text,text) TO {commit_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.read_verified_truth_commit_snapshot_v1(text,text)
+           TO {commit_owner},{commit_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.confirm_truth_source_policy_v1(text,text,text,text),
+           pipeline.revoke_truth_source_policy_v1(text,text,uuid) TO {curator};
          GRANT INSERT ON pipeline.operation_dag_one_step_request_approvals_v1 TO {approver};
          GRANT SELECT ON pipeline.operation_dag_one_step_request_approvals_v1,
            pipeline.operation_dag_one_step_principal_policies_v1 TO {issuer};
@@ -1416,7 +1442,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
          GRANT EXECUTE ON FUNCTION pipeline.execute_truth_review_request_v1(
             uuid,text,text,text,text,text,bytea,bytea) TO {owner};"
     ))).execute(&pg.pool).await.unwrap();
-    for role in [&business,&governance,&owner,&submit_owner,&approver,&issuer,&starter] {
+    for role in [&business,&governance,&owner,&submit_owner,&approver,&issuer,&starter,&commit_owner,&commit_reader,&curator] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role).bind(tenant).execute(&pg.pool).await.unwrap();
     }
@@ -1428,6 +1454,11 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let owner_pool=sqlx::PgPool::connect(&owner_dsn).await.unwrap();
     let submit_dsn=dsn(&submit_owner);
     let submit_pool=sqlx::PgPool::connect(&submit_dsn).await.unwrap();
+    let commit_dsn=dsn(&commit_owner);
+    let commit_pool=sqlx::PgPool::connect(&commit_dsn).await.unwrap();
+    let reader_dsn=dsn(&commit_reader);
+    let commit_reader_pool=sqlx::PgPool::connect(&reader_dsn).await.unwrap();
+    let curator_pool=sqlx::PgPool::connect(&dsn(&curator)).await.unwrap();
     let approver_pool=sqlx::PgPool::connect(&dsn(&approver)).await.unwrap();
     let issuer_pool=sqlx::PgPool::connect(&dsn(&issuer)).await.unwrap();
     let starter_pool=sqlx::PgPool::connect(&dsn(&starter)).await.unwrap();
@@ -1464,13 +1495,27 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert_eq!(submit_entry["owner_schema"],serde_json::to_value(&schemas[&submit_contract.reference]).unwrap());
     let submit_route:PinnedOwnerRouteV1=serde_json::from_value(submit_entry["route"].clone()).unwrap();
     assert_eq!(submit_route.build_id,build);
+    use truth_domain::verified_commit_contract::{
+        CommitVerifiedTruthV1,VerifiedTruthCommitInputV1,VerifiedTruthCommitReceiptV1,
+    };
+    let commit_export=Command::new(&worker_bin).arg("--export-verified-truth-commit-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(commit_export.status.success(),"Verified Truth catalog export failed");
+    let commit_document:serde_json::Value=serde_json::from_slice(&commit_export.stdout).unwrap();
+    let commit_entry=&commit_document["entries"][0];
+    let commit_contract=CommitVerifiedTruthV1::contract();
+    assert_eq!(commit_entry["contract"],serde_json::to_value(&commit_contract).unwrap());
+    assert_eq!(commit_entry["owner_schema"],serde_json::to_value(
+        truth_domain::operation_owner_schema_json::pg_verified_truth_commit_schema().unwrap()).unwrap());
+    let commit_route:PinnedOwnerRouteV1=serde_json::from_value(commit_entry["route"].clone()).unwrap();
     let mut combined=document;
     combined["entries"].as_array_mut().unwrap().push(submit_entry.clone());
-    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,submit_dsn:PathBuf,history:PathBuf,private_dir:PathBuf}
+    combined["entries"].as_array_mut().unwrap().push(commit_entry.clone());
+    struct Files {catalog:PathBuf,source:PathBuf,dsn:PathBuf,submit_dsn:PathBuf,commit_dsn:PathBuf,reader_dsn:PathBuf,history:PathBuf,private_dir:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.source,&self.dsn,&self.submit_dsn,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.source,&self.dsn,&self.submit_dsn,&self.commit_dsn,&self.reader_dsn,&self.history] { let _=fs::remove_file(path); }
             let _=fs::remove_dir(&self.private_dir);
         }
     }
@@ -1484,6 +1529,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         source:env::temp_dir().join(format!("ci-review-request-{marker}.json")),
         dsn:private_dir.join("owner.dsn"),
         submit_dsn:private_dir.join("submit.dsn"),
+        commit_dsn:private_dir.join("commit.dsn"),
+        reader_dsn:private_dir.join("reader.dsn"),
         private_dir,
         history:env::temp_dir().join(format!("ci-review-request-{marker}.history")),
     };
@@ -1494,6 +1541,10 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .unwrap().write_all(owner_dsn.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.submit_dsn)
         .unwrap().write_all(submit_dsn.as_bytes()).unwrap();
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.commit_dsn)
+        .unwrap().write_all(commit_dsn.as_bytes()).unwrap();
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&files.reader_dsn)
+        .unwrap().write_all(reader_dsn.as_bytes()).unwrap();
     let temporal=TemporalHarness::start().await.unwrap();
     let mut parent_worker=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
@@ -1506,6 +1557,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE",&files.dsn)
         .env("PG_TRUTH_REVIEW_SUBMIT_DATABASE_URL_FILE",&files.submit_dsn)
+        .env("PG_VERIFIED_TRUTH_COMMIT_DATABASE_URL_FILE",&files.commit_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
@@ -1816,6 +1868,178 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert!(replay.status.success(),"native vote SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
     eprintln!("CI_TEMPORAL_PG_EXACT_TRUTH_REVIEW_SUBMIT=PASS");
+
+    // Independent native commit fixture. No Review workflow is a predecessor;
+    // a separate context has already persisted evidence and a candidate, and
+    // a distinct curator confirms the actual source policy.
+    let commit_fixture=pg_v3_seed_review_fixture(&pg.pool).await;
+    let commit_context=&commit_fixture.command.context_key;
+    let commit_candidate=&commit_fixture.candidate_id;
+    let (page_id,section_id,source_key):(i64,i64,String)=sqlx::query_as(
+        "SELECT s.page_id,s.id,c.source_key FROM extracted.rule_candidates c
+         JOIN raw.sections s ON s.id=c.raw_section_id WHERE c.rule_candidate_id=$1")
+        .bind(commit_candidate).fetch_one(&pg.pool).await.unwrap();
+    let quote="The consular fee for this visa is 35 EUR.";
+    let html=format!("<html><body><p>{quote}</p></body></html>");
+    let sections=source_html::html_sections::bounded_raw_sections(
+        source_html::html_sections::extract_sections_typed(&html,&source_key));
+    let section=sections.iter().find(|s|s.content_md.contains(quote)).unwrap();
+    let start=section.content_md.find(quote).unwrap();
+    sqlx::query("UPDATE raw.pages SET raw_html=$2,raw_html_bytes=$3,content_hash=$4,
+        status_code=200,content_type='text/html',final_url=url,snapshot_at=clock_timestamp()
+        WHERE id=$1")
+        .bind(page_id).bind(&html).bind(html.len() as i32)
+        .bind(owner_content_hash(html.as_bytes())).execute(&pg.pool).await.unwrap();
+    sqlx::query("UPDATE raw.sections SET content_md=$2,content_hash=$3,heading_path=$4,
+        heading_level=$5,section_order=$6,section_type=$7 WHERE id=$1")
+        .bind(section_id).bind(&section.content_md).bind(&section.content_hash)
+        .bind(&section.heading_path).bind(section.heading_level as i16)
+        .bind(section.section_order as i32).bind(&section.section_type)
+        .execute(&pg.pool).await.unwrap();
+    sqlx::query("UPDATE extracted.rule_candidates SET params=$2,scope='{}',
+        severity='mandatory',derivation_type='direct',is_numeric=true,
+        epistemic_status='structured',evidence_quote=$3,span_start=$4,span_end=$5,
+        source_snapshot_hash=$6 WHERE rule_candidate_id=$1")
+        .bind(commit_candidate).bind(sqlx::types::Json(serde_json::json!({"amount":35,"currency":"EUR"})))
+        .bind(quote).bind(start as i32).bind((start+quote.len()) as i32)
+        .bind(&section.content_hash).execute(&pg.pool).await.unwrap();
+    sqlx::query("UPDATE kb.sources SET authority_class='primary_authority',
+        independence_group_key=$2,trust_level=5,freshness_ttl_days=14,
+        override_eligible=true,status='active' WHERE source_key=$1")
+        .bind(&source_key).bind(format!("ci-verified-{marker}")).execute(&pg.pool).await.unwrap();
+    let policy_hash:String=sqlx::query_scalar("SELECT pipeline.truth_source_policy_hash_v1(s)
+        FROM kb.sources s WHERE s.source_key=$1").bind(&source_key).fetch_one(&pg.pool).await.unwrap();
+    {
+        let mut tx=commit_reader_pool.begin().await.unwrap();
+        assert!(postgres_store::verified_truth_commit::prepare_verified_truth_commit_in_tx(
+            &mut tx,tenant,commit_context).await.is_err());
+        tx.rollback().await.unwrap();
+    }
+    let confirmation:Uuid=sqlx::query_scalar("SELECT pipeline.confirm_truth_source_policy_v1($1,$2,$3,$4)")
+        .bind(tenant).bind(commit_context).bind(&source_key).bind(&policy_hash)
+        .fetch_one(&curator_pool).await.unwrap();
+    assert!(sqlx::query("UPDATE extracted.rule_candidates SET epistemic_status='verified' WHERE rule_candidate_id=$1")
+        .bind(commit_candidate).execute(&commit_pool).await.is_err(),"direct native writes require admitted transaction");
+    assert!(sqlx::query("SELECT * FROM pipeline.verified_truth_commit_receipts_v1")
+        .fetch_all(&commit_pool).await.is_err());
+    let prepared=Command::new(&worker_bin).arg("--prepare-verified-truth-commit")
+        .arg(tenant).arg(commit_context).env("PG_VERIFIED_TRUTH_READER_DATABASE_URL_FILE",&files.reader_dsn)
+        .output().unwrap();
+    assert!(prepared.status.success(),"independent preparation failed: {}",String::from_utf8_lossy(&prepared.stderr));
+    let commit_input:VerifiedTruthCommitInputV1=serde_json::from_slice(&prepared.stdout).unwrap();
+    let commit_source=serde_json::to_vec(&commit_input).unwrap();
+    let commit_run_id=Uuid::new_v4();
+    let commit_scope=RunScope{tenant_id:tenant.clone(),run_id:commit_run_id.to_string()};
+    let commit_parent_id=operation_dag_parent_workflow_id_v2(&commit_scope.run_id);
+    let mut commit_catalog=ContractCatalog::default();
+    commit_catalog.register_contract(commit_contract.clone()).unwrap();
+    let commit_external=ExternalArtifact{
+        schema:commit_contract.inputs[&"decision".into()].clone(),scope:commit_scope.clone(),
+        provenance:"ci:independent-current-truth-snapshot".into(),
+    };
+    let commit_plan=ExecutionPlan{
+        schema_revision:PLAN_SCHEMA_REVISION,scope:commit_scope.clone(),
+        allowed_effects:commit_contract.effects.clone(),
+        external_artifacts:BTreeMap::from([("source".into(),commit_external.clone())]),
+        pinned_contracts:Vec::new(),
+        nodes:vec![OperationNode{
+            instance:"one_step".into(),operation:commit_contract.reference.clone(),
+            inputs:BTreeMap::from([("decision".into(),ArtifactBinding::External{artifact:"source".into()})]),
+            outputs:BTreeMap::from([("receipt".into(),"commit".into())]),
+            after:BTreeSet::new(),permitted_effects:commit_contract.effects.clone(),
+        }],hash:PlanHash(String::new()),
+    }.seal(&commit_catalog).unwrap();
+    let commit_run=OperationDagRunV6{
+        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan:commit_plan,
+        admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
+            schema:commit_external.schema,scope:commit_scope.clone(),
+            provenance:commit_external.provenance,payload:commit_source.clone(),
+        })]),
+        owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
+            operation:commit_contract.reference.clone(),owner:commit_contract.owner.clone(),
+            contract_hash:commit_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+        })]),pinned_routes:vec![commit_route],
+    };
+    sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+        (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+        VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+        .bind(commit_run_id).bind(tenant).bind(commit_context)
+        .bind(commit_run.plan.hash.as_str()).bind(&commit_parent_id)
+        .execute(&business_pool).await.unwrap();
+    let commit_parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&commit_run,&PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&commit_parent_id).build())
+        .await.unwrap();
+    let commit_parent_run=commit_parent.describe(WorkflowDescribeOptions::builder().build())
+        .await.unwrap().run_id().to_owned();
+    let events=commit_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let actual=events.iter().find_map(|e|match &e.attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+    }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
+    assert_eq!(actual,serde_json::to_vec(&commit_run).unwrap());
+    let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+        .bind(&actual).fetch_one(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+        (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+        .bind(commit_run_id).bind(tenant).bind(commit_context).bind(&commit_parent_id)
+        .bind(&commit_parent_run).bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+        .bind(commit_run.plan.hash.as_str()).bind(&sha).execute(&governance_pool).await.unwrap();
+    let result=timeout(Duration::from_secs(90),
+        commit_parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("native Verified Truth timeout").expect("native Verified Truth failed");
+    let dag:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+    let output=&dag.artifacts[&"commit".into()];
+    assert_eq!(output.schema,commit_contract.outputs[&"receipt".into()]);
+    let receipt:VerifiedTruthCommitReceiptV1=serde_json::from_slice(&output.payload).unwrap();
+    assert!(receipt.matches_request(&commit_input));
+    assert_eq!(receipt.verified_rule_count,1);
+    assert_eq!(receipt.demoted_rule_count,0);
+    let (stored_id,stored_child,stored_bytes):(Uuid,String,Vec<u8>)=sqlx::query_as(
+        "SELECT receipt_id,child_run,result_bytes FROM pipeline.verified_truth_commit_receipts_v1
+         WHERE run_id=$1").bind(commit_run_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(stored_id.to_string(),receipt.receipt_id);
+    assert_eq!(stored_bytes,output.payload);
+    let verified_count:i64=sqlx::query_scalar("SELECT count(*) FROM verified.rule_instances
+        WHERE context_key=$1 AND rule_candidate_id=$2 AND status='verified'
+          AND source_snapshot_hash=$3")
+        .bind(commit_context).bind(commit_candidate).bind(&section.content_hash)
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(verified_count,1);
+    let dispatch=&dag.owner_results[&"one_step".into()].dispatch_execution_key;
+    let replay=|bytes:Vec<u8>|sqlx::query_as::<_,(Uuid,Option<Vec<u8>>)>(
+        "SELECT * FROM pipeline.prepare_verified_truth_commit_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(commit_run_id).bind("one_step").bind(tenant.clone()).bind(commit_parent_run.clone())
+        .bind(stored_child.clone()).bind(dispatch.clone()).bind(actual.clone()).bind(bytes);
+    assert_eq!(replay(commit_source.clone()).fetch_one(&commit_pool).await.unwrap(),
+        (stored_id,Some(stored_bytes.clone())));
+    assert!(replay(b"{}".to_vec()).fetch_one(&commit_pool).await.is_err());
+    assert!(replay(commit_source.clone()).fetch_one(&submit_pool).await.is_err());
+    let revoked:bool=sqlx::query_scalar("SELECT pipeline.revoke_truth_source_policy_v1($1,$2,$3)")
+        .bind(tenant).bind(commit_context).bind(confirmation).fetch_one(&curator_pool).await.unwrap();
+    assert!(revoked);
+    let mut tx=commit_reader_pool.begin().await.unwrap();
+    assert!(postgres_store::verified_truth_commit::prepare_verified_truth_commit_in_tx(
+        &mut tx,tenant,commit_context).await.is_err());
+    tx.rollback().await.unwrap();
+    // Historical exact receipt remains stable after source revocation, with
+    // no second mutation and no authority to make a new commit.
+    assert_eq!(replay(commit_source).fetch_one(&commit_pool).await.unwrap(),
+        (stored_id,Some(stored_bytes)));
+    let child=client.get_workflow_handle::<UntypedWorkflow>(
+        dag.produced_evidence[&"commit".into()].child_workflow_id.clone());
+    let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+    assert_eq!(scheduled_temporal_activities(&history),vec!["execute_verified_truth_commit_owner_v1".to_string()]);
+    fs::write(&files.history,history).unwrap();
+    let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+        .env_remove("PG_VERIFIED_TRUTH_COMMIT_DATABASE_URL_FILE")
+        .env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+    assert!(replay.status.success(),"native Verified Truth replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    eprintln!("CI_TEMPORAL_PG_VERIFIED_TRUTH_COMMIT=PASS");
 }
 
 #[cfg(not(unix))]
