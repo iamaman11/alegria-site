@@ -84,6 +84,10 @@ pub enum KnowledgeFailureV1 {
     ProviderUnavailable,
     WireInvalid,
     ResultTooLarge,
+    InvalidScope,
+    InvalidSupport,
+    ReadDenied,
+    DatabaseUnavailable,
 }
 
 impl fmt::Display for KnowledgeFailureV1 {
@@ -97,6 +101,10 @@ impl fmt::Display for KnowledgeFailureV1 {
             Self::ProviderUnavailable => "knowledge.provider_unavailable",
             Self::WireInvalid => "knowledge.wire_invalid",
             Self::ResultTooLarge => "knowledge.result_too_large",
+            Self::InvalidScope => "knowledge.invalid_scope",
+            Self::InvalidSupport => "knowledge.invalid_support",
+            Self::ReadDenied => "knowledge.read_denied",
+            Self::DatabaseUnavailable => "knowledge.database_unavailable",
         };
         formatter.write_str(code)
     }
@@ -153,6 +161,126 @@ impl Operation for SearchCanonicalVectorCandidates {
             &[("query", "knowledge.candidate_query")],
             ("matches", "knowledge.candidate_matches"),
             Some("knowledge.vector_candidates.search"),
+        )
+    }
+}
+
+/// Read scope is independent of a prior extraction or planning operation.
+/// The PostgreSQL owner must bind the context and tenant to its own login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedSupportScopeV1 {
+    pub tenant_id: String,
+    pub context_key: String,
+    pub market: String,
+    pub locale: String,
+    pub country_code: String,
+    pub visa_type: String,
+    pub applicant_profile: String,
+}
+
+impl VerifiedSupportScopeV1 {
+    pub fn validate(&self) -> Result<crate::identity::ValidatedSeoScope, KnowledgeFailureV1> {
+        if !valid_identity(&self.tenant_id) || !valid_identity(&self.context_key) {
+            return Err(KnowledgeFailureV1::InvalidScope);
+        }
+        let scope = crate::identity::derive_scope(
+            &self.market,
+            &self.locale,
+            &self.country_code,
+            &self.visa_type,
+            &self.applicant_profile,
+        )
+        .map_err(|_| KnowledgeFailureV1::InvalidScope)?;
+        if scope.market != self.market
+            || scope.locale != self.locale
+            || scope.country_code != self.country_code
+            || scope.visa_type != self.visa_type
+            || scope.applicant_profile != self.applicant_profile
+        {
+            return Err(KnowledgeFailureV1::InvalidScope);
+        }
+        Ok(scope)
+    }
+}
+
+/// A read-only evidence projection, not a new verification or write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedSupportFactV1 {
+    pub support_ref: String,
+    pub role_type: String,
+    pub fragment_text: String,
+    pub source_label: String,
+    pub source_url: String,
+    pub source_tier: String,
+    pub freshness_class: String,
+    pub observed_at: String,
+    pub valid_until: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportResolutionReasonV1 {
+    ProfileExcluded,
+    WaivedByException,
+    RemovedByException,
+    ProfileNotApplicable,
+    UnresolvedExceptionCondition,
+    UnresolvedExceptionOverride,
+    UnresolvedConditionalApplicability,
+    OverlappingProfileAndGlobalTruth,
+}
+
+impl SupportResolutionReasonV1 {
+    pub fn from_code(code: &str) -> Result<Self, KnowledgeFailureV1> {
+        match code {
+            "profile_excluded" => Ok(Self::ProfileExcluded),
+            "waived_by_exception" => Ok(Self::WaivedByException),
+            "removed_by_exception" => Ok(Self::RemovedByException),
+            "profile_not_applicable" => Ok(Self::ProfileNotApplicable),
+            "unresolved_exception_condition" => Ok(Self::UnresolvedExceptionCondition),
+            "unresolved_exception_override" => Ok(Self::UnresolvedExceptionOverride),
+            "unresolved_conditional_applicability" => Ok(Self::UnresolvedConditionalApplicability),
+            "overlapping_profile_and_global_truth" => Ok(Self::OverlappingProfileAndGlobalTruth),
+            _ => Err(KnowledgeFailureV1::InvalidSupport),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedSupportDiagnosticV1 {
+    pub rule_instance_id: String,
+    pub reason: SupportResolutionReasonV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedSupportResultV1 {
+    pub scope: VerifiedSupportScopeV1,
+    pub scope_signature: String,
+    pub as_of_date: String,
+    pub facts: Vec<VerifiedSupportFactV1>,
+    pub excluded_rules: Vec<VerifiedSupportDiagnosticV1>,
+    pub unresolved_rules: Vec<VerifiedSupportDiagnosticV1>,
+    pub applied_overrides: Vec<VerifiedSupportDiagnosticV1>,
+}
+
+pub struct LoadVerifiedRules;
+
+impl Operation for LoadVerifiedRules {
+    type Input = VerifiedSupportScopeV1;
+    type Output = VerifiedSupportResultV1;
+    type Failure = KnowledgeFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "knowledge.verified_rules.load",
+            "postgres_truth",
+            &[("scope", "knowledge.support_scope")],
+            ("support", "knowledge.verified_support"),
+            Some("postgres.verified_support.read"),
         )
     }
 }
@@ -444,6 +572,31 @@ mod tests {
         assert!(value.matches.validate_for(&query).is_err());
         query.texts.push(query.texts[0].clone());
         assert_eq!(query.validate(), Err(KnowledgeFailureV1::InvalidQuery));
+    }
+
+    #[test]
+    fn verified_support_scope_is_canonical_and_has_a_read_effect_only() {
+        let mut scope = VerifiedSupportScopeV1 {
+            tenant_id: "tenant-1".into(),
+            context_key: "es:tourist:by".into(),
+            market: "alegria".into(),
+            locale: "ru-RU".into(),
+            country_code: "ES".into(),
+            visa_type: "tourist".into(),
+            applicant_profile: "standard".into(),
+        };
+        let canonical = scope.validate().unwrap();
+        assert_eq!(canonical.applicant_profile, "standard");
+        let operation = LoadVerifiedRules::contract();
+        assert_eq!(operation.inputs.len(), 1);
+        assert!(operation.invalidates.is_empty());
+        assert_eq!(
+            operation.effects,
+            BTreeSet::from([EffectId::from("postgres.verified_support.read")])
+        );
+        scope.applicant_profile = " Standard ".into();
+        assert!(scope.validate().is_err());
+        assert!(SupportResolutionReasonV1::from_code("unknown_reason").is_err());
     }
 
     #[test]

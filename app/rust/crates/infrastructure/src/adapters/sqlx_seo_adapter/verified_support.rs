@@ -26,10 +26,12 @@ mod verified_fragment_tests {
     }
 }
 
-async fn resolve_verified_fact_support(
-    pool: &PgPool,
+async fn resolve_verified_fact_support<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     context_key: &str,
     applicant_profile: &str,
+    tenant_id: Option<&str>,
+    current_sources: Option<Vec<String>>,
 ) -> Result<applicability::ResolvedVerifiedSupportBundle<SeoVerifiedFactSupportState>, DomainError>
 {
     let rows = sqlx::query(
@@ -126,6 +128,10 @@ async fn resolve_verified_fact_support(
         JOIN raw.sections evidence_section ON evidence_section.id = r.evidence_section_id
         JOIN raw.pages evidence_page ON evidence_page.id = evidence_section.page_id
         WHERE r.context_key = $1
+          AND ($3::text IS NULL OR (
+              evidence_section.tenant_id = $3 AND evidence_page.tenant_id = $3
+          ))
+          AND ($4::text[] IS NULL OR r.source_key = ANY($4::text[]))
           AND r.status = 'verified'
           AND COALESCE(r.publish_admissibility, 'not_admissible') = 'admissible'
           AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE)
@@ -148,6 +154,7 @@ async fn resolve_verified_fact_support(
                   SELECT 1
                   FROM extracted.rule_candidates c
                   WHERE c.rule_candidate_id = r.rule_candidate_id
+                    AND ($3::text IS NULL OR c.tenant_id = $3)
                     AND c.applies_to_profiles = '[]'::jsonb
                     AND c.epistemic_status IN ('verified', 'structured')
                     AND COALESCE(c.params->>'conditions_key', '') = ''
@@ -178,9 +185,11 @@ async fn resolve_verified_fact_support(
         ORDER BY r.role_type, r.rule_instance_id
         "#,
     )
-    .bind(context_key)
-    .bind(applicant_profile)
-    .fetch_all(pool)
+    .bind(context_key.to_owned())
+    .bind(applicant_profile.to_owned())
+    .bind(tenant_id.map(str::to_owned))
+    .bind(current_sources)
+    .fetch_all(executor)
     .await
     .map_err(classify_sqlx)?;
 
@@ -280,6 +289,98 @@ async fn resolve_verified_fact_support(
     Ok(resolution)
 }
 
+/// Independent read path. No execution_run row, runtime JSON write,
+/// provider search, projection or Truth mutation. The role and context
+/// checks plus evidence selection share one read-only consistent snapshot.
+pub async fn read_verified_support(
+    pool: &PgPool,
+    request: &seo_domain::knowledge_operations::VerifiedSupportScopeV1,
+) -> Result<seo_domain::knowledge_operations::VerifiedSupportResultV1, DomainError> {
+    use seo_domain::knowledge_operations::{
+        SupportResolutionReasonV1, VerifiedSupportDiagnosticV1, VerifiedSupportFactV1,
+        VerifiedSupportResultV1,
+    };
+
+    let scope = request
+        .validate()
+        .map_err(|error| validation_failure(error.to_string()))?;
+    let mut tx = pool.begin().await.map_err(classify_sqlx)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(classify_sqlx)?;
+    let current_sources: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT pipeline.verified_support_read_scope_v1($1,$2,$3,$4)")
+            .bind(&request.tenant_id)
+            .bind(&request.context_key)
+            .bind(&scope.country_code)
+            .bind(&scope.visa_type)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(classify_sqlx)?;
+    let current_sources = current_sources
+        .ok_or_else(|| validation_failure("knowledge.verified_rules.load scope denied"))?;
+    let profile_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM kb.applicant_profiles WHERE profile_key=$1 AND status='active')",
+    )
+    .bind(&scope.applicant_profile)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(classify_sqlx)?;
+    if !profile_active {
+        return Err(validation_failure("knowledge.verified_rules.load inactive profile"));
+    }
+    let as_of_date: String = sqlx::query_scalar("SELECT CURRENT_DATE::text")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(classify_sqlx)?;
+    let resolution = resolve_verified_fact_support(
+        &mut *tx,
+        &request.context_key,
+        &scope.applicant_profile,
+        Some(&request.tenant_id),
+        Some(current_sources),
+    )
+    .await?;
+    let diagnostics = |entries: Vec<applicability::SupportResolutionDiagnostic>| {
+        entries
+            .into_iter()
+            .map(|entry| {
+                Ok(VerifiedSupportDiagnosticV1 {
+                    rule_instance_id: entry.rule_instance_id,
+                    reason: SupportResolutionReasonV1::from_code(&entry.reason_code)
+                        .map_err(|error| contract_violation(error.to_string()))?,
+                })
+            })
+            .collect::<Result<Vec<_>, DomainError>>()
+    };
+    let result = VerifiedSupportResultV1 {
+        scope: request.clone(),
+        scope_signature: scope.scope_signature,
+        as_of_date,
+        facts: resolution
+            .included
+            .into_iter()
+            .map(|fact| VerifiedSupportFactV1 {
+                support_ref: fact.support_ref,
+                role_type: fact.role_type,
+                fragment_text: fact.fragment_text,
+                source_label: fact.source_label,
+                source_url: fact.source_url,
+                source_tier: fact.source_tier,
+                freshness_class: fact.freshness_class,
+                observed_at: fact.observed_at,
+                valid_until: fact.valid_until,
+            })
+            .collect(),
+        excluded_rules: diagnostics(resolution.excluded_rules)?,
+        unresolved_rules: diagnostics(resolution.unresolved_rules)?,
+        applied_overrides: diagnostics(resolution.applied_overrides)?,
+    };
+    tx.commit().await.map_err(classify_sqlx)?;
+    Ok(result)
+}
+
 pub async fn load_verified_support_bundle(
     pool: &PgPool,
     run_id: &str,
@@ -290,7 +391,8 @@ pub async fn load_verified_support_bundle(
     non_empty(context_key, "context_key")?;
     non_empty(scope_signature, "scope_signature")?;
     let normalized_profile = validate_applicant_profile_reference(pool, applicant_profile).await?;
-    let resolution = resolve_verified_fact_support(pool, context_key, &normalized_profile).await?;
+    let resolution =
+        resolve_verified_fact_support(pool, context_key, &normalized_profile, None, None).await?;
     let support_count = resolution.included.len();
     let supports = resolution.included;
     let excluded_rule_count = resolution.excluded_rules.len();

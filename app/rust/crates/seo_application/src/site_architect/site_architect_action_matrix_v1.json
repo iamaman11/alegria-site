@@ -97,10 +97,10 @@
     "truth.review.request@1": "app/rust/crates/truth_domain/src/review_write_contract.rs",
     "truth.review.submit@1": "app/rust/crates/truth_domain/src/review_write_contract.rs",
     "knowledge.vector_candidates.search@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
-    "knowledge.canonical_enrich@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs"
+    "knowledge.canonical_enrich@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
+    "knowledge.verified_rules.load@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs"
   },
   "proposed_ports": {
-    "knowledge.verified_rules.load@1": {"inputs": {"scope": {"id": "knowledge.support_scope", "revision": 1}}, "outputs": {"support": {"id": "knowledge.verified_support", "revision": 1}}},
     "seo.serp_snapshot.persist@1": {"inputs": {"discovery": {"id": "dataforseo.google_organic.discovery", "revision": 1}}, "outputs": {"snapshot": {"id": "seo.serp_snapshot", "revision": 1}}},
     "planning.site_reconcile@1": {"inputs": {"tree": {"id": "planning.site_tree", "revision": 1}, "links": {"id": "planning.link_plan", "revision": 1}, "current": {"id": "planning.site_snapshot", "revision": 1}}, "outputs": {"changes": {"id": "planning.site_changes", "revision": 1}}},
     "planning.site_plan.commit@1": {"inputs": {"changes": {"id": "planning.site_changes", "revision": 1}}, "outputs": {"receipt": {"id": "planning.plan_receipt", "revision": 1}}},

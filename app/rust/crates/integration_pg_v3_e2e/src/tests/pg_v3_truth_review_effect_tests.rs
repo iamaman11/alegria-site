@@ -1366,6 +1366,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql"),
         include_str!("../../../../../db/migrations/20261204_0004_verified_truth_commit_snapshot.sql"),
         include_str!("../../../../../db/migrations/20261204_0005_native_verified_truth_commit_receipt.sql"),
+        include_str!("../../../../../db/migrations/20261204_0006_verified_support_read_scope.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -2018,9 +2019,31 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         (stored_id,Some(stored_bytes.clone())));
     assert!(replay(b"{}".to_vec()).fetch_one(&commit_pool).await.is_err());
     assert!(replay(commit_source.clone()).fetch_one(&submit_pool).await.is_err());
+    // Independent read scope is tied to the actual reader LOGIN and
+    // currently confirmed policy, not the historical commit receipt.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.verified_support_read_scope_v1(text,text,text,text) TO {commit_reader}"
+    ))).execute(&pg.pool).await.unwrap();
+    let (country,family):(String,String)=sqlx::query_as(
+        "SELECT country_code,visa_family FROM kb.visa_contexts WHERE context_key=$1")
+        .bind(commit_context).fetch_one(&pg.pool).await.unwrap();
+    let read_scope=|claimed_tenant:&str,claimed_country:&str| {
+        sqlx::query_scalar::<_,Option<Vec<String>>>(
+            "SELECT pipeline.verified_support_read_scope_v1($1,$2,$3,$4)")
+            .bind(claimed_tenant.to_owned()).bind(commit_context.clone())
+            .bind(claimed_country.to_owned()).bind(family.clone())
+    };
+    assert_eq!(read_scope(tenant,&country).fetch_one(&commit_reader_pool).await.unwrap(),
+        Some(vec![source_key.clone()]));
+    assert!(read_scope("foreign-tenant",&country).fetch_one(&commit_reader_pool).await.unwrap().is_none());
+    assert!(read_scope(tenant,"wrong-country").fetch_one(&commit_reader_pool).await.unwrap().is_none());
+    assert!(read_scope(tenant,&country).fetch_one(&pg.pool).await.unwrap().is_none());
     let revoked:bool=sqlx::query_scalar("SELECT pipeline.revoke_truth_source_policy_v1($1,$2,$3)")
         .bind(tenant).bind(commit_context).bind(confirmation).fetch_one(&curator_pool).await.unwrap();
     assert!(revoked);
+    assert_eq!(read_scope(tenant,&country).fetch_one(&commit_reader_pool).await.unwrap(),
+        Some(Vec::<String>::new()));
+    eprintln!("CI_PG_VERIFIED_SUPPORT_READ_SCOPE=PASS");
     let mut tx=commit_reader_pool.begin().await.unwrap();
     assert!(postgres_store::verified_truth_commit::prepare_verified_truth_commit_in_tx(
         &mut tx,tenant,commit_context).await.is_err());

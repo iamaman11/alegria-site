@@ -921,37 +921,134 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
             Some("commercial_signals"),
         ),
     ];
+    use operation_protocol::{ArtifactId, OwnerPureOperation, PortId};
+    use seo_domain::canonical_mapping::{map_mentions, MentionForMapping};
+    use seo_domain::knowledge_operations::{
+        CandidateGroupV1, CandidateHitV1, CandidateMatchesV1, CandidateRankingV1,
+        CanonicalEnrichmentInputV1, EnrichCanonicalMappings,
+    };
+
+    let enrich_input = CanonicalEnrichmentInputV1 {
+        mentions: map_mentions(&[
+            MentionForMapping {
+                raw_text: "паспорт".into(),
+                entity_type: "concept".into(),
+            },
+            MentionForMapping {
+                raw_text: "unrecognized credential".into(),
+                entity_type: "concept".into(),
+            },
+        ]),
+        matches: CandidateMatchesV1 {
+            collection: "kb_canonical_4".into(),
+            embedding_model: "voyage-4-large".into(),
+            groups: vec![CandidateGroupV1 {
+                text: "unrecognized credential".into(),
+                ranking: CandidateRankingV1::Reranked,
+                candidates: vec![
+                    CandidateHitV1 {
+                        canonical_key: "credential".into(),
+                        score: 0.94,
+                    },
+                    CandidateHitV1 {
+                        canonical_key: "other".into(),
+                        score: 0.80,
+                    },
+                ],
+            }],
+        },
+    };
+    let expected_enrichment = EnrichCanonicalMappings::evaluate(&enrich_input).unwrap();
+    assert_eq!(
+        expected_enrichment.mappings[1].canonical_key.as_deref(),
+        Some("credential")
+    );
+    let enrichment_ports = |input: &CanonicalEnrichmentInputV1| {
+        BTreeMap::from([
+            (
+                PortId::from("mentions"),
+                serde_json::to_vec(&input.mentions).unwrap(),
+            ),
+            (
+                PortId::from("matches"),
+                serde_json::to_vec(&input.matches).unwrap(),
+            ),
+        ])
+    };
+    let mut independent_cases = individually_installed
+        .into_iter()
+        .map(|(operation, input, expected, queue, kind)| {
+            (
+                operation,
+                BTreeMap::from([(PortId::from("input"), input)]),
+                expected,
+                queue,
+                kind,
+            )
+        })
+        .collect::<Vec<_>>();
+    independent_cases.push((
+        EnrichCanonicalMappings::contract().reference,
+        enrichment_ports(&enrich_input),
+        Some(serde_json::to_vec(&expected_enrichment).unwrap()),
+        "alegria-semantic-pure-owner-v1",
+        None,
+    ));
+    // Individually valid artifacts with mismatched query coverage must fail
+    // ValidateOnly before the actual owner operation starts.
+    let mut wrong_enrichment = enrich_input.clone();
+    wrong_enrichment.matches.groups[0].text = "another credential".into();
+    independent_cases.push((
+        EnrichCanonicalMappings::contract().reference,
+        enrichment_ports(&wrong_enrichment),
+        None,
+        "alegria-semantic-pure-owner-v1",
+        None,
+    ));
+
     let mut independent_runs = Vec::new();
-    for (operation, input, expected, queue, kind) in individually_installed {
+    for (operation, inputs, expected, queue, kind) in independent_cases {
         let contract = installed.routes.catalog().contract(&operation).unwrap();
         let scope = RunScope {
             tenant_id: tenant.into(),
             run_id: Uuid::new_v4().to_string(),
         };
-        let source_schema = contract.inputs[&"input".into()].clone();
+        let external_artifacts = inputs
+            .keys()
+            .map(|port| {
+                (
+                    ArtifactId::from(port.as_str()),
+                    ExternalArtifact {
+                        schema: contract.inputs[port].clone(),
+                        scope: scope.clone(),
+                        provenance: "ci-unverified-source".into(),
+                    },
+                )
+            })
+            .collect();
+        let bindings = inputs
+            .keys()
+            .map(|port| {
+                (
+                    port.clone(),
+                    ArtifactBinding::External {
+                        artifact: ArtifactId::from(port.as_str()),
+                    },
+                )
+            })
+            .collect();
+        let output_port = contract.outputs.keys().next().unwrap().clone();
         let plan = ExecutionPlan {
             schema_revision: PLAN_SCHEMA_REVISION,
             scope: scope.clone(),
             allowed_effects: BTreeSet::new(),
-            external_artifacts: BTreeMap::from([(
-                "source".into(),
-                ExternalArtifact {
-                    schema: source_schema.clone(),
-                    scope: scope.clone(),
-                    provenance: "ci-unverified-source".into(),
-                },
-            )]),
+            external_artifacts,
             pinned_contracts: Vec::new(),
             nodes: vec![OperationNode {
                 instance: "only".into(),
                 operation: operation.clone(),
-                inputs: BTreeMap::from([(
-                    "input".into(),
-                    ArtifactBinding::External {
-                        artifact: "source".into(),
-                    },
-                )]),
-                outputs: BTreeMap::from([("output".into(), "result".into())]),
+                inputs: bindings,
+                outputs: BTreeMap::from([(output_port, "result".into())]),
                 after: BTreeSet::new(),
                 permitted_effects: BTreeSet::new(),
             }],
@@ -974,15 +1071,20 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 .routes
                 .trusted_snapshot_for([&operation])
                 .unwrap(),
-            admitted: BTreeMap::from([(
-                "source".into(),
-                AdmittedArtifactV1 {
-                    schema: source_schema,
-                    scope,
-                    provenance: "ci-unverified-source".into(),
-                    payload: input,
-                },
-            )]),
+            admitted: inputs
+                .into_iter()
+                .map(|(port, payload)| {
+                    (
+                        ArtifactId::from(port.as_str()),
+                        AdmittedArtifactV1 {
+                            schema: contract.inputs[&port].clone(),
+                            scope: scope.clone(),
+                            provenance: "ci-unverified-source".into(),
+                            payload,
+                        },
+                    )
+                })
+                .collect(),
             plan,
         };
         installed.routes.validate_run_routes(&run).unwrap();
@@ -1076,6 +1178,9 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
             let proof = &receipt.produced_evidence[&"result".into()];
             assert_eq!(proof.child_workflow_id, executions[0].1.workflow_id);
             assert_eq!(proof.payload_hash, owner_content_hash(&expected));
+            if operation.id.as_str() == "knowledge.canonical_enrich" {
+                eprintln!("CI_TEMPORAL_KNOWLEDGE_ENRICH_INDEPENDENT=PASS");
+            }
             for (_, child) in &children {
                 let server_history = client
                     .get_workflow_handle::<UntypedWorkflow>(child.workflow_id.clone())
