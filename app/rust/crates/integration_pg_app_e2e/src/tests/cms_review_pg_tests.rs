@@ -243,6 +243,34 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
         .bind(&revision).bind(&forged).fetch_one(pool).await.is_err());
+    // A real editor may revoke an approval before publication. Old
+    // immutable receipts remain replayable, but are never current authority.
+    let mut reopened = checked.clone();
+    reopened["decision"]["decision"] = serde_json::json!("reopened");
+    reopened["decision"]["reason"] = serde_json::json!("editor correction");
+    let reopened_key = "e".repeat(64);
+    let reopened_receipt: serde_json::Value = sqlx::query_scalar(commit_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind(&reopened_key)
+        .bind("editor-principal").bind(&reopened).bind("reopened").fetch_one(pool).await.unwrap();
+    assert_eq!(reopened_receipt["checked"],reopened);
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind(&revision).bind(&receipt).fetch_one(pool).await.is_err());
+    let reapproved_key = "f".repeat(64);
+    let reapproved: serde_json::Value = sqlx::query_scalar(commit_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind(&reapproved_key)
+        .bind("editor-principal").bind(&checked).bind("resolved").fetch_one(pool).await.unwrap();
+    assert_ne!(receipt,reapproved);
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind(&revision).bind(&receipt).fetch_one(pool).await.is_err());
+    let selected: serde_json::Value = sqlx::query_scalar(select_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind(&revision).bind(&reapproved).fetch_one(pool).await.unwrap();
+    assert_eq!(selected["decision"],reapproved);
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(request_sql)
+        .bind("native-cms-tenant").bind("native-cms-context").bind("1".repeat(64))
+        .bind(&candidate).bind(&revision).bind(&assessment).fetch_one(pool).await.is_err());
     let live: (String,String) = sqlx::query_as(
         "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key='native-cms-page'"
     ).fetch_one(pool).await.unwrap();
@@ -251,11 +279,12 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .execute(pool).await.unwrap();
     assert!(sqlx::query_scalar::<_,serde_json::Value>(select_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
-        .bind(&revision).bind(&receipt).fetch_one(pool).await.is_err());
+        .bind(&revision).bind(&reapproved).fetch_one(pool).await.is_err());
     assert!(sqlx::query("UPDATE pipeline.cms_review_receipts_v1 SET principal_id='forged' WHERE execution_key=$1")
         .bind(&decision_key).execute(pool).await.is_err());
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pipeline.cms_review_receipts_v1")
         .fetch_one(pool).await.unwrap();
-    assert_eq!(count,2);
+    assert_eq!(count,4);
     eprintln!("CI_PG_CMS_PRIVATE_REVIEW_TRANSACTIONS=PASS");
+    eprintln!("CI_PG_CMS_REOPEN_INVALIDATES_OLD_APPROVAL=PASS");
 }

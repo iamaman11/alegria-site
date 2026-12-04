@@ -58,6 +58,7 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('one-step-request|'||v_request::text,0));
     SELECT * INTO g FROM pipeline.operation_dag_one_step_request_grants_v1 gr
         WHERE gr.request_id=v_request FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS Start grant missing' USING ERRCODE='AV001'; END IF;
     IF g.state IN ('reserved','start_outcome_unknown') AND g.revoked_at IS NULL
        AND g.expires_at>clock_timestamp()
     THEN RAISE EXCEPTION 'CMS Start confirmation pending' USING ERRCODE='P0002'; END IF;
@@ -66,6 +67,7 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'CMS governance pending' USING ERRCODE='P0002'; END IF;
     SELECT * INTO b FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=p_run;
     IF NOT FOUND OR g.state IS DISTINCT FROM 'start_confirmed'
+       OR g.run_id IS DISTINCT FROM p_run OR g.tenant_id IS DISTINCT FROM v_tenant
        OR g.operation_revision<>1 OR g.issued_by=session_user OR g.reserved_by=session_user
        OR h.issued_by=session_user OR b.issued_by=session_user OR h.issued_by=b.issued_by
        OR g.context_key IS DISTINCT FROM h.context_key
