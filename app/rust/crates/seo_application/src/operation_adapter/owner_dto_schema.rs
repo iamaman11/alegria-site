@@ -148,9 +148,9 @@ pub fn knowledge_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use seo_domain::canonical_mapping::CanonicalMappingOutput;
     use seo_domain::knowledge_operations::{
-        CandidateMatchesV1, CandidateQueryV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings,
-        KnowledgeFailureV1, LoadVerifiedRules, SearchCanonicalVectorCandidates,
-        VerifiedSupportResultV1, VerifiedSupportScopeV1,
+        CandidateMatchesV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings, KnowledgeFailureV1,
+        LoadVerifiedRules, SearchCanonicalVectorCandidates, VerifiedSupportResultV1,
+        VerifiedSupportScopeV1,
     };
 
     let search = SearchCanonicalVectorCandidates::contract();
@@ -179,28 +179,7 @@ pub fn knowledge_owner_schemas(
             .cloned()
             .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
     };
-    let search_schema = OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: search.reference.clone(),
-        owner: search.owner.clone(),
-        v2_contract_fingerprint: search.fingerprint()?,
-        inputs: BTreeMap::from([(
-            "query".into(),
-            descriptor_from_dto::<CandidateQueryV1>(
-                &input(&search, "query")?,
-                DtoWireRole::InputDeserialize,
-            )?,
-        )]),
-        outputs: BTreeMap::from([(
-            "matches".into(),
-            descriptor_from_dto::<CandidateMatchesV1>(
-                &output(&search, "matches")?,
-                DtoWireRole::OutputSerialize,
-            )?,
-        )]),
-        failure: failure()?,
-    }
-    .seal(&search)?;
+    let search_schema = truth_domain::operation_owner_schema_json::knowledge_vector_owner_schema()?;
     let enrich_schema = OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
         operation: enrich.reference.clone(),

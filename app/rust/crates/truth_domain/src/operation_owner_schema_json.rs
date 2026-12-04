@@ -23,6 +23,8 @@ use crate::operations::{
 };
 
 use crate::review_write_contract::TruthReviewWriteFailureV1;
+use crate::vector_candidates_contract::{CandidateMatchesV1, CandidateQueryV1};
+use crate::verified_support_contract::KnowledgeFailureV1;
 
 fn descriptor<T: JsonSchema>(
     artifact: &ArtifactSchema,
@@ -124,6 +126,64 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
         },
     }
     .seal(&contract)
+}
+
+/// Independent vector owner schema. Both the caller and native owner consume
+/// this exact descriptor generated from the same provider-free DTOs.
+pub fn knowledge_vector_owner_schema(
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
+
+    let contract = SearchCanonicalVectorCandidates::contract();
+    let query = PortId::from("query");
+    let matches = PortId::from("matches");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            query.clone(),
+            descriptor::<CandidateQueryV1>(&contract.inputs[&query], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            matches.clone(),
+            descriptor::<CandidateMatchesV1>(&contract.outputs[&matches], true)?,
+        )]),
+        failure: descriptor::<KnowledgeFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_candidate_query(bytes: &[u8]) -> Result<CandidateQueryV1, KnowledgeFailureV1> {
+    use crate::verified_support_contract::KnowledgeFailureV1 as Failure;
+
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::WireInvalid);
+    }
+    let query: CandidateQueryV1 = decode_unique_input(bytes).map_err(|_| Failure::WireInvalid)?;
+    query.validate()?;
+    Ok(query)
+}
+
+pub fn encode_candidate_matches(
+    query: &CandidateQueryV1,
+    matches: &CandidateMatchesV1,
+) -> Result<Vec<u8>, KnowledgeFailureV1> {
+    use crate::verified_support_contract::KnowledgeFailureV1 as Failure;
+
+    matches.validate_for(query)?;
+    let bytes = serde_json::to_vec(matches).map_err(|_| Failure::WireInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(Failure::ResultTooLarge);
+    }
+    Ok(bytes)
 }
 
 /// Structural descriptors for the independently installed PG read owner.

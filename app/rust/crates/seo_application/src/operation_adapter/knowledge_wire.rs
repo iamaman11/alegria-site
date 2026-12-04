@@ -8,7 +8,7 @@ use operation_protocol::{
 };
 use seo_domain::canonical_mapping::CanonicalMappingOutput;
 use seo_domain::knowledge_operations::{
-    unresolved_texts, CandidateMatchesV1, CandidateQueryV1, CanonicalEnrichmentInputV1,
+    unresolved_texts, CandidateMatchesV1, CanonicalEnrichmentInputV1,
     EnrichCanonicalMappings, KnowledgeFailureV1, VerifiedSupportResultV1, VerifiedSupportScopeV1,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -40,19 +40,7 @@ pub fn encode_verified_support(
     encode(result)
 }
 
-pub fn decode_candidate_query(bytes: &[u8]) -> Result<CandidateQueryV1, KnowledgeFailureV1> {
-    let query: CandidateQueryV1 = decode(bytes)?;
-    query.validate()?;
-    Ok(query)
-}
-
-pub fn encode_candidate_matches(
-    query: &CandidateQueryV1,
-    matches: &CandidateMatchesV1,
-) -> Result<Vec<u8>, KnowledgeFailureV1> {
-    matches.validate_for(query)?;
-    encode(matches)
-}
+pub use truth_domain::operation_owner_schema_json::{decode_candidate_query, encode_candidate_matches};
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, KnowledgeFailureV1> {
     let bytes = serde_json::to_vec(value).map_err(|_| KnowledgeFailureV1::WireInvalid)?;

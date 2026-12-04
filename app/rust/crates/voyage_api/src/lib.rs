@@ -392,3 +392,100 @@ mod tests {
         assert_eq!(payload["truncation"], false);
     }
 }
+
+const VECTOR_DIMENSION: usize = 1024;
+
+#[derive(Deserialize)]
+struct IndexedEmbedding {
+    index: usize,
+    embedding: Vec<f32>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingResponse {
+    data: Vec<IndexedEmbedding>,
+}
+
+fn decode_single_embedding(bytes: &[u8]) -> Result<Vec<f32>> {
+    let mut response: EmbeddingResponse = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("Voyage invalid embedding response"))?;
+    anyhow::ensure!(
+        response.data.len() == 1 && response.data[0].index == 0,
+        "Voyage embedding must match exactly one query"
+    );
+    let vector = response.data.remove(0).embedding;
+    anyhow::ensure!(
+        vector.len() == VECTOR_DIMENSION && vector.iter().all(|value| value.is_finite()),
+        "Voyage invalid embedding dimension or component"
+    );
+    Ok(vector)
+}
+
+fn decode_single_rerank(
+    bytes: &[u8],
+    count: usize,
+    top_k: usize,
+) -> Result<Vec<VoyageRerankEntry>> {
+    let response: VoyageRerankResponse = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("Voyage invalid rerank response"))?;
+    let mut indexes = std::collections::BTreeSet::new();
+    anyhow::ensure!(
+        response.data.len() == top_k
+            && response.data.iter().all(|entry| {
+                entry.index < count
+                    && indexes.insert(entry.index)
+                    && (0.0..=1.0).contains(&entry.relevance_score)
+            })
+            && response
+                .data
+                .windows(2)
+                .all(|pair| pair[0].relevance_score >= pair[1].relevance_score),
+        "Voyage rerank result differs from the requested top-k or ranking"
+    );
+    Ok(response.data)
+}
+
+#[cfg(test)]
+mod single_request_wire_tests {
+    use super::*;
+
+    #[test]
+    fn exact_embedding_index_count_and_dimension() {
+        let response = |index, dim| {
+            serde_json::to_vec(&serde_json::json!({
+                "data": [{"index": index, "embedding": vec![0.1_f32; dim]}]
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            decode_single_embedding(&response(0, VECTOR_DIMENSION))
+                .unwrap()
+                .len(),
+            VECTOR_DIMENSION
+        );
+        assert!(decode_single_embedding(&response(1, VECTOR_DIMENSION)).is_err());
+        assert!(decode_single_embedding(&response(0, 3)).is_err());
+        assert!(decode_single_embedding(br#"{"data":[]}"#).is_err());
+    }
+
+    #[test]
+    fn rerank_rejects_missing_duplicate_foreign_and_unordered_results() {
+        let response = |pairs: &[(usize, f32)]| {
+            let data = pairs
+                .iter()
+                .map(|(index, score)| serde_json::json!({"index": index, "relevance_score": score}))
+                .collect::<Vec<_>>();
+            serde_json::to_vec(&serde_json::json!({"data": data})).unwrap()
+        };
+        assert!(decode_single_rerank(&response(&[(2, 0.9), (0, 0.7)]), 3, 2).is_ok());
+        for invalid in [
+            vec![(2, 0.9)],
+            vec![(2, 0.9), (2, 0.7)],
+            vec![(3, 0.9), (0, 0.7)],
+            vec![(2, 0.7), (0, 0.9)],
+            vec![(2, 1.1), (0, 0.7)],
+        ] {
+            assert!(decode_single_rerank(&response(&invalid), 3, 2).is_err());
+        }
+    }
+}
