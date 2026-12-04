@@ -503,6 +503,66 @@ pub fn verify_materialized_publishing_candidate(
     .map_err(|_| Failure::ContentMismatch)
 }
 
+fn native_public_release_files(
+    candidate: &seo_steps::publishing_operations::RenderedCandidateV1,
+) -> Result<Vec<ReleaseArtifact>, seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let mut routes = std::collections::BTreeMap::new();
+    for page in &candidate.pages {
+        if routes.insert(page.relative_path.as_str(), page.canonical_url_path.as_str()).is_some() {
+            return Err(F::InvalidPath);
+        }
+    }
+    for (path, route) in [
+        ("sitemap.xml", "/sitemap.xml"),
+        ("robots.txt", "/robots.txt"),
+        ("alegria-static-manifest.json", ""),
+    ] {
+        if routes.insert(path, route).is_some() {
+            return Err(F::InvalidPath);
+        }
+    }
+    let mut files = Vec::with_capacity(candidate.files.len());
+    for file in &candidate.files {
+        let route = routes.remove(file.relative_path.as_str()).ok_or(F::ContentMismatch)?;
+        files.push(ReleaseArtifact {
+            relative_path: file.relative_path.clone(),
+            public_route: route.into(),
+            bytes: file.content.as_bytes().to_vec(),
+        });
+    }
+    if !routes.is_empty() {
+        return Err(F::ContentMismatch);
+    }
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(files)
+}
+
+/// Independent, read-only public observation using the configured origin.
+/// A matching set of bytes is NOT evidence that the supplied delivery receipt
+/// exists or is currently authoritative. The restricted owner must corroborate
+/// that receipt and the current release under the site-wide lock, then persist
+/// the proof. No deployment, CMS status change or receipt issuance here.
+pub async fn observe_native_publishing_release(
+    origin: &str,
+    release_root: &ReleasePath,
+    input: &seo_steps::publishing_operations::ReleaseVerifyInputV1,
+) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{validate_release_verification, PublishingFailureV1 as F};
+    validate_release_verification(input)?;
+    if input.artifact.candidate.base_url != origin {
+        return Err(F::IdentityMismatch);
+    }
+    let origin = publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    verify_materialized_publishing_candidate(release_root, &input.artifact)?;
+    let files = native_public_release_files(&input.artifact.candidate)?;
+    observe_live_release(&origin, &files).await.map_err(|detail| {
+        tracing::warn!(reason = %detail, "publishing public readback failed");
+        F::ReadbackMismatch
+    })
+}
+
 /// Check the exact native candidate against current CMS authority, actual
 /// immutable storage and the canonical preview policy. This private core
 /// does not issue a durable admission or authorize external delivery.
@@ -521,6 +581,7 @@ pub async fn check_native_publishing_release_in_tx(
     validate_release_check(input)?;
     publication_origin(origin).map_err(|_| F::InvalidInput)?;
     verify_materialized_publishing_candidate(release_root, &input.artifact)?;
+    native_public_release_files(&input.artifact.candidate)?;
     let current = static_site_builder_adapter::render_native_publishing_candidate_in_tx(
         tx, tenant, context, origin, &input.approved,
     ).await?;
@@ -989,6 +1050,22 @@ async fn verify_live_release(
     origin: &reqwest::Url,
     files: &[ReleaseArtifact],
 ) -> Result<(), String> {
+    observe_live_release(origin, files).await.map(|_| ())
+}
+
+fn compare_readback_chunk(expected: &[u8], offset: usize, chunk: &[u8]) -> Result<usize, String> {
+    let end = offset.checked_add(chunk.len()).ok_or("public HTTPS content exceeds expected size")?;
+    if expected.get(offset..end) != Some(chunk) {
+        return Err("public HTTPS content differs from immutable release".into());
+    }
+    Ok(end)
+}
+
+async fn observe_live_release(
+    origin: &reqwest::Url,
+    files: &[ReleaseArtifact],
+) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>, String> {
+    use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
     let expected_origin = origin.origin();
     let client = reqwest::Client::builder()
         // Static directory indexes may redirect /topic to /topic/. Never
@@ -1002,21 +1079,46 @@ async fn verify_live_release(
         }))
         .timeout(std::time::Duration::from_secs(20))
         .build().map_err(|err| format!("configure HTTPS readback: {err}"))?;
+    let mut observations = Vec::new();
+    let mut routes = std::collections::BTreeSet::new();
     for file in files.iter().filter(|item| !item.public_route.is_empty()) {
+        if !routes.insert(&file.public_route) {
+            return Err("duplicate public readback route".into());
+        }
         let url = origin.join(file.public_route.trim_start_matches('/'))
             .map_err(|err| format!("readback URL: {err}"))?;
-        let response = client.get(url)
+        if url.origin() != origin.origin() {
+            return Err("public readback escaped configured origin".into());
+        }
+        let mut response = client.get(url)
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .send().await.map_err(|err| format!("HTTPS readback request: {err}"))?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("HTTPS readback failed: status {}", response.status()));
         }
-        let body = response.bytes().await.map_err(|err| format!("read public bytes: {err}"))?;
-        if body.as_ref() != file.bytes.as_slice() {
-            return Err(format!("public HTTPS content differs: {}", file.public_route));
+        let status = response.status().as_u16();
+        let mut offset = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|err| format!("read public bytes: {err}"))? {
+            offset = compare_readback_chunk(&file.bytes, offset, &chunk)
+                .map_err(|err| format!("{err}: {}", file.public_route))?;
         }
+        if offset != file.bytes.len() {
+            return Err(format!("public HTTPS content truncated: {}", file.public_route));
+        }
+        // Every observed byte has been compared; this digest is therefore
+        // exactly the digest of the actual response, not a presumed upload.
+        observations.push(PublicFileObservationV1 {
+            relative_path: file.relative_path.clone(),
+            content_hash: publishing_content_hash(&file.bytes),
+            byte_len: offset as u64,
+            http_status: status,
+        });
     }
-    Ok(())
+    if observations.is_empty() {
+        return Err("public readback contains no public files".into());
+    }
+    observations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(observations)
 }
 
 // The activation guard restores the prior release if DB finalization fails.
@@ -1213,13 +1315,36 @@ async fn promote_and_verify_public_release<'a>(
         }
         Err(err) => return Err(format!("inspect pending publication: {err}")),
     }
+    let activation = activate_prepared_public_release(
+        public, release, journal_path, page_node_key, revision_id,
+        &artifact.artifact_key, allow_first_publication, delivery,
+    )?;
+    delivery.verify(origin.as_str(), &files).await.map_err(|err| err.to_string())?;
+    Ok(activation)
+}
+
+/// Transport only. The caller holds the existing site publication lock,
+/// has independently authenticated the exact candidate and confirmed there
+/// is no unresolved journal. Returning an armed guard is not a durable
+/// delivery receipt; a future independent owner must commit that state.
+#[cfg(unix)]
+fn activate_prepared_public_release<'a>(
+    public: ReleasePathBuf,
+    release: ReleasePathBuf,
+    journal_path: ReleasePathBuf,
+    page_node_key: &str,
+    revision_id: &str,
+    artifact_key: &str,
+    allow_first_publication: bool,
+    delivery: &'a dyn PublicReleaseDelivery,
+) -> Result<PublicationActivation<'a>, String> {
     let previous = prepare_public_pointer(&public, allow_first_publication)?;
     let pending = PendingPublication {
         new_release: release.clone(),
         previous: previous.clone(),
         page_node_key: page_node_key.to_string(),
         revision_id: revision_id.to_string(),
-        artifact_key: artifact.artifact_key.clone(),
+        artifact_key: artifact_key.to_owned(),
     };
     write_pending_publication(&journal_path, &pending)?;
     if let Err(err) = swap_public_release(&public, &release) {
@@ -1241,7 +1366,6 @@ async fn promote_and_verify_public_release<'a>(
     activation.remote_activated = true;
     delivery.deploy(&release, activation.previous.as_deref())
         .map_err(|err| err.to_string())?;
-    delivery.verify(origin.as_str(), &files).await.map_err(|err| err.to_string())?;
     Ok(activation)
 }
 
@@ -1260,6 +1384,16 @@ async fn promote_and_verify_public_release<'a>(
 #[cfg(test)]
 mod publication_release_tests {
     use super::*;
+
+    #[test]
+    fn public_readback_checks_every_chunk_and_bounds_bytes() {
+        let expected = b"abcdef";
+        assert_eq!(compare_readback_chunk(expected, 0, b"abc").unwrap(), 3);
+        assert_eq!(compare_readback_chunk(expected, 3, b"def").unwrap(), 6);
+        assert!(compare_readback_chunk(expected, 3, b"deg").is_err());
+        assert!(compare_readback_chunk(expected, 3, b"defg").is_err());
+        assert!(compare_readback_chunk(expected, usize::MAX, b"x").is_err());
+    }
 
     #[test]
     fn rejects_placeholder_and_unsafe_origins() {
@@ -1431,6 +1565,20 @@ mod publication_release_tests {
                 required_link_paths: Vec::new(),
             }],
         };
+        assert!(native_public_release_files(&candidate).is_err());
+        let mut complete = candidate.clone();
+        for path in ["sitemap.xml", "robots.txt", "alegria-static-manifest.json"] {
+            complete.files.push(RenderedReleaseFileV1::from_text(
+                path.into(), "metadata".into(),
+            ));
+        }
+        let files = native_public_release_files(&complete).unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(files.iter().filter(|file| file.public_route.is_empty()).count(), 1);
+        complete.files.push(RenderedReleaseFileV1::from_text(
+            "unapproved.txt".into(), "unexpected".into(),
+        ));
+        assert!(native_public_release_files(&complete).is_err());
         let artifact = materialize_publishing_candidate(&root, &candidate).unwrap();
         assert_eq!(
             materialize_publishing_candidate(&root, &candidate).unwrap(),

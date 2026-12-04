@@ -495,27 +495,25 @@ pub(super) async fn load_native_publishing_snapshot(
         message: "native publishing approval denied".into(),
     };
     validate_publishing_approval(approved).map_err(|_| denied())?;
-    let Json(selected): Json<CmsApprovedRevisionV1> = sqlx::query_scalar(
-        "SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)",
-    )
-    .bind(tenant)
-    .bind(context)
-    .bind(Json(&approved.revision))
-    .bind(Json(&approved.decision))
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(classify_sqlx)?;
+    let Json(selected): Json<CmsApprovedRevisionV1> =
+        sqlx::query_scalar("SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)")
+            .bind(tenant)
+            .bind(context)
+            .bind(Json(&approved.revision))
+            .bind(Json(&approved.decision))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(classify_sqlx)?;
     if &selected != approved {
         return Err(denied());
     }
     let identity = &selected.decision.checked.request.candidate;
-    let scope: String = sqlx::query_scalar(
-        "SELECT scope_signature FROM site.cms_pages WHERE page_node_key=$1",
-    )
-    .bind(&identity.page_node_key)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(classify_sqlx)?;
+    let scope: String =
+        sqlx::query_scalar("SELECT scope_signature FROM site.cms_pages WHERE page_node_key=$1")
+            .bind(&identity.page_node_key)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(classify_sqlx)?;
     let snapshot = load_candidate_snapshot(
         &mut **tx,
         &identity.page_node_key,

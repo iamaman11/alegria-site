@@ -567,6 +567,9 @@ pub fn validate_release_rollback(
     let mut paths = BTreeSet::new();
     for observation in &input.previous.observations {
         if !relative_path(&observation.relative_path)
+            || observation
+                .relative_path
+                .eq_ignore_ascii_case("alegria-static-manifest.json")
             || !paths.insert(observation.relative_path.to_ascii_lowercase())
             || !digest(&observation.content_hash)
             || observation.http_status != 200

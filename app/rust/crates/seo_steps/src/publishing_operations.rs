@@ -11,12 +11,14 @@ use editorial_core::publishing_contracts::{
     publishing_contract, publishing_key as key, validate_release_artifact,
 };
 pub use editorial_core::publishing_contracts::{
-    validate_publishing_approval, validate_release_check, PreviewAssessmentV1, PreviewDiagnosticV1,
-    PreviewStatusV1, PublishedPageLineageV1, PublishingArtifactLineageV1, PublishingFailureV1,
+    validate_publishing_approval, validate_release_check, validate_release_verification,
+    PreviewAssessmentV1, PreviewDiagnosticV1, PreviewStatusV1, PublicFileObservationV1,
+    PublishedPageLineageV1, PublishingArtifactLineageV1, PublishingFailureV1,
     PublishingPageImpactV1, PublishingRebuildImpactV1, PublishingRebuildInputV1,
     PublishingSourceChangeV1, ReleaseArtifactV1, ReleaseCheckInputV1, ReleasePreviewPageV1,
-    RenderedCandidateV1, RenderedReleaseFileV1,
+    ReleaseVerifyInputV1, RenderedCandidateV1, RenderedReleaseFileV1,
 };
+pub use operation_protocol::owner_content_hash as publishing_content_hash;
 #[cfg(test)]
 use operation_protocol::owner_content_hash;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};

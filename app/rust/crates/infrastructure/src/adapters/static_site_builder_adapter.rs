@@ -2,10 +2,10 @@ use anyhow::{Context, Result};
 use pulldown_cmark::{
     html, CowStr, Event, Options as MarkdownOptions, Parser as MarkdownParser, Tag,
 };
-use serde_json::{json, Value};
 use seo_steps::publishing_operations::{
     CmsApprovedRevisionV1, PublishingFailureV1, RenderedCandidateV1,
 };
+use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::fs;
@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 use super::sqlx_static_site_adapter::{
     load_native_publishing_snapshot, load_static_site_candidate_snapshot,
-    load_static_site_scope_snapshot,
-    load_static_site_snapshot, navigation_fingerprint, StaticCmsLinkRow, StaticCmsPageRow,
-    StaticNavigationItemRow, StaticPublishedLinkTargetRow, StaticSiteSnapshot,
+    load_static_site_scope_snapshot, load_static_site_snapshot, navigation_fingerprint,
+    StaticCmsLinkRow, StaticCmsPageRow, StaticNavigationItemRow, StaticPublishedLinkTargetRow,
+    StaticSiteSnapshot,
 };
 
 // Bump only when published HTML/layout semantics change. The Worker uses this
@@ -1012,7 +1012,10 @@ fn typed_candidate_from_snapshot(
         .into_iter()
         .map(|file| {
             let content = String::from_utf8(file.bytes).map_err(|_| F::InvalidInput)?;
-            Ok(RenderedReleaseFileV1::from_text(file.relative_path, content))
+            Ok(RenderedReleaseFileV1::from_text(
+                file.relative_path,
+                content,
+            ))
         })
         .collect::<Result<Vec<_>, F>>()?;
     let mut pages = Vec::with_capacity(previews.len());
