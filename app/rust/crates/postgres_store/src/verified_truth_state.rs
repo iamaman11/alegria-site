@@ -309,7 +309,18 @@ async fn apply_truth_rows(
 
     // HITL reconciliation covers the entire context, not merely the newly
     // adjudicated slots, and is inside this same transaction.
-    sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id).await?;
+    if existing_candidates {
+        // The native writer has no direct HITL vote/update grant. The
+        // capability is limited to this pending receipt and transaction.
+        sqlx::query("SELECT pipeline.reconcile_verified_truth_commit_reviews_v1($1,$2)")
+            .bind(context_key)
+            .bind(run_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::sqlx_error::classify_sqlx)?;
+    } else {
+        sqlx_hitl_adapter::reconcile_truth_candidate_reviews_in_tx(tx, context_key, run_id).await?;
+    }
 
     let mut changed_truth_keys = Vec::new();
     let mut demoted_rule_projection_ids = Vec::new();
@@ -398,6 +409,20 @@ async fn apply_truth_rows(
 
     demoted_rule_projection_ids.extend(suppressed_scoped_projection_ids);
     demoted_rule_projection_ids.extend(invalidated_existing_projections);
+    if existing_candidates {
+        // Do not create a Qdrant deletion intent for an identity with no
+        // current durable rule or prior projection. SQL ownership must be
+        // attributable to an existing rule in this context.
+        demoted_rule_projection_ids = sqlx::query_scalar::<_, String>(
+            "SELECT rule_instance_id FROM verified.rule_instances
+             WHERE context_key=$1 AND rule_instance_id=ANY($2) ORDER BY rule_instance_id",
+        )
+        .bind(context_key)
+        .bind(&demoted_rule_projection_ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::sqlx_error::classify_sqlx)?;
+    }
     demoted_rule_projection_ids.sort();
     demoted_rule_projection_ids.dedup();
     crate::verified_truth_projection::stage_rule_point_deletes_in_tx(

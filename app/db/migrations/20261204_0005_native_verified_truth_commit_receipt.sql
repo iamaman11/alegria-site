@@ -77,12 +77,12 @@ BEGIN
             AND ((has_any_column_privilege(session_user,c.oid,'INSERT')
                 AND (n.nspname,c.relname) NOT IN (
                   ('verified','rule_instances'),('verified','rule_instance_profiles'),
-                  ('site','seo_hitl_tasks'),('system','sync_outbox'),
+                  ('system','sync_outbox'),
                   ('system','verified_rule_projection_heads')))
               OR (has_any_column_privilege(session_user,c.oid,'UPDATE')
                 AND (n.nspname,c.relname) NOT IN (
                   ('extracted','rule_candidates'),('verified','rule_instances'),
-                  ('site','seo_hitl_tasks'),('system','verified_rule_projection_heads')))
+                  ('system','verified_rule_projection_heads')))
               OR (has_table_privilege(session_user,c.oid,'DELETE')
                 AND (n.nspname,c.relname) NOT IN (('kb','qdrant_points')))
               OR has_table_privilege(session_user,c.oid,'TRUNCATE')
@@ -267,4 +267,120 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.finish_verified_truth_commit_v1(UUID,TEXT,BYTEA) FROM PUBLIC;
+-- Native reconciliation uses the same canonical SQL implementation as the
+-- legacy writer, with no direct task/vote mutation privilege.
+CREATE FUNCTION pipeline.reconcile_verified_truth_commit_reviews_v1(p_context TEXT,p_run TEXT)
+RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+BEGIN
+    PERFORM pipeline.assert_verified_truth_commit_writer_v1();
+    IF NOT EXISTS (SELECT 1 FROM pipeline.verified_truth_commit_receipts_v1 r
+        WHERE r.context_key=p_context AND r.run_id::text=p_run
+          AND r.tenant_id=pipeline.current_session_tenant_v1()
+          AND r.recorded_by=session_user AND r.staged_xid=pg_current_xact_id()
+          AND r.result_bytes IS NULL)
+    THEN RAISE EXCEPTION 'Verified Truth review reconciliation lacks pending receipt'
+        USING ERRCODE='AV001'; END IF;
+    RETURN site.reconcile_truth_candidate_reviews_v1(p_context,p_run);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.reconcile_verified_truth_commit_reviews_v1(TEXT,TEXT) FROM PUBLIC;
+
+-- Enforce exact context even on direct DML by this restricted native
+-- credential. Other existing writers retain their own canonical fences.
+CREATE FUNCTION pipeline.guard_native_verified_truth_scope_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_context TEXT;v_old_context TEXT;v_key TEXT;v_old_key TEXT;v_tenant TEXT;
+BEGIN
+    IF NOT pipeline.one_step_is_separate_login_v1()
+       OR NOT has_function_privilege(session_user,
+          'pipeline.prepare_verified_truth_commit_v1(uuid,text,text,text,text,text,bytea,bytea)','EXECUTE')
+    THEN
+        IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+    END IF;
+    IF TG_TABLE_SCHEMA='extracted' OR (TG_TABLE_SCHEMA='verified' AND TG_TABLE_NAME='rule_instances') THEN
+        IF TG_OP<>'DELETE' THEN v_context:=NEW.context_key; END IF;
+        IF TG_OP<>'INSERT' THEN v_old_context:=OLD.context_key; END IF;
+        IF TG_TABLE_SCHEMA='extracted' THEN v_tenant:=NEW.tenant_id; END IF;
+    ELSE
+        IF TG_TABLE_SCHEMA='verified' THEN
+            IF TG_OP<>'DELETE' THEN v_key:=NEW.rule_instance_id; END IF;
+            IF TG_OP<>'INSERT' THEN v_old_key:=OLD.rule_instance_id; END IF;
+        ELSIF TG_TABLE_SCHEMA='kb' THEN
+            IF TG_OP<>'DELETE' THEN v_key:=NEW.entity_key; END IF;
+            IF TG_OP<>'INSERT' THEN v_old_key:=OLD.entity_key; END IF;
+            IF TG_OP<>'DELETE' OR OLD.collection_name<>'verified_rules_4' OR OLD.entity_type<>'rule_instance'
+            THEN RAISE EXCEPTION 'Native Truth can delete only verified-rule registry points'
+                USING ERRCODE='AV001'; END IF;
+        ELSE
+            IF TG_OP<>'DELETE' THEN v_key:=NEW.aggregate_key; END IF;
+            IF TG_OP<>'INSERT' THEN v_old_key:=OLD.aggregate_key; END IF;
+            IF TG_TABLE_NAME='sync_outbox' AND
+               (TG_OP<>'INSERT' OR NEW.target_system<>'qdrant' OR NEW.aggregate_type<>'rule_instance'
+                OR NEW.event_type<>'QdrantDeleteCommand')
+            THEN RAISE EXCEPTION 'Native Truth may stage only revisioned projection tombstones'
+                USING ERRCODE='AV001'; END IF;
+        END IF;
+        IF v_key IS NOT NULL THEN
+            SELECT v.context_key INTO v_context FROM verified.rule_instances v
+                WHERE v.rule_instance_id=v_key;
+        END IF;
+        IF v_old_key IS NOT NULL THEN
+            SELECT v.context_key INTO v_old_context FROM verified.rule_instances v
+                WHERE v.rule_instance_id=v_old_key;
+        END IF;
+    END IF;
+    IF (TG_OP<>'DELETE' AND v_context IS NULL) OR (TG_OP<>'INSERT' AND v_old_context IS NULL)
+       OR (TG_OP='UPDATE' AND v_context IS DISTINCT FROM v_old_context)
+       OR (v_tenant IS NOT NULL AND v_tenant IS DISTINCT FROM pipeline.current_session_tenant_v1())
+       OR NOT EXISTS (SELECT 1 FROM pipeline.verified_truth_commit_receipts_v1 r
+           WHERE r.context_key=coalesce(v_context,v_old_context)
+             AND r.tenant_id=pipeline.current_session_tenant_v1()
+             AND r.recorded_by=session_user AND r.staged_xid=pg_current_xact_id()
+             AND r.result_bytes IS NULL)
+    THEN RAISE EXCEPTION 'Native Verified Truth write is outside its admitted context/transaction'
+        USING ERRCODE='AV001'; END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_native_verified_truth_scope_v1() FROM PUBLIC;
+CREATE TRIGGER native_truth_candidate_scope BEFORE UPDATE ON extracted.rule_candidates
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_native_verified_truth_scope_v1();
+CREATE TRIGGER native_truth_rule_scope BEFORE INSERT OR UPDATE ON verified.rule_instances
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_native_verified_truth_scope_v1();
+CREATE TRIGGER native_truth_profile_scope BEFORE INSERT ON verified.rule_instance_profiles
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_native_verified_truth_scope_v1();
+CREATE TRIGGER native_truth_projection_registry_scope BEFORE DELETE ON kb.qdrant_points
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_native_verified_truth_scope_v1();
+CREATE TRIGGER native_truth_outbox_scope BEFORE INSERT ON system.sync_outbox
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_native_verified_truth_scope_v1();
+CREATE TRIGGER native_truth_projection_revision_scope BEFORE INSERT OR UPDATE ON system.verified_rule_projection_heads
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_native_verified_truth_scope_v1();
+
+-- A delayed legacy journal must not overwrite a newer completed native
+-- commit. This check is in the old transaction, so denial rolls back all
+-- canonical rows and Outbox together. No new legacy chain is required.
+CREATE FUNCTION pipeline.guard_legacy_truth_after_native_commit_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+BEGIN
+    IF NEW.step_name='verified_truth_write' AND NEW.status='done'
+       AND EXISTS (
+           SELECT 1 FROM pipeline.execution_runs er
+           JOIN pipeline.verified_truth_commit_receipts_v1 rr ON rr.context_key=er.context_key
+           JOIN pipeline.operation_dag_business_runs_v1 br ON br.run_id=rr.run_id
+           WHERE er.run_id=NEW.run_id AND rr.result_bytes IS NOT NULL
+             AND br.issued_at>=er.created_at AND rr.run_id<>er.run_id)
+    THEN RAISE EXCEPTION 'A newer native Verified Truth commit supersedes this legacy run'
+        USING ERRCODE='TR001'; END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_legacy_truth_after_native_commit_v1() FROM PUBLIC;
+CREATE TRIGGER guard_legacy_truth_after_native_commit BEFORE INSERT OR UPDATE
+    ON pipeline.step_executions FOR EACH ROW
+    EXECUTE FUNCTION pipeline.guard_legacy_truth_after_native_commit_v1();
 COMMIT;

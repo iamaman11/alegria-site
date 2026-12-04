@@ -168,6 +168,8 @@ NATIVE_OWNER_V7_JSON_BOUNDARIES = frozenset({
     "app/rust/services/temporal_pg_effects/src/truth_review_request_owner.rs",
     # Exact raw registration owner wire codec and typed receipt serialization.
     "app/rust/services/temporal_pg_effects/src/raw_source_owner.rs",
+    # Native Verified Truth typed preparation, catalog and exact receipt codec.
+    "app/rust/services/temporal_pg_effects/src/verified_truth_commit_owner.rs",
     # Qdrant contract adapter validates typed bytes received exclusively from
     # the Temporal Child Produced binding; no arbitrary domain JSON entrypoint.
     "app/rust/crates/qdrant_contracts/src/qdrant_produced_vector_v1.rs",

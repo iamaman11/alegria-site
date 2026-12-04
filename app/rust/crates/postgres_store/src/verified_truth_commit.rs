@@ -21,6 +21,7 @@ use truth_domain::{
     truth_governance::{adjudicate_truth_candidates_with_governance, SourceGovernanceRecord},
     verified_commit_contract::{
         VerifiedTruthCommitFailureV1 as Failure, VerifiedTruthCommitInputV1,
+        VerifiedTruthCommitReceiptV1,
     },
 };
 use uuid::Uuid;
@@ -115,7 +116,7 @@ impl PreparedVerifiedTruthCommit {
 
     /// The caller still owns independent run admission and the SQL receipt.
     /// No legacy workflow, provider or preceding subject action is required.
-    pub async fn apply(
+    async fn apply(
         self,
         tx: &mut Transaction<'_, Postgres>,
         run_id: &str,
@@ -159,8 +160,9 @@ fn database_failure(error: sqlx::Error) -> Failure {
     match error.as_database_error().and_then(|e| e.code()).as_deref() {
         Some("AV001" | "42501") => Failure::AdmissionDenied,
         Some("CS001") => Failure::SourceAuthorityChanged,
+        Some("TR001") => Failure::StaleRun,
         Some("54000") => Failure::ResultTooLarge,
-        Some("40001" | "40P01" | "55P03") => Failure::OutcomeUnknown,
+        Some("P0002" | "40001" | "40P01" | "55P03") => Failure::OutcomeUnknown,
         _ if matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut) => {
             Failure::OutcomeUnknown
         }
@@ -467,4 +469,83 @@ pub async fn prepare_verified_truth_commit_in_tx(
         registry,
         raw,
     })
+}
+
+/// Actual native owner execution identity, after independent server History
+/// attestation. PostgreSQL rechecks the exact parent and input bytes against
+/// separate governance. This function never owns COMMIT.
+pub struct VerifiedTruthCommitExecution<'a> {
+    pub run_id: Uuid,
+    pub instance: &'a str,
+    pub tenant: &'a str,
+    pub parent_run: &'a str,
+    pub child_run: &'a str,
+    pub dispatch: &'a str,
+    pub parent_start: &'a [u8],
+    pub source: &'a [u8],
+}
+
+pub async fn execute_verified_truth_commit_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: VerifiedTruthCommitExecution<'_>,
+) -> Result<VerifiedTruthCommitReceiptV1, Failure> {
+    let input = truth_domain::operation_owner_schema_json::decode_verified_truth_commit(
+        identity.source,
+    )?;
+    let (receipt_id, previous): (Uuid, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT * FROM pipeline.prepare_verified_truth_commit_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(identity.run_id)
+    .bind(identity.instance)
+    .bind(identity.tenant)
+    .bind(identity.parent_run)
+    .bind(identity.child_run)
+    .bind(identity.dispatch)
+    .bind(identity.parent_start)
+    .bind(identity.source)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_failure)?;
+    if let Some(bytes) = previous {
+        let receipt: VerifiedTruthCommitReceiptV1 =
+            serde_json::from_slice(&bytes).map_err(|_| Failure::ReceiptConflict)?;
+        if receipt.receipt_id != receipt_id.to_string()
+            || !receipt.matches_request(&input)
+            || serde_json::to_vec(&receipt).map_err(|_| Failure::ReceiptConflict)? != bytes
+        {
+            return Err(Failure::ReceiptConflict);
+        }
+        return Ok(receipt);
+    }
+    let prepared =
+        prepare_verified_truth_commit_in_tx(tx, identity.tenant, &input.context_key).await?;
+    let applied = prepared.apply(tx, &identity.run_id.to_string(), &input).await?;
+    let receipt = VerifiedTruthCommitReceiptV1 {
+        receipt_id: receipt_id.to_string(),
+        context_key: input.context_key.clone(),
+        candidate_set_sha256: input.candidate_set_sha256.clone(),
+        adjudication_sha256: input.adjudication_sha256.clone(),
+        verified_rule_count: u32::try_from(applied.verified_rule_count)
+            .map_err(|_| Failure::ResultTooLarge)?,
+        demoted_rule_count: u32::try_from(applied.demoted_rule_count)
+            .map_err(|_| Failure::ResultTooLarge)?,
+        changed_truth_keys: applied.changed_truth_keys,
+    };
+    if !receipt.matches_request(&input) {
+        return Err(Failure::ReceiptConflict);
+    }
+    let bytes = serde_json::to_vec(&receipt).map_err(|_| Failure::ReceiptConflict)?;
+    let recorded: Vec<u8> = sqlx::query_scalar(
+        "SELECT pipeline.finish_verified_truth_commit_v1($1,$2,$3)",
+    )
+    .bind(receipt_id)
+    .bind(identity.dispatch)
+    .bind(&bytes)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_failure)?;
+    if recorded != bytes {
+        return Err(Failure::ReceiptConflict);
+    }
+    Ok(receipt)
 }
