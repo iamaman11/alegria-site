@@ -488,6 +488,7 @@ impl LiveDataForSeoHttp {
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(18))
                 .build()?,

@@ -25,6 +25,8 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("generation one-send ledger", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
         ("generation restricted read", include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql")),
         ("editorial evidence observation", include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql")),
+        ("vector one-send reservation", include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
+        ("latest exact paid query reservation", include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -464,7 +466,26 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             "extra": "a".repeat(64),
         },
     });
+    let mut exact_query = source_expected.clone();
+    exact_query["source_payload_hashes"]["source"] = serde_json::json!("b".repeat(64));
+    let mut empty_query = exact_query.clone();
+    empty_query["source_payload_hashes"] = serde_json::json!({});
+    let paid_query_limits = serde_json::json!({
+        "max_admitted_source_bytes": 65536,
+        "max_effect_dispatches": 1,
+        "max_provider_requests": 1,
+        "currency_code": "USD",
+        "max_charge_minor_units": 1,
+    });
+    let mut excess_provider_limits = paid_query_limits.clone();
+    excess_provider_limits["max_provider_requests"] = serde_json::json!(2);
     for (operation, revision, pinned_expected, input_limits, permitted) in [
+        ("dataforseo.google_organic.search", 1, exact_query.clone(), paid_query_limits.clone(), true),
+        ("dataforseo.google_organic.search", 1, source_expected.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.google_organic.search", 1, empty_query, paid_query_limits.clone(), false),
+        ("dataforseo.google_organic.search", 2, exact_query.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.google_organic.search", 1, exact_query.clone(), nonzero_effect_limits.clone(), false),
+        ("dataforseo.google_organic.search", 1, exact_query, excess_provider_limits, false),
         (
             "acquisition.classify_source_page",
             1,
@@ -570,7 +591,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
             .bind(&context).bind(&next_plan_hash).bind(Uuid::new_v4())
             .fetch_one(&operator_pool).await.unwrap();
         assert_eq!(reserved, permitted,
-            "{operation}: raw attestation may be absent only for approved pure or single no-charge manual input");
+            "{operation}: latest reservation must preserve exact operation-specific authority");
     }
 
 
@@ -1307,8 +1328,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     task_pool.close().await;
     // Exercise the new native vector ledger against the same physical PG
     // roles. Synthetic parent bytes here test SQL only, not Temporal or Voyage.
-    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"))
-        .execute(&pg.pool).await.expect("vector one-send migration");
+    // Already installed above: exercise this ledger with the latest reservation function.
     let vector_issuer=format!("vector_issuer_{nonce}");
     let vector_worker=format!("vector_worker_{nonce}");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

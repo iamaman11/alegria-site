@@ -95,15 +95,51 @@ BEGIN
          AND sp.policy_id=p_policy_id
          AND pipeline.one_step_limits_within_v1(g.limits,sp.max_limits)
   ) THEN RETURN FALSE; END IF;
-  -- An approved zero-effect *pure calculation* may consume one exact-hash
-  -- user-supplied DTO without claiming authenticated source provenance. Both
-  -- independent SQL roles already bound the exact command, payload hash,
-  -- operation, tenant, user and one-use budget. This exception is strictly
-  -- enumerated: never admit a provider/effect, a future revision, a multi-
-  -- source request or a nonzero budget through the pure-input path.
-  -- DataForSEO is not pure. Its sole query must equal the approved command
-  -- byte hash; even an empty or independently attested mismatched input fails.
-  -- All remaining effects retain the existing immutable source rule.
+  -- Site planning is a single local mutation with an exact approved DTO,
+  -- not an assertion that the user-supplied change set is an observed HTML source.
+  IF g.operation_id='planning.site_plan.commit' AND NOT (
+      g.operation_revision=1
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=1
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'command_hashes'))=1
+  ) THEN RETURN FALSE; END IF;
+  -- A paid vector search must have its own exact independent tariff grant.
+  IF g.operation_id='knowledge.vector_candidates.search' AND NOT (
+      g.operation_revision=1
+      AND EXISTS (SELECT 1 FROM pipeline.knowledge_vector_admissions_v1 e
+          WHERE e.grant_id=g.request_id AND e.run_id=g.run_id AND e.tenant_id=g.tenant_id
+            AND e.issued_by<>session_user AND e.revoked_at IS NULL
+            AND e.expires_at>v_now+interval '90 seconds'
+            AND g.expected_start->'source_payload_hashes'->>e.artifact_id=e.source_hash
+            AND g.expected_start->'command_hashes'->>e.instance_id=e.command_hash)
+  ) THEN RETURN FALSE; END IF;
+  -- A reviewer vote must never fall back to the generic source-attestation path.
+  IF g.operation_id='truth.review.submit' AND NOT (
+      g.operation_revision=1 AND g.policy_id='truth-reviewer-v1'
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=2
+  ) THEN RETURN FALSE; END IF;
+  -- Paid generation cannot use the raw-source exception instead of the
+  -- dedicated independently issued evidence/quote record.
+  IF g.operation_id='editorial.draft.generate' AND NOT (
+      g.operation_revision=1 AND g.operation_id='editorial.draft.generate'
+      AND EXISTS (SELECT 1 FROM pipeline.editorial_generation_admissions_v1 e
+          WHERE e.grant_id=g.request_id AND e.run_id=g.run_id AND e.tenant_id=g.tenant_id
+            AND e.issued_by<>session_user AND e.revoked_at IS NULL
+            AND e.expires_at>v_now+interval '90 seconds'
+            AND g.expected_start->'source_payload_hashes'->>e.artifact_id=e.source_hash
+            AND g.expected_start->'command_hashes'->>e.instance_id=e.command_hash)
+  ) THEN RETURN FALSE; END IF;
+  -- DataForSEO is an approved exact typed query, not observed raw content.
+  -- This branch changes only the search reservation and preserves all other
+  -- predicates from the immediately preceding canonical reservation function.
   IF g.operation_id='dataforseo.google_organic.search' THEN
       IF NOT (
           g.operation_revision=1
@@ -122,7 +158,17 @@ BEGIN
               WHERE cmd.value=query.value
           )
       ) THEN RETURN FALSE; END IF;
-  ELSIF NOT (
+  ELSE
+  -- An approved zero-effect *pure calculation* may consume one exact-hash
+  -- user-supplied DTO without claiming authenticated source provenance. Both
+  -- independent SQL roles already bound the exact command, payload hash,
+  -- operation, tenant, user and one-use budget. This exception is strictly
+  -- enumerated: never admit a provider/effect, a future revision, a multi-
+  -- source request or a nonzero budget through the pure-input path.
+  -- Manual editorial input is an approved answer, not captured HTML.
+  -- One exact approved input, one PG dispatch, no provider or charge.
+  -- The effect owner still has to attest History and the stored task.
+  IF NOT (
       g.operation_revision=1
       AND g.operation_id IN (
           'seo_steps.extract_procedural_rules',
@@ -137,6 +183,50 @@ BEGIN
       AND (g.limits->>'max_charge_minor_units')::numeric=0
       AND (SELECT count(*) FROM jsonb_object_keys(
           g.expected_start->'source_payload_hashes'))=1
+  ) AND NOT (
+      g.operation_revision=1
+      AND g.operation_id='editorial.draft.submit_manual'
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=1
+  ) AND NOT (
+      -- A human vote is an independently approved pair of exact DTOs,
+      -- not an assertion that either DTO is an observed raw source.
+      g.operation_revision=1
+      AND g.operation_id='truth.review.submit'
+      AND g.policy_id='truth-reviewer-v1'
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=2
+  ) AND NOT (
+      g.operation_revision=1 AND g.operation_id='editorial.draft.generate'
+      AND EXISTS (SELECT 1 FROM pipeline.editorial_generation_admissions_v1 e
+          WHERE e.grant_id=g.request_id AND e.run_id=g.run_id AND e.tenant_id=g.tenant_id
+            AND e.issued_by<>session_user AND e.revoked_at IS NULL
+            AND e.expires_at>v_now+interval '90 seconds'
+            AND g.expected_start->'source_payload_hashes'->>e.artifact_id=e.source_hash
+            AND g.expected_start->'command_hashes'->>e.instance_id=e.command_hash)
+  ) AND NOT (
+      g.operation_revision=1 AND g.operation_id='knowledge.vector_candidates.search'
+      AND EXISTS (SELECT 1 FROM pipeline.knowledge_vector_admissions_v1 e
+          WHERE e.grant_id=g.request_id AND e.run_id=g.run_id AND e.tenant_id=g.tenant_id
+            AND e.issued_by<>session_user AND e.revoked_at IS NULL
+            AND e.expires_at>v_now+interval '90 seconds'
+            AND g.expected_start->'source_payload_hashes'->>e.artifact_id=e.source_hash
+            AND g.expected_start->'command_hashes'->>e.instance_id=e.command_hash)
+  ) AND NOT (
+      g.operation_id='planning.site_plan.commit' AND g.operation_revision=1
+      AND (g.limits->>'max_effect_dispatches')::numeric=1
+      AND (g.limits->>'max_provider_requests')::numeric=0
+      AND (g.limits->>'max_charge_minor_units')::numeric=0
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'source_payload_hashes'))=1
+      AND (SELECT count(*) FROM jsonb_object_keys(
+          g.expected_start->'command_hashes'))=1
   ) AND EXISTS (SELECT 1 FROM jsonb_each_text(g.expected_start->'source_payload_hashes') src
        WHERE NOT EXISTS (
          SELECT 1 FROM pipeline.operation_dag_external_source_attestations_v1 att
@@ -145,6 +235,7 @@ BEGIN
             AND att.artifact_id=src.key AND att.payload_hash=src.value
             AND att.revoked_at IS NULL AND att.expires_at>v_now + interval '90 seconds'
        )) THEN RETURN FALSE; END IF;
+  END IF;
   UPDATE pipeline.operation_dag_one_step_request_grants_v1
     SET state='reserved', reservation_nonce=p_reservation_nonce,
         reserved_by=session_user,reserved_at=v_now

@@ -543,6 +543,8 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
         include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
         include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
         include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
         include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql"),
         include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
     ] {
