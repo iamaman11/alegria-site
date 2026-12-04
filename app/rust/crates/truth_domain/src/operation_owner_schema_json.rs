@@ -254,8 +254,7 @@ pub fn validate_vector_search_request(
         .get(&PortId::from("query"))
         .ok_or(Failure::WireInvalid)?;
     PreparedVectorSearchV1::from_source(&input.payload)?;
-    operation_protocol::OwnerValidationResultV1::accepted(request)
-        .map_err(|_| Failure::WireInvalid)
+    operation_protocol::OwnerValidationResultV1::accepted(request).map_err(|_| Failure::WireInvalid)
 }
 
 /// Check the actual invocation against the installed trusted route before
@@ -353,8 +352,11 @@ mod vector_owner_wire_tests {
         wrong.produced_input_ports.insert("query".into());
         assert!(validate_vector_search_request(&wrong).is_err());
         let mut wrong = request.clone();
-        wrong.external_inputs.get_mut(&"query".into()).unwrap().payload =
-            br#"{"texts":["x"],"texts":["y"]}"#.to_vec();
+        wrong
+            .external_inputs
+            .get_mut(&"query".into())
+            .unwrap()
+            .payload = br#"{"texts":["x"],"texts":["y"]}"#.to_vec();
         assert!(validate_vector_search_request(&wrong).is_err());
     }
 
