@@ -133,6 +133,10 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .await
         .unwrap();
     assert_eq!(one_logical_qa, 1, "same QA verdict must not emit duplicate outbox events");
+    let unverified: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
+        .bind(&draft_key).fetch_one(&pg.pool).await.unwrap();
+    assert!(unverified.is_none(), "a legacy QA label cannot create native CMS authority");
     let mut failed = publish_ready;
     failed.verdict = "qa_failed".into();
     failed.blocking_reasons = vec!["missing_claim_ledger".into()];
@@ -323,7 +327,7 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .fetch_one(&pg.pool)
         .await
         .unwrap();
-    assert_eq!(live, ("published".into(), "published".into(), live_revision));
+    assert_eq!(live, ("published".into(), "published".into(), live_revision.clone()));
     let lifecycle_events: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM site.page_lifecycle_events WHERE page_node_key=$1")
         .bind(&page)
         .fetch_one(&pg.pool)
@@ -443,4 +447,171 @@ async fn draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft(
         .await
         .unwrap();
     assert_eq!(projections, 2, "one projection for each distinct rebuild change");
+
+    // Exercise the real typed Draft QA writer, not a hand-authored ready
+    // output. The independently persisted complete snapshot becomes the
+    // only source CMS may compare against.
+    use contracts::generated::alegria::temporal::v1::{
+        ClaimLedgerEntry, EditorialClaimProposal, RenderedContentBlock, SeoDraftSectionState,
+        SeoTraceabilityEntryState, SeoVerifiedFactSupportState,
+    };
+    let refs = vec!["rule:one".to_owned()];
+    let claim = ClaimLedgerEntry {
+        source_section_key: "timing".into(),
+        claim_kind: "factual".into(),
+        validation_verdict: "supported".into(),
+        traceability_label: "verified_fact".into(),
+        fragment_text: "15 days".into(),
+        support_refs: refs.clone(),
+        editorial_proposal: Some(EditorialClaimProposal {
+            text: "15 days to decide.".into(),
+            source_url: "https://example.org/official".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let markdown = seo_domain::editorial::render_editorial_claim(
+        seo_steps::editorial_wire::claim_view(&claim), "ru").unwrap();
+    let bound_key = format!("qa-bound-draft-{key}");
+    let bound_brief = format!("qa-bound-brief-{key}");
+    let typed_draft = DraftState {
+        page_draft_key: bound_key.clone(),
+        page_node_key: page.clone(),
+        page_brief_key: bound_brief.clone(),
+        draft_revision: 3,
+        body_markdown: format!("# Title\n\n## Timing\n\n{markdown}\n"),
+        truth_snapshot_ref: "snapshot".into(),
+        editorial_locale: "ru".into(),
+        schema_markup_json: "{\"@type\":\"Article\"}".into(),
+        sections: vec![SeoDraftSectionState {
+            section_role: "timing".into(),
+            heading: "Timing".into(),
+            body_markdown: markdown.clone(),
+            support_refs: refs.clone(),
+            required: true,
+            ..Default::default()
+        }],
+        content_blocks: vec![RenderedContentBlock {
+            section_role: "timing".into(),
+            block_type: "timeline".into(),
+            heading: "Timing".into(),
+            markdown,
+            support_refs: refs.clone(),
+            required: true,
+            ..Default::default()
+        }],
+        claim_ledger: vec![claim],
+        traceability_entries: vec![SeoTraceabilityEntryState {
+            fragment_kind: "factual".into(),
+            fragment_text: "15 days".into(),
+            traceability_label: "verified_fact".into(),
+            validation_verdict: "supported".into(),
+            support_refs: refs,
+            ..Default::default()
+        }],
+        qa_verdict: "not_run".into(),
+        ..Default::default()
+    };
+    persist_draft_assemble_output(&pg.pool, &run_id, &DraftAssembleOutputPayload {
+        page_brief: Some(PageBriefState {
+            page_brief_key: bound_brief,
+            page_node_key: page.clone(),
+            blueprint_key: blueprint,
+            title: "Title".into(),
+            meta_description: "Description".into(),
+            required_sections: vec!["timing".into()],
+            brief_version: 2,
+            status: "ready".into(),
+            ..Default::default()
+        }),
+        draft: Some(typed_draft.clone()),
+        ..Default::default()
+    }).await.unwrap();
+    let typed_input = DraftQaInputPayload {
+        run_id: run_id.clone(),
+        draft: Some(typed_draft),
+        supported_fragments: vec!["15 days".into()],
+        expected_required_sections: vec!["timing".into()],
+        verified_support: vec![SeoVerifiedFactSupportState {
+            support_ref: "rule:one".into(),
+            role_type: "timeline_item".into(),
+            freshness_class: "fresh".into(),
+            fragment_text: "15 days".into(),
+            source_url: "https://example.org/official".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let verdict = seo_steps::draft_qa_step::execute(&typed_input);
+    assert_eq!(verdict.verdict, "publish_ready", "{:?}", verdict.blocking_reasons);
+    persist_draft_qa_output(&pg.pool, &typed_input, &verdict).await.unwrap();
+    let saved: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
+        .bind(&bound_key).fetch_one(&pg.pool).await.unwrap();
+    let expected = seo_steps::editorial_wire::normalized_revision_from_qa(
+        &typed_input, "Title", "Description").unwrap();
+    let revision = serde_json::to_value(&expected).unwrap();
+    assert_eq!(saved, Some(revision.clone()));
+
+    // A real persisted QA output is sufficient to create a pending CMS
+    // candidate. No pre-created pending revision or legacy publish workflow.
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
+        .execute(&pg.pool).await.unwrap();
+    let review_context = format!("qa-review-context-{key}");
+    let review_tenant = format!("qa-review-tenant-{key}");
+    sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+        VALUES ($1,'ZZ','tourist','BY')")
+        .bind(&review_context).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+        .bind(&review_context).bind(&review_tenant).execute(&pg.pool).await.unwrap();
+    sqlx::query("UPDATE site.site_scopes SET context_key=$1 WHERE scope_signature=$2")
+        .bind(&review_context).bind(&scope).execute(&pg.pool).await.unwrap();
+    let pending = format!("qa-review-revision-{key}");
+    let candidate = serde_json::json!({
+        "page_node_key":page,"revision_id":pending,"draft_key":bound_key,
+        "revision_hash":editorial_core::operation_owner_schema_json::cms_revision_hash(&expected).unwrap()
+    });
+    let assessment = serde_json::json!({
+        "page_node_key":page,"revision_id":pending,"status":"conditionally_eligible",
+        "evidence_basis":"caller_supplied","issues":[]
+    });
+    let request_key = "a".repeat(64);
+    let request: serde_json::Value = sqlx::query_scalar(
+        "SELECT pipeline.record_cms_review_request_v1($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&review_tenant).bind(&review_context).bind(&request_key)
+        .bind(&candidate).bind(&revision).bind(&assessment)
+        .bind(editorial_core::cms_review_contracts::cms_document_id(&page))
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(request["candidate"],candidate);
+    let saved_revision: (String,String,serde_json::Value) = sqlx::query_as(
+        "SELECT page_draft_key,revision_status,schema_markup_payload FROM site.cms_page_revisions WHERE revision_id=$1")
+        .bind(&pending).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(saved_revision,(bound_key.clone(),"review_required".into(),serde_json::json!({"@type":"Article"})));
+    let live_after_review: (String,String) = sqlx::query_as(
+        "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
+        .bind(&page).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(live_after_review,(live_revision,"published".into()));
+    eprintln!("CI_PG_EDITORIAL_QA_CMS_MATERIALIZATION=PASS");
+    let mut failed_input = typed_input.clone();
+    failed_input.verified_support.clear();
+    let failed = seo_steps::draft_qa_step::execute(&failed_input);
+    assert_eq!(failed.verdict, "qa_failed");
+    persist_draft_qa_output(&pg.pool, &failed_input, &failed).await.unwrap();
+    let cleared: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT normalized_editorial_revision FROM site.page_drafts WHERE page_draft_key=$1")
+        .bind(&bound_key).fetch_one(&pg.pool).await.unwrap();
+    assert!(cleared.is_none());
+    let checked = serde_json::json!({
+        "request":request,"decision":{
+            "request_key":request_key,"candidate":candidate,"actor_role":"seo_editor",
+            "decision":"approved","reason":"checked","source":"cms"
+        }
+    });
+    assert!(sqlx::query_scalar::<_,serde_json::Value>(
+        "SELECT pipeline.record_cms_review_decision_v1($1,$2,$3,$4,$5,$6)")
+        .bind(&review_tenant).bind(&review_context).bind("b".repeat(64))
+        .bind("editor-principal").bind(&checked).bind("resolved")
+        .fetch_one(&pg.pool).await.is_err());
+    eprintln!("CI_PG_EDITORIAL_QA_CANONICAL_REVISION_BINDING=PASS");
+    eprintln!("CI_PG_EDITORIAL_QA_CMS_REVIEW_INVALIDATION=PASS");
 }

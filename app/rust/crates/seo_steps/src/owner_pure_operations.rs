@@ -28,13 +28,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{opportunity_build_step, procedural_extraction_step, serp_normalize_step};
 
+pub use editorial_core::cms_review_contracts::{
+    CheckCmsReviewDecision, CmsCheckedDecisionV1, CmsDecisionCheckInputV1,
+};
 use editorial_core::owner_pure_operations::{canonical_editorial_role, pure_contract};
 pub use editorial_core::owner_pure_operations::{
     AssembleEditorialDraft, EditorialAssemblyBlockV1, EditorialAssemblyBriefV1,
     EditorialAssemblyFailureV1, EditorialAssemblyInputV1, EditorialAssemblyOutputV1,
     EditorialAssemblySectionV1, EditorialAssemblyStatusV1, EditorialContractEvidenceV1,
     EditorialDraftInputV1, EditorialNormalizationFailureV1, EditorialNormalizedRevisionV1,
-    EditorialQualityPolicyV1, NormalizeEditorialDraft,
+    EditorialPageAdmissibilityIssueV1, EditorialPageAdmissibilityOutputV1,
+    EditorialPageAdmissibilityStatusV1, EditorialQualityPolicyV1, NormalizeEditorialDraft,
 };
 pub use operation_protocol::OwnerPureOperation;
 
@@ -55,6 +59,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<AssessEditorialPageAdmissibility>()?;
     catalog.register::<AssembleEditorialDraft>()?;
     catalog.register::<NormalizeEditorialDraft>()?;
+    catalog.register::<CheckCmsReviewDecision>()?;
     Ok(catalog)
 }
 
@@ -1213,32 +1218,6 @@ pub struct EditorialPageAdmissibilityInputV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum EditorialPageAdmissibilityStatusV1 {
-    Retired,
-    Blocked,
-    ConditionallyEligible,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EditorialPageAdmissibilityIssueV1 {
-    PagePolicyBlocked { detail: String },
-    ContentContractNeedsRevision,
-    DraftQualityNeedsRevision,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditorialPageAdmissibilityOutputV1 {
-    pub page_node_key: String,
-    pub revision_id: String,
-    pub status: EditorialPageAdmissibilityStatusV1,
-    pub evidence_basis: EditorialContractEvidenceV1,
-    pub issues: Vec<EditorialPageAdmissibilityIssueV1>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
 pub enum EditorialPageAdmissibilityFailureV1 {
     InvalidPage,
     InvalidBrief,
@@ -1462,7 +1441,13 @@ mod tests {
         assert!(reconcile.effects.is_empty());
         assert_eq!(reconcile.inputs.len(), 3);
         assert_eq!(reconcile.outputs.len(), 1);
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 13);
+        let check = CheckCmsReviewDecision::contract();
+        assert_eq!(check.owner, OperationOwnerId::from("seo_steps"));
+        assert_eq!(check.idempotency, IdempotencyPolicy::Pure);
+        assert!(check.effects.is_empty());
+        assert_eq!(check.inputs.len(), 2);
+        assert_eq!(check.outputs.len(), 1);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 14);
     }
 
     #[test]

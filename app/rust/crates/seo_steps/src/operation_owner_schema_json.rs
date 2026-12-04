@@ -14,6 +14,9 @@ use operation_protocol::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 
+use editorial_core::cms_review_contracts::{CheckCmsReviewDecision, CmsDecisionCheckInputV1};
+use editorial_core::operation_owner_schema_json::{cms_review_owner_schemas, decode_cms_port};
+
 #[cfg(test)]
 use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
@@ -149,6 +152,44 @@ use crate::site_reconcile_operation::{
     SiteReconcileInputV1, SiteSnapshotV1,
 };
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
+
+/// The CMS check is a two-port pure evaluation, never a persisted decision.
+pub fn execute_cms_decision_check_ports(
+    ports: &BTreeMap<PortId, Vec<u8>>,
+) -> Result<Vec<u8>, SeoStepsPureWireError> {
+    if ports.len() != 2 {
+        return Err(SeoStepsPureWireError::InvalidInput);
+    }
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    let input = CmsDecisionCheckInputV1 {
+        request: decode_cms_port(
+            ports
+                .get(&PortId::from("request"))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)?,
+        decision: decode_cms_port(
+            ports
+                .get(&PortId::from("decision"))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)?,
+    };
+    let output = CheckCmsReviewDecision::evaluate(&input).map_err(|failure| {
+        serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
+            SeoStepsPureWireError::DomainFailure {
+                operation: CheckCmsReviewDecision::contract().reference,
+                failure_json,
+            }
+        })
+    })?;
+    serialize_output(&output)
+}
 
 /// Three independent artifact ports. The envelope exists only inside the
 /// owner and is never registered as an additional artifact type.
@@ -332,6 +373,9 @@ pub fn seo_steps_owner_schemas(
             WireRole::SerializeFailure,
         )?)?,
         site_reconcile_schema()?,
+        cms_review_owner_schemas()?
+            .remove(&CheckCmsReviewDecision::contract().reference)
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?,
         owner_schema::<NormalizeEditorialDraft>(descriptor::<EditorialNormalizationFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("editorial.draft_normalization_failure"),
@@ -538,7 +582,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 13);
+        assert_eq!(schemas.len(), 14);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -548,6 +592,7 @@ mod tests {
                 BuildInformationArchitecture::contract(),
                 RecommendInternalLinks::contract(),
                 ReconcileSite::contract(),
+                CheckCmsReviewDecision::contract(),
                 RedactEditorialPii::contract(),
                 AssessEditorialContentContract::contract(),
                 AssessEditorialDraftQuality::contract(),
@@ -587,6 +632,7 @@ mod tests {
             BuildInformationArchitecture::contract().reference,
             RecommendInternalLinks::contract().reference,
             ReconcileSite::contract().reference,
+            CheckCmsReviewDecision::contract().reference,
             RedactEditorialPii::contract().reference,
             AssessEditorialContentContract::contract().reference,
             AssessEditorialDraftQuality::contract().reference,

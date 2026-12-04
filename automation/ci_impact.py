@@ -285,6 +285,12 @@ TRUTH_ADJUDICATION_PATHS = {
 # decision, typed port, SQL transaction and active-workflow ownership. It is
 # distinct from the public release/readback A17 integration.
 CMS_REVIEW_PATHS = {
+    "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
+    "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
+    "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",
+    "app/rust/crates/editorial_domain/src/review_decision.rs",
+    "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
+    "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
     "app/rust/crates/seo_domain/src/cms_revision.rs",
     "app/rust/crates/seo_domain/src/review_decision.rs",
     "app/rust/crates/seo_application/src/cms_review.rs",
@@ -1275,6 +1281,10 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_knowledge_vector_owner_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_cms_review_owner_tests.rs",
+            "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
+            "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
+            "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",
             "app/db/migrations/20261204_0008_native_site_plan_commit.sql",
             "app/rust/crates/postgres_store/src/site_plan_commit.rs",
             "app/db/migrations/20261204_0010_knowledge_vector_at_most_once.sql",
@@ -1822,7 +1832,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("external_source_attestation_pg_v1", "external_source_attestation_pg_", 1),
         ("one_step_grant_pg_v1", "one_step_grant_pg_", 1),
     ),
-    "pg_app_cms": (("cms_review_revision", "cms_revision_", 4),),
+    "pg_app_cms": (("cms_review_revision", "cms_revision_", 5),),
     "pg_app_planning": (("planning_atomicity", "planning_atomic_", 7),),
     "pg_app_delivery": (
         ("draft_qa_pg_persistence", "draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft", 1),
@@ -1830,7 +1840,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 16),),
+    "verify_d": (("pg_effect_v3", "pg_v3_", 17),),
 }
 
 

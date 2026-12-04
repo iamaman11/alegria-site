@@ -350,11 +350,80 @@ pub async fn persist_draft_qa_output(
     // The QA verdict, page lifecycle, audit failures and projection event are
     // one logical result: a failed late write must not expose half a QA run.
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
+    // CMS and Draft QA use the same parent-before-draft lock order.
+    let locked_page: Option<String> = sqlx::query_scalar(
+        "SELECT page_node_key FROM site.page_nodes WHERE page_node_key=$1 FOR UPDATE",
+    )
+    .bind(&draft.page_node_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(classify_sqlx)?;
+    if locked_page.is_none() {
+        return Err(validation_failure("draft_qa persistence requires an existing page"));
+    }
+    // A native CMS review must never infer a complete normalized DTO from
+    // the legacy QA label alone. Bind it only when the actual domain QA
+    // agrees, all immutable draft fields match, and the persisted brief
+    // owns the required roles. Unverified legacy QA labels cannot mint a
+    // new native CMS proof. A failed/replaced QA clears the binding.
+    let normalized_revision = if output.verdict == "publish_ready"
+        && output.blocking_reasons.is_empty()
+        && output.blockers.is_empty()
+        && seo_steps::draft_qa_step::execute(input) == *output
+    {
+        let metadata: Option<(String, String)> = sqlx::query_as(
+            r#"
+            SELECT COALESCE(d.traceability_manifest->>'seo_title', b.title),
+                   COALESCE(d.traceability_manifest->>'seo_meta_description', b.meta_description)
+            FROM site.page_drafts d
+            JOIN site.page_briefs b ON b.page_brief_key=d.page_brief_key
+            JOIN site.page_nodes n ON n.page_node_key=d.page_node_key
+            JOIN site.site_scopes s ON s.scope_signature=n.scope_signature
+            WHERE d.page_draft_key=$1 AND d.page_node_key=$2
+              AND d.page_brief_key=$3 AND b.page_node_key=d.page_node_key
+              AND d.body_markdown=$4 AND d.truth_snapshot_ref=$5
+              AND d.draft_revision=$6 AND b.status='ready'
+              AND b.required_sections=$7
+              AND d.traceability_manifest->'content_blocks'=$8
+              AND d.traceability_manifest->'claim_ledger'=$9
+              AND d.traceability_manifest->'traceability_entries'=$10
+              AND d.traceability_manifest->>'editorial_locale'=$11
+              AND s.locale=$11 AND s.status='active'
+              AND d.traceability_manifest->>'schema_markup_json'=$12
+              AND d.traceability_manifest->>'llm_provider_key' IS DISTINCT FROM 'deterministic_fallback'
+            FOR UPDATE OF d,b FOR SHARE OF s
+            "#,
+        )
+        .bind(&draft.page_draft_key)
+        .bind(&draft.page_node_key)
+        .bind(&draft.page_brief_key)
+        .bind(&draft.body_markdown)
+        .bind(&draft.truth_snapshot_ref)
+        .bind(draft.draft_revision as i32)
+        .bind(Json(&input.expected_required_sections))
+        .bind(Json(&draft.content_blocks))
+        .bind(Json(&draft.claim_ledger))
+        .bind(Json(&draft.traceability_entries))
+        .bind(&draft.editorial_locale)
+        .bind(&draft.schema_markup_json)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(classify_sqlx)?;
+        metadata.and_then(|(title, description)| {
+            seo_steps::editorial_wire::normalized_revision_from_qa(input, &title, &description)
+                .ok()
+                .filter(|revision| revision.normalized.draft.body_markdown == draft.body_markdown)
+                .map(Json)
+        })
+    } else {
+        None
+    };
     let updated_draft = sqlx::query(
         r#"
         UPDATE site.page_drafts
         SET qa_verdict  = $1,
             qa_blockers = $2,
+            normalized_editorial_revision = $5,
             updated_at  = now()
         WHERE page_draft_key = $3 AND page_node_key = $4
         "#,
@@ -367,6 +436,7 @@ pub async fn persist_draft_qa_output(
     })))
     .bind(&draft.page_draft_key)
     .bind(&draft.page_node_key)
+    .bind(normalized_revision)
     .execute(&mut *tx)
     .await
     .map_err(classify_sqlx)?;

@@ -91,6 +91,112 @@ pub fn supports_for_role<'a>(
         .collect()
 }
 
+/// The existing persisted Draft QA boundary can bind the full strict
+/// editorial DTO, including evidence and required roles. This conversion
+/// makes no admission decision and does not infer a QA verdict.
+pub fn normalized_revision_from_qa(
+    input: &contracts::generated::alegria::temporal::v1::DraftQaInputPayload,
+    title: &str,
+    meta_description: &str,
+) -> Result<
+    crate::owner_pure_operations::EditorialNormalizedRevisionV1,
+    crate::owner_pure_operations::EditorialNormalizationFailureV1,
+> {
+    use crate::owner_pure_operations::{
+        EditorialDraftInputV1, EditorialNormalizationFailureV1, NormalizeEditorialDraft,
+        OwnerPureOperation,
+    };
+    use editorial_domain::content_contract::operations::ContentBlockInput;
+    use editorial_domain::draft_quality::operations::{
+        DraftQualityInput, DraftSectionInput, EditorialClaimInput, EditorialProposalInput,
+        TraceabilityInput, VerifiedSupportInput,
+    };
+
+    let draft = input
+        .draft
+        .as_ref()
+        .ok_or(EditorialNormalizationFailureV1::InvalidIdentity)?;
+    NormalizeEditorialDraft::evaluate(&EditorialDraftInputV1 {
+        page_node_key: draft.page_node_key.clone(),
+        draft_key: draft.page_draft_key.clone(),
+        title: title.to_owned(),
+        meta_description: meta_description.to_owned(),
+        draft: DraftQualityInput {
+            body_markdown: draft.body_markdown.clone(),
+            locale: draft.editorial_locale.clone(),
+            truth_snapshot_ref: draft.truth_snapshot_ref.clone(),
+            schema_markup_json: draft.schema_markup_json.clone(),
+            sections: draft
+                .sections
+                .iter()
+                .map(|section| DraftSectionInput {
+                    role: section.section_role.clone(),
+                    heading: section.heading.clone(),
+                    body_markdown: section.body_markdown.clone(),
+                    support_refs: section.support_refs.clone(),
+                    required: section.required,
+                })
+                .collect(),
+            expected_required_sections: input.expected_required_sections.clone(),
+            blocks: draft
+                .content_blocks
+                .iter()
+                .map(|block| ContentBlockInput {
+                    role: block.section_role.clone(),
+                    block_type: block.block_type.clone(),
+                    heading: block.heading.clone(),
+                    markdown: block.markdown.clone(),
+                    required: block.required,
+                    support_refs: block.support_refs.clone(),
+                })
+                .collect(),
+            claims: draft
+                .claim_ledger
+                .iter()
+                .map(|claim| EditorialClaimInput {
+                    source_section_key: claim.source_section_key.clone(),
+                    claim_kind: claim.claim_kind.clone(),
+                    validation_verdict: claim.validation_verdict.clone(),
+                    traceability_label: claim.traceability_label.clone(),
+                    fragment_text: claim.fragment_text.clone(),
+                    support_refs: claim.support_refs.clone(),
+                    proposal: claim.editorial_proposal.as_ref().map(|proposal| {
+                        EditorialProposalInput {
+                            text: proposal.text.clone(),
+                            question: proposal.question.clone(),
+                            source_url: proposal.source_url.clone(),
+                            evidence_spans: proposal.evidence_spans.clone(),
+                        }
+                    }),
+                })
+                .collect(),
+            traceability: draft
+                .traceability_entries
+                .iter()
+                .map(|entry| TraceabilityInput {
+                    fragment_kind: entry.fragment_kind.clone(),
+                    fragment_text: entry.fragment_text.clone(),
+                    traceability_label: entry.traceability_label.clone(),
+                    validation_verdict: entry.validation_verdict.clone(),
+                    support_refs: entry.support_refs.clone(),
+                })
+                .collect(),
+            verified_support: input
+                .verified_support
+                .iter()
+                .map(|entry| VerifiedSupportInput {
+                    support_ref: entry.support_ref.clone(),
+                    fragment_text: entry.fragment_text.clone(),
+                    role_type: entry.role_type.clone(),
+                    freshness_class: entry.freshness_class.clone(),
+                    source_url: entry.source_url.clone(),
+                })
+                .collect(),
+            supported_fragments: input.supported_fragments.clone(),
+        },
+    })
+}
+
 /// Convert the existing, exact typed candidate to the ED-03 input DTO.
 /// This is a data adapter, not an admission. No support record is invented,
 /// no schema markup is manufactured, and no QA result is inferred.

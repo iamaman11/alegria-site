@@ -142,7 +142,11 @@ def main() -> int:
 
     # Human-review decisions have one pure owner, not a second free-form
     # decision-to-HITL mapping inside the SQL adapter or Application.
-    review_domain = (RUST / "crates/seo_domain/src/review_decision.rs").read_text(encoding="utf-8")
+    review_domain = (RUST / "crates/editorial_domain/src/review_decision.rs").read_text(encoding="utf-8")
+    review_facade = (RUST / "crates/seo_domain/src/review_decision.rs").read_text(encoding="utf-8")
+    if ("pub use editorial_domain::review_decision::*;" not in review_facade
+            or re.search(r"\b(?:enum|struct|fn)\s+(?:HumanReviewDecision|CmsApproval|EditorialReviewDisposition|validate_human_reviewer|editorial_review_disposition)\b", review_facade)):
+        raise ValueError("CMS review compatibility facade must not duplicate editorial domain policy")
     review_port = (RUST / "crates/seo_ports/src/lib.rs").read_text(encoding="utf-8")
     review_app = (RUST / "crates/seo_application/src/cms_review.rs").read_text(encoding="utf-8")
     review_cli = (RUST / "services/cli_tools/src/cli/cms_decision.rs").read_text(encoding="utf-8")
@@ -171,7 +175,7 @@ def main() -> int:
     if ("enum EditorialReviewDisposition" not in review_domain
             or "pub fn editorial_review_disposition(" not in review_domain
             or "pub fn workflow_disposition(" not in review_wire):
-        raise ValueError("editorial review disposition must be owned by seo_domain")
+        raise ValueError("editorial review disposition must be owned by editorial_domain")
     for relative in (
         "services/temporal/src/workflows/seo_site_build_canonical_cutover/page_publish.rs",
     ):

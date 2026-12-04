@@ -1110,6 +1110,10 @@ CREATE TABLE IF NOT EXISTS site.page_drafts (
     qa_blockers          JSONB NOT NULL DEFAULT '[]'::jsonb,
     truth_snapshot_ref   TEXT NOT NULL DEFAULT '',
     assembly_version     TEXT NOT NULL DEFAULT 'seo_draft_assemble@1',
+    normalized_editorial_revision JSONB CHECK (
+        normalized_editorial_revision IS NULL OR
+        (qa_verdict='publish_ready' AND jsonb_typeof(normalized_editorial_revision)='object')
+    ),
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT page_drafts_run_revision_uq UNIQUE (page_node_key, page_brief_key, truth_snapshot_ref, draft_revision)
