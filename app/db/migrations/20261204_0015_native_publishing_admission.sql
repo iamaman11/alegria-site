@@ -127,6 +127,7 @@ CREATE TABLE pipeline.publishing_delivery_attempts_v1 (
     admission_key TEXT NOT NULL UNIQUE
         REFERENCES pipeline.publishing_release_admissions_v1(admission_key),
     origin TEXT NOT NULL,
+    publication_run_id UUID NOT NULL,
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     recorded_by NAME NOT NULL DEFAULT session_user
 );
@@ -145,7 +146,7 @@ CREATE INDEX publishing_delivery_origin_v1
     ON pipeline.publishing_delivery_attempts_v1(origin);
 
 CREATE FUNCTION pipeline.reserve_publishing_delivery_v1(
-    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_admission JSONB)
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_admission JSONB,p_run UUID)
 RETURNS TABLE(delivery_key TEXT,newly_reserved BOOLEAN)
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
@@ -153,7 +154,7 @@ DECLARE
     v_key TEXT;v_existing TEXT;v_selected JSONB;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
-       OR p_admission IS NULL OR jsonb_typeof(p_admission)<>'object'
+       OR p_run IS NULL OR p_admission IS NULL OR jsonb_typeof(p_admission)<>'object'
     THEN RAISE EXCEPTION 'publishing delivery input denied' USING ERRCODE='AV001'; END IF;
     SELECT * INTO a FROM pipeline.publishing_release_admissions_v1
         WHERE admission_key=p_admission->>'admission_key';
@@ -174,12 +175,12 @@ BEGIN
             SELECT 1 FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=d.delivery_key))
     THEN RAISE EXCEPTION 'publishing delivery outcome unresolved' USING ERRCODE='AV001'; END IF;
     v_key:=encode(public.digest('publishing-delivery-v1|'||a.admission_key,'sha256'),'hex');
-    INSERT INTO pipeline.publishing_delivery_attempts_v1(delivery_key,admission_key,origin)
-        VALUES(v_key,a.admission_key,p_origin);
+    INSERT INTO pipeline.publishing_delivery_attempts_v1(delivery_key,admission_key,origin,publication_run_id)
+        VALUES(v_key,a.admission_key,p_origin,p_run);
     RETURN QUERY SELECT v_key,TRUE;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.reserve_publishing_delivery_v1(TEXT,TEXT,TEXT,JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.reserve_publishing_delivery_v1(TEXT,TEXT,TEXT,JSONB,UUID) FROM PUBLIC;
 -- Append-only outcomes, distinct from an upload reservation and from the
 -- canonical CMS publication transaction. No generic mutation or LOGIN grant.
 CREATE TABLE pipeline.publishing_delivery_receipts_v1 (
@@ -244,7 +245,7 @@ BEGIN
         WHERE r.delivery_key=p_delivery;
     IF FOUND THEN RETURN v_result; END IF;
     v_at:=clock_timestamp();
-    v_release:='release-'||p_delivery;
+    v_release:='release-'||p_delivery||'-published';
     v_result:=jsonb_build_object('delivery_key',p_delivery,'admission',a.result_payload,
         'release_key',v_release,
         'activated_at',to_char(v_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));

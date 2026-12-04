@@ -595,6 +595,43 @@ pub async fn check_native_publishing_release_in_tx(
     Ok(())
 }
 
+fn native_release_key(delivery_key: &str) -> Result<String, seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    if delivery_key.len() != 64 || !delivery_key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err(F::IdentityMismatch);
+    }
+    Ok(format!("release-{delivery_key}-published"))
+}
+
+/// The actual Cloudflare adapter accepts the existing published-manifest
+/// layout, not a raw candidate directory. Reuse its canonical projection:
+/// only the private manifest changes, all public bytes remain identical.
+fn native_deployed_release_files(
+    release_root: &ReleasePath,
+    artifact: &seo_steps::publishing_operations::ReleaseArtifactV1,
+    origin: &str,
+    run_id: &str,
+) -> Result<Vec<ReleaseArtifact>, seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    verify_materialized_publishing_candidate(release_root, artifact)?;
+    let identity = &artifact.candidate.revision;
+    let mut files = publication_files(
+        &release_root.join(&artifact.materialization_key),
+        &identity.page_node_key, &identity.revision_id, origin, run_id,
+    ).map_err(|detail| {
+        tracing::warn!(reason = %detail, "publishing final release projection failed");
+        F::ContentMismatch
+    })?;
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let expected = native_public_release_files(&artifact.candidate)?;
+    if files.iter().filter(|f| !f.public_route.is_empty())
+        .ne(expected.iter().filter(|f| !f.public_route.is_empty()))
+    {
+        return Err(F::ContentMismatch);
+    }
+    Ok(files)
+}
+
 /// Expected public set, derived only from the canonical immutable bytes.
 /// This is not an observation or evidence of any external request.
 fn expected_native_public_observations(
@@ -713,6 +750,137 @@ pub async fn record_native_publishing_verification_in_tx(
     Ok(proof)
 }
 
+/// Private native delivery core. The caller must attest the exact Temporal
+/// Start and use an owner-selected pool, root, origin and delivery port.
+/// No public operation route or raw SQL LOGIN capability is installed here.
+/// The reservation commits BEFORE external IO. A retry may only read back
+/// an exact pending deployment, never invoke the upload a second time.
+#[cfg(unix)]
+pub async fn deliver_native_publishing_release(
+    pool: &PgPool,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    release_root: &ReleasePath,
+    run_id: uuid::Uuid,
+    input: &seo_steps::publishing_operations::ReleaseDeliverInputV1,
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<seo_steps::publishing_operations::DeliveryReceiptV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        validate_release_delivery, CmsApprovedRevisionV1, DeliveryReceiptV1,
+        PublishingFailureV1 as F,
+    };
+    validate_release_delivery(input)?;
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    if std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin)
+        || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(release_root)
+        || input.artifact.candidate.base_url != origin
+    {
+        return Err(F::AuthorityMissing);
+    }
+    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+    let journal_path = pending_publication_path(ReleasePath::new(&public))
+        .map_err(|_| F::StorageUnavailable)?;
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    // Read the immutable admission through the private owner boundary.
+    let Json(approved): Json<CmsApprovedRevisionV1> = sqlx::query_scalar(
+        "SELECT approved_payload FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$1 AND tenant_id=$2 AND context_key=$3 AND origin=$4 AND result_payload=$5",
+    ).bind(&input.admission.admission_key).bind(tenant).bind(context).bind(origin)
+        .bind(Json(&input.admission)).fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
+    let prior: Option<Json<DeliveryReceiptV1>> = sqlx::query_scalar(
+        "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=r.delivery_key WHERE d.admission_key=$1",
+    ).bind(&input.admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if let Some(Json(receipt)) = prior {
+        if receipt.admission != input.admission {
+            return Err(F::IdentityMismatch);
+        }
+        tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+        return Ok(receipt);
+    }
+    let current = static_site_builder_adapter::render_native_publishing_candidate_in_tx(
+        &mut tx, tenant, context, origin, &approved,
+    ).await?;
+    if current != input.artifact.candidate {
+        return Err(F::StaleRelease);
+    }
+    // Reject invalid storage/layout before reserving an external effect.
+    native_deployed_release_files(release_root, &input.artifact, origin, &run_id.to_string())?;
+    let (key, newly_reserved): (String, bool) = sqlx::query_as(
+        "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(&input.admission)).bind(run_id)
+        .fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    let reserved_run: uuid::Uuid = sqlx::query_scalar(
+        "SELECT publication_run_id FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1 AND admission_key=$2 AND origin=$3",
+    ).bind(&key).bind(&input.admission.admission_key).bind(origin)
+        .fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
+    let current = static_site_builder_adapter::render_native_publishing_candidate_in_tx(
+        &mut tx, tenant, context, origin, &approved,
+    ).await?;
+    if current != input.artifact.candidate {
+        return Err(F::StaleRelease);
+    }
+    let release = release_root.join(native_release_key(&key)?);
+    let files = native_deployed_release_files(
+        release_root, &input.artifact, origin, &reserved_run.to_string(),
+    )?;
+    let identity = &input.admission.revision;
+    let artifact_key = format!("publishing-{key}");
+    let public = ReleasePathBuf::from(public);
+    // A competing retry can only observe an existing journal and real bytes.
+    // Unknown or absent evidence after reservation stays unresolved.
+    match std::fs::symlink_metadata(&journal_path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
+            if journal.new_release != release || journal.artifact_key != artifact_key
+                || journal.page_node_key != identity.page_node_key || journal.revision_id != identity.revision_id
+                || std::fs::read_link(&public).ok().as_deref() != Some(release.as_path())
+            {
+                return Err(F::StaleRelease);
+            }
+            verify_existing_immutable_release(&release, &files).map_err(|_| F::ContentMismatch)?;
+            delivery.verify(origin, &files).await.map_err(|_| F::ReadbackMismatch)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
+            write_immutable_release(&release, &files).map_err(|_| F::StorageUnavailable)?;
+            let allow_first: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE published_at IS NOT NULL)",
+            ).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+            let previous = prepare_public_pointer(&public, allow_first).map_err(|_| F::StorageUnavailable)?;
+            let pending = PendingPublication {
+                new_release: release.clone(), previous: previous.clone(),
+                page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
+                artifact_key,
+            };
+            write_pending_publication(&journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
+            swap_public_release(&public, &release).map_err(|_| F::StorageUnavailable)?;
+            // No speculative second upload or automatic restore in this core.
+            // Retain the journal even when transport reports failure.
+            delivery.deploy(&release, previous.as_deref()).map_err(|_| F::DeliveryUnavailable)?;
+        }
+        _ => return Err(F::DeliveryUnavailable),
+    }
+    let Json(receipt): Json<DeliveryReceiptV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(&key).bind(Json(&input.admission))
+        .fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if receipt.delivery_key != key || receipt.release_key != native_release_key(&key)?
+        || receipt.admission != input.admission
+    {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+    Ok(receipt)
+}
+
 /// Private canonical finalization. The caller supplies the attested
 /// operation run ID, never a caller DTO value. The native deployment
 /// owner must establish the final release layout before installing routes.
@@ -736,15 +904,16 @@ pub async fn finalize_native_publishing_release_in_tx(
     if std::fs::read_link(&public).ok().as_deref() != Some(release.as_path()) {
         return Err(F::StaleRelease);
     }
-    for file in native_public_release_files(&input.artifact.candidate)? {
-        if !file.public_route.is_empty() {
-            let actual = release_file(&release, &file.relative_path, &file.public_route)
-                .map_err(|_| F::StorageUnavailable)?;
-            if actual.bytes != file.bytes {
-                return Err(F::ContentMismatch);
-            }
-        }
+    let reserved_run: uuid::Uuid = sqlx::query_scalar(
+        "SELECT publication_run_id FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1",
+    ).bind(&input.delivery.delivery_key).fetch_one(&mut **tx).await.map_err(|_| F::AuthorityMissing)?;
+    if input.delivery.release_key != native_release_key(&input.delivery.delivery_key)? {
+        return Err(F::IdentityMismatch);
     }
+    let files = native_deployed_release_files(
+        release_root, &input.artifact, origin, &reserved_run.to_string(),
+    )?;
+    verify_existing_immutable_release(&release, &files).map_err(|_| F::ContentMismatch)?;
     let identity = &input.delivery.admission.revision;
     let event_key = format!("cms-published-{}", input.delivery.delivery_key);
     let event = SeoCmsEventPayload {
@@ -1124,6 +1293,9 @@ pub async fn recover_pending_publication_with_delivery(
         return Ok(());
     }
     let journal = read_pending_publication(&journal_path).map_err(validation_failure)?;
+    if journal.artifact_key.starts_with("publishing-") {
+        return Err(validation_failure("native Publishing journal requires exact owner reconciliation"));
+    }
     // Both database state and the file pointer must agree. Never infer
     // commitment from the presence of a ready-looking release directory.
     let committed: bool = sqlx::query_scalar(
@@ -1576,6 +1748,14 @@ async fn promote_and_verify_public_release<'a>(
 #[cfg(test)]
 mod publication_release_tests {
     use super::*;
+
+    #[test]
+    fn native_release_locator_matches_existing_deployer_and_rejects_forged_paths() {
+        let key = "a".repeat(64);
+        assert_eq!(native_release_key(&key).unwrap(), format!("release-{key}-published"));
+        assert!(native_release_key("../outside").is_err());
+        assert!(native_release_key(&"A".repeat(64)).is_err());
+    }
 
     #[test]
     fn public_readback_checks_every_chunk_and_bounds_bytes() {

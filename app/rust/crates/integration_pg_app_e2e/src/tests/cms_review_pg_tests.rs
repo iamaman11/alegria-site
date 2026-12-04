@@ -308,25 +308,26 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     ).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(admission,replay);
-    let reserve_sql = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4)";
+    let reserve_sql = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
+    let publication_run = Uuid::new_v4();
     let exact = serde_json::to_value(&admission).unwrap();
     let reserved: (String,bool) = sqlx::query_as(reserve_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
-        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.unwrap();
+        .bind("https://staging.alegria.by").bind(&exact).bind(publication_run).fetch_one(pool).await.unwrap();
     assert!(reserved.1);
     let delivery_key = reserved.0.clone();
     let duplicate: (String,bool) = sqlx::query_as(reserve_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
-        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.unwrap();
+        .bind("https://staging.alegria.by").bind(&exact).bind(publication_run).fetch_one(pool).await.unwrap();
     assert_eq!(duplicate,(reserved.0,false));
     let mut forged_admission = exact.clone();
     forged_admission["candidate_hash"] = serde_json::json!("0".repeat(64));
     assert!(sqlx::query_as::<_,(String,bool)>(reserve_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
-        .bind("https://staging.alegria.by").bind(&forged_admission).fetch_one(pool).await.is_err());
+        .bind("https://staging.alegria.by").bind(&forged_admission).bind(publication_run).fetch_one(pool).await.is_err());
     assert!(sqlx::query_as::<_,(String,bool)>(reserve_sql)
         .bind("other-tenant").bind("native-cms-context")
-        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.is_err());
+        .bind("https://staging.alegria.by").bind(&exact).bind(publication_run).fetch_one(pool).await.is_err());
     assert!(sqlx::query("UPDATE pipeline.publishing_release_admissions_v1 SET origin='https://other.invalid'")
         .execute(pool).await.is_err());
     eprintln!("CI_PG_PUBLISHING_ADMISSION_REPLAY_AND_RESERVATION=PASS");
@@ -348,8 +349,9 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind("https://staging.alegria.by").bind(&delivery_key).bind(&exact)
         .fetch_one(pool).await.unwrap();
     assert_eq!(delivery,replay);
-    let _: seo_steps::publishing_operations::DeliveryReceiptV1 =
+    let typed_delivery: seo_steps::publishing_operations::DeliveryReceiptV1 =
         serde_json::from_value(delivery.clone()).unwrap();
+    assert_eq!(typed_delivery.release_key, format!("release-{delivery_key}-published"));
     let mut files = input.artifact.candidate.files.iter()
         .filter(|file| file.relative_path != "alegria-static-manifest.json")
         .collect::<Vec<_>>();
@@ -433,7 +435,7 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     assert_eq!(reopened_receipt["checked"],reopened);
     assert!(sqlx::query_as::<_,(String,bool)>(reserve_sql)
         .bind("native-cms-tenant").bind("native-cms-context")
-        .bind("https://staging.alegria.by").bind(&exact).fetch_one(pool).await.is_err());
+        .bind("https://staging.alegria.by").bind(&exact).bind(publication_run).fetch_one(pool).await.is_err());
     let mut tx = pool.begin().await.unwrap();
     assert!(sqlx_seo_cms_adapter::check_native_publishing_release_in_tx(
         &mut tx, "native-cms-tenant", "native-cms-context",
