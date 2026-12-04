@@ -20,6 +20,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("user one-use grant", include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
         ("DataForSEO paid V2", include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql")),
         ("SERP snapshot persistence", include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
+        ("paid evidence readback", include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -141,7 +142,8 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
              pipeline.read_dataforseo_paid_task_v2(uuid,bytea,text),
              pipeline.confirm_dataforseo_paid_owner_v2(uuid,bytea,text,text,bytea,bytea,bytea,bigint),
              pipeline.read_confirmed_dataforseo_paid_owner_receipt_v2(uuid,bytea,text) TO {worker};
-         GRANT EXECUTE ON FUNCTION pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint) TO {foreign};"
+         GRANT EXECUTE ON FUNCTION pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint) TO {foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text) TO {worker},{foreign};"
     )))
     .execute(&pg.pool).await.expect("explicit DBA capability grants");
 
@@ -337,6 +339,23 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     ).bind(admission_id).bind(&command).bind(&dispatch_key)
      .fetch_one(&worker_pg).await.unwrap();
     assert_eq!(task,"paid_task_2");
+    type PaidEvidence = (String,Vec<u8>,i64,Option<Vec<u8>>,Option<Vec<u8>>,Option<Vec<u8>>,Option<i64>);
+    let read_evidence=||sqlx::query_as::<_,PaidEvidence>(
+        "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)"
+    ).bind(admission_id).bind(&command).bind(&dispatch_key);
+    assert!(read_evidence().fetch_one(&worker_pg).await.is_err(),
+        "native readback rejects any accidentally granted ledger mutation");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE INSERT ON pipeline.dataforseo_paid_owner_attempts_v2,
+             pipeline.dataforseo_paid_owner_posted_tasks_v2 FROM {worker};"
+    ))).execute(&pg.pool).await.unwrap();
+    let posted_evidence=read_evidence().fetch_one(&worker_pg).await.unwrap();
+    assert_eq!(posted_evidence,("paid_task_2".into(),post_raw.clone(),10000,None,None,None,None));
+    assert!(read_evidence().fetch_one(&foreign_pg).await.is_err());
+    assert!(sqlx::query_as::<_,PaidEvidence>(
+        "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)"
+    ).bind(admission_id).bind(b"modified-command".as_slice()).bind(&dispatch_key)
+     .fetch_one(&worker_pg).await.is_err());
     assert!(sqlx::query_scalar::<_,bool>(
         "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
     ).bind(admission_id).bind(&command).bind(&dispatch_key)
@@ -373,6 +392,10 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     ).bind(admission_id).bind(&command).bind(&dispatch_key)
      .fetch_one(&worker_pg).await.unwrap();
     assert_eq!(saved,receipt);
+    let complete=read_evidence().fetch_one(&worker_pg).await.unwrap();
+    assert_eq!(complete,("paid_task_2".into(),post_raw,10000,
+        Some(result_raw.clone()),Some(typed.clone()),Some(receipt.clone()),Some(15000)));
+    eprintln!("CI_PG_DATAFORSEO_PAID_EVIDENCE_READBACK=PASS");
 
     // Independent second run with exactly one external discovery. No paid
     // grant or provider effect belongs to this new persistence operation.

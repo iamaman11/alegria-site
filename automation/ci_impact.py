@@ -598,6 +598,7 @@ SUITE_OWNERS = {
     "dataforseo_paid_owner_pg_v2": {
         "paths": {
             "app/db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql",
+            "app/db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql",
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/dataforseo_paid_owner_v2_tests.rs",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
