@@ -21,5 +21,6 @@ pub mod source_observation_contract;
 pub mod support_applicability;
 pub mod truth_candidates;
 pub mod truth_governance;
+pub mod vector_candidates_contract;
 pub mod verified_commit_contract;
 pub mod verified_support_contract;

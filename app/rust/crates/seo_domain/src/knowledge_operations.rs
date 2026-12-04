@@ -11,48 +11,13 @@ use crate::canonical_mapping::{
     MatchingStage,
 };
 
-// A single invocation may issue at most this many provider queries; the
-// existing retrieval policy searches five candidates and reranks up to three.
-pub const MAX_CANONICAL_QUERY_TEXTS: usize = 32;
-pub const MAX_CANONICAL_CANDIDATES: usize = 5;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CandidateQueryV1 {
-    pub texts: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateRankingV1 {
-    Dense,
-    Reranked,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CandidateHitV1 {
-    pub canonical_key: String,
-    pub score: f32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CandidateGroupV1 {
-    pub text: String,
-    pub ranking: CandidateRankingV1,
-    pub candidates: Vec<CandidateHitV1>,
-}
-
-/// Provider identity is diagnostic metadata, not a claim that external input
-/// has been authenticated. The actual owner receipt must pin this payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CandidateMatchesV1 {
-    pub collection: String,
-    pub embedding_model: String,
-    pub groups: Vec<CandidateGroupV1>,
-}
+use truth_domain::vector_candidates_contract::{
+    valid_candidate_text as valid_text, valid_canonical_key,
+};
+pub use truth_domain::vector_candidates_contract::{
+    CandidateGroupV1, CandidateHitV1, CandidateMatchesV1, CandidateQueryV1, CandidateRankingV1,
+    SearchCanonicalVectorCandidates, MAX_CANONICAL_CANDIDATES, MAX_CANONICAL_QUERY_TEXTS,
+};
 
 /// The Rust evaluator assembles these two values only after their separate
 /// artifact ports have been checked. This is not a wrapper artifact schema.
@@ -75,24 +40,6 @@ pub use truth_domain::verified_support_contract::{
     VerifiedSupportFactV1, VerifiedSupportResultV1, VerifiedSupportScopeV1,
 };
 
-pub struct SearchCanonicalVectorCandidates;
-
-impl Operation for SearchCanonicalVectorCandidates {
-    type Input = CandidateQueryV1;
-    type Output = CandidateMatchesV1;
-    type Failure = KnowledgeFailureV1;
-
-    fn contract() -> OperationContract {
-        contract(
-            "knowledge.vector_candidates.search",
-            "knowledge_vector",
-            &[("query", "knowledge.candidate_query")],
-            ("matches", "knowledge.candidate_matches"),
-            Some("knowledge.vector_candidates.search"),
-        )
-    }
-}
-
 pub struct EnrichCanonicalMappings;
 
 impl Operation for EnrichCanonicalMappings {
@@ -111,79 +58,6 @@ impl Operation for EnrichCanonicalMappings {
             ("mapping", "knowledge.enriched_mapping"),
             None,
         )
-    }
-}
-
-fn valid_text(value: &str) -> bool {
-    !value.trim().is_empty() && !value.contains('\0')
-}
-
-fn valid_identity(value: &str) -> bool {
-    valid_text(value) && value == value.trim() && !value.chars().any(char::is_control)
-}
-
-fn valid_canonical_key(value: &str) -> bool {
-    valid_identity(value) && !value.starts_with("candidate:")
-}
-
-impl CandidateQueryV1 {
-    pub fn validate(&self) -> Result<(), KnowledgeFailureV1> {
-        let mut texts = BTreeSet::new();
-        if self.texts.is_empty()
-            || self.texts.len() > MAX_CANONICAL_QUERY_TEXTS
-            || self
-                .texts
-                .iter()
-                .any(|text| !valid_text(text) || !texts.insert(text.as_str()))
-        {
-            return Err(KnowledgeFailureV1::InvalidQuery);
-        }
-        Ok(())
-    }
-}
-
-impl CandidateMatchesV1 {
-    pub fn validate(&self) -> Result<(), KnowledgeFailureV1> {
-        if !valid_identity(&self.collection)
-            || !valid_identity(&self.embedding_model)
-            || self.groups.len() > MAX_CANONICAL_QUERY_TEXTS
-        {
-            return Err(KnowledgeFailureV1::InvalidMatches);
-        }
-        let mut texts = BTreeSet::new();
-        for group in &self.groups {
-            let mut keys = BTreeSet::new();
-            if !valid_text(&group.text)
-                || !texts.insert(group.text.as_str())
-                || group.candidates.len() > MAX_CANONICAL_CANDIDATES
-                || group.candidates.iter().any(|hit| {
-                    !valid_canonical_key(&hit.canonical_key)
-                        || !(0.0..=1.0).contains(&hit.score)
-                        || !keys.insert(hit.canonical_key.as_str())
-                })
-                || group
-                    .candidates
-                    .windows(2)
-                    .any(|pair| pair[0].score < pair[1].score)
-            {
-                return Err(KnowledgeFailureV1::InvalidMatches);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn validate_for(&self, query: &CandidateQueryV1) -> Result<(), KnowledgeFailureV1> {
-        query.validate()?;
-        self.validate()?;
-        if self
-            .groups
-            .iter()
-            .map(|group| &group.text)
-            .ne(query.texts.iter())
-        {
-            return Err(KnowledgeFailureV1::InvalidMatches);
-        }
-        Ok(())
     }
 }
 

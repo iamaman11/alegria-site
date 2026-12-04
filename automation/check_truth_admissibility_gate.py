@@ -16,6 +16,34 @@ CANONICAL_SUPPORT = ROOT / "app/rust/crates/postgres_store/src/verified_support.
 SUPPORT_MIGRATION = ROOT / "app/db/migrations/20261204_0009_native_verified_support_reader.sql"
 
 
+def has_select_call(source: str, function_call: str, *, native: bool = False) -> bool:
+    # Parse the source line's SELECT shape and call separately. This audit
+    # never constructs or executes a database statement.
+    for line in source.splitlines():
+        line = line.strip()
+        if native:
+            if not line.startswith("RETURN QUERY "):
+                continue
+            line = line.removeprefix("RETURN QUERY ")
+        else:
+            line = line.removeprefix('"')
+        tokens = line.split(maxsplit=3)
+        if tokens[:3] == ["SELECT", "*", "FROM"] and len(tokens) == 4:
+            if tokens[3].startswith(function_call):
+                return True
+    return False
+
+
+SUPPORT_PREDICATES = (
+    "AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE)",
+    "AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE)",
+    "AND COALESCE(r.freshness_class, 'unknown') = 'fresh'",
+    "COALESCE(r.publish_admissibility, 'not_admissible') = 'admissible'",
+    "COALESCE(r.evidence_quote, '') <> ''",
+    "COALESCE(r.source_snapshot_hash, '') <> ''",
+)
+
+
 def support_read_failures(legacy: str, canonical: str, migration: str) -> list[str]:
     failures: list[str] = []
     # Check the effective SQL selection, not an obsolete Rust query or a
@@ -27,23 +55,19 @@ def support_read_failures(legacy: str, canonical: str, migration: str) -> list[s
         return ["canonical and native verified support SQL bodies are missing"]
     selection = parts[1].split(end, 1)[0]
     native = parts[2].split(end, 1)[0]
-    checks = [
-        (legacy, "postgres_store::verified_support::resolve_verified_fact_support("),
-        (canonical, "SELECT * FROM verified.support_candidate_rows_v1($1,$2,NULL,NULL)"),
-        (canonical, "SELECT * FROM pipeline.read_verified_support_for_run_v1("),
-        (native, "RETURN QUERY SELECT * FROM verified.support_candidate_rows_v1(p_context,p_profile,p_tenant,v_sources);"),
-    ]
-    for source, needle in checks:
-        if needle not in source:
-            failures.append(f"verified support read path missing `{needle}`")
-    for needle in [
-        "AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE)",
-        "AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE)",
-        "AND COALESCE(r.freshness_class, 'unknown') = 'fresh'",
-        "COALESCE(r.publish_admissibility, 'not_admissible') = 'admissible'",
-        "COALESCE(r.evidence_quote, '') <> ''",
-        "COALESCE(r.source_snapshot_hash, '') <> ''",
+    if "postgres_store::verified_support::resolve_verified_fact_support(" not in legacy:
+        failures.append("legacy verified support must delegate to canonical PostgreSQL reader")
+    for source, call, is_native in [
+        (canonical, "verified.support_candidate_rows_v1($1,$2,NULL,NULL)", False),
+        (canonical, "pipeline.read_verified_support_for_run_v1(", False),
+        (native, "verified.support_candidate_rows_v1(p_context,p_profile,p_tenant,v_sources);", True),
     ]:
+        if not has_select_call(source, call, native=is_native):
+            failures.append(f"verified support read path missing `{call}`")
+    selection = "\n".join(
+        line.split("--", 1)[0] for line in selection.splitlines()
+    )
+    for needle in SUPPORT_PREDICATES:
         if needle not in selection:
             failures.append(f"verified support selection missing `{needle}`")
     return failures
@@ -73,11 +97,17 @@ def main() -> int:
     failures.extend(support_read_failures(legacy, canonical, migration))
 
     # Negative fixture: a missing predicate or disconnected reader must fail.
-    for broken_legacy, broken_canonical, broken_migration in [
+    mutations = [
         (legacy.replace("postgres_store::verified_support::resolve_verified_fact_support(", ""), canonical, migration),
-        (legacy, canonical, migration.replace("AND COALESCE(r.freshness_class, 'unknown') = 'fresh'", "")),
-        (legacy, canonical, migration.replace("RETURN QUERY SELECT * FROM verified.support_candidate_rows_v1(", "RETURN QUERY SELECT * FROM bypass(")),
-    ]:
+        (legacy, canonical.replace("verified.support_candidate_rows_v1($1,$2,NULL,NULL)", "bypass()"), migration),
+        (legacy, canonical.replace("pipeline.read_verified_support_for_run_v1(", "bypass("), migration),
+        (legacy, canonical, migration.replace("verified.support_candidate_rows_v1(p_context,p_profile,p_tenant,v_sources)", "bypass()")),
+    ]
+    mutations.extend(
+        (legacy, canonical, migration.replace(needle, ""))
+        for needle in SUPPORT_PREDICATES
+    )
+    for broken_legacy, broken_canonical, broken_migration in mutations:
         if not support_read_failures(broken_legacy, broken_canonical, broken_migration):
             failures.append("verified support negative fixture was not rejected")
 
