@@ -19,7 +19,7 @@ pub mod truth_review_effect_v3;
 pub mod truth_source_fence;
 pub mod truth_source_observation;
 pub mod truth_source_registry;
+pub mod vector_projection_owner_v1;
 pub mod verified_truth_projection;
 pub mod verified_truth_state;
 pub mod verified_truth_write;
-pub mod vector_projection_owner_v1;

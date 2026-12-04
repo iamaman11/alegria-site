@@ -52,13 +52,12 @@ pub async fn ensure_source_in_tx(
     // commits, so a concurrent curator downgrade cannot land between this
     // gate and a verified rule write. The registry trigger independently
     // fences existing candidate contexts with truth-context advisory locks.
-    let authority_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM kb.sources WHERE source_key = $1 FOR SHARE",
-    )
-    .bind(&section.source_url)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(classify_sqlx)?;
+    let authority_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM kb.sources WHERE source_key = $1 FOR SHARE")
+            .bind(&section.source_url)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(classify_sqlx)?;
     if authority_status.as_deref() != Some("active") {
         return Err(DomainError::ConflictViolation {
             message: format!(
@@ -152,4 +151,3 @@ fn override_eligible_for_section(section: &RawSectionRecord) -> bool {
     let _ = section;
     false
 }
-

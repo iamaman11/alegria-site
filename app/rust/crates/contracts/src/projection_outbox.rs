@@ -60,4 +60,3 @@ pub fn qdrant_rule_delete(
         payload_bytes,
     }
 }
-

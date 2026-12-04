@@ -3,8 +3,7 @@
 /// Внутри seo_steps не используются ad hoc JSON runtime-contracts.
 /// Runtime wire для outbox строится строго через protobuf payload bytes.
 use contracts::generated::alegria::sync::v1::{
-    Neo4jRuleUpsertPayload, QdrantEntityPayload, QdrantUpsertCommand,
-    RuleRoleTypeV1,
+    Neo4jRuleUpsertPayload, QdrantEntityPayload, QdrantUpsertCommand, RuleRoleTypeV1,
 };
 use primitives::qdrant_point_id::qdrant_point_id_v1;
 use runtime_models::RuleRoleType;

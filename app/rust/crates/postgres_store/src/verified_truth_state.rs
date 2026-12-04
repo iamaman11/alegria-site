@@ -7,8 +7,8 @@ use primitives::errors::DomainError;
 use sqlx::{Postgres, Transaction};
 use truth_domain::review_decisions::TruthAdjudicationCandidateDecision;
 use truth_domain::semantic_truth_write::{
-    persisted_candidate_status, truth_candidate_write_fields, validate_verified_truth_write_candidate,
-    SemanticTruthWriteOutcome,
+    persisted_candidate_status, truth_candidate_write_fields,
+    validate_verified_truth_write_candidate, SemanticTruthWriteOutcome,
 };
 
 use crate::{
@@ -17,7 +17,8 @@ use crate::{
     verified_truth_write::{
         demote_verified_rule_instance_in_tx, lock_truth_rule_projections_in_tx,
         upsert_extracted_rule_candidate_from_adjudication_in_tx,
-        upsert_verified_rule_instance_in_tx, VerifiedRuleInstanceWrite, VerifiedTruthCandidateWrite,
+        upsert_verified_rule_instance_in_tx, VerifiedRuleInstanceWrite,
+        VerifiedTruthCandidateWrite,
     },
 };
 
@@ -176,7 +177,10 @@ pub async fn apply_verified_truth_rows_in_tx(
         raw_by_section,
     )?;
     if staged_upserts.iter().any(|id| {
-        !matches!(semantic_outcomes.get(*id), Some(SemanticTruthWriteOutcome::Verified(_)))
+        !matches!(
+            semantic_outcomes.get(*id),
+            Some(SemanticTruthWriteOutcome::Verified(_))
+        )
     }) {
         return Err(DomainError::ContractViolation {
             message: "projection references a non-verified Truth identity".into(),
@@ -217,33 +221,32 @@ pub async fn apply_verified_truth_rows_in_tx(
                     message: format!("missing write verdict for semantic identity {semantic_slot}"),
                 })?;
         let candidate_status = persisted_candidate_status(decision, slot_outcome);
-        let persisted_candidate_id =
-            upsert_extracted_rule_candidate_from_adjudication_in_tx(
-                tx,
-                &VerifiedTruthCandidateWrite {
-                    rule_candidate_id: decision.rule_candidate_id.clone(),
-                    context_key: context_key.to_string(),
-                    section_id: decision.section_id,
-                    role: decision.role.clone(),
-                    concept_canonical_key: decision.concept_canonical_key.clone(),
-                    evidence_quote: fields.evidence_quote,
-                    params: serialize_truth_value(&decision.params, "candidate params")?,
-                    scope: serialize_truth_value(&decision.scope, "candidate scope")?,
-                    severity: fields.severity,
-                    is_numeric: fields.is_numeric,
-                    is_incomplete: decision.completeness_class != "complete",
-                    confidence: decision.confidence,
-                    span_start: fields.span_start,
-                    span_end: fields.span_end,
-                    source_key: decision.source_key.clone(),
-                    source_snapshot_hash: decision.source_snapshot_hash.clone(),
-                    provider_key: decision.provider_key.clone(),
-                    model_key: decision.model_key.clone(),
-                    prompt_version: decision.prompt_version.clone(),
-                    epistemic_status: candidate_status.to_string(),
-                },
-            )
-            .await?;
+        let persisted_candidate_id = upsert_extracted_rule_candidate_from_adjudication_in_tx(
+            tx,
+            &VerifiedTruthCandidateWrite {
+                rule_candidate_id: decision.rule_candidate_id.clone(),
+                context_key: context_key.to_string(),
+                section_id: decision.section_id,
+                role: decision.role.clone(),
+                concept_canonical_key: decision.concept_canonical_key.clone(),
+                evidence_quote: fields.evidence_quote,
+                params: serialize_truth_value(&decision.params, "candidate params")?,
+                scope: serialize_truth_value(&decision.scope, "candidate scope")?,
+                severity: fields.severity,
+                is_numeric: fields.is_numeric,
+                is_incomplete: decision.completeness_class != "complete",
+                confidence: decision.confidence,
+                span_start: fields.span_start,
+                span_end: fields.span_end,
+                source_key: decision.source_key.clone(),
+                source_snapshot_hash: decision.source_snapshot_hash.clone(),
+                provider_key: decision.provider_key.clone(),
+                model_key: decision.model_key.clone(),
+                prompt_version: decision.prompt_version.clone(),
+                epistemic_status: candidate_status.to_string(),
+            },
+        )
+        .await?;
         persisted_candidate_ids.insert(decision.rule_candidate_id.clone(), persisted_candidate_id);
     }
 

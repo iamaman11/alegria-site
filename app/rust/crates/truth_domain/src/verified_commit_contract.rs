@@ -116,7 +116,10 @@ impl VerifiedTruthCommitReceiptV1 {
                 .verified_rule_count
                 .checked_add(self.demoted_rule_count)
                 .is_some_and(|count| count as usize == self.changed_truth_keys.len())
-            && self.changed_truth_keys.windows(2).all(|pair| pair[0] < pair[1])
+            && self
+                .changed_truth_keys
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
             && self.changed_truth_keys.iter().all(|key| {
                 key.strip_prefix("verified.rule_instance:")
                     .is_some_and(|id| valid_text(id, 512))

@@ -474,8 +474,8 @@ pub fn validate_pg_truth_review_write_request(
 /// Exact source-of-truth descriptors for pure Truth DTOs.
 /// No effect owner route is created, and no future Truth write is admitted.
 /// Strict structural schema, not an installed route or write admission.
-pub fn pg_verified_truth_commit_schema(
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+pub fn pg_verified_truth_commit_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+{
     use crate::verified_commit_contract::{
         CommitVerifiedTruthV1, VerifiedTruthCommitFailureV1, VerifiedTruthCommitInputV1,
         VerifiedTruthCommitReceiptV1,

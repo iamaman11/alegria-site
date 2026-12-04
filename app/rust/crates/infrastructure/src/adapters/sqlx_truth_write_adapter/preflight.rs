@@ -4,8 +4,8 @@
 //! boundary checks typed identity, durable SQL cardinality, and projection
 //! references before the atomic transaction or its locks are opened.
 
-use std::collections::BTreeSet;
 use postgres_store::verified_truth_state::validate_truth_rows;
+use std::collections::BTreeSet;
 
 use super::{
     raw_crawl_adapter, BTreeMap, DomainError, SemanticTruthWriteOutcome,

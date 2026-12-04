@@ -43,7 +43,8 @@ pub async fn stage_rule_point_deletes_in_tx(
     let events = ids
         .iter()
         .map(|rule_id| {
-            let event = contracts::projection_outbox::qdrant_rule_delete(run_id, rule_id, COLLECTION);
+            let event =
+                contracts::projection_outbox::qdrant_rule_delete(run_id, rule_id, COLLECTION);
             OutboxEnvelope {
                 run_id: run_id.to_string(),
                 aggregate_type: event.aggregate_type,

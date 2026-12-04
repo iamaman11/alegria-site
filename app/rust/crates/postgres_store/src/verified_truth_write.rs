@@ -129,8 +129,7 @@ pub async fn upsert_extracted_rule_candidate_from_adjudication(
     candidate: &VerifiedTruthCandidateWrite,
 ) -> Result<String, DomainError> {
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
-    let id =
-        upsert_extracted_rule_candidate_from_adjudication_in_tx(&mut tx, candidate).await?;
+    let id = upsert_extracted_rule_candidate_from_adjudication_in_tx(&mut tx, candidate).await?;
     tx.commit().await.map_err(classify_sqlx)?;
     Ok(id)
 }
@@ -356,10 +355,9 @@ pub struct VerifiedRuleInstanceWrite {
 fn verified_scope_target(
     scope: &Value,
 ) -> Option<truth_domain::truth_candidates::TruthScopeTarget> {
-    let typed = serde_json::from_value::<truth_domain::truth_candidates::TruthParamValue>(
-        scope.clone(),
-    )
-    .ok()?;
+    let typed =
+        serde_json::from_value::<truth_domain::truth_candidates::TruthParamValue>(scope.clone())
+            .ok()?;
     truth_domain::truth_candidates::truth_scope_target(&typed)
 }
 
