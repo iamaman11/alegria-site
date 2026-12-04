@@ -113,9 +113,8 @@ pub fn editorial_effect_owner_schemas(
 pub fn cms_review_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::cms_review_contracts::{
-        CheckCmsReviewDecision, CmsDecisionReceiptV1, CmsEditorDecisionV1,
-        CmsReviewFailureV1, CmsReviewRequestV1, CommitCmsReviewDecision, RequestCmsReview,
-        SelectCmsApprovedRevision,
+        CheckCmsReviewDecision, CmsDecisionReceiptV1, CmsEditorDecisionV1, CmsReviewFailureV1,
+        CmsReviewRequestV1, CommitCmsReviewDecision, RequestCmsReview, SelectCmsApprovedRevision,
     };
     use crate::owner_pure_operations::{
         EditorialNormalizedRevisionV1, EditorialPageAdmissibilityOutputV1,
@@ -174,11 +173,11 @@ pub fn cms_review_owner_schemas(
         .seal(&contract)
     }
     let entries = [
-        two_ports::<EditorialNormalizedRevisionV1, EditorialPageAdmissibilityOutputV1, RequestCmsReview>(
-            "revision",
-            "assessment",
-            failure()?,
-        )?,
+        two_ports::<
+            EditorialNormalizedRevisionV1,
+            EditorialPageAdmissibilityOutputV1,
+            RequestCmsReview,
+        >("revision", "assessment", failure()?)?,
         two_ports::<CmsReviewRequestV1, CmsEditorDecisionV1, CheckCmsReviewDecision>(
             "request",
             "decision",

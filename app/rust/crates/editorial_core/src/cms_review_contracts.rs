@@ -417,9 +417,18 @@ mod tests {
         let commit = CommitCmsReviewDecision::contract();
         let select = SelectCmsApprovedRevision::contract();
         assert_eq!(request.inputs.len(), 2);
-        assert_eq!(request.outputs[&"request".into()], check.inputs[&"request".into()]);
-        assert_eq!(check.outputs[&"decision".into()], commit.inputs[&"decision".into()]);
-        assert_eq!(commit.outputs[&"receipt".into()], select.inputs[&"decision".into()]);
+        assert_eq!(
+            request.outputs[&"request".into()],
+            check.inputs[&"request".into()]
+        );
+        assert_eq!(
+            check.outputs[&"decision".into()],
+            commit.inputs[&"decision".into()]
+        );
+        assert_eq!(
+            commit.outputs[&"receipt".into()],
+            select.inputs[&"decision".into()]
+        );
         assert!(check.effects.is_empty());
         for effect in [request, commit, select] {
             assert_eq!(effect.owner.0, "postgres_store");

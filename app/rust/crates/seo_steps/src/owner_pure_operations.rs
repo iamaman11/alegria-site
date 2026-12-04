@@ -37,6 +37,9 @@ pub use editorial_core::owner_pure_operations::{
     EditorialPageAdmissibilityIssueV1, EditorialPageAdmissibilityOutputV1,
     EditorialPageAdmissibilityStatusV1, EditorialQualityPolicyV1, NormalizeEditorialDraft,
 };
+pub use editorial_core::cms_review_contracts::{
+    CheckCmsReviewDecision, CmsCheckedDecisionV1, CmsDecisionCheckInputV1,
+};
 pub use operation_protocol::OwnerPureOperation;
 
 /// The source owner's explicit, versioned contract list; it is not a
@@ -56,6 +59,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<AssessEditorialPageAdmissibility>()?;
     catalog.register::<AssembleEditorialDraft>()?;
     catalog.register::<NormalizeEditorialDraft>()?;
+    catalog.register::<CheckCmsReviewDecision>()?;
     Ok(catalog)
 }
 
@@ -1437,7 +1441,13 @@ mod tests {
         assert!(reconcile.effects.is_empty());
         assert_eq!(reconcile.inputs.len(), 3);
         assert_eq!(reconcile.outputs.len(), 1);
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 13);
+        let check = CheckCmsReviewDecision::contract();
+        assert_eq!(check.owner, OperationOwnerId::from("seo_steps"));
+        assert_eq!(check.idempotency, IdempotencyPolicy::Pure);
+        assert!(check.effects.is_empty());
+        assert_eq!(check.inputs.len(), 2);
+        assert_eq!(check.outputs.len(), 1);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 14);
     }
 
     #[test]

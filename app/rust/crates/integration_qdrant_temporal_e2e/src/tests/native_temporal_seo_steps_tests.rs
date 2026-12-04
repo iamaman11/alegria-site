@@ -135,12 +135,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         NormalizeEditorialDraft, EditorialNormalizedRevisionV1,
         OpportunityBuildInputV1, OpportunityBuildOutputV1, PrepareOpportunityInput,
         ProceduralRulesOutputV1, SerpQueryNormalizeOutputV1,
+        CheckCmsReviewDecision, CmsCheckedDecisionV1,
     };
 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 13);
+    assert_eq!(schemas.len(), 14);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -167,6 +168,19 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         max_optional_per_page: 2,
         topics_by_cluster: Default::default(),
     }).unwrap();
+    let candidate = serde_json::json!({
+        "page_node_key":"page", "revision_id":"revision-2",
+        "draft_key":"draft-2", "revision_hash":"a".repeat(64)
+    });
+    let cms_request = serde_json::json!({"request_key":"request","candidate":candidate});
+    let cms_decision = serde_json::json!({
+        "request_key":"request","candidate":candidate,"actor_role":"editor",
+        "decision":"approved","reason":"checked","source":"cms"
+    });
+    let cms_ports = |decision: &serde_json::Value| std::collections::BTreeMap::from([
+        ("request".into(), serde_json::to_vec(&cms_request).unwrap()),
+        ("decision".into(), serde_json::to_vec(decision).unwrap()),
+    ]);
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -222,6 +236,9 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_ports_case(
             ReconcileSite::contract(), reconcile_ports(&reconcile_input), &build_id,
+        ),
+        seo_steps_native_v2_ports_case(
+            CheckCmsReviewDecision::contract(), cms_ports(&cms_decision), &build_id,
         ),
     ];
     let entries = cases.iter()
@@ -389,6 +406,12 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert!(output.retired_page_keys.is_empty());
                 assert_eq!(payload, &serde_json::to_vec(&ReconcileSite::evaluate(&reconcile_input).unwrap()).unwrap());
                 eprintln!("CI_TEMPORAL_SITE_RECONCILE_INDEPENDENT=PASS");
+            },
+            13 => {
+                let output: CmsCheckedDecisionV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(serde_json::to_value(&output.request).unwrap(), cms_request);
+                assert_eq!(serde_json::to_value(&output.decision).unwrap(), cms_decision);
+                eprintln!("CI_TEMPORAL_CMS_DECISION_CHECK_INDEPENDENT=PASS");
             },
             _ => unreachable!(),
         }
@@ -590,6 +613,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_reconcile.tree.page_nodes[0].scope_signature = "foreign".into();
     invalid_cases.push(seo_steps_native_v2_ports_case(
         ReconcileSite::contract(), reconcile_ports(&invalid_reconcile), &build_id,
+    ));
+    let mut invalid_cms = cms_decision.clone();
+    invalid_cms["candidate"]["revision_hash"] = serde_json::json!("b".repeat(64));
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        CheckCmsReviewDecision::contract(), cms_ports(&invalid_cms), &build_id,
     ));
     for (invalid, _) in invalid_cases {
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);

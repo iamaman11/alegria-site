@@ -20,11 +20,11 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::operation_owner_schema_json::{
-    execute_seo_steps_pure, execute_site_reconcile_ports, seo_steps_owner_schemas,
-    validate_seo_steps_pure_input,
+    execute_cms_decision_check_ports, execute_seo_steps_pure, execute_site_reconcile_ports,
+    seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
-    owner_pure_contracts, BuildSeoOpportunities, PrepareOpportunityInput,
+    owner_pure_contracts, BuildSeoOpportunities, CheckCmsReviewDecision, PrepareOpportunityInput,
 };
 use seo_steps::site_reconcile_operation::ReconcileSite;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
@@ -60,6 +60,11 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
 fn supports_produced(operation: &OperationRef) -> bool {
     operation == &PrepareOpportunityInput::contract().reference
         || operation == &BuildSeoOpportunities::contract().reference
+}
+
+fn exact_multi_port_owner(operation: &OperationRef) -> bool {
+    operation == &ReconcileSite::contract().reference
+        || operation == &CheckCmsReviewDecision::contract().reference
 }
 
 /// The command is deliberately *only* an empty owner-authored settings DTO;
@@ -98,7 +103,7 @@ fn verify_owner_validation_with_produced(
             "SEO Produced validation is outside the installed owner route or parent"
         );
     }
-    if request.operation == ReconcileSite::contract().reference {
+    if exact_multi_port_owner(&request.operation) {
         ensure!(
             request.parent.workflow_id
                 == operation_dag_parent_workflow_id_v2(&request.scope.run_id),
@@ -109,8 +114,12 @@ fn verify_owner_validation_with_produced(
             .iter()
             .map(|(port, artifact)| (port.clone(), artifact.payload.clone()))
             .collect();
-        execute_site_reconcile_ports(&inputs)
-            .map_err(|error| anyhow::anyhow!("invalid site reconciliation ports: {error:?}"))?;
+        if request.operation == CheckCmsReviewDecision::contract().reference {
+            execute_cms_decision_check_ports(&inputs)
+        } else {
+            execute_site_reconcile_ports(&inputs)
+        }
+        .map_err(|error| anyhow::anyhow!("invalid typed multi-port input: {error:?}"))?;
     } else {
         for (port, external) in &request.external_inputs {
             ensure!(port == &PortId::from("input"), "foreign SEO steps port");
@@ -165,13 +174,17 @@ fn execute_checked(
     installed: &OperationContract,
 ) -> Result<OwnerResultV1> {
     let checked = &invocation.checked_dispatch;
-    let (output_port, output_bytes) = if checked.operation == ReconcileSite::contract().reference {
+    let (output_port, output_bytes) = if exact_multi_port_owner(&checked.operation) {
         let inputs = invocation
             .bound_inputs
             .iter()
             .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
             .collect();
-        ("changes", execute_site_reconcile_ports(&inputs))
+        if checked.operation == CheckCmsReviewDecision::contract().reference {
+            ("decision", execute_cms_decision_check_ports(&inputs))
+        } else {
+            ("changes", execute_site_reconcile_ports(&inputs))
+        }
     } else {
         let source = invocation
             .bound_inputs
@@ -239,7 +252,7 @@ impl AlegriaOwnerValidateV1Workflow {
         let produced_enabled = !request.produced_input_ports.is_empty()
             && supports_produced(&request.operation)
             && ctx.patched(PRODUCED_HISTORY_PATCH);
-        if (produced_enabled || request.operation == ReconcileSite::contract().reference)
+        if (produced_enabled || exact_multi_port_owner(&request.operation))
             && ctx.info().workflow_id()
                 != owner_validation_child_workflow_id_v1(
                     &request.parent,
@@ -279,8 +292,7 @@ impl AlegriaOwnerOperationV1Workflow {
             && ctx.patched(PRODUCED_HISTORY_PATCH);
         let (catalog, installed) =
             checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
-        if (produced_enabled
-            || invocation.checked_dispatch.operation == ReconcileSite::contract().reference)
+        if (produced_enabled || exact_multi_port_owner(&invocation.checked_dispatch.operation))
             && ctx.info().workflow_id()
                 != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
         {
@@ -848,7 +860,12 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 1);
+        assert_eq!(entries.len(), sample_operations().len() + 2);
+        let check = CheckCmsReviewDecision::contract();
+        assert_eq!(installed.catalog().contract(&check.reference), Some(&check));
+        seo_steps_owner_schemas().unwrap()[&check.reference]
+            .validate(&check)
+            .unwrap();
         let reconcile = ReconcileSite::contract();
         assert_eq!(
             installed.catalog().contract(&reconcile.reference),
