@@ -368,6 +368,10 @@ BEGIN
        OR p_manifest IS NULL OR jsonb_typeof(p_manifest)<>'object'
        OR p_manifest->>'native_delivery_key' IS DISTINCT FROM v_delivery
        OR p_manifest->>'native_candidate_hash' IS DISTINCT FROM a.candidate_hash
+       OR p_manifest->>'native_manifest_hash' IS NULL
+       OR p_manifest->>'native_manifest_hash' !~ '^[0-9a-f]{64}$'
+       OR p_manifest->>'publication_run_id' IS DISTINCT FROM (
+           SELECT d.publication_run_id::text FROM pipeline.publishing_delivery_attempts_v1 d WHERE d.delivery_key=v_delivery)
        OR p_manifest->>'base_url' IS DISTINCT FROM a.origin
        OR p_manifest->>'page_node_key' IS DISTINCT FROM a.page_node_key
        OR p_manifest->>'revision_id' IS DISTINCT FROM a.revision_id

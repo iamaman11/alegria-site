@@ -391,6 +391,8 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     let manifest = serde_json::json!({
         "native_delivery_key": delivery_key,
         "native_candidate_hash": admission.candidate_hash,
+        "native_manifest_hash": "a".repeat(64),
+        "publication_run_id": publication_run.to_string(),
         "base_url": "https://staging.alegria.by",
         "page_node_key": "native-cms-page",
         "revision_id": "native-cms-revision"
