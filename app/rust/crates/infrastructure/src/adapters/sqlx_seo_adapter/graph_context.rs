@@ -1,19 +1,4 @@
-fn graph_reason_payload(
-    reason_code: &str,
-    topic_keys: &[String],
-    triple_refs: &[String],
-    support_refs: &[String],
-    graph_confidence: f64,
-) -> Value {
-    json!({
-        "reason_code": reason_code,
-        "topic_keys": topic_keys,
-        "triple_refs": triple_refs,
-        "support_refs": support_refs,
-        "graph_confidence": graph_confidence,
-        "source": "graph_planning_context",
-    })
-}
+use postgres_store::planning_projection::graph_reason_payload;
 
 async fn load_latest_step_output_blob<T: DeserializeOwned>(
     pool: &PgPool,

@@ -68,6 +68,10 @@ V3_TYPED_EFFECT_JSON_BOUNDARIES = frozenset({
 # from the previously permitted infrastructure/runtime adapter directories.
 # Explicit file grants keep new modules in these crates deny-by-default.
 EXTRACTED_OWNER_JSON_BOUNDARIES = frozenset({
+    # Existing PostgreSQL JSONB and Outbox wire boundaries moved from infrastructure.
+    "app/rust/crates/postgres_store/src/planning_projection.rs",
+    "app/rust/crates/postgres_store/src/planning_write.rs",
+    "app/rust/crates/postgres_store/src/planning_navigation.rs",
     # SQLx adapter serializes captured DataForSEO rows to their canonical
     # JSONB wire representation. No other new PG port file gets a free grant.
     "app/rust/crates/pg_runtime_ports/src/planning_ports.rs",
@@ -301,6 +305,7 @@ PURE_OWNER_LOCAL_JSON_BOUNDARIES = frozenset({
     # Temporal wire fixtures. No sibling business policy or protocol modules
     # gain permission to parse untrusted JSON.
     "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
+    "app/rust/crates/planning_contracts/src/operation_owner_schema_json.rs",
     "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
     "app/rust/services/temporal_seo_steps_pure/src/main.rs",
     "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",

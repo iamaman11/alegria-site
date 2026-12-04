@@ -248,15 +248,7 @@ pub fn site_plan_commit_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, O
     )?)
 }
 
-/// Strict typed wire ingress for the independent PG writer.
-pub fn decode_site_plan_changes(bytes: &[u8]) -> Result<SiteChangesV1, SitePlanCommitFailureV1> {
-    if bytes.len() > DAG_MAX_INPUT_BYTES {
-        return Err(SitePlanCommitFailureV1::InvalidChanges);
-    }
-    let value = operation_protocol::decode_unique_schema_json(bytes)
-        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
-    serde_json::from_value(value).map_err(|_| SitePlanCommitFailureV1::InvalidChanges)
-}
+pub use planning_contracts::operation_owner_schema_json::decode_site_plan_changes;
 
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {

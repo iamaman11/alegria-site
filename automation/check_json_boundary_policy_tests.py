@@ -60,6 +60,7 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
             "app/rust/services/temporal_acquisition_pure/src/pilot_classify_fixture_json.rs",
             "app/rust/services/temporal_acquisition_pure/src/synthetic_one_step_json.rs",
             "app/rust/crates/seo_steps/src/operation_owner_schema_json.rs",
+            "app/rust/crates/planning_contracts/src/operation_owner_schema_json.rs",
             "app/rust/crates/editorial_core/src/operation_owner_schema_json.rs",
             "app/rust/services/temporal_seo_steps_pure/src/main.rs",
             "app/rust/crates/truth_domain/src/operation_owner_schema_json.rs",
@@ -213,6 +214,9 @@ class PgHistoryJsonBoundaryTests(unittest.TestCase):
 
     def test_extracted_owner_json_grants_are_exact_files(self) -> None:
         self.assertEqual(EXTRACTED_OWNER_JSON_BOUNDARIES, {
+            "app/rust/crates/postgres_store/src/planning_projection.rs",
+            "app/rust/crates/postgres_store/src/planning_write.rs",
+            "app/rust/crates/postgres_store/src/planning_navigation.rs",
             "app/rust/crates/pg_runtime_ports/src/planning_ports.rs",
             "app/rust/crates/integration_data_fixtures/src/lib.rs",
             "app/rust/crates/integration_outbox_e2e/src/tests/outbox_delivery_tests.rs",

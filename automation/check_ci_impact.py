@@ -512,7 +512,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())
-        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 14))
+        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 15))
         self.assertIn("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql",
                       SUITE_OWNERS["pg_effect_v3"]["paths"])
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")

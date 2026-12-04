@@ -3710,6 +3710,7 @@ dependencies = [
  "primitives",
  "schemars 1.2.3",
  "serde",
+ "serde_json",
  "truth_domain",
 ]
 
@@ -3782,8 +3783,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "contracts",
  "operation_protocol",
+ "planning_contracts",
+ "planning_domain",
  "primitives",
+ "prost",
  "projection_contracts",
  "runtime_models",
  "serde",
