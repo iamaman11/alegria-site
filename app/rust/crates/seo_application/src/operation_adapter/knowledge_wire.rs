@@ -17,15 +17,7 @@ fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T, KnowledgeF
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(KnowledgeFailureV1::WireInvalid);
     }
-    let authored = crate::typed_json::parse_unique_json_bytes(bytes)
-        .map_err(|_| KnowledgeFailureV1::WireInvalid)?;
-    let value = serde_json::from_slice(bytes).map_err(|_| KnowledgeFailureV1::WireInvalid)?;
-    let normalized = crate::typed_json::normalized_wire_json_value(&value)
-        .map_err(|_| KnowledgeFailureV1::WireInvalid)?;
-    if !crate::typed_json::preserves_authored_fields(&authored, &normalized) {
-        return Err(KnowledgeFailureV1::WireInvalid);
-    }
-    Ok(value)
+    crate::typed_json::decode_lossless(bytes).map_err(|_| KnowledgeFailureV1::WireInvalid)
 }
 
 pub fn canonical_enrichment_contract() -> OperationContract {
