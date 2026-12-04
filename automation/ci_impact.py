@@ -401,8 +401,10 @@ PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
     "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider", "-p", "temporal_web_fetch",
+    "-p", "temporal_knowledge_vector",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider", "--bin", "temporal_web_fetch",
+    "--bin", "temporal_knowledge_vector",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -512,6 +514,7 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
     "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
     "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
+    "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
     "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
 }
 
@@ -1269,6 +1272,8 @@ SUITE_OWNERS = {
             "app/db/migrations/20261203_0011_web_owner_effect_fence.sql",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_manual_editorial_task_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_automatic_editorial_owner_tests.rs",
+            "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_knowledge_vector_owner_tests.rs",
+            "app/db/migrations/20261204_0010_knowledge_vector_at_most_once.sql",
             "app/rust/crates/truth_domain/src/source_observation_contract.rs",
             "app/rust/crates/truth_domain/src/source_derivation.rs",
             "app/rust/crates/source_section_contracts/src/lib.rs",
@@ -1307,6 +1312,9 @@ SUITE_OWNERS = {
             "app/rust/crates/editorial_domain/",
             "app/rust/services/temporal_pg_effects/",
             "app/rust/services/temporal_editorial_provider/",
+            "app/rust/services/temporal_knowledge_vector/",
+            "app/rust/crates/knowledge_vector_core/",
+            "app/rust/crates/voyage_api/",
             "app/rust/services/temporal_web_fetch/",
             "app/rust/crates/web_fetch_contracts/",
             "app/rust/crates/http_client/",
@@ -1319,6 +1327,7 @@ SUITE_OWNERS = {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
             "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts",
+            "temporal_knowledge_vector", "knowledge_vector_core", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.

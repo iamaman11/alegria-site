@@ -449,6 +449,7 @@ class ImpactFixtures(unittest.TestCase):
             "pg_v3_truth_source_observation_tests.rs",
             "pg_v3_manual_editorial_task_tests.rs",
             "pg_v3_automatic_editorial_owner_tests.rs",
+            "pg_v3_knowledge_vector_owner_tests.rs",
             "pg_v3_native_web_owner_tests.rs",
             "pg_v3_admission_race_tests.rs",
             "pg_v3_operator_cli_tests.rs",
@@ -468,6 +469,7 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_truth_source_observation_tests.rs": 1,
                     "pg_v3_manual_editorial_task_tests.rs": 1,
                     "pg_v3_automatic_editorial_owner_tests.rs": 1,
+                    "pg_v3_knowledge_vector_owner_tests.rs": 1,
                     "pg_v3_native_web_owner_tests.rs": 2,
                     "pg_v3_admission_race_tests.rs": 3,
                     "pg_v3_operator_cli_tests.rs": 3,
@@ -497,12 +499,13 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_truth_source_observation_independent_policy_and_exact_bytes", physical_test_names)
         self.assertIn("pg_v3_manual_editorial_task_native_login_and_immutable_identity", physical_test_names)
         self.assertIn("pg_v3_automatic_editorial_native_owner_denies_unadmitted_start", physical_test_names)
+        self.assertIn("pg_v3_knowledge_vector_native_owner_denies_unadmitted_start", physical_test_names)
         self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 14)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 15)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 15, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), 16, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(explicit_live_test_names, ["live_native_web_owner_capture_and_raw_registration"])
-        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 16)
+        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 17)
         for name in explicit_live_test_names:
             self.assertNotIn("pg_v3_", name)
             self.assertNotIn("temporal_effect_v3_", name)
@@ -952,6 +955,7 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_EFFECT_DAG_WORKER_BIN": "temporal_orchestrator_legacy_qdrant_v1",
             "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
             "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
+            "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
             "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
         })
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
