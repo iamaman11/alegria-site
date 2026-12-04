@@ -211,7 +211,13 @@ pub async fn commit_site_plan(
     changes_bytes: &[u8],
 ) -> Result<planning_contracts::reconcile::SitePlanReceiptV1, DomainError> {
     commit_site_plan_typed(
-        pool, run_id, instance, tenant, parent_run, parent_bytes, changes_bytes,
+        pool,
+        run_id,
+        instance,
+        tenant,
+        parent_run,
+        parent_bytes,
+        changes_bytes,
     )
     .await
     .map_err(|error| match error {
@@ -235,15 +241,13 @@ pub async fn commit_site_plan_typed(
     use planning_contracts::operation_owner_schema_json::decode_site_plan_changes;
     use planning_contracts::reconcile::{prepare_site_plan_write, SitePlanReceiptV1};
 
-    let changes = decode_site_plan_changes(changes_bytes)
-        ?;
+    let changes = decode_site_plan_changes(changes_bytes)?;
     let scope = planning_contracts::scope::derive_scope_from_payload(&SeoScopePayload::from(
         &changes.source.current.scope,
     ))
     .map_err(|_| Failure::InvalidChanges)?;
     // Reject a forged pure change set before taking database write locks.
-    prepare_site_plan_write(&changes, &changes.source.current)
-        ?;
+    prepare_site_plan_write(&changes, &changes.source.current)?;
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
     type StagedReceipt = (
         Uuid,
@@ -283,8 +287,7 @@ pub async fn commit_site_plan_typed(
         });
     }
     let current = load_site_plan_snapshot_in_tx(&mut tx, &scope.scope_signature).await?;
-    let mut prepared = prepare_site_plan_write(&changes, &current)
-        ?;
+    let mut prepared = prepare_site_plan_write(&changes, &current)?;
     let shared =
         check_site_plan_write_identities_in_tx(&mut tx, &scope.scope_signature, &changes).await?;
     prepared

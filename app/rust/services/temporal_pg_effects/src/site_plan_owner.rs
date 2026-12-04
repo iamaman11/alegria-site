@@ -4,11 +4,16 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{ensure, Context, Result};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
-    enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
-    ArtifactBinding, ArtifactSchema, Operation, OperationContract, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
-    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
-    DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, ArtifactSchema,
+    Operation, OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
+    OWNER_OPERATION_CHILD_TYPE_V1,
+};
+use planning_contracts::{
+    operation_owner_schema_json::{decode_site_plan_changes, encode_site_plan_receipt},
+    reconcile::prepare_site_plan_write,
+    CommitSitePlan, SiteChangesV1, SitePlanCommitFailureV1 as Failure,
 };
 use postgres_store::{
     site_plan_commit::commit_site_plan_typed,
@@ -20,11 +25,6 @@ use temporalio_client::Client;
 use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
-};
-use planning_contracts::{
-    operation_owner_schema_json::{decode_site_plan_changes, encode_site_plan_receipt},
-    reconcile::prepare_site_plan_write,
-    CommitSitePlan, SiteChangesV1, SitePlanCommitFailureV1 as Failure,
 };
 use uuid::Uuid;
 
@@ -187,10 +187,7 @@ impl SitePlanOwner {
         let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
             .fetch_one(effect_pool)
             .await?;
-        ensure!(
-            login != effect_login,
-            "Site plan requires separate LOGIN"
-        );
+        ensure!(login != effect_login, "Site plan requires separate LOGIN");
         // This is a separate canonical site writer, not the read-only
         // Truth Activity role. Reject any unrelated mutation authority.
         let rights: bool = sqlx::query_scalar(
@@ -223,7 +220,10 @@ impl SitePlanOwner {
         )
         .fetch_one(&pool)
         .await?;
-        ensure!(rights, "Site plan writer requires separate restricted SQL capabilities");
+        ensure!(
+            rights,
+            "Site plan writer requires separate restricted SQL capabilities"
+        );
         let build = std::env::var("WORKER_BUILD_ID")?;
         let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("Site plan requires installed route catalog")?;
