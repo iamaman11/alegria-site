@@ -114,8 +114,7 @@ impl InstalledProvider {
         ensure!(
             !collection.trim().is_empty()
                 && api_key.as_ref().is_none_or(|key| {
-                    key.len() <= 8192
-                        && !key.chars().any(|c| c.is_control() || c.is_whitespace())
+                    key.len() <= 8192 && !key.chars().any(|c| c.is_control() || c.is_whitespace())
                 }),
             "invalid installed vector provider configuration"
         );
