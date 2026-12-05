@@ -576,6 +576,8 @@ class ImpactFixtures(unittest.TestCase):
         ))
         self.assertEqual(E2E_SHARD_RUNS["temporal_acquisition"], (
             ("acquisition_native_v2", "acquisition_native_v2_", 2),
+        ))
+        self.assertEqual(E2E_SHARD_RUNS["temporal_grant_composition"], (
             ("one_step_grant_native_v1", "one_step_grant_native_v1_", 1),
             ("mixed_pure_composition_native_v1", "mixed_pure_native_", 1),
         ))
@@ -762,6 +764,8 @@ class ImpactFixtures(unittest.TestCase):
         ))
         self.assertEqual(E2E_SHARD_RUNS["temporal_acquisition"], (
             ("acquisition_native_v2", "acquisition_native_v2_", 2),
+        ))
+        self.assertEqual(E2E_SHARD_RUNS["temporal_grant_composition"], (
             ("one_step_grant_native_v1", "one_step_grant_native_v1_", 1),
             ("mixed_pure_composition_native_v1", "mixed_pure_native_", 1),
         ))
@@ -774,7 +778,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("temporal_qdrant", E2E_QDRANT_SHARDS)
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-e2e"], (
             "temporal_mixed_v6", "temporal_mixed_v7",
-            "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition",
+            "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition", "temporal_grant_composition",
             "temporal_seo_steps", "temporal_truth", "temporal_semantic",
         ))
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],

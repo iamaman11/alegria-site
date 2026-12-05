@@ -392,3 +392,16 @@ the actual workflow prerequisites and successful live steps, and retains
 existing route labels. Skipped shards are never timing evidence. No job,
 test, compiler graph, cache policy or acceptance gate is changed here. The
 next full CI is the first post-warm measurement; its outcome is not assumed.
+
+### Independent Acquisition and Grant/Composition physical runners
+
+Post-warm CI #1317 passed in 398s (pre-warm #1315: 382s). The last
+Acquisition runner took 86s, including successive native suites of 24.54s,
+14.01s and 4.14s. Architecture compilation and publication took 259s.
+Separate the two Acquisition tests from the grant and mixed-pure tests on
+existing independent matrix runners. Both reuse the same SHA-attested
+harness and runtime owners. Only the grant/composition shard needs Node and
+the MCP loopback dependencies and the additional grant/pure-owner artifacts.
+All original four tests and exact suite counts remain mandatory; no new
+compiler or runtime service. The full timing reporter automatically follows
+the canonical partition. Measure the next full run before claiming speedup.
