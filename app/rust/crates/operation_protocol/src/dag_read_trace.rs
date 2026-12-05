@@ -49,6 +49,10 @@ pub enum OperationDagReadChildProgressV1 {
     Initiated { event_id: i64 },
     Running { event_id: i64 },
     Completed { event_id: i64 },
+    /// A completed ValidateOnly Child returned a bound negative decision.
+    Rejected { event_id: i64 },
+    /// The observed completed Child result cannot be consumed by the parent.
+    InvalidResult { event_id: i64 },
     StartFailed { event_id: i64 },
     Failed { event_id: i64 },
     Canceled { event_id: i64 },
@@ -76,6 +80,8 @@ pub enum ObservedStepState {
 #[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ObservedFailureKind {
+    ValidationRejected,
+    InvalidResult,
     StartFailed,
     Failed,
     Canceled,
@@ -105,6 +111,12 @@ pub struct ObservedStepOutcome {
 
 fn failure_kind(progress: OperationDagReadChildProgressV1) -> Option<ObservedFailureKind> {
     match progress {
+        OperationDagReadChildProgressV1::Rejected { .. } => {
+            Some(ObservedFailureKind::ValidationRejected)
+        }
+        OperationDagReadChildProgressV1::InvalidResult { .. } => {
+            Some(ObservedFailureKind::InvalidResult)
+        }
         OperationDagReadChildProgressV1::StartFailed { .. } => {
             Some(ObservedFailureKind::StartFailed)
         }
@@ -126,14 +138,28 @@ impl OperationDagReadProgressStepV1 {
                 ObservedStepState::ExecutionFailed,
                 failure_kind(self.execution),
                 self.execution.event_id(),
-                "Inspect the execution Child event and reconcile any external effect before retrying.",
+                if matches!(self.execution, P::InvalidResult { .. }) {
+                    "Inspect the completed execution result contract and reconcile any external effect before retrying."
+                } else {
+                    "Inspect the execution Child event and reconcile any external effect before retrying."
+                },
             )
         } else if self.validation.failed() {
             (
                 ObservedStepState::ValidationFailed,
                 failure_kind(self.validation),
                 self.validation.event_id(),
-                "Correct the operation input or owner configuration before a new authorized Start.",
+                match self.validation {
+                    P::Rejected { .. } => {
+                        "The owner rejected ValidateOnly; inspect the exact operation input before a new authorized Start."
+                    }
+                    P::InvalidResult { .. } => {
+                        "Inspect the invalid ValidateOnly result binding and owner build; no execution is authorized by this result."
+                    }
+                    _ => {
+                        "Correct the operation input or owner configuration before a new authorized Start."
+                    }
+                },
             )
         } else {
             match self.execution {
@@ -210,6 +236,8 @@ impl OperationDagReadChildProgressV1 {
             Self::Initiated { event_id }
             | Self::Running { event_id }
             | Self::Completed { event_id }
+            | Self::Rejected { event_id }
+            | Self::InvalidResult { event_id }
             | Self::StartFailed { event_id }
             | Self::Failed { event_id }
             | Self::Canceled { event_id }
@@ -221,7 +249,9 @@ impl OperationDagReadChildProgressV1 {
     pub fn failed(self) -> bool {
         matches!(
             self,
-            Self::StartFailed { .. }
+            Self::Rejected { .. }
+                | Self::InvalidResult { .. }
+                | Self::StartFailed { .. }
                 | Self::Failed { .. }
                 | Self::Canceled { .. }
                 | Self::TimedOut { .. }
@@ -250,6 +280,7 @@ impl OperationDagReadProgressV1 {
                     && instances.insert(step.instance.as_str())
                     && safe_identifier(step.operation.id.as_str())
                     && step.operation.revision > 0
+                    && !matches!(step.execution, OperationDagReadChildProgressV1::Rejected { .. })
                     && [step.validation, step.execution]
                         .into_iter()
                         .filter_map(OperationDagReadChildProgressV1::event_id)
@@ -515,6 +546,47 @@ mod tests {
         assert_eq!(failed.failure_kind, Some(ObservedFailureKind::Canceled));
         assert_eq!(failed.observed_event_id, Some(20));
         assert!(failed.next_action.contains("reconcile"));
+    }
+
+    #[test]
+    fn completed_child_result_refusal_is_not_waiting_for_execution() {
+        let mut step = OperationDagReadProgressStepV1 {
+            instance: OperationInstanceId::from("extract"),
+            operation: valid_trace().steps[0].operation.clone(),
+            validation: OperationDagReadChildProgressV1::Rejected { event_id: 4 },
+            execution: OperationDagReadChildProgressV1::NotObserved,
+        };
+        let rejected = step.observed_outcome();
+        assert_eq!(rejected.state, ObservedStepState::ValidationFailed);
+        assert_eq!(
+            rejected.failure_kind,
+            Some(ObservedFailureKind::ValidationRejected)
+        );
+        assert_eq!(rejected.observed_event_id, Some(4));
+        assert!(rejected.receipt_blake3.is_none());
+        let mut progress = OperationDagReadProgressV1 {
+            schema_revision: DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
+            steps: vec![step.clone()],
+        };
+        assert!(progress.has_valid_shape(1));
+        progress.steps[0].execution = OperationDagReadChildProgressV1::Running { event_id: 9 };
+        assert!(!progress.has_valid_shape(1));
+
+        step.validation = OperationDagReadChildProgressV1::InvalidResult { event_id: 4 };
+        assert_eq!(
+            step.observed_outcome().failure_kind,
+            Some(ObservedFailureKind::InvalidResult)
+        );
+        step.validation = OperationDagReadChildProgressV1::Completed { event_id: 4 };
+        step.execution = OperationDagReadChildProgressV1::InvalidResult { event_id: 9 };
+        let invalid = step.observed_outcome();
+        assert_eq!(invalid.state, ObservedStepState::ExecutionFailed);
+        assert_eq!(invalid.failure_kind, Some(ObservedFailureKind::InvalidResult));
+        assert!(invalid.next_action.contains("reconcile"));
+        progress.steps[0] = step;
+        assert!(progress.has_valid_shape(1));
+        progress.steps[0].execution = OperationDagReadChildProgressV1::Rejected { event_id: 9 };
+        assert!(!progress.has_valid_shape(1));
     }
 
     #[test]

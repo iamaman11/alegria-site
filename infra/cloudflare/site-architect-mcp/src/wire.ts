@@ -56,7 +56,7 @@ const observedStepStateSchema = z.enum([
   "completed_owner_unverified",
 ]);
 const observedFailureKindSchema = z.enum([
-  "start_failed", "failed", "canceled", "timed_out", "terminated",
+  "start_failed", "failed", "canceled", "timed_out", "terminated", "validation_rejected", "invalid_result",
 ]);
 
 export const observedStepOutcomeSchema = z.strictObject({
@@ -80,7 +80,8 @@ export const observedStepOutcomeSchema = z.strictObject({
   if (Boolean(value.receipt_blake3) !== completed || Boolean(value.instance) === completed) {
     ctx.addIssue({ code: "custom", path: ["receipt_blake3"], message: "inconsistent receipt or step identity" });
   }
-  if (Boolean(value.failure_kind) !== failed) {
+  if (Boolean(value.failure_kind) !== failed ||
+      (value.failure_kind === "validation_rejected" && value.state !== "validation_failed")) {
     ctx.addIssue({ code: "custom", path: ["failure_kind"], message: "inconsistent failure state" });
   }
   if (Boolean(value.observed_event_id) !== (!waiting && !completed)) {

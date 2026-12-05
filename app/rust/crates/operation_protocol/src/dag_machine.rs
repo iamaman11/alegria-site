@@ -1538,8 +1538,17 @@ mod tests {
             .iter()
             .map(|(_, request)| OwnerValidationResultV1::accepted(request).unwrap())
             .collect::<Vec<_>>();
+        let mut rejected = accepted.clone();
+        rejected[0].accepted = false;
+        assert!(rejected[0].verify_binding(&requests[0].1).is_ok());
+        assert!(rejected[0].verify_success(&requests[0].1).is_err());
+        assert!(matches!(
+            gated.complete_v2_owner_validation(actual_parent.clone(), &rejected),
+            Err(GenericDagError::OwnerPreflightPending)
+        ));
         let mut forged = accepted.clone();
         forged[0].request_hash = "forged-validation-receipt".into();
+        assert!(forged[0].verify_binding(&requests[0].1).is_err());
         assert!(matches!(
             gated.complete_v2_owner_validation(actual_parent.clone(), &forged),
             Err(GenericDagError::OwnerPreflightPending)

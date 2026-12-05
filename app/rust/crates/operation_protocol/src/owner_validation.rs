@@ -243,7 +243,9 @@ impl OwnerValidationResultV1 {
         })
     }
 
-    pub fn verify_success(
+    /// Verify the response belongs to this exact request, regardless of its
+    /// decision. A negative decision remains a refusal, never admission.
+    pub fn verify_binding(
         &self,
         request: &OwnerValidationRequestV1,
     ) -> Result<(), OwnerValidationError> {
@@ -253,8 +255,18 @@ impl OwnerValidationResultV1 {
             || self.operation != request.operation
             || self.owner != request.owner
             || self.contract_hash != request.contract_hash
-            || !self.accepted
         {
+            return Err(OwnerValidationError::InvalidResult);
+        }
+        Ok(())
+    }
+
+    pub fn verify_success(
+        &self,
+        request: &OwnerValidationRequestV1,
+    ) -> Result<(), OwnerValidationError> {
+        self.verify_binding(request)?;
+        if !self.accepted {
             return Err(OwnerValidationError::InvalidResult);
         }
         Ok(())

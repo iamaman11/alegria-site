@@ -24,7 +24,7 @@ use operation_protocol::{
     OperationDagReadEffectAttestationV2, OperationDagReadProgressStepV1,
     OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
     OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, OperationRef,
-    OwnerResultV1, OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
+    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES,
     DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES, DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
     DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
@@ -688,6 +688,25 @@ struct ObservedChild<'a> {
     result: Option<&'a [u8]>,
 }
 
+/// A server ChildCompleted event does not imply a positive owner decision.
+/// Preserve its actual event ID, but never expose untrusted response bytes.
+fn observed_validation_result(
+    event_id: i64,
+    bytes: &[u8],
+    request: &OwnerValidationRequestV1,
+) -> (ChildProgress, Option<OwnerValidationResultV1>) {
+    match serde_json::from_slice::<OwnerValidationResultV1>(bytes) {
+        Ok(result) if result.verify_binding(request).is_ok() => {
+            if result.accepted {
+                (ChildProgress::Completed { event_id }, Some(result))
+            } else {
+                (ChildProgress::Rejected { event_id }, None)
+            }
+        }
+        _ => (ChildProgress::InvalidResult { event_id }, None),
+    }
+}
+
 /// Match only canonical dispatches. Keep server event IDs and a closed phase
 /// enum in the report, never the owner's failure text or payloads.
 fn observed_child<'a>(
@@ -925,25 +944,30 @@ impl DagHistoryReader<'_> {
                 &route.task_queue,
                 &request,
             )?;
-            if let Some(result) = child.result {
-                completed_through = completed_through.max(child.progress.event_id().unwrap_or(0));
-                results.push(serde_json::from_slice::<OwnerValidationResultV1>(result)?);
-            }
+            let validation = if let (ChildProgress::Completed { event_id }, Some(bytes)) =
+                (child.progress, child.result)
+            {
+                let (progress, result) = observed_validation_result(event_id, bytes, &request);
+                if let Some(result) = result {
+                    completed_through = completed_through.max(event_id);
+                    results.push(result);
+                }
+                progress
+            } else {
+                child.progress
+            };
             indices.insert(request.instance.clone(), steps.len());
             steps.push(OperationDagReadProgressStepV1 {
                 instance: request.instance,
                 operation: request.operation,
-                validation: child.progress,
+                validation,
                 execution: ChildProgress::NotObserved,
             });
         }
 
-        if results.len() == steps.len()
-            && machine
-                .complete_v2_owner_validation(self.parent.clone(), &results)
-                .is_ok()
-        {
-            while machine.next_instance().is_some() {
+        if results.len() == steps.len() {
+            machine.complete_v2_owner_validation(self.parent.clone(), &results)?;
+            'waves: while machine.next_instance().is_some() {
                 let wave = machine.next_independent_owner_invocations(self.parent.clone())?;
                 ensure!(!wave.is_empty(), "validated DAG has no ready Child");
                 let mut results = Vec::with_capacity(wave.len());
@@ -963,17 +987,29 @@ impl DagHistoryReader<'_> {
                         "owner Child initiated before validation or dependencies completed"
                     );
                     steps[indices[&dispatch.instance]].execution = child.progress;
-                    if let Some(result) = child.result {
-                        wave_completed_through =
-                            wave_completed_through.max(child.progress.event_id().unwrap_or(0));
-                        results.push(serde_json::from_slice::<OwnerResultV1>(result)?);
+                    if let (ChildProgress::Completed { event_id }, Some(bytes)) =
+                        (child.progress, child.result)
+                    {
+                        let index = indices[&dispatch.instance];
+                        match serde_json::from_slice::<OwnerResultV1>(bytes) {
+                            Ok(result) => {
+                                wave_completed_through = wave_completed_through.max(event_id);
+                                results.push((index, event_id, result));
+                            }
+                            Err(_) => {
+                                steps[index].execution = ChildProgress::InvalidResult { event_id };
+                            }
+                        }
                     }
                 }
                 if results.len() != wave_len {
                     break;
                 }
-                for result in results {
-                    machine.advance_owner_result(result)?;
+                for (index, event_id, result) in results {
+                    if machine.advance_owner_result(result).is_err() {
+                        steps[index].execution = ChildProgress::InvalidResult { event_id };
+                        break 'waves;
+                    }
                 }
                 completed_through = wave_completed_through;
             }
@@ -1395,6 +1431,55 @@ mod tests {
         assert!(!json.contains("payload"));
         assert!(!json.contains("provider_success"));
         assert!(!json.contains("command_bytes"));
+    }
+
+    #[test]
+    fn completed_validation_response_requires_exact_binding_and_positive_decision() {
+        let scope = operation_protocol::RunScope {
+            tenant_id: "tenant-a".into(),
+            run_id: "run-a".into(),
+        };
+        let request = OwnerValidationRequestV1 {
+            schema_revision: operation_protocol::OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                run_id: Uuid::new_v4().to_string(),
+            },
+            scope,
+            plan_hash: "plan-a".into(),
+            instance: "only".into(),
+            operation: OperationRef {
+                id: "acquisition.classify_source_page".into(),
+                revision: 1,
+            },
+            owner: "acquisition".into(),
+            contract_hash: "contract-a".into(),
+            command_bytes: b"{}".to_vec(),
+            input_schemas: BTreeMap::new(),
+            external_inputs: BTreeMap::new(),
+            produced_input_ports: BTreeSet::new(),
+        };
+        let mut result = OwnerValidationResultV1::accepted(&request).unwrap();
+        let event_id = 17;
+        let (progress, accepted) =
+            observed_validation_result(event_id, &serde_json::to_vec(&result).unwrap(), &request);
+        assert_eq!(progress, ChildProgress::Completed { event_id });
+        assert!(accepted.is_some());
+
+        result.accepted = false;
+        let (progress, accepted) =
+            observed_validation_result(event_id, &serde_json::to_vec(&result).unwrap(), &request);
+        assert_eq!(progress, ChildProgress::Rejected { event_id });
+        assert!(accepted.is_none());
+
+        result.request_hash = "forged".into();
+        let (progress, accepted) =
+            observed_validation_result(event_id, &serde_json::to_vec(&result).unwrap(), &request);
+        assert_eq!(progress, ChildProgress::InvalidResult { event_id });
+        assert!(accepted.is_none());
+        let (progress, accepted) = observed_validation_result(event_id, b"not-json", &request);
+        assert_eq!(progress, ChildProgress::InvalidResult { event_id });
+        assert!(accepted.is_none());
     }
 
     #[test]
