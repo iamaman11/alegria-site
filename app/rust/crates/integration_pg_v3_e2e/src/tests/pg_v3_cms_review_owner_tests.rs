@@ -82,9 +82,24 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
         include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
         include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0016_native_publishing_owner.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
+    // A privileged fixture connection cannot impersonate the independently
+    // issued restricted owner Start. Missing real History/grant stays denied.
+    for operation in ["publishing.render_candidate", "publishing.artifact.materialize",
+        "publishing.release.check", "publishing.release.deliver", "publishing.release.verify",
+        "publishing.release.rollback"] {
+        assert!(sqlx::query_scalar::<_,serde_json::Value>(
+            "SELECT pipeline.require_publishing_start_v1($1,$2,$3,$4,$5)")
+            .bind(Uuid::new_v4()).bind("unattested-parent").bind(b"{}".as_slice())
+            .bind(operation).bind(serde_json::json!({}))
+            .fetch_one(&pg.pool).await.is_err());
+    }
+    eprintln!("CI_PG_PUBLISHING_UNATTESTED_START_DENIED=PASS");
+
 
     let tenant = "native-cms-tenant";
     let context = "native-cms-context";

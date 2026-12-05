@@ -184,18 +184,6 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
             VALUES ('native-cms-old','native-cms-page','native-cms-brief',1,'Old','truth-old','publish_ready','{}'),
                    ('native-cms-draft','native-cms-page','native-cms-brief',2,E'# Review\n\n## Coverage\n\nCurrent\n','truth-2','publish_ready','{}');
     "###).execute(pool).await.unwrap();
-    // A privileged fixture connection cannot impersonate the independently
-    // issued restricted owner Start. Missing real History/grant stays denied.
-    for operation in ["publishing.render_candidate", "publishing.artifact.materialize",
-        "publishing.release.check", "publishing.release.deliver", "publishing.release.verify",
-        "publishing.release.rollback"] {
-        assert!(sqlx::query_scalar::<_,serde_json::Value>(
-            "SELECT pipeline.require_publishing_start_v1($1,$2,$3,$4,$5)")
-            .bind(Uuid::new_v4()).bind("unattested-parent").bind(b"{}".as_slice())
-            .bind(operation).bind(serde_json::json!({}))
-            .fetch_one(pool).await.is_err());
-    }
-    eprintln!("CI_PG_PUBLISHING_UNATTESTED_START_DENIED=PASS");
     // Real normalized wire DTO; still a private SQL transaction test.
     let draft: EditorialDraftInputV1 = serde_json::from_slice(
         br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"{\"@type\":\"Article\"}","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,

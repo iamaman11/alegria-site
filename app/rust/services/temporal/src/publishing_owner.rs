@@ -6,22 +6,21 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use infrastructure::adapters::sqlx_seo_cms_adapter::{
-    execute_native_publication_runtime, execute_native_publishing_admission_in_tx,
-    CloudflareStaticDelivery,
+use infrastructure::adapters::publishing_owner_adapter::{
+    PublishingOwnerAdapter, PublishingOwnerDecision, PublishingOwnerError,
 };
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    PinnedOwnerRouteV1, TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
+    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TemporalExecutionIdentityV4,
+    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::publishing_operations::{
     prepare_publishing_effect_invocation, publishing_effect_contracts,
-    publishing_effect_owner_schemas, publishing_start_source_bytes,
-    validate_publishing_effect_request, PublishingFailureV1, PublishingStartAuthorityV1,
+    publishing_effect_owner_schemas, validate_publishing_effect_request, PublishingFailureV1,
 };
-use sqlx::{types::Json, PgPool};
+use serde::Serialize;
 use temporalio_client::{Client, WorkflowHistory};
 use temporalio_macros::{activities, workflow, workflow_methods};
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
@@ -68,23 +67,48 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
     })
 }
 
+#[derive(Serialize)]
+struct ParameterSchema {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(rename = "additionalProperties")]
+    additional_properties: bool,
+}
+
+#[derive(Serialize)]
+struct CatalogEntry {
+    route: PinnedOwnerRouteV1,
+    owner_schema: PinnedOwnerOperationSchemaV3,
+    contract: OperationContract,
+    parameter_schema: ParameterSchema,
+}
+
+#[derive(Serialize)]
+struct Catalog {
+    schema_revision: u16,
+    entries: Vec<CatalogEntry>,
+}
+
 fn export_catalog(build: &str) -> Result<String> {
     let schemas = publishing_effect_owner_schemas()?;
     let entries = publishing_effect_contracts()
         .into_iter()
         .map(|contract| {
-            Ok(serde_json::json!({
-                "route": route(&contract, build)?,
-                "owner_schema": schemas[&contract.reference],
-                "contract": contract,
-                "parameter_schema": {"type": "object", "additionalProperties": false}
-            }))
+            Ok(CatalogEntry {
+                route: route(&contract, build)?,
+                owner_schema: schemas[&contract.reference].clone(),
+                contract,
+                parameter_schema: ParameterSchema {
+                    kind: "object",
+                    additional_properties: false,
+                },
+            })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&serde_json::json!({
-        "schema_revision": 3,
-        "entries": entries
-    }))?)
+    Ok(serde_json::to_string(&Catalog {
+        schema_revision: 3,
+        entries,
+    })?)
 }
 
 fn terminal(failure: PublishingFailureV1) -> ActivityError {
@@ -99,28 +123,21 @@ fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
     ))
 }
 
-fn sql_error(error: sqlx::Error) -> ActivityError {
-    if matches!(
-        error.as_database_error().and_then(|e| e.code()).as_deref(),
-        Some("P0002" | "40001" | "40P01" | "55P03")
-    ) {
-        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            "publishing.authority_pending",
-        )))
-    } else {
-        terminal(PublishingFailureV1::AuthorityMissing)
+fn adapter_error(error: PublishingOwnerError) -> ActivityError {
+    match error {
+        PublishingOwnerError::AuthorityPending => ActivityError::application(
+            ApplicationFailure::new(std::io::Error::other("publishing.authority_pending")),
+        ),
+        PublishingOwnerError::Failure(failure) => terminal(failure),
     }
 }
 
 struct PublishingActivities {
-    authority_pool: PgPool,
-    runtime_pool: PgPool,
+    adapter: PublishingOwnerAdapter,
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
     task_queue: &'static str,
-    root: PathBuf,
-    origin: String,
 }
 
 impl PublishingActivities {
@@ -163,76 +180,27 @@ impl PublishingActivities {
         .await
         .map_err(|_| terminal(F::AuthorityMissing))?;
         let prepared = prepare_publishing_effect_invocation(invocation).map_err(terminal)?;
-        let sources = publishing_start_source_bytes(invocation).map_err(terminal)?;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(F::InvalidInput))?;
-        let mut tx = self.authority_pool.begin().await.map_err(sql_error)?;
-        let (Json(authority), permit, stored, digest): (
-            Json<PublishingStartAuthorityV1>,
-            Option<Uuid>,
-            Option<Vec<u8>>,
-            Option<String>,
-        ) = sqlx::query_as(
-            "SELECT * FROM pipeline.begin_publishing_owner_v1($1,$2,$3,$4,$5,$6,$7)",
-        )
-        .bind(run)
-        .bind(&invocation.parent.run_id)
-        .bind(&execution.run_id)
-        .bind(&checked.execution_key)
-        .bind(observed.parent_start_bytes())
-        .bind(checked.operation.id.as_str())
-        .bind(Json(sources))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(sql_error)?;
-        authority.verify(invocation).map_err(terminal)?;
-        tx.commit().await.map_err(sql_error)?;
-        let permit = match (permit, stored, digest) {
-            (Some(permit), None, None) if !permit.is_nil() => permit,
-            (None, Some(bytes), Some(expected)) => {
-                let actual = self.digest(&bytes).await?;
-                if actual != expected {
-                    return Err(terminal(F::ContentMismatch));
-                }
-                let result: OwnerResultV1 =
-                    serde_json::from_slice(&bytes).map_err(|_| terminal(F::ContentMismatch))?;
+        let decision = self
+            .adapter
+            .begin(run, invocation, &execution, observed.parent_start_bytes())
+            .await
+            .map_err(adapter_error)?;
+        let (authority, permit) = match decision {
+            PublishingOwnerDecision::First(authority, permit) => (authority, permit),
+            PublishingOwnerDecision::Confirmed(result) => {
                 result
                     .verify_integrity(checked, &self.routes)
                     .map_err(|_| terminal(F::IdentityMismatch))?;
-                return Ok(result);
+                return Ok(*result);
             }
-            // Ambiguous effect attempt: never silently issue another upload.
-            _ => return Err(terminal(F::DeliveryUnavailable)),
+            PublishingOwnerDecision::Uncertain => return Err(terminal(F::DeliveryUnavailable)),
         };
-        let output = if self.task_queue == ADMISSION_QUEUE {
-            let mut effect_tx = self.runtime_pool.begin().await.map_err(sql_error)?;
-            let output = execute_native_publishing_admission_in_tx(
-                &mut effect_tx,
-                &authority.tenant_id,
-                &authority.context_key,
-                &self.origin,
-                &self.root,
-                prepared,
-            )
+        let output = self
+            .adapter
+            .execute(run, &authority, &checked.operation, prepared)
             .await
-            .map_err(terminal)?;
-            // Reject invalid or oversized result before committing PostgreSQL.
-            output.encode(&checked.operation).map_err(terminal)?;
-            effect_tx.commit().await.map_err(sql_error)?;
-            output
-        } else {
-            execute_native_publication_runtime(
-                &self.runtime_pool,
-                &authority.tenant_id,
-                &authority.context_key,
-                &self.origin,
-                &self.root,
-                run,
-                prepared,
-                &CloudflareStaticDelivery,
-            )
-            .await
-            .map_err(terminal)?
-        };
+            .map_err(adapter_error)?;
         let (port, payload) = output.encode(&checked.operation).map_err(terminal)?;
         let schema = operation
             .outputs
@@ -264,31 +232,11 @@ impl PublishingActivities {
         result
             .verify_integrity(checked, &self.routes)
             .map_err(|_| terminal(F::IdentityMismatch))?;
-        let bytes = serde_json::to_vec(&result).map_err(|_| terminal(F::ContentMismatch))?;
-        let expected = self.digest(&bytes).await?;
-        let mut confirmation = self.authority_pool.begin().await.map_err(sql_error)?;
-        let actual: String =
-            sqlx::query_scalar("SELECT pipeline.confirm_publishing_owner_v1($1,$2,$3,$4)")
-                .bind(run)
-                .bind(&checked.execution_key)
-                .bind(permit)
-                .bind(bytes)
-                .fetch_one(&mut *confirmation)
-                .await
-                .map_err(sql_error)?;
-        if actual != expected {
-            return Err(terminal(F::ContentMismatch));
-        }
-        confirmation.commit().await.map_err(sql_error)?;
-        Ok(result)
-    }
-
-    async fn digest(&self, bytes: &[u8]) -> Result<String, ActivityError> {
-        sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(bytes)
-            .fetch_one(&self.authority_pool)
+        self.adapter
+            .confirm(run, &checked.execution_key, permit, &result)
             .await
-            .map_err(sql_error)
+            .map_err(adapter_error)?;
+        Ok(result)
     }
 }
 
@@ -387,46 +335,7 @@ async fn run_worker(task_queue: &'static str) -> Result<()> {
         );
         bundle.verify_caller_schema(&contract.reference, &schemas[&contract.reference])?;
     }
-    let root = PathBuf::from(
-        std::env::var_os("SEO_STATIC_RELEASE_ROOT").context("release root required")?,
-    );
-    let root_meta = std::fs::symlink_metadata(&root)?;
-    ensure!(
-        root.is_absolute() && root_meta.is_dir() && !root_meta.file_type().is_symlink(),
-        "invalid immutable release root"
-    );
-    let origin = std::env::var("SEO_STATIC_BASE_URL")?;
-    let dsn_file = std::env::var_os("PUBLISHING_AUTHORITY_DATABASE_URL_FILE")
-        .context("independent authority DSN file required")?;
-    let dsn = std::fs::read_to_string(dsn_file).context("read Publishing authority DSN")?;
-    let authority_pool = PgPool::connect(dsn.trim_end_matches(['\r', '\n']))
-        .await
-        .map_err(|_| anyhow::anyhow!("Publishing authority database unavailable"))?;
-    let rights: bool = sqlx::query_scalar(
-        "SELECT pipeline.one_step_is_separate_login_v1()
-          AND has_function_privilege(current_user,'pipeline.begin_publishing_owner_v1(uuid,text,text,text,bytea,text,jsonb)','EXECUTE')
-          AND has_function_privilege(current_user,'pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea)','EXECUTE')
-          AND NOT has_any_column_privilege(current_user,'pipeline.publishing_owner_attempts_v1','SELECT')
-          AND NOT has_any_column_privilege(current_user,'pipeline.publishing_owner_results_v1','SELECT')
-          AND NOT has_any_column_privilege(current_user,'pipeline.cms_review_receipts_v1','SELECT')",
-    ).fetch_one(&authority_pool).await?;
-    ensure!(
-        rights,
-        "restricted Publishing authority role not provisioned"
-    );
-    let runtime_pool = PgPool::connect(&std::env::var("DATABASE_URL")?)
-        .await
-        .map_err(|_| anyhow::anyhow!("Publishing runtime database unavailable"))?;
-    let authority_login: String = sqlx::query_scalar("SELECT session_user::text")
-        .fetch_one(&authority_pool)
-        .await?;
-    let runtime_login: String = sqlx::query_scalar("SELECT session_user::text")
-        .fetch_one(&runtime_pool)
-        .await?;
-    ensure!(
-        authority_login != runtime_login,
-        "Publishing authority must be separate from trusted runtime"
-    );
+    let adapter = PublishingOwnerAdapter::from_env().await?;
     let endpoint = std::env::var("TEMPORAL_URL")?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     let runtime = Runtime::from_current_tokio(
@@ -442,14 +351,11 @@ async fn run_worker(task_queue: &'static str) -> Result<()> {
     .await?;
     let mut options = WorkerOptions::new(task_queue)
         .register_activities(PublishingActivities {
-            authority_pool,
-            runtime_pool,
+            adapter,
             client: client.clone(),
             namespace,
             routes: bundle.routes,
             task_queue,
-            root,
-            origin,
         })
         .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
