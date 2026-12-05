@@ -660,7 +660,7 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
     let context = "native-cms-context";
     let page = "native-cms-page";
     let document = editorial_core::cms_review_contracts::cms_document_id(page);
-    let mut previous: Option<ReleaseVerificationV1> = None;
+    let mut previous: Option<(ReleaseVerificationV1, String)> = None;
     for ordinal in 1..=2 {
         let draft_key = format!("native-cms-draft-{ordinal}");
         let revision_id = format!("native-cms-revision-{ordinal}");
@@ -716,6 +716,10 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
             &mut tx,tenant,context,origin,&approved.0,
         ).await.unwrap();
         tx.commit().await.unwrap();
+        let canonical_route = rendered.pages.iter()
+            .find(|entry| entry.relative_path == "review/index.html")
+            .expect("canonical rendered review page")
+            .canonical_url_path.clone();
         let artifact = cms::materialize_publishing_candidate(&root,&rendered).unwrap();
         let preview = ValidatePublishingPreview::evaluate(&artifact).unwrap();
         let check = ReleaseCheckInputV1 {approved:approved.0,artifact:artifact.clone(),preview};
@@ -768,7 +772,8 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
         assert_eq!(repeated,proof);
         assert_eq!(transport.deployments.load(Ordering::SeqCst),ordinal as usize);
 
-        if let Some(first) = previous.take() {
+        if let Some((first, first_route)) = previous.take() {
+            assert_eq!(canonical_route,first_route);
             let rollback = ReleaseRollbackInputV1 {delivery,previous:first.clone()};
             let mut forged = rollback.clone();
             forged.previous.release.verification_key = "forged-verification".into();
@@ -797,11 +802,11 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
                 (SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_rolled_back')")
                 .bind(page).fetch_one(pool).await.unwrap();
             assert_eq!(counts,(2,1));
-            let html = transport.read_page("/review/").await;
+            let html = transport.read_page(&first_route).await;
             assert!(html.contains("Current release 1"));
             assert!(!html.contains("Current release 2"));
         } else {
-            previous = Some(proof);
+            previous = Some((proof, canonical_route));
         }
     }
     server.abort();
