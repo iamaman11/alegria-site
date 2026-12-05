@@ -127,7 +127,8 @@ mod tests {
         child_id: &str,
     ) -> Vec<u8> {
         use operation_protocol::{
-            owner_validation_child_workflow_id_v1, OwnerValidationRequestV1, OwnerValidationResultV1,
+            owner_validation_child_workflow_id_v1, OwnerValidationRequestV1,
+            OwnerValidationResultV1,
         };
         use temporalio_common::data_converters::PayloadConverter;
 
@@ -149,8 +150,7 @@ mod tests {
         assert_eq!(starts.len(), 1);
         let payloads = &starts[0].input.as_ref().unwrap().payloads;
         assert_eq!(payloads.len(), 1);
-        let request: OwnerValidationRequestV1 =
-            serde_json::from_slice(&payloads[0].data).unwrap();
+        let request: OwnerValidationRequestV1 = serde_json::from_slice(&payloads[0].data).unwrap();
         request.verify_against_run(run).unwrap();
         assert_eq!(request.parent.run_id, parent_run);
         assert_eq!(
