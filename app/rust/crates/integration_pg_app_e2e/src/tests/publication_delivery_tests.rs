@@ -44,7 +44,7 @@ mod publication_http_fixture {
 
     pub(super) struct ControlledDelivery {
         pub(super) base_url: String,
-        expected_origin: String,
+        expected_origin: reqwest::Url,
         http: Arc<PublicHttpState>,
         fault: Mutex<Option<Fault>>,
         pub(super) deployments: AtomicUsize,
@@ -144,7 +144,9 @@ mod publication_http_fixture {
         ) -> Result<(), ReleaseDeliveryError> {
             let parsed = reqwest::Url::parse(origin)
                 .map_err(|err| Self::error(ReleaseDeliveryStage::Readback, &err.to_string()))?;
-            if parsed.scheme() != "https" || origin != self.expected_origin {
+            // URL parsing canonicalizes a bare HTTPS origin with a root slash.
+            // Compare the entire normalized URL, not a raw string or only the host.
+            if parsed.scheme() != "https" || parsed != self.expected_origin {
                 return Err(Self::error(
                     ReleaseDeliveryStage::Readback,
                     "unexpected public origin",
@@ -200,7 +202,7 @@ mod publication_http_fixture {
         });
         let delivery = ControlledDelivery {
             base_url: base_url.clone(),
-            expected_origin: expected_origin.to_owned(),
+            expected_origin: reqwest::Url::parse(expected_origin).expect("valid fixture origin"),
             http,
             fault: Mutex::new(None),
             deployments: AtomicUsize::new(0),
@@ -395,7 +397,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
         persist_finalize_publish_output_with_delivery(pool, &first, &planned, &delivery)
             .await
             .unwrap();
-    assert_eq!(published.verdict, "published");
+    assert_eq!(published.verdict, "published", "publication blocked: {:?}", published.blocking_reasons);
     assert_eq!(
         reqwest::get(&base_url).await.unwrap().text().await.unwrap(),
         "release-1"
@@ -445,7 +447,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
         persist_finalize_publish_output_with_delivery(pool, &second, &planned, &delivery)
             .await
             .unwrap();
-    assert_eq!(published.verdict, "published");
+    assert_eq!(published.verdict, "published", "publication blocked: {:?}", published.blocking_reasons);
     assert_eq!(
         reqwest::get(&base_url).await.unwrap().text().await.unwrap(),
         "release-2"
