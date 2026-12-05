@@ -26,7 +26,7 @@ BASE = "b" * 40
 JOBS = (
     "impact",
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
-    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners",
+    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness", "rust-e2e-qdrant-effects-binaries",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness",
@@ -302,7 +302,7 @@ class PrSelectedOwnersGateTests(unittest.TestCase):
 
     def test_missing_owner_or_wrong_sha_fails_closed(self) -> None:
         for params in ({"omitted": "stack-storage-graph"}, {"omitted": "rust-e2e-pure-owners"},
-                       {"omitted": "rust-e2e-effect-owners"}, {"wrong_sha": True}):
+                       {"omitted": "rust-e2e-effect-owners"}, {"omitted": "rust-workspace-services"}, {"wrong_sha": True}):
             with self.subTest(params=params):
                 ok, message = execute_pr_gate([], **params)
                 self.assertFalse(ok)
@@ -312,6 +312,7 @@ class PrSelectedOwnersGateTests(unittest.TestCase):
         for selected, wrong in [(["architecture-and-rust"], "architecture-and-rust"),
                                 (["rust-e2e-pure-owners"], "rust-e2e-pure-owners"),
                                 (["rust-e2e-effect-owners"], "rust-e2e-effect-owners"),
+                                (["rust-workspace-services"], "rust-workspace-services"),
                                 ([], "cloudflare-static-build")]:
             with self.subTest(wrong=wrong):
                 ok, message = execute_pr_gate(selected, wrong_status=wrong)

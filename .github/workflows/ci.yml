@@ -2646,6 +2646,76 @@ jobs:
           docker compose logs --tail=100 postgres pgbouncer neo4j qdrant || true
           docker compose down -v --remove-orphans
 
+  rust-workspace-services:
+    needs: impact
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-workspace-services') && needs.impact.outputs.cargo_scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "on"
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+      SCCACHE_ERROR_LOG: /tmp/sccache-services-errors.log
+      SCCACHE_LOG: sccache::server=debug
+      RUSTC_WRAPPER: sccache
+      SQLX_OFFLINE: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact source and impact plan
+        env:
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
+      - name: Install native Rust test tools
+        run: bash automation/install_ci_native_tools.sh ripgrep protoc
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.1"
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.16.0"
+      - name: Authorize read-only Rust object cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const url = process.env.ACTIONS_RESULTS_URL;
+            const token = process.env.ACTIONS_RUNTIME_TOKEN;
+            if (!url || !token) {
+              throw new Error('GitHub Actions cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', url);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+      - name: Run exact selected workspace service tests
+        run: python3 automation/run_workspace_tests.py --group services
+      - name: Report Rust cache hits and misses
+        if: always()
+        run: sccache --show-stats
+      - name: Classify Rust cache failures
+        if: always()
+        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+      - name: Preserve Cargo compiler timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-timings-workspace-services
+          path: app/rust/target/cargo-timings/cargo-timing*.html
+          if-no-files-found: ignore
+
   verify:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'verify')
@@ -2734,11 +2804,9 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      # The full-scope Rust tests used to wait for both Python policy phases.
-      # They are independent read-only source checks, so run both owners on
-      # this *same* runner concurrently, still wait and fail for either result.
-      # No extra runner, cache writer or skipped test is introduced.
-      - name: Full workspace Rust tests and both mandatory policy phases
+      # The crate test graph overlaps the read-only policy phases on this
+      # runner; service tests execute independently in their required job.
+      - name: Workspace crate tests and both mandatory policy phases
         if: needs.impact.outputs.cargo_scope == 'full'
         env:
           SQLX_OFFLINE: "true"
@@ -2754,8 +2822,7 @@ jobs:
           policy_pid=$!
           (
             set -euo pipefail
-            cd app/rust
-            cargo test --workspace --locked
+            python3 automation/run_workspace_tests.py --group crates
           ) &
           rust_pid=$!
           wait "$policy_pid"
@@ -2778,6 +2845,14 @@ jobs:
       - name: Classify full-scope Rust cache failures
         if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'
         run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+
+      - name: Preserve Cargo crate compiler timings
+        if: always() && needs.impact.outputs.cargo_scope == 'full'
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-timings-workspace-crates
+          path: app/rust/target/cargo-timings/cargo-timing*.html
+          if-no-files-found: ignore
 
       - name: Upload measured Contracts/Integration phase timings
         if: always()
@@ -2885,6 +2960,7 @@ jobs:
       - stack-temporal-postgres18
       - stack-storage-graph
       - verify
+      - rust-workspace-services
       - windows-operator-smoke
     runs-on: ubuntu-latest
     steps:
@@ -2974,7 +3050,7 @@ jobs:
               "rust-e2e-v3-binaries",
               "product-truth", "rust-security", "cloudflare-static-build",
               "stack-temporal-postgres18",
-              "stack-storage-graph", "verify",
+              "stack-storage-graph", "verify", "rust-workspace-services",
               "Native Windows first-site operator regression", "CI",
           }
           # Matrix job display names, not only their parent job IDs, are

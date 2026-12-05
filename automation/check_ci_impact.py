@@ -27,6 +27,7 @@ from ci_impact import (
 )
 from dev_rust_feedback import commands_for_report
 from run_main_cache_prime import prime_commands_for_report
+from run_workspace_tests import workspace_test_groups, test_command
 from run_scoped_cargo_feedback import require_clean_truth_filter_environment
 
 NONTRUTH_FULL_CI_OWNERS = set(FULL_CI_PR_OWNERS) - {"rust-e2e-truth-harness", "rust-truth-e2e"}
@@ -89,6 +90,28 @@ class ImpactFixtures(unittest.TestCase):
             "temporal_worker": set(),
             "outbox_worker": set(),
         }
+
+    def test_workspace_default_test_groups_cover_every_cargo_member_once(self) -> None:
+        workspace = self.root / "app/rust"
+        metadata = self.cargo_metadata()
+        groups = workspace_test_groups(metadata, workspace)
+        self.assertEqual(set(groups["crates"]) | set(groups["services"]), set(self.owners.values()))
+        self.assertFalse(set(groups["crates"]) & set(groups["services"]))
+        for group, names in groups.items():
+            command = test_command(groups, group)
+            self.assertEqual(command[:4], ["cargo", "test", "--locked", "--timings"])
+            self.assertEqual(command[5::2], names)
+            self.assertNotIn("--lib", command)
+            self.assertNotIn("--no-run", command)
+        with self.assertRaisesRegex(ValueError, "partition incomplete"):
+            workspace_test_groups({**metadata, "workspace_members":
+                                   [*metadata["workspace_members"], "missing"]}, workspace)
+        bad = {**metadata, "packages": [
+            {**metadata["packages"][0], "manifest_path": str(workspace / "unknown/pkg/Cargo.toml")},
+            *metadata["packages"][1:],
+        ]}
+        with self.assertRaisesRegex(ValueError, "unreviewed"):
+            workspace_test_groups(bad, workspace)
 
     def cargo_metadata(self) -> dict:
         # Cargo metadata's target kinds, not a second manually maintained
@@ -1001,7 +1024,7 @@ class ImpactFixtures(unittest.TestCase):
 
     def test_full_only_compiler_handoff_jobs_not_selected_for_scoped_changes(self) -> None:
         full_only = {
-            "rust-e2e-pure-owners", "rust-e2e-effect-owners",
+            "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services",
             "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-pg-app-harness",
             "rust-e2e-temporal-harness", "rust-e2e-truth-harness", "rust-e2e-pg-harness",
             "rust-e2e-outbox-harness", "rust-e2e-legacy-binaries", "rust-e2e-v3-binaries",

@@ -422,3 +422,17 @@ only for the effect producer; the modern Temporal and PG effect matrices
 still wait for both producers because GitHub needs applies to a whole job,
 not its matrix entries. Measure before further consumer partitioning.
 No claim of a three-minute CI until the exact full run is accepted.
+
+### Full workspace default test graph partition
+
+Accepted #1323: 356s, architecture 31s, pure 122s, effects 175s;
+Verify 311s (Cargo test compile 268s). Split default package tests into
+existing crates and services directory owners. Both derive the complete
+partition from locked Cargo metadata, reject unknown locations, duplicate
+or omitted packages, and execute all default test target kinds for their
+selected packages with no test-name or target filters. The two Cargo
+resolutions intentionally no longer unify all workspace default features.
+The explicit comprehensive workflow retains the original workspace-wide
+feature-unified test command. Compare actual test counts and timings before
+accepting the new full CI shape; Cargo timing reports are retained for both
+package groups. No new application packages or cache writers.
