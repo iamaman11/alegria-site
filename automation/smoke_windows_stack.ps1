@@ -622,7 +622,7 @@ if ($verifyPos -lt 0 -or $archiveVerifyPos -lt 0 -or
     [regex]::Matches($imageSource, '--source-digest').Count -lt 2 -or
     [regex]::Matches($imageSource, '--source-ref').Count -lt 2 -or
     [regex]::Matches($imageSource, '--deny-self-hosted-runners').Count -lt 2) {
-    throw 'No-op or Docker load may not bypass independent signed archive + six image-ID manifest provenance'
+    throw 'No-op or Docker load may not bypass independent signed archive + complete image-ID manifest provenance'
 }
 $mutexAcquirePos = $imageSource.IndexOf("[System.Threading.Mutex]::new(`$false, 'Global\AlegriaSiteArchitectImageImport')")
 $cacheLookupPos = $imageSource.IndexOf('$destination = Join-Path $downloadRoot')
@@ -637,7 +637,7 @@ if ($mutexAcquirePos -lt 0 -or $cacheLookupPos -le $mutexAcquirePos -or
 }
 $imageVerifySource = [IO.File]::ReadAllText(
     (Join-Path $PSScriptRoot '../infra/local/windows_site_architect_image_verify.ps1'))
-foreach ($required in @('schema_revision -ne 2',
+foreach ($required in @('schema_revision -ne 3',
         'archive_sha256 -cne $actualDigest', 'image_id -cnotmatch',
         'Get-FileHash', 'sha256')) {
     if (-not $imageVerifySource.Contains($required)) {
@@ -649,7 +649,7 @@ $archiveAttestationStep = '(?m)^      - name: Attest exact image archive provena
 $manifestAttestationStep = '(?m)^      - name: Attest exact siteArchitect image identity manifest\r?\n        uses: actions/attest@v4\r?\n        with:\r?\n          subject-path: .*manifest\.json\s*$'
 $savePos = $ciWorkflow.IndexOf('docker save "${tags[@]}"')
 $archiveDigestPos = $ciWorkflow.IndexOf("manifest['archive_sha256'] = os.environ['ARCHIVE_SHA']")
-$manifestSchemaPos = $ciWorkflow.IndexOf("manifest['schema_revision'] = 2")
+$manifestSchemaPos = $ciWorkflow.IndexOf("manifest['schema_revision'] = 3")
 $signArchivePos = $ciWorkflow.IndexOf('name: Attest exact image archive provenance')
 $signManifestPos = $ciWorkflow.IndexOf('name: Attest exact siteArchitect image identity manifest')
 $uploadPos = $ciWorkflow.IndexOf('name: Upload attested siteArchitect runtime images')
