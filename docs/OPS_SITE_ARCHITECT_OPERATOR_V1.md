@@ -546,3 +546,19 @@ Temporal Start нельзя повторять запрос: нужно свер
 - Доверенная регистрация доступных provider operations у их реальных владельцев. Отдельно `available to compose` и `ready to execute`.
 - Старт **прошедшего admission** рецепта через существующий Temporal путь, сравнение реальных run_id и метрик качества/спроса, инструментальные evidence/trace.
 - Простое представление: «Инструменты → Рецепт → Проверить → Запустить → Сравнить»; скрыть технические хеши до раскрытия диагностики.
+
+### Knowledge Vector: independent admitted Start without provider credentials
+
+The existing native vector owner must be able to validate its typed contract
+and report a precise known no-send failure when the Voyage credential is
+absent. It still requires the installed Qdrant endpoint, collection, model
+and tariff configuration, independent PostgreSQL identity, trusted route and
+Temporal History. A missing credential does not grant authorization or
+provide a substitute result. An admitted Start refuses with
+`knowledge.vector_search.transport_unavailable` before the paid attempt is
+claimed. The mandatory test uses no dummy API key; it exercises unadmitted
+and separately admitted native one-node Starts with both Child replays and
+zero paid attempts/receipts. The explicitly authorized ignored positive
+Voyage/Qdrant case retains its real transport, budget and immutable receipt;
+its paid attempt is not automatically executed. No key, endpoint, provider
+or staging mutation was performed in this source cut.

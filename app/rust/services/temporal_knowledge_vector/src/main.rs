@@ -89,7 +89,7 @@ struct InstalledProvider {
     collection: String,
     embedding: ModelTariff,
     rerank: ModelTariff,
-    api_key: String,
+    api_key: Option<String>,
 }
 
 impl InstalledProvider {
@@ -106,11 +106,16 @@ impl InstalledProvider {
             "invalid installed Qdrant endpoint"
         );
         let collection = std::env::var("KNOWLEDGE_VECTOR_COLLECTION")?;
-        let api_key = std::env::var("KNOWLEDGE_VECTOR_VOYAGE_API_KEY")?;
+        let api_key = match std::env::var("KNOWLEDGE_VECTOR_VOYAGE_API_KEY") {
+            Ok(value) if !value.is_empty() => Some(value),
+            Ok(_) | Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error.into()),
+        };
         ensure!(
             !collection.trim().is_empty()
-                && !api_key.is_empty()
-                && !api_key.chars().any(|c| c.is_control() || c.is_whitespace()),
+                && api_key.as_ref().is_none_or(|key| {
+                    key.len() <= 8192 && !key.chars().any(|c| c.is_control() || c.is_whitespace())
+                }),
             "invalid installed vector provider configuration"
         );
         Ok(Self {
@@ -134,14 +139,14 @@ impl InstalledProvider {
         })
     }
 
-    fn config(&self) -> SearchConfig<'_> {
-        SearchConfig {
+    fn config(&self) -> Option<SearchConfig<'_>> {
+        Some(SearchConfig {
             qdrant_url: &self.qdrant_url,
             collection: &self.collection,
             embedding_model: &self.embedding.model,
             rerank_model: &self.rerank.model,
-            voyage_api_key: &self.api_key,
-        }
+            voyage_api_key: self.api_key.as_deref()?,
+        })
     }
 }
 
@@ -385,6 +390,13 @@ impl VectorActivities {
         let budget = admission
             .verify(&prepared, &invocation.command_bytes, &self.provider)
             .map_err(|_| terminal("knowledge.vector_search.admission_mismatch"))?;
+        // A missing credential is a known no-send failure, not an uncertain
+        // paid effect. Validate History and admission first, but do not claim
+        // the irreversible dispatch until a transport is configured.
+        let provider_config = self
+            .provider
+            .config()
+            .ok_or_else(|| terminal("knowledge.vector_search.transport_unavailable"))?;
         let mut tx = self.pool.begin().await.map_err(read_error)?;
         let begin: BeginResult = sqlx::query_as(
             "SELECT * FROM pipeline.begin_knowledge_vector_v1($1,$2,$3,$4,$5,$6,$7,$8)",
@@ -442,10 +454,9 @@ impl VectorActivities {
                 self.result(invocation, &admission, bytes, &usage, &sha)
             }
             SendDecision::First(permit) => {
-                let metered =
-                    execute_admitted_search(prepared.query(), &self.provider.config(), &budget)
-                        .await
-                        .map_err(|_| terminal("knowledge.vector_search.outcome_unknown"))?;
+                let metered = execute_admitted_search(prepared.query(), &provider_config, &budget)
+                    .await
+                    .map_err(|_| terminal("knowledge.vector_search.outcome_unknown"))?;
                 let bytes = encode_candidate_matches(prepared.query(), &metered.matches)
                     .map_err(|_| terminal("knowledge.vector_search.result_invalid"))?;
                 let usage = budget
@@ -567,8 +578,9 @@ async fn run_worker() -> Result<()> {
         "installed knowledge vector route mismatch"
     );
     bundle.verify_caller_schema(&contract.reference, &knowledge_vector_owner_schema()?)?;
-    // The deployment must inject these secrets only into this dedicated
-    // worker's process. No caller/plan or catalog contains credentials.
+    // The deployment injects any provider secret only into this dedicated
+    // worker. A missing credential allows ValidateOnly and a diagnostic
+    // refusal, never a paid claim. No caller/plan/catalog contains secrets.
     let dsn =
         std::env::var("KNOWLEDGE_VECTOR_DATABASE_URL").context("independent owner DSN required")?;
     let provider = InstalledProvider::from_env()?;
@@ -687,6 +699,28 @@ mod tests {
         }
         .decide()
         .is_err());
+    }
+
+    #[test]
+    fn absent_credential_has_no_provider_transport() {
+        let tariff = ModelTariff {
+            model: "fixture-model".into(),
+            max_tokens_per_request: 100,
+            usd_micros_per_million_tokens: 100_000,
+        };
+        let mut provider = InstalledProvider {
+            qdrant_url: "http://127.0.0.1:1".into(),
+            collection: "fixture-collection".into(),
+            embedding: tariff.clone(),
+            rerank: tariff,
+            api_key: None,
+        };
+        assert!(provider.config().is_none());
+        provider.api_key = Some("unit-test-credential".into());
+        assert_eq!(
+            provider.config().unwrap().voyage_api_key,
+            "unit-test-credential"
+        );
     }
 
     #[test]
