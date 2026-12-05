@@ -276,7 +276,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
                 if a.workflow_id.starts_with("alegria-owner-validate-v1-") =>
             {
-                Some(event.event_id)
+                Some((event.event_id, a.workflow_id.as_str()))
             }
             _ => None,
         }).collect::<Vec<_>>();
@@ -290,62 +290,84 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
         }).collect::<Vec<_>>();
         assert_eq!(validations.len(), 1);
         assert_eq!(operations.len(), 1);
-        assert!(validations[0] < operations[0].0);
-        let child = client.get_workflow_handle::<UntypedWorkflow>(operations[0].1.to_owned());
-        let server_history = child
-            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
-            .to_json()
-            .await
-            .expect("server-issued Acquisition Child History for native SDK replay");
-        assert!(server_history.len() > 100);
-        let replay_file = secret("acquisition-owner-server-history", "{}");
-        fs::write(&replay_file, server_history).unwrap();
-        let replay = Command::new(&acquisition_bin)
-            .arg("--replay-history")
-            .arg(&replay_file)
-            .env("WORKER_BUILD_ID", &build_id)
-            .env_remove("DATABASE_URL")
-            .output()
-            .expect("run exact owner binary SDK History replay");
-        fs::remove_file(&replay_file).unwrap();
-        assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
-        assert!(String::from_utf8_lossy(&replay.stdout)
-            .contains("CI_TEMPORAL_ACQUISITION_PURE_OWNER_REPLAY=PASS"));
+        assert!(validations[0].0 < operations[0].0);
+        let owner_result = &result.owner_results[&"one_step".into()];
+        let output_port = run.plan.nodes[0].outputs.keys().next().unwrap();
+        let proof = &result.produced_evidence[&"result".into()];
+        assert_eq!(result.plan_hash, run.plan.hash);
+        assert_eq!(owner_result.outputs[output_port], result.artifacts[&"result".into()]);
+        assert_eq!(proof.child_workflow_id, operations[0].1);
+        assert_eq!(proof.result_hash, operation_protocol::canonical_owner_result_hash(owner_result).unwrap());
+        assert_eq!(proof.receipt_hash, operation_protocol::owner_content_hash(&owner_result.receipt_bytes));
+        assert_eq!(proof.payload_hash, operation_protocol::owner_content_hash(payload));
+        for (_, child_id) in [validations[0], operations[0]] {
+            let child = client.get_workflow_handle::<UntypedWorkflow>(child_id.to_owned());
+            let server_history = child
+                .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .to_json()
+                .await
+                .expect("server-issued Acquisition Child History for native SDK replay");
+            assert!(server_history.len() > 100);
+            let replay_file = secret("acquisition-owner-server-history", "{}");
+            fs::write(&replay_file, server_history).unwrap();
+            let replay = Command::new(&acquisition_bin)
+                .arg("--replay-history")
+                .arg(&replay_file)
+                .env("WORKER_BUILD_ID", &build_id)
+                .env_remove("DATABASE_URL")
+                .output()
+                .expect("run exact owner binary SDK History replay");
+            fs::remove_file(&replay_file).unwrap();
+            assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout)
+                .contains("CI_TEMPORAL_ACQUISITION_PURE_OWNER_REPLAY=PASS"));
+        }
+        gate_a_pure_child_readback(
+            &client, &run.plan.nodes[0].operation, operations[0].1, owner_result,
+        ).await;
     }
 
     eprintln!("CI_TEMPORAL_ACQUISITION_PDF_PARSE_AND_REPLAY=PASS");
 
     // Negative owner proof: an unknown top-level DTO field is rejected by
     // the real ValidateOnly Child before the first executable owner Child.
-    let (invalid, _) = acquisition_native_v2_case(
-        ClassifySourcePage::contract(),
-        br#"{"url":"https://example.test","title":"Content","raw_text":"ok","owner_override":true}"#.to_vec(),
-        &build_id,
-    );
-    let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
-    let denied = client.start_workflow(
-        UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
-        RawValue::from_value(&invalid, &PayloadConverter::serde_json()),
-        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, invalid_id).build(),
-    ).await.expect("start invalid native Acquisition DTO on disposable Temporal");
-    let rejected = timeout(
-        Duration::from_secs(90),
-        denied.get_result(WorkflowGetResultOptions::default()),
-    ).await.expect("invalid DTO must be denied, not remain running");
-    assert!(rejected.is_err(), "unknown field must fail in owner ValidateOnly");
-    let denied_history = denied.fetch_history(
-        WorkflowFetchHistoryOptions::builder().build()
-    ).into_events().await.unwrap();
-    assert_eq!(denied_history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-validate-v1-")
-    )).count(), 1);
-    assert_eq!(denied_history.iter().filter(|event| matches!(
-        &event.attributes,
-        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
-            if a.workflow_id.starts_with("alegria-owner-operation-v2-")
-    )).count(), 0, "invalid DTO must never reach executable owner Child");
+    for (contract, payload) in [
+        (ClassifySourcePage::contract(), br#"{"url":"https://example.test","title":"Content","raw_text":"ok","owner_override":true}"#.as_slice()),
+        (EvaluateDomBlocks::contract(), br#"{"blocks":true}"#.as_slice()),
+        (SectionHtml::contract(), br#"{"url":"https://example.test/fees","html":true}"#.as_slice()),
+        (ParsePdf::contract(), b"null".as_slice()),
+    ] {
+        let (invalid, _) = acquisition_native_v2_case(contract, payload.to_vec(), &build_id);
+        let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
+        let denied = client.start_workflow(
+            UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&invalid, &PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, invalid_id).build(),
+        ).await.expect("start invalid native Acquisition DTO on disposable Temporal");
+        let rejected = timeout(
+            Duration::from_secs(90),
+            denied.get_result(WorkflowGetResultOptions::default()),
+        ).await.expect("invalid DTO must be denied, not remain running");
+        assert!(rejected.is_err(), "unknown field must fail in owner ValidateOnly");
+        let denied_history = denied.fetch_history(
+            WorkflowFetchHistoryOptions::builder().build()
+        ).into_events().await.unwrap();
+        assert_eq!(denied_history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-validate-v1-")
+        )).count(), 1);
+        assert_eq!(denied_history.iter().filter(|event| matches!(
+            &event.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-operation-v2-")
+        )).count(), 0, "invalid DTO must never reach executable owner Child");
+        assert!(denied_history.iter().any(|event| matches!(
+            &event.attributes,
+            Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
+        )));
+        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation);
+    }
 }
 
 /// An operator-only Start needs TWO authorities absent from the direct

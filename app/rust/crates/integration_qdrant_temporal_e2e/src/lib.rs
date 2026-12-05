@@ -74,6 +74,47 @@ mod tests {
         path
     }
 
+    // CI evidence only: independently read the native executable Child.
+    // Pure fixture evidence does not attest a deployed user or provider effect.
+    async fn gate_a_pure_child_readback(
+        client: &Client,
+        operation: &operation_protocol::OperationRef,
+        child_id: &str,
+        expected: &operation_protocol::OwnerResultV1,
+    ) {
+        let child = client.get_workflow_handle::<UntypedWorkflow>(child_id.to_owned());
+        let completed = timeout(
+            Duration::from_secs(90),
+            child.get_result(WorkflowGetResultOptions::default()),
+        )
+        .await
+        .expect("independent owner result readback timed out")
+        .expect("independent owner result readback failed");
+        let actual: operation_protocol::OwnerResultV1 =
+            completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(
+            operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+            operation_protocol::canonical_owner_result_hash(expected).unwrap(),
+            "{} owner result differs from the native Child",
+            operation.id.as_str()
+        );
+        assert!(!actual.receipt_bytes.is_empty());
+        assert_eq!(actual.receipt_bytes, expected.receipt_bytes);
+        eprintln!(
+            "CI_GATE_A_OPERATION={}@{} evidence=one_node_typed_result_child_readback_both_replays",
+            operation.id.as_str(),
+            operation.revision
+        );
+    }
+
+    fn gate_a_invalid_input_refused(operation: &operation_protocol::OperationRef) {
+        eprintln!(
+            "CI_GATE_A_OPERATION={}@{} evidence=invalid_input_validate_only_no_execution",
+            operation.id.as_str(),
+            operation.revision
+        );
+    }
+
     struct ScopedEnvironment {
         old: Vec<(String, Option<std::ffi::OsString>)>,
     }

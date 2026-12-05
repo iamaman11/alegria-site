@@ -637,6 +637,15 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 );
             }
         }
+        if index == 0 {
+            gate_a_pure_child_readback(
+                &client,
+                &spans_contract.reference,
+                &proof.child_workflow_id,
+                &result.owner_results[&"extract".into()],
+            )
+            .await;
+        }
         if index == 1 {
             // Replay an authentic canonical invocation under its genuine child
             // workflow ID as a new *direct* execution. The invocation and key
@@ -903,6 +912,41 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
             Some(serde_json::to_vec(&ExtractCommercialSignals::evaluate(&commercial_input)).unwrap()),
             "alegria-commercial-signal-pure-owner-v1",
             Some("commercial_signals"),
+        ),
+        (
+            LayerRoute::contract().reference,
+            b"null".to_vec(),
+            None,
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            EntitySpans::contract().reference,
+            b"null".to_vec(),
+            None,
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            CanonicalizeMentions::contract().reference,
+            b"null".to_vec(),
+            None,
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            EditorialTopics::contract().reference,
+            b"null".to_vec(),
+            None,
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ),
+        (
+            OperationalEntities::contract().reference,
+            b"null".to_vec(),
+            None,
+            "alegria-semantic-pure-owner-v1",
+            None,
         ),
         // Wrong signal DTO: ValidateOnly must fail before a semantic Child
         // can execute, even though the payload is syntactically valid JSON.
@@ -1178,6 +1222,12 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
             let proof = &receipt.produced_evidence[&"result".into()];
             assert_eq!(proof.child_workflow_id, executions[0].1.workflow_id);
             assert_eq!(proof.payload_hash, owner_content_hash(&expected));
+            let owner_result = &receipt.owner_results[&"only".into()];
+            assert_eq!(proof.receipt_hash, owner_content_hash(&owner_result.receipt_bytes));
+            assert_eq!(
+                proof.result_hash,
+                operation_protocol::canonical_owner_result_hash(owner_result).unwrap()
+            );
             if operation.id.as_str() == "knowledge.canonical_enrich" {
                 eprintln!("CI_TEMPORAL_KNOWLEDGE_ENRICH_INDEPENDENT=PASS");
             }
@@ -1212,13 +1262,22 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                     String::from_utf8_lossy(&replay.stderr)
                 );
             }
+            gate_a_pure_child_readback(
+                &client,
+                &operation,
+                &proof.child_workflow_id,
+                owner_result,
+            )
+            .await;
         } else {
             assert!(completed.is_err(), "wrong DTO must not execute");
             assert!(executions.is_empty(), "wrong DTO cannot reach owner execution");
             assert!(events.iter().any(|event| matches!(
                 &event.attributes,
-                Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
+                Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(a))
+                    if a.initiated_event_id == validation[0].0
             )));
+            gate_a_invalid_input_refused(&operation);
         }
     }
 }
