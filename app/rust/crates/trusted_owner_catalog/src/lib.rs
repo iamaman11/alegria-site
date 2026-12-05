@@ -1009,25 +1009,16 @@ mod tests {
         assert_eq!(report.operations.len(), 2);
         assert!(report.operations.iter().all(|row| row.route_declared));
         assert!(assemble_v3_owner_catalog(&[bytes(&a)], &expected, build).is_err());
+        assert!(assemble_v3_owner_catalog(&[bytes(&a), bytes(&a)], &expected, build).is_err());
         assert!(
-            assemble_v3_owner_catalog(&[bytes(&a), bytes(&a)], &expected, build).is_err()
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&b)], &expected[..1], build,).is_err()
         );
-        assert!(assemble_v3_owner_catalog(
-            &[bytes(&a), bytes(&b)],
-            &expected[..1],
-            build,
-        )
-        .is_err());
         let mut wrong = b.clone();
         wrong["entries"][0]["route"]["build_id"] = json!("f".repeat(40));
-        assert!(
-            assemble_v3_owner_catalog(&[bytes(&a), bytes(&wrong)], &expected, build).is_err()
-        );
+        assert!(assemble_v3_owner_catalog(&[bytes(&a), bytes(&wrong)], &expected, build).is_err());
         let mut forged = b.clone();
         forged["entries"][0]["route"]["contract_hash"] = json!("f".repeat(64));
-        assert!(
-            assemble_v3_owner_catalog(&[bytes(&a), bytes(&forged)], &expected, build).is_err()
-        );
+        assert!(assemble_v3_owner_catalog(&[bytes(&a), bytes(&forged)], &expected, build).is_err());
         let mut missing_schema = b.clone();
         missing_schema["entries"][0]
             .as_object_mut()
@@ -1038,16 +1029,10 @@ mod tests {
                 .is_err()
         );
         let legacy = json!({"schema_revision":2,"entries":b["entries"]});
-        assert!(
-            assemble_v3_owner_catalog(&[bytes(&a), bytes(&legacy)], &expected, build).is_err()
-        );
-        let schema_only = standalone_schema_manifest(
-            second.contract.clone(),
-            pinned_schema(&second.contract),
-        );
-        assert!(
-            assemble_v3_owner_catalog(&[bytes(&a), schema_only], &expected, build).is_err()
-        );
+        assert!(assemble_v3_owner_catalog(&[bytes(&a), bytes(&legacy)], &expected, build).is_err());
+        let schema_only =
+            standalone_schema_manifest(second.contract.clone(), pinned_schema(&second.contract));
+        assert!(assemble_v3_owner_catalog(&[bytes(&a), schema_only], &expected, build).is_err());
     }
 
     fn protobuf_failure_schema(
