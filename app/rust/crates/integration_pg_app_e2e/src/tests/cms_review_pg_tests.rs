@@ -382,6 +382,22 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     let typed: seo_steps::publishing_operations::ReleaseVerificationV1 =
         serde_json::from_value(proof.clone()).unwrap();
     assert_eq!(typed.release.candidate_hash,admission.candidate_hash);
+    let predecessor: Option<String> = sqlx::query_scalar(
+        "SELECT previous_delivery_key FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1")
+        .bind(&delivery_key).fetch_one(pool).await.unwrap();
+    assert!(predecessor.is_none());
+    let rollback_sql = "SELECT * FROM pipeline.require_publishing_rollback_v1($1,$2,$3,$4,$5)";
+    assert!(sqlx::query(rollback_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&proof)
+        .fetch_optional(pool).await.is_err());
+    let mut forged_previous = proof.clone();
+    forged_previous["delivery_key"] = serde_json::json!("9".repeat(64));
+    assert!(sqlx::query(rollback_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&delivery).bind(&forged_previous)
+        .fetch_optional(pool).await.is_err());
+    eprintln!("CI_PG_PUBLISHING_FIRST_DELIVERY_HAS_NO_ROLLBACK_AUTHORITY=PASS");
     assert!(sqlx::query("DELETE FROM pipeline.publishing_verification_receipts_v1")
         .execute(pool).await.is_err());
     eprintln!("CI_PG_PUBLISHING_PRIVATE_DELIVERY_AND_VERIFICATION_RECEIPTS=PASS");
@@ -405,6 +421,42 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind("fixture-run").bind("fixture-outbox-key").bind("a".repeat(64))
         .fetch_one(&mut *tx).await.unwrap();
     assert!(result.1);
+    // Synthetic ledger rows solely to exercise exact predecessor binding,
+    // with no upload and no committed CMS publication.
+    let later_admission = "8".repeat(64);
+    let later_hash = "7".repeat(64);
+    let later_delivery = "6".repeat(64);
+    let mut later = exact.clone();
+    later["admission_key"] = serde_json::json!(later_admission);
+    later["candidate_hash"] = serde_json::json!(later_hash);
+    later["materialization_key"] = serde_json::json!(format!("candidate-{later_hash}"));
+    sqlx::query("INSERT INTO pipeline.publishing_release_admissions_v1(
+        admission_key,tenant_id,context_key,scope_signature,page_node_key,revision_id,
+        origin,candidate_hash,materialization_key,approved_payload,expected_observations,result_payload)
+        SELECT $1,tenant_id,context_key,scope_signature,page_node_key,revision_id,
+            origin,$2,'candidate-'||$2,approved_payload,expected_observations,$3
+        FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$4")
+        .bind(&later_admission).bind(&later_hash).bind(&later).bind(&admission.admission_key)
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.publishing_delivery_attempts_v1(
+        delivery_key,admission_key,origin,publication_run_id,previous_delivery_key)
+        VALUES($1,$2,'https://staging.alegria.by',$3,$4)")
+        .bind(&later_delivery).bind(&later_admission).bind(Uuid::new_v4()).bind(&delivery_key)
+        .execute(&mut *tx).await.unwrap();
+    let later_receipt: serde_json::Value = sqlx::query_scalar(complete_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&later_delivery).bind(&later)
+        .fetch_one(&mut *tx).await.unwrap();
+    let previous: (String,String,String,Uuid,String) = sqlx::query_as(rollback_sql)
+        .bind("native-cms-tenant").bind("native-cms-context")
+        .bind("https://staging.alegria.by").bind(&later_receipt).bind(&proof)
+        .fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(previous.0,"native-cms-page");
+    assert_eq!(previous.1,"native-cms-revision");
+    assert_eq!(previous.2,admission.materialization_key);
+    assert_eq!(previous.3,publication_run);
+    assert_eq!(previous.4,"a".repeat(64));
+    eprintln!("CI_PG_PUBLISHING_EXACT_ROLLBACK_PREDECESSOR=PASS");
     assert!(tx.commit().await.is_err());
     let status: String = sqlx::query_scalar(
         "SELECT revision_status FROM site.cms_page_revisions WHERE revision_id='native-cms-revision'")

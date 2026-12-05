@@ -128,6 +128,7 @@ CREATE TABLE pipeline.publishing_delivery_attempts_v1 (
         REFERENCES pipeline.publishing_release_admissions_v1(admission_key),
     origin TEXT NOT NULL,
     publication_run_id UUID NOT NULL,
+    previous_delivery_key TEXT REFERENCES pipeline.publishing_delivery_attempts_v1(delivery_key),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     recorded_by NAME NOT NULL DEFAULT session_user
 );
@@ -151,7 +152,7 @@ RETURNS TABLE(delivery_key TEXT,newly_reserved BOOLEAN)
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
-    v_key TEXT;v_existing TEXT;v_selected JSONB;
+    v_key TEXT;v_existing TEXT;v_selected JSONB;v_previous TEXT;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
        OR p_run IS NULL OR p_admission IS NULL OR jsonb_typeof(p_admission)<>'object'
@@ -174,9 +175,16 @@ BEGIN
         WHERE d.origin=p_origin AND NOT EXISTS (
             SELECT 1 FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=d.delivery_key))
     THEN RAISE EXCEPTION 'publishing delivery outcome unresolved' USING ERRCODE='AV001'; END IF;
+    -- Pin the actual predecessor at reservation, never accept a caller's
+    -- arbitrary historical release. The runtime also checks the live pointer.
+    SELECT d.delivery_key INTO v_previous
+        FROM pipeline.publishing_delivery_attempts_v1 d
+        JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
+        WHERE d.origin=p_origin ORDER BY d.reserved_at DESC,d.delivery_key DESC LIMIT 1;
     v_key:=encode(public.digest('publishing-delivery-v1|'||a.admission_key,'sha256'),'hex');
-    INSERT INTO pipeline.publishing_delivery_attempts_v1(delivery_key,admission_key,origin,publication_run_id)
-        VALUES(v_key,a.admission_key,p_origin,p_run);
+    INSERT INTO pipeline.publishing_delivery_attempts_v1(
+        delivery_key,admission_key,origin,publication_run_id,previous_delivery_key)
+        VALUES(v_key,a.admission_key,p_origin,p_run,v_previous);
     RETURN QUERY SELECT v_key,TRUE;
 END;
 $$;
@@ -440,4 +448,50 @@ CREATE CONSTRAINT TRIGGER publishing_finalization_requires_outbox
     AFTER INSERT ON pipeline.publishing_finalizations_v1
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     EXECUTE FUNCTION pipeline.assert_publishing_outbox_v1();
+-- Read-only authority core for the explicit rollback operation. A previous
+-- receipt must be the exact verified predecessor of this specific delivery,
+-- not merely a valid historical release on the same origin. This function
+-- grants no permission to upload and makes no CMS mutations.
+CREATE FUNCTION pipeline.require_publishing_rollback_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_previous JSONB)
+RETURNS TABLE(previous_page TEXT,previous_revision TEXT,previous_materialization TEXT,
+    previous_run UUID,previous_manifest_hash TEXT)
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    v_admission TEXT;v_current TEXT;v_previous TEXT;
+BEGIN
+    v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
+    v_current:=p_delivery->>'delivery_key';
+    SELECT d.previous_delivery_key INTO v_previous
+        FROM pipeline.publishing_delivery_attempts_v1 d WHERE d.delivery_key=v_current;
+    IF v_previous IS NULL OR p_previous IS NULL OR jsonb_typeof(p_previous)<>'object'
+       OR p_previous->>'delivery_key' IS DISTINCT FROM v_previous
+    THEN RAISE EXCEPTION 'publishing verified predecessor required' USING ERRCODE='AV001'; END IF;
+    RETURN QUERY
+        SELECT a.page_node_key,a.revision_id,a.materialization_key,d.publication_run_id,
+            pa.manifest_json->>'native_manifest_hash'
+        FROM pipeline.publishing_delivery_attempts_v1 d
+        JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
+        JOIN pipeline.publishing_release_admissions_v1 current_admission
+            ON current_admission.admission_key=v_admission
+        JOIN pipeline.publishing_delivery_receipts_v1 receipt ON receipt.delivery_key=d.delivery_key
+        JOIN pipeline.publishing_verification_receipts_v1 verification ON verification.delivery_key=d.delivery_key
+        JOIN pipeline.publishing_finalizations_v1 finalization ON finalization.delivery_key=d.delivery_key
+        JOIN site.publish_artifacts pa ON pa.artifact_key='publishing-'||d.delivery_key
+            AND pa.revision_id=a.revision_id AND pa.page_node_key=a.page_node_key
+        WHERE d.delivery_key=v_previous AND d.origin=p_origin AND a.origin=p_origin
+          AND a.tenant_id=p_tenant AND a.context_key=p_context
+          AND a.scope_signature=current_admission.scope_signature
+          AND verification.result_payload=p_previous
+          AND verification.result_payload->'observations'=a.expected_observations
+          AND receipt.release_key=p_previous #>> '{release,release_key}'
+          AND pa.manifest_json->>'native_delivery_key'=d.delivery_key
+          AND pa.manifest_json->>'native_candidate_hash'=a.candidate_hash
+          AND pa.manifest_json->>'publication_run_id'=d.publication_run_id::text
+          AND pa.manifest_json->>'native_manifest_hash' ~ '^[0-9a-f]{64}$';
+    IF NOT FOUND
+    THEN RAISE EXCEPTION 'publishing exact predecessor proof missing' USING ERRCODE='AV001'; END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.require_publishing_rollback_v1(TEXT,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
 COMMIT;

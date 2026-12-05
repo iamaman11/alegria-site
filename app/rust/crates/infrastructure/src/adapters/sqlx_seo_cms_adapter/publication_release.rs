@@ -836,8 +836,8 @@ pub async fn deliver_native_publishing_release(
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
     sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
         .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-    let reserved_run: uuid::Uuid = sqlx::query_scalar(
-        "SELECT publication_run_id FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1 AND admission_key=$2 AND origin=$3",
+    let (reserved_run, previous_key): (uuid::Uuid, Option<String>) = sqlx::query_as(
+        "SELECT publication_run_id,previous_delivery_key FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1 AND admission_key=$2 AND origin=$3",
     ).bind(&key).bind(&input.admission.admission_key).bind(origin)
         .fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
     let current = static_site_builder_adapter::render_native_publishing_candidate_in_tx(
@@ -863,6 +863,12 @@ pub async fn deliver_native_publishing_release(
             {
                 return Err(F::StaleRelease);
             }
+            if let Some(key) = previous_key.as_deref() {
+                let expected_previous = release_root.join(native_release_key(key)?);
+                if journal.previous.as_deref() != Some(expected_previous.as_path()) {
+                    return Err(F::StaleRelease);
+                }
+            }
             verify_existing_immutable_release(&release, &files).map_err(|_| F::ContentMismatch)?;
             delivery.verify(origin, &files).await.map_err(|_| F::ReadbackMismatch)?;
         }
@@ -872,6 +878,12 @@ pub async fn deliver_native_publishing_release(
                 "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE published_at IS NOT NULL)",
             ).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
             let previous = prepare_public_pointer(&public, allow_first).map_err(|_| F::StorageUnavailable)?;
+            if let Some(key) = previous_key.as_deref() {
+                let expected_previous = release_root.join(native_release_key(key)?);
+                if previous.as_deref() != Some(expected_previous.as_path()) {
+                    return Err(F::StaleRelease);
+                }
+            }
             let pending = PendingPublication {
                 new_release: release.clone(), previous: previous.clone(),
                 page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
@@ -896,6 +908,65 @@ pub async fn deliver_native_publishing_release(
     }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
     Ok(receipt)
+}
+
+/// Exact private rollback preparation. The physical files come from the
+/// stored predecessor, never a caller path. No upload, pointer change or
+/// receipt is made by this read-only step. Keep the transaction/site lock
+/// through the subsequent authenticated effect admission.
+#[cfg(unix)]
+pub async fn prepare_native_publishing_rollback_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    release_root: &ReleasePath,
+    input: &seo_steps::publishing_operations::ReleaseRollbackInputV1,
+) -> Result<Vec<PublicReleaseFile>, seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        publishing_content_hash, validate_release_rollback, PublishingFailureV1 as F,
+    };
+    validate_release_rollback(input)?;
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    if std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin)
+        || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(release_root)
+    {
+        return Err(F::AuthorityMissing);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut **tx).await.map_err(|_| F::StorageUnavailable)?;
+    let (page, revision, materialization, run, manifest_hash):
+        (String, String, String, uuid::Uuid, String) = sqlx::query_as(
+        "SELECT * FROM pipeline.require_publishing_rollback_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin)
+        .bind(Json(&input.delivery)).bind(Json(&input.previous))
+        .fetch_one(&mut **tx).await.map_err(|_| F::AuthorityMissing)?;
+    let current = release_root.join(native_release_key(&input.delivery.delivery_key)?);
+    let restored = release_root.join(native_release_key(&input.previous.delivery_key)?);
+    if input.delivery.release_key != native_release_key(&input.delivery.delivery_key)?
+        || input.previous.release.release_key != native_release_key(&input.previous.delivery_key)?
+        || page != input.previous.release.revision.page_node_key
+        || revision != input.previous.release.revision.revision_id
+        || materialization != format!("candidate-{}", input.previous.release.candidate_hash)
+        || std::fs::read_link(&public).ok().as_deref() != Some(current.as_path())
+    {
+        return Err(F::StaleRelease);
+    }
+    let candidate = release_root.join(&materialization);
+    let mut files = publication_files(&candidate, &page, &revision, origin, &run.to_string())
+        .map_err(|_| F::ContentMismatch)?;
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    if expected_public_file_observations(&files) != input.previous.observations {
+        return Err(F::ReadbackMismatch);
+    }
+    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json")
+        .ok_or(F::ContentMismatch)?;
+    if publishing_content_hash(&manifest.bytes) != manifest_hash {
+        return Err(F::ContentMismatch);
+    }
+    verify_existing_immutable_release(&restored, &files).map_err(|_| F::ContentMismatch)?;
+    Ok(files)
 }
 
 /// Private canonical finalization. The caller supplies the attested
