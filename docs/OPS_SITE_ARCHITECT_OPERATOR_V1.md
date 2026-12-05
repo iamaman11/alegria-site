@@ -580,3 +580,22 @@ not a second Publishing implementation. Outbox remains separately packaged.
 This inventory is packaging only: catalog export/installation, owner routes,
 per-owner credentials/roles, activation and live independent Starts still
 require physical acceptance. No image release or deployment is claimed.
+
+### Complete native catalog candidate (offline, before installation)
+
+Use the existing native CLI `cli_tools site-architect catalog-assemble
+--source-sha <accepted-sha> --export-file <native-export.json> ...` with
+all native owner exports from the same accepted release. It derives the
+55 product operation references from the bundled matrix and requires the
+three existing internal owner routes separately (58 total). Duplicate,
+missing, foreign, schema-only, legacy and mismatched-build entries are
+rejected. The same V3 typed loader verifies contract/schema fingerprints,
+descriptors, routes and the existing catalog size limit. Output is sorted
+by exact operation reference and written as candidate JSON on stdout.
+No trust root is installed and no Workflow is started. Export provenance
+must be verified by the operator against the attested image identities;
+structural validation of a JSON file cannot authenticate the exporter.
+The existing `catalog-audit` remains available for independent readback.
+Full native export collection and real complete-catalog size/coverage,
+immutable installation, owner activation and live acceptance are separate
+remaining checks. The old pure pilot catalog is not promoted to full.

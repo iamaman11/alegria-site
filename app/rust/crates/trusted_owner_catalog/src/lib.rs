@@ -5,7 +5,7 @@
 //! exact subset of registered routes, checked again on every replay. A changed
 //! catalog must not silently reinterpret an already started Workflow.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -103,7 +103,7 @@ struct TrustedCatalogFileV1 {
     schema_entries: Vec<TrustedSchemaRegistrationV3>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TrustedRegistrationV1 {
     contract: OperationContract,
@@ -312,6 +312,88 @@ impl From<&OwnerDtoDescriptorV3> for AuditedOwnerDtoV1 {
             format: descriptor.format,
         }
     }
+}
+
+/// Assemble exact native owner exports without installing a trust root.
+/// The caller supplies the versioned expected inventory; this provider-free
+/// layer verifies the complete typed routes, descriptors and immutable build.
+pub fn assemble_v3_owner_catalog(
+    documents: &[Vec<u8>],
+    expected: &[OperationRef],
+    build_id: &str,
+) -> Result<Vec<u8>> {
+    validate_build_id(build_id)?;
+    let required: BTreeSet<_> = expected.iter().cloned().collect();
+    anyhow::ensure!(
+        !required.is_empty() && required.len() == expected.len(),
+        "expected owner catalog inventory must be nonempty and unique"
+    );
+    anyhow::ensure!(
+        !documents.is_empty() && documents.len() <= required.len(),
+        "invalid native owner export count"
+    );
+    let mut entries = BTreeMap::new();
+    for document in documents {
+        anyhow::ensure!(
+            document.len() as u64 <= MAX_CATALOG_BYTES,
+            "native owner export exceeds catalog size limit"
+        );
+        let config: TrustedCatalogFileV1 =
+            serde_json::from_value(decode_unique_schema_json(document)?)?;
+        anyhow::ensure!(
+            config.schema_revision == 3
+                && !config.entries.is_empty()
+                && config.schema_entries.is_empty(),
+            "complete native catalog requires nonempty V3 routed exports"
+        );
+        for entry in config.entries {
+            let operation = entry.contract.reference.clone();
+            anyhow::ensure!(
+                required.contains(&operation),
+                "unexpected native owner operation {}@{}",
+                operation.id.as_str(),
+                operation.revision
+            );
+            anyhow::ensure!(
+                entry.route.build_id == build_id,
+                "native owner build differs for {}@{}",
+                operation.id.as_str(),
+                operation.revision
+            );
+            anyhow::ensure!(
+                entries.insert(operation.clone(), entry).is_none(),
+                "duplicate native owner operation {}@{}",
+                operation.id.as_str(),
+                operation.revision
+            );
+        }
+    }
+    let actual: BTreeSet<_> = entries.keys().cloned().collect();
+    let missing: Vec<_> = required
+        .difference(&actual)
+        .map(|operation| format!("{}@{}", operation.id.as_str(), operation.revision))
+        .collect();
+    anyhow::ensure!(
+        missing.is_empty(),
+        "missing native owner operations: {}",
+        missing.join(", ")
+    );
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_revision": 3,
+        "entries": entries.into_values().collect::<Vec<_>>(),
+    }))?;
+    // The existing loader checks exact contract hashes, owner/schema pins,
+    // descriptors, route shape and the native catalog's byte limit.
+    let report = audit_v3_owner_schemas(&bytes, expected)?;
+    anyhow::ensure!(
+        report.operations.len() == required.len()
+            && report
+                .operations
+                .iter()
+                .all(|row| row.route_declared && row.build_id == build_id),
+        "assembled catalog lacks complete immutable native routes"
+    );
+    Ok(bytes)
 }
 
 /// Apply the installation checks to a candidate manifest without making it a
@@ -889,6 +971,83 @@ mod tests {
         }
         .seal(contract)
         .unwrap()
+    }
+
+    #[test]
+    fn native_exports_assemble_exactly_and_reject_incomplete_or_forged_inventory() {
+        let first = registered_test_owner();
+        let mut second = registered_test_owner();
+        second.contract.reference.id = OperationId::from("test.owner.second");
+        second.route.operation = second.contract.reference.clone();
+        second.route.contract_hash = second.contract.fingerprint().unwrap();
+        let export = |entry: &TrustedRegistrationV1| {
+            serde_json::json!({
+                "schema_revision": 3,
+                "entries": [{
+                    "contract": entry.contract,
+                    "route": entry.route,
+                    "parameter_schema": {"type": "object"},
+                    "owner_schema": pinned_schema(&entry.contract),
+                }],
+            })
+        };
+        let a = export(&first);
+        let b = export(&second);
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
+        let expected = vec![
+            first.contract.reference.clone(),
+            second.contract.reference.clone(),
+        ];
+        let build = &first.route.build_id;
+        let combined =
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&b)], &expected, build).unwrap();
+        assert_eq!(
+            combined,
+            assemble_v3_owner_catalog(&[bytes(&b), bytes(&a)], &expected, build).unwrap()
+        );
+        let report = audit_v3_owner_schemas(&combined, &expected).unwrap();
+        assert_eq!(report.operations.len(), 2);
+        assert!(report.operations.iter().all(|row| row.route_declared));
+        assert!(assemble_v3_owner_catalog(&[bytes(&a)], &expected, build).is_err());
+        assert!(
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&a)], &expected, build).is_err()
+        );
+        assert!(assemble_v3_owner_catalog(
+            &[bytes(&a), bytes(&b)],
+            &expected[..1],
+            build,
+        )
+        .is_err());
+        let mut wrong = b.clone();
+        wrong["entries"][0]["route"]["build_id"] = json!("f".repeat(40));
+        assert!(
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&wrong)], &expected, build).is_err()
+        );
+        let mut forged = b.clone();
+        forged["entries"][0]["route"]["contract_hash"] = json!("f".repeat(64));
+        assert!(
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&forged)], &expected, build).is_err()
+        );
+        let mut missing_schema = b.clone();
+        missing_schema["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("owner_schema");
+        assert!(
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&missing_schema)], &expected, build)
+                .is_err()
+        );
+        let legacy = json!({"schema_revision":2,"entries":b["entries"]});
+        assert!(
+            assemble_v3_owner_catalog(&[bytes(&a), bytes(&legacy)], &expected, build).is_err()
+        );
+        let schema_only = standalone_schema_manifest(
+            second.contract.clone(),
+            pinned_schema(&second.contract),
+        );
+        assert!(
+            assemble_v3_owner_catalog(&[bytes(&a), schema_only], &expected, build).is_err()
+        );
     }
 
     fn protobuf_failure_schema(
