@@ -1368,6 +1368,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261204_0005_native_verified_truth_commit_receipt.sql"),
         include_str!("../../../../../db/migrations/20261204_0006_verified_support_read_scope.sql"),
         include_str!("../../../../../db/migrations/20261204_0009_native_verified_support_reader.sql"),
+        include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -2072,6 +2073,115 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert!(read_scope("foreign-tenant",&country).fetch_one(&commit_reader_pool).await.unwrap().is_none());
     assert!(read_scope(tenant,"wrong-country").fetch_one(&commit_reader_pool).await.unwrap().is_none());
     assert!(read_scope(tenant,&country).fetch_one(&pg.pool).await.unwrap().is_none());
+
+    // ED-02 consumes the existing independently verified Truth row as
+    // fixture data. It does not impose a predecessor in its own plan.
+    // The real restricted reader, not the caller, supplies the evidence.
+    use editorial_core::admission::prepare_editorial_admission;
+    use editorial_core::editorial_effect_contracts::{
+        EditorialEffectScopeV1, EditorialProviderV1, GenerateEditorialDraftInputV1,
+    };
+    use editorial_core::generation::{OpenAiEditorialTariffV1, PreparedEditorialGeneration};
+    use editorial_core::operation_owner_schema_json::{
+        decode_editorial_draft_result, decode_editorial_evidence_observation,
+    };
+    use editorial_core::owner_pure_operations::{
+        AssembleEditorialDraft, EditorialAssemblyBriefV1, EditorialAssemblyInputV1,
+        EditorialAssemblySectionV1, EditorialQualityPolicyV1, OwnerPureOperation,
+    };
+    let editorial_page=format!("ed-page-{marker}");
+    let editorial_scope=format!("ed-scope-{marker}");
+    let editorial_blueprint=format!("ed-blueprint-{marker}");
+    sqlx::query("INSERT INTO site.site_scopes(scope_signature,locale,context_key)
+        VALUES($1,'ru',$2)").bind(&editorial_scope).bind(commit_context)
+        .execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO site.page_blueprints(blueprint_key,page_type_key,dominant_intent)
+        VALUES($1,'country_hub_page','informational')").bind(&editorial_blueprint)
+        .execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO site.page_nodes(page_node_key,scope_signature,blueprint_key,page_type_key,
+        dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
+        VALUES($1,$2,$3,'country_hub_page','informational','fees','/fees','draft_ready')")
+        .bind(&editorial_page).bind(&editorial_scope).bind(&editorial_blueprint)
+        .execute(&pg.pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.observe_editorial_evidence_v1(text,text,text,text)
+         TO {commit_reader},{curator}"
+    ))).execute(&pg.pool).await.unwrap();
+    let observe=|claimed_tenant:&str| {
+        sqlx::query_scalar::<_,String>(
+            "SELECT pipeline.observe_editorial_evidence_v1($1,$2,$3,$4)::text")
+            .bind(claimed_tenant.to_owned()).bind(commit_context.clone())
+            .bind(editorial_page.clone()).bind("Applicants")
+    };
+    assert!(observe(tenant).fetch_one(&pg.pool).await.is_err());
+    assert!(observe(tenant).fetch_one(&curator_pool).await.is_err());
+    assert!(observe("foreign-tenant").fetch_one(&commit_reader_pool).await.is_err());
+    let observed=observe(tenant).fetch_one(&commit_reader_pool).await.unwrap();
+    let evidence=decode_editorial_evidence_observation(observed.as_bytes()).unwrap();
+    assert_eq!(evidence.support.len(),1,"unconditional verified Truth fixture must be observable");
+    let row=&evidence.support[0].support;
+    assert_eq!(row.fragment_text,quote);
+    assert_eq!(row.source_url,source_key);
+    assert!(evidence.required_links.is_empty());
+    let generation_scope=RunScope{tenant_id:tenant.clone(),run_id:Uuid::new_v4().to_string()};
+    let assembly=AssembleEditorialDraft::evaluate(&EditorialAssemblyInputV1{
+        policy:EditorialQualityPolicyV1::ExistingTypedEditorial,
+        brief:EditorialAssemblyBriefV1{
+            page_node_key:editorial_page.clone(),title:"Консульский сбор".into(),
+            locale:"ru".into(),target_audience:"Applicants".into(),
+            expertise_goal:"Explain official fees".into(),
+            sections:vec![EditorialAssemblySectionV1{role:"fees".into(),heading:"Сборы".into(),required:true}],
+            required_link_targets:Vec::new(),
+        },
+        support:vec![row.clone()],
+    }).unwrap();
+    let generation_input=GenerateEditorialDraftInputV1{
+        scope:EditorialEffectScopeV1{tenant_id:tenant.clone(),run_id:generation_scope.run_id.clone()},
+        request_id:Uuid::new_v4().to_string(),truth_snapshot_ref:evidence.snapshot_ref().unwrap(),
+        assembly,provider:EditorialProviderV1::Openai,model:"ci-fixture-model".into(),
+        max_output_tokens:1000,max_cost_usd_micros:10_000,
+    };
+    let source=serde_json::to_vec(&generation_input).unwrap();
+    let source_hash=owner_content_hash(&source);
+    let command_hash=owner_content_hash(b"{}");
+    let tariff=OpenAiEditorialTariffV1{
+        model:generation_input.model.clone(),max_context_tokens:2000,
+        input_usd_micros_per_million_tokens:1_000_000,
+        output_usd_micros_per_million_tokens:2_000_000,
+    };
+    let admit=|observation:&editorial_core::admission::EditorialEvidenceObservationV1| {
+        prepare_editorial_admission(&source,b"{}",&generation_scope,commit_context,
+            &source_hash,&command_hash,observation,&tariff)
+    };
+    let admission=admit(&evidence).unwrap();
+    assert_eq!(admission.request.maximum_cost(),4000);
+    let prepared=PreparedEditorialGeneration::prepare(generation_input.clone(),&generation_scope).unwrap();
+    // A deterministic wire response exercises only the strict response
+    // parser, cost reconciliation and renderer. It is not a paid call or
+    // evidence of provider availability, SQL admission or successful Start.
+    let response_content=serde_json::json!({
+        "claims":{"fees":[{"support_ref":row.support_ref,"text":"Консульский сбор за эту визу составляет 35 EUR."}]},
+        "metadata":{"title":"Консульский сбор","description":"Официальные сведения о консульском сборе за визу."}
+    });
+    let response=serde_json::json!({
+        "id":"chatcmpl-ci-evidence","object":"chat.completion","model":"ci-fixture-model",
+        "service_tier":"default","choices":[{"index":0,"finish_reason":"stop",
+            "message":{"role":"assistant","content":response_content.to_string()}}],
+        "usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}
+    });
+    let raw=serde_json::to_vec(&response).unwrap();
+    let validated=admission.request.validate_response(&prepared,&raw).unwrap();
+    assert_eq!(validated.actual_cost_usd_micros,1035);
+    let draft=decode_editorial_draft_result(&validated.draft_bytes,&validated.draft_content_hash).unwrap();
+    assert_eq!(draft.page_node_key,editorial_page);
+    assert_eq!(draft.draft.truth_snapshot_ref,generation_input.truth_snapshot_ref);
+    assert!(draft.draft.body_markdown.contains("35"));
+    let forged=String::from_utf8(raw).unwrap().replace("35 EUR","36 EUR");
+    assert!(admission.request.validate_response(&prepared,forged.as_bytes()).is_err());
+    let mut changed=evidence.clone();
+    changed.support[0].support.fragment_text="Forged evidence".into();
+    assert!(admit(&changed).is_err());
+
     // Independent one-node reads: the verified row is fixture data,
     // not a required predecessor in the read plan.
     let support_input=VerifiedSupportScopeV1 {
@@ -2087,6 +2197,11 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
             let revoked:bool=sqlx::query_scalar("SELECT pipeline.revoke_truth_source_policy_v1($1,$2,$3)")
                 .bind(tenant).bind(commit_context).bind(confirmation).fetch_one(&curator_pool).await.unwrap();
             assert!(revoked);
+            let current=observe(tenant).fetch_one(&commit_reader_pool).await.unwrap();
+            let current=decode_editorial_evidence_observation(current.as_bytes()).unwrap();
+            assert!(current.support.is_empty());
+            assert!(admit(&current).is_err(),"revoked Truth evidence must not authorize old request");
+            eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_evidence_quote_response_fixture_no_provider");
         }
         let support_run_id=Uuid::new_v4();
         let support_scope=RunScope{tenant_id:tenant.clone(),run_id:support_run_id.to_string()};

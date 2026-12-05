@@ -268,3 +268,14 @@ case exercises production transaction functions, not the Temporal Activity
 or a Cloudflare upload; its evidence marker deliberately says `no_temporal`.
 No alternate runtime provider binding is installed. A live provider and
 independent native Temporal success remain separate acceptance prerequisites.
+
+### Editorial ED-02 independent evidence and replay (Gate A)
+
+The mandatory PG V3 editorial shard checks the actual restricted evidence
+reader against an existing independently committed Truth fixture, source
+policy revocation and foreign/privileged reader denial, exact request and
+integer budget preparation, and a deterministic strict response envelope.
+This is not a real provider response, paid grant or successful Temporal Start.
+The existing native unadmitted ED-02 test also reads the separate ValidateOnly
+Child and replays both native Histories with no credentials. No provider
+endpoint override, paid POST or new production route is introduced.

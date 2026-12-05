@@ -21,6 +21,7 @@ async fn pg_v3_automatic_editorial_native_owner_denies_unadmitted_start() {
         OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
     };
     use std::collections::{BTreeMap, BTreeSet};
+    use temporalio_client::WorkflowDescribeOptions;
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
 
     assert_eq!(env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
@@ -192,6 +193,7 @@ async fn pg_v3_automatic_editorial_native_owner_denies_unadmitted_start() {
         WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
             operation_dag_parent_workflow_id_v2(&scope.run_id)).build())
         .await.unwrap();
+    let parent_run=parent.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
     let failed=timeout(Duration::from_secs(90),parent.get_result(WorkflowGetResultOptions::default()))
         .await.expect("unadmitted editorial operation did not terminate");
     assert!(failed.is_err(),"unadmitted editorial operation must fail");
@@ -228,13 +230,17 @@ async fn pg_v3_automatic_editorial_native_owner_denies_unadmitted_start() {
         let count:i64=sqlx::query_scalar(sql).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,0,"unadmitted run cannot create paid-effect state");
     }
-    fs::write(&files.history,history).unwrap();
-    let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
-        .env_remove("EDITORIAL_PROVIDER_DATABASE_URL").env_remove("EDITORIAL_PROVIDER_OPENAI_API_KEY")
-        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
-    assert!(replay.status.success(),"native automatic editorial SDK replay failed: {}",
-        String::from_utf8_lossy(&replay.stderr));
-    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS"));
+    let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+    for history in [validation_history,history] {
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
+            .env_remove("EDITORIAL_PROVIDER_DATABASE_URL").env_remove("EDITORIAL_PROVIDER_OPENAI_API_KEY")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"native automatic editorial SDK replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS"));
+    }
+    gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
     gate_a_pg_evidence(&contract.reference, "unadmitted_no_effect_execution_replay");
     eprintln!("CI_TEMPORAL_EDITORIAL_PROVIDER_NO_ADMISSION=PASS");
 }
