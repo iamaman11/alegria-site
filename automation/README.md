@@ -331,3 +331,16 @@ passes if the real provider returns the strict supported response contract.
 cargo test --locked -p integration_pg_v3_e2e --features e2e --lib \\
   tests::live_paid_editorial_independent_generate -- --ignored --exact --nocapture
 ```
+
+### Publishing: canonical Cloudflare adapter preflight and real acceptance
+
+The existing mandatory `publishing_a17_native_core_delivery_verification_and_rollback`
+scenario passes each actual immutable native release (two deliveries and the
+restored predecessor) to `deploy_seo_static_cloudflare.py` without `--deploy`
+and without credentials. The preflight checks the exact dedicated origin,
+immutable marker, manifest, complete route set and public-only asset extraction
+using the existing deployment adapter. Loopback HTTP and offline preflight are
+not real Cloudflare deployment or positive native Temporal Start evidence.
+The staging Worker explicitly forbids publishing synthetic test fixtures.
+Follow the real independent acceptance procedure in
+`infra/cloudflare/seo-static/README.md` on actual expert-approved revisions.
