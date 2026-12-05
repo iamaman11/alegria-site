@@ -999,6 +999,19 @@ pub async fn rollback_native_publishing_release(
     let identity = &input.delivery.admission.revision;
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
     prepare_native_publishing_rollback_in_tx(&mut tx, tenant, context, origin, release_root, input).await?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
+            if !native_journal_matches(&journal, &current, &input.delivery.delivery_key,
+                &identity.page_node_key, &identity.revision_id)
+                || journal.previous.as_deref() != Some(restored.as_path())
+            {
+                return Err(F::StaleRelease);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(F::StorageUnavailable),
+    }
     let (key, newly_reserved): (String, bool) = sqlx::query_as(
         "SELECT * FROM pipeline.reserve_publishing_rollback_v1($1,$2,$3,$4,$5)",
     ).bind(tenant).bind(context).bind(origin).bind(Json(&input.delivery)).bind(Json(&input.previous))
@@ -1016,6 +1029,7 @@ pub async fn rollback_native_publishing_release(
             return Err(F::IdentityMismatch);
         }
         tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+        cleanup_native_publication_journal(pool, &input.delivery.delivery_key, delivery).await;
         return Ok(receipt);
     }
     match std::fs::symlink_metadata(&path) {
@@ -1037,6 +1051,13 @@ pub async fn rollback_native_publishing_release(
             write_pending_publication(&path, &journal).map_err(|_| F::StorageUnavailable)?;
         }
         _ => return Err(F::DeliveryUnavailable),
+    }
+    let repeated: (String, bool) = sqlx::query_as(
+        "SELECT * FROM pipeline.reserve_publishing_rollback_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(&input.delivery)).bind(Json(&input.previous))
+        .fetch_one(&mut *tx).await.map_err(|_| F::StaleRelease)?;
+    if repeated != (key.clone(), false) {
+        return Err(F::IdentityMismatch);
     }
     if newly_reserved {
         if std::fs::read_link(&public).ok().as_deref() != Some(current.as_path()) {
@@ -1081,8 +1102,7 @@ pub async fn rollback_native_publishing_release(
         return Err(F::IdentityMismatch);
     }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
-    // Journal cleanup must be a separate locked proof reconciliation.
-    // If process/commit acknowledgement is lost, the durable receipt survives.
+    cleanup_native_publication_journal(pool, &input.delivery.delivery_key, delivery).await;
     Ok(receipt)
 }
 
@@ -1205,6 +1225,16 @@ pub async fn verify_and_finalize_native_publishing_release(
         &mut tx, tenant, context, origin, release_root, run_id, input,
     ).await?;
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+    cleanup_native_publication_journal(pool, &input.delivery.delivery_key, delivery).await;
+    Ok(proof)
+}
+
+#[cfg(unix)]
+async fn cleanup_native_publication_journal(
+    pool: &PgPool,
+    delivery_key: &str,
+    delivery: &dyn PublicReleaseDelivery,
+) {
     let cleanup = async {
         let public = ReleasePathBuf::from(std::env::var("SEO_STATIC_OUTPUT_DIR")
             .map_err(|_| validation_failure("native recovery output missing"))?);
@@ -1215,7 +1245,7 @@ pub async fn verify_and_finalize_native_publishing_release(
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {
                 let journal = read_pending_publication(&path).map_err(validation_failure)?;
-                if journal.artifact_key == format!("publishing-{}", input.delivery.delivery_key) {
+                if journal.artifact_key == format!("publishing-{delivery_key}") {
                     reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal, delivery).await?;
                 }
             }
@@ -1228,7 +1258,6 @@ pub async fn verify_and_finalize_native_publishing_release(
     if let Err(error) = cleanup {
         tracing::warn!(reason = %error, "committed native publication journal awaits reconciliation");
     }
-    Ok(proof)
 }
 
 // A fresh persistent volume may contain an empty, unmanaged output directory.
@@ -1555,6 +1584,66 @@ impl PublicReleaseDelivery for CloudflareStaticDelivery {
     }
 }
 
+/// Reconcile a committed rollback using the original receipt, exact pinned
+/// predecessor and current physical pointer. A pending attempt is retained.
+#[cfg(unix)]
+async fn reconcile_native_rollback_journal_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    public: &ReleasePath,
+    journal_path: &ReleasePath,
+    journal: &PendingPublication,
+    root: &ReleasePath,
+    origin: &str,
+    key: &str,
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<bool, DomainError> {
+    use seo_steps::publishing_operations::{
+        DeliveryReceiptV1, ReleaseRollbackInputV1, ReleaseVerificationV1, RollbackReceiptV1,
+    };
+    let row: Option<(String, String, Json<DeliveryReceiptV1>, Json<ReleaseVerificationV1>,
+        Option<Json<RollbackReceiptV1>>)> = sqlx::query_as(
+        "SELECT a.tenant_id,a.context_key,r.result_payload,ra.previous_payload,rr.result_payload
+         FROM pipeline.publishing_rollback_attempts_v1 ra
+         JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=ra.delivery_key
+         JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
+         JOIN pipeline.publishing_delivery_receipts_v1 r ON r.delivery_key=d.delivery_key
+         LEFT JOIN pipeline.publishing_rollback_receipts_v1 rr ON rr.delivery_key=d.delivery_key
+         WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
+           AND NOT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 newer
+              WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))",
+    ).bind(key).bind(origin).fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
+    let Some((tenant, context, Json(current), Json(previous), outcome)) = row else {
+        return Err(validation_failure("native rollback reservation missing or superseded"));
+    };
+    let Some(Json(receipt)) = outcome else {
+        tracing::warn!(delivery_key = key, "native rollback outcome remains unresolved");
+        return Ok(false);
+    };
+    let input = ReleaseRollbackInputV1 { delivery: current, previous };
+    if receipt.superseded_delivery_key != key || receipt.restored != input.previous.release
+        || input.delivery.admission.revision.page_node_key != journal.page_node_key
+        || input.delivery.admission.revision.revision_id != journal.revision_id
+    {
+        return Err(validation_failure("native rollback receipt identity differs"));
+    }
+    let restored = root.join(native_release_key(&input.previous.delivery_key)
+        .map_err(|err| validation_failure(err.to_string()))?);
+    if journal.previous.as_deref() != Some(restored.as_path())
+        || std::fs::read_link(public).ok().as_deref() != Some(restored.as_path())
+    {
+        return Err(validation_failure("native rollback restored pointer differs"));
+    }
+    let files = prepare_native_publishing_rollback_in_tx(
+        tx, &tenant, &context, origin, root, &input,
+    ).await.map_err(|err| validation_failure(err.to_string()))?;
+    // The transaction's receipt, event and Outbox are durable. Readback
+    // remains independently necessary before dropping the filesystem fence.
+    delivery.verify(origin, &files).await.map_err(|err| validation_failure(err.to_string()))?;
+    std::fs::remove_file(journal_path)
+        .map_err(|err| validation_failure(format!("clear committed rollback journal: {err}")))?;
+    Ok(true)
+}
+
 /// Reconcile a native journal under the existing site publication lock.
 /// Only a committed exact finalization and independent readback permit
 /// deletion. Never upload, restore, or manufacture a delivery receipt here.
@@ -1583,8 +1672,9 @@ async fn reconcile_native_publication_journal_in_tx(
         "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 WHERE delivery_key=$1)",
     ).bind(key).fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
     if rollback_reserved {
-        tracing::warn!(delivery_key = key, "native rollback journal awaits exact rollback reconciliation");
-        return Ok(false);
+        return reconcile_native_rollback_journal_in_tx(
+            tx, public, journal_path, journal, &root, &origin, key, delivery,
+        ).await;
     }
     // A native pending attempt must exist. Without finalization retain the
     // journal for the original authenticated operation's reconciliation.

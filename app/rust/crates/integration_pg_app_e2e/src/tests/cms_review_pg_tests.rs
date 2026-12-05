@@ -466,6 +466,14 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         .bind("native-cms-tenant").bind("native-cms-context").bind("https://staging.alegria.by")
         .bind(&later_receipt).bind(&proof).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(again,(rollback_key.clone(),false));
+    sqlx::query("SAVEPOINT rollback_cms_change").execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE site.cms_page_revisions SET publish_notes='changed after reservation' WHERE revision_id='native-cms-revision'")
+        .execute(&mut *tx).await.unwrap();
+    assert!(sqlx::query_as::<_,(String,bool)>(rollback_reserve)
+        .bind("native-cms-tenant").bind("native-cms-context").bind("https://staging.alegria.by")
+        .bind(&later_receipt).bind(&proof).fetch_one(&mut *tx).await.is_err());
+    sqlx::query("ROLLBACK TO SAVEPOINT rollback_cms_change").execute(&mut *tx).await.unwrap();
+    eprintln!("CI_PG_PUBLISHING_ROLLBACK_RECHECKS_RESERVED_CMS=PASS");
     let rollback: serde_json::Value = sqlx::query_scalar(
         "SELECT pipeline.record_publishing_rollback_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind("native-cms-tenant").bind("native-cms-context").bind("https://staging.alegria.by")

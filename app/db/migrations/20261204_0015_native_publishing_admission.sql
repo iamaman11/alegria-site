@@ -529,6 +529,7 @@ CREATE TABLE pipeline.publishing_rollback_attempts_v1 (
     delivery_key TEXT PRIMARY KEY REFERENCES pipeline.publishing_delivery_receipts_v1(delivery_key),
     previous_delivery_key TEXT NOT NULL REFERENCES pipeline.publishing_finalizations_v1(delivery_key),
     previous_payload JSONB NOT NULL,
+    cms_at_reservation JSONB NOT NULL,
     rollback_key TEXT NOT NULL UNIQUE CHECK(rollback_key ~ '^[0-9a-f]{64}$'),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
@@ -561,24 +562,30 @@ CREATE FUNCTION pipeline.reserve_publishing_rollback_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_previous JSONB)
 RETURNS TABLE(rollback_key TEXT,newly_reserved BOOLEAN)
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE v_delivery TEXT;v_previous TEXT;v_key TEXT;v_state JSONB;v_after JSONB;
+DECLARE v_delivery TEXT;v_previous TEXT;v_key TEXT;v_state JSONB;v_after JSONB;v_reserved JSONB;
 BEGIN
     PERFORM * FROM pipeline.require_publishing_rollback_v1(p_tenant,p_context,p_origin,p_delivery,p_previous);
     v_delivery:=p_delivery->>'delivery_key';
     v_previous:=p_previous->>'delivery_key';
-    SELECT ra.rollback_key INTO v_key FROM pipeline.publishing_rollback_attempts_v1 ra
+    SELECT ra.rollback_key,ra.cms_at_reservation INTO v_key,v_reserved
+        FROM pipeline.publishing_rollback_attempts_v1 ra
         WHERE ra.delivery_key=v_delivery AND ra.previous_payload=p_previous;
-    IF FOUND THEN RETURN QUERY SELECT v_key,FALSE; RETURN; END IF;
-    SELECT f.cms_after INTO v_after FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=v_delivery;
-    IF FOUND THEN
-        v_state:=pipeline.lock_publishing_cms_state_v1(
-            p_delivery #>> '{admission,revision,page_node_key}',p_delivery #>> '{admission,revision,revision_id}');
-        IF v_state IS DISTINCT FROM v_after
-        THEN RAISE EXCEPTION 'publishing CMS changed since finalization' USING ERRCODE='AV001'; END IF;
+    IF FOUND AND EXISTS(SELECT 1 FROM pipeline.publishing_rollback_receipts_v1 rr WHERE rr.delivery_key=v_delivery)
+    THEN RETURN QUERY SELECT v_key,FALSE; RETURN; END IF;
+    v_state:=pipeline.lock_publishing_cms_state_v1(
+        p_delivery #>> '{admission,revision,page_node_key}',p_delivery #>> '{admission,revision,revision_id}');
+    IF v_key IS NOT NULL THEN
+        IF v_state IS DISTINCT FROM v_reserved
+        THEN RAISE EXCEPTION 'publishing CMS changed since rollback reservation' USING ERRCODE='AV001'; END IF;
+        RETURN QUERY SELECT v_key,FALSE; RETURN;
     END IF;
+    SELECT f.cms_after INTO v_after FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=v_delivery;
+    IF FOUND AND v_state IS DISTINCT FROM v_after
+    THEN RAISE EXCEPTION 'publishing CMS changed since finalization' USING ERRCODE='AV001'; END IF;
     v_key:=encode(public.digest('publishing-rollback-v1|'||v_delivery||'|'||v_previous,'sha256'),'hex');
-    INSERT INTO pipeline.publishing_rollback_attempts_v1(delivery_key,previous_delivery_key,previous_payload,rollback_key)
-    VALUES(v_delivery,v_previous,p_previous,v_key);
+    INSERT INTO pipeline.publishing_rollback_attempts_v1(
+        delivery_key,previous_delivery_key,previous_payload,cms_at_reservation,rollback_key)
+    VALUES(v_delivery,v_previous,p_previous,v_state,v_key);
     RETURN QUERY SELECT v_key,TRUE;
 END;
 $$;
@@ -593,22 +600,25 @@ RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
     f pipeline.publishing_finalizations_v1%ROWTYPE;
-    v_delivery TEXT;v_key TEXT;v_event TEXT;v_result JSONB;v_state JSONB;
+    v_delivery TEXT;v_key TEXT;v_event TEXT;v_result JSONB;v_state JSONB;v_reserved JSONB;
 BEGIN
     PERFORM * FROM pipeline.require_publishing_rollback_v1(p_tenant,p_context,p_origin,p_delivery,p_previous);
     v_delivery:=p_delivery->>'delivery_key';
     IF p_observations IS DISTINCT FROM p_previous->'observations'
     THEN RAISE EXCEPTION 'publishing restored bytes differ' USING ERRCODE='AV001'; END IF;
-    SELECT ra.rollback_key INTO v_key FROM pipeline.publishing_rollback_attempts_v1 ra
+    SELECT ra.rollback_key,ra.cms_at_reservation INTO v_key,v_reserved
+        FROM pipeline.publishing_rollback_attempts_v1 ra
         WHERE ra.delivery_key=v_delivery AND ra.previous_payload=p_previous;
     IF NOT FOUND THEN RAISE EXCEPTION 'publishing rollback not reserved' USING ERRCODE='AV001'; END IF;
     SELECT rr.result_payload INTO v_result FROM pipeline.publishing_rollback_receipts_v1 rr WHERE rr.delivery_key=v_delivery;
     IF FOUND THEN RETURN v_result; END IF;
     SELECT ad.* INTO STRICT a FROM pipeline.publishing_release_admissions_v1 ad
         JOIN pipeline.publishing_delivery_attempts_v1 d ON d.admission_key=ad.admission_key WHERE d.delivery_key=v_delivery;
+    v_state:=pipeline.lock_publishing_cms_state_v1(a.page_node_key,a.revision_id);
+    IF v_state IS DISTINCT FROM v_reserved
+    THEN RAISE EXCEPTION 'publishing CMS changed since rollback reservation' USING ERRCODE='AV001'; END IF;
     SELECT * INTO f FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=v_delivery;
     IF FOUND THEN
-        v_state:=pipeline.lock_publishing_cms_state_v1(a.page_node_key,a.revision_id);
         IF v_state IS DISTINCT FROM f.cms_after
         THEN RAISE EXCEPTION 'publishing CMS changed since finalization' USING ERRCODE='AV001'; END IF;
         UPDATE site.cms_page_revisions SET revision_status=f.cms_before #>> '{revision,revision_status}',
