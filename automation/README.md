@@ -279,3 +279,11 @@ This is not a real provider response, paid grant or successful Temporal Start.
 The existing native unadmitted ED-02 test also reads the separate ValidateOnly
 Child and replays both native Histories with no credentials. No provider
 endpoint override, paid POST or new production route is introduced.
+
+The ED-02 PG fixture also seals a one-node plan, creates the exact bounded
+business/approval/grant records through separate restricted LOGINs, rejects
+reservation before admission, verifies independent issuance readback,
+rejects changed evidence/hash/cost and conflicting roles, persists the exact
+admission and reserves once. Source revocation invalidates the SQL evidence
+predicate used at first send. No Start is requested and attempts/receipts
+remain empty. This is admission-only evidence, not live provider acceptance.
