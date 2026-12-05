@@ -1449,6 +1449,68 @@ pub fn prepare_publishing_effect_invocation(
     prepare_publishing_effect(&checked.operation, &inputs)
 }
 
+
+/// Exact Start authority returned by the existing one-step grant/governance
+/// check. This data is not itself a capability; the owner must establish
+/// reciprocal server History and use the restricted SQL boundary.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishingStartAuthorityV1 {
+    pub tenant_id: String,
+    pub context_key: String,
+    pub run_id: String,
+    pub parent_run_id: String,
+    pub operation_id: String,
+    pub source_payload_hashes: BTreeMap<String, String>,
+    pub command_hash: String,
+}
+
+impl PublishingStartAuthorityV1 {
+    pub fn verify(
+        &self,
+        invocation: &operation_protocol::OwnerInvocationV1,
+    ) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        let checked = &invocation.checked_dispatch;
+        let actual: BTreeMap<_, _> = invocation
+            .bound_inputs
+            .values()
+            .map(|bound| {
+                (
+                    bound.artifact_id.as_str().to_owned(),
+                    operation_protocol::owner_content_hash(&bound.artifact.payload),
+                )
+            })
+            .collect();
+        if self.tenant_id != checked.scope.tenant_id
+            || self.run_id != checked.scope.run_id
+            || self.parent_run_id != invocation.parent.run_id
+            || self.operation_id != checked.operation.id.as_str()
+            || self.context_key.trim().is_empty()
+            || actual.len() != invocation.bound_inputs.len()
+            || self.source_payload_hashes != actual
+            || self.command_hash != operation_protocol::owner_content_hash(&invocation.command_bytes)
+        {
+            return Err(F::AuthorityMissing);
+        }
+        prepare_publishing_effect_invocation(invocation)?;
+        Ok(())
+    }
+}
+
+/// Pass the exact immutable input bytes by port, without converting them
+/// into a lossy generic DTO. SQL corroborates them against the server Start.
+pub fn publishing_start_source_bytes(
+    invocation: &operation_protocol::OwnerInvocationV1,
+) -> Result<BTreeMap<PortId, Vec<u8>>, crate::publishing_contracts::PublishingFailureV1> {
+    prepare_publishing_effect_invocation(invocation)?;
+    Ok(invocation
+        .bound_inputs
+        .iter()
+        .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
+        .collect())
+}
+
 /// Strict output union. Neither the runtime nor a caller chooses the port
 /// independently of the concrete result variant.
 pub enum PublishingEffectOutputV1 {
