@@ -1368,6 +1368,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261204_0005_native_verified_truth_commit_receipt.sql"),
         include_str!("../../../../../db/migrations/20261204_0006_verified_support_read_scope.sql"),
         include_str!("../../../../../db/migrations/20261204_0009_native_verified_support_reader.sql"),
+        include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
         include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
         include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
     ] {
@@ -1532,7 +1533,24 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let support_contract=LoadVerifiedRules::contract();
     assert_eq!(support_entry["contract"],serde_json::to_value(&support_contract).unwrap());
     let support_route:PinnedOwnerRouteV1=serde_json::from_value(support_entry["route"].clone()).unwrap();
+    let editorial_bin=PathBuf::from(env::var_os("INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN")
+        .expect("exact-source editorial provider owner binary"));
+    let editorial_export=Command::new(&editorial_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(editorial_export.status.success(),"native Editorial catalog export failed");
+    let editorial_document:serde_json::Value=serde_json::from_slice(&editorial_export.stdout).unwrap();
+    let editorial_entries=editorial_document["entries"].as_array().unwrap();
+    assert_eq!(editorial_entries.len(),1);
+    let editorial_entry=&editorial_entries[0];
+    let editorial_contract=editorial_core::editorial_effect_contracts::GenerateEditorialDraft::contract();
+    assert_eq!(editorial_entry["contract"],serde_json::to_value(&editorial_contract).unwrap());
+    assert_eq!(editorial_entry["owner_schema"],serde_json::to_value(
+        &editorial_core::operation_owner_schema_json::editorial_effect_owner_schemas().unwrap()
+            [&editorial_contract.reference]).unwrap());
+    let editorial_route:PinnedOwnerRouteV1=serde_json::from_value(editorial_entry["route"].clone()).unwrap();
+    assert_eq!(editorial_route.build_id,build);
     let mut combined=document;
+    combined["entries"].as_array_mut().unwrap().push(editorial_entry.clone());
     combined["entries"].as_array_mut().unwrap().push(submit_entry.clone());
     combined["entries"].as_array_mut().unwrap().push(commit_entry.clone());
     combined["entries"].as_array_mut().unwrap().push(support_entry.clone());
@@ -2186,8 +2204,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
 
     // Exercise the real guarded issuance transaction, using the same
     // immutable plan/hash and independent LOGINs as a real paid request.
-    // The test stops at reservation: no workflow Start, no send preclaim,
-    // no fabricated provider receipt and no network call.
+    // Continue through the native owner Start below, but with no credential:
+    // no send preclaim, no fabricated provider receipt and no network call.
     let generation_contract=GenerateEditorialDraft::contract();
     let mut generation_catalog=ContractCatalog::default();
     generation_catalog.register_contract(generation_contract.clone()).unwrap();
@@ -2315,6 +2333,122 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         "SELECT pipeline.editorial_generation_evidence_matches_v1($1,$2,$3,$4::jsonb)")
         .bind(tenant).bind(commit_context).bind(&source).bind(&observed);
     assert!(matches_generation_evidence().fetch_one(&pg.pool).await.unwrap());
+
+
+    // Exercise the admitted independent Start with the exact native owner.
+    // The existing transport refuses an empty bearer BEFORE SQL preclaim.
+    // No endpoint override or provider credential is passed to the process.
+    let editorial_role=format!("ed_native_{marker}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {editorial_role} LOGIN NOINHERIT PASSWORD '{password}';
+         GRANT USAGE ON SCHEMA pipeline TO {editorial_role};
+         GRANT EXECUTE ON FUNCTION
+           pipeline.begin_editorial_generation_v1(uuid,text,text,text,bytea,bytea,bytea,text,text,text),
+           pipeline.confirm_editorial_generation_v1(uuid,uuid,text,bytea,bytea,bigint,integer,bigint),
+           pipeline.read_editorial_generation_admission_v1(uuid,text,bytea,bytea),
+           pipeline.read_editorial_generation_receipt_v1(uuid,text,text,text)
+         TO {editorial_role};"
+    ))).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES($1::name,$2)")
+        .bind(&editorial_role).bind(tenant).execute(&pg.pool).await.unwrap();
+    let editorial_dsn=dsn(&editorial_role);
+    let _editorial_worker=ChildGuard {child:Command::new(&editorial_bin)
+        .env("ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1","true")
+        .env("EDITORIAL_PROVIDER_DATABASE_URL",&editorial_dsn)
+        .env("EDITORIAL_PROVIDER_OPENAI_API_KEY","")
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
+    let generation_external=generation_plan.external_artifacts[&"source".into()].clone();
+    let generation_workflow=OperationDagRunV6{
+        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan:generation_plan,
+        admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
+            schema:generation_external.schema,scope:generation_external.scope,
+            provenance:generation_external.provenance,payload:source.clone(),
+        })]),
+        owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
+            operation:generation_contract.reference.clone(),owner:generation_contract.owner.clone(),
+            contract_hash:generation_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+        })]),pinned_routes:vec![editorial_route],
+    };
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+        .bind(generation_grant).bind(generation_nonce).fetch_one(&starter_pool).await.unwrap());
+    let generation_handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&generation_workflow,&PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&generation_parent).build())
+        .await.unwrap();
+    let generation_parent_run=generation_handle.describe(WorkflowDescribeOptions::builder().build())
+        .await.unwrap().run_id().to_owned();
+    let events=generation_handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let starts=events.iter().filter_map(|event|match &event.attributes{
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(starts.len(),1);
+    let payloads=&starts[0].input.as_ref().unwrap().payloads;
+    assert_eq!(payloads.len(),1);
+    let generation_start=&payloads[0].data;
+    assert_eq!(*generation_start,serde_json::to_vec(&generation_workflow).unwrap());
+    let generation_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+        .bind(generation_start).fetch_one(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+        (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+        .bind(generation_run).bind(tenant).bind(commit_context).bind(&generation_parent)
+        .bind(&generation_parent_run).bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+        .bind(generation_workflow.plan.hash.as_str()).bind(&generation_sha)
+        .execute(&governance_pool).await.unwrap();
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+        .bind(generation_grant).bind(generation_nonce).bind(&generation_parent_run)
+        .bind(&generation_sha).fetch_one(&starter_pool).await.unwrap());
+    let failure=timeout(Duration::from_secs(90),
+        generation_handle.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("admitted Editorial native Start timed out");
+    assert!(failure.is_err(),"empty credential must refuse the admitted operation");
+    let events=generation_handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
+        Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),1);
+    assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
+        Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_)))).count(),1);
+    let children=events.iter().filter_map(|event|{
+        let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&event.attributes
+        else{return None;};
+        a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
+    }).collect::<Vec<_>>();
+    assert_eq!(children.len(),2);
+    let validation_history=gate_a_validation_history(&client,&generation_workflow,&generation_parent_run,&children[0]).await;
+    let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+    let execution_history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .to_json().await.unwrap();
+    assert_eq!(scheduled_temporal_activities(&execution_history),
+        vec!["generate_editorial_owner_v1".to_string()]);
+    let history_text=std::str::from_utf8(&execution_history).unwrap();
+    assert!(history_text.contains("editorial.generation.transport_unavailable"),
+        "admitted native execution must reach the transport configuration boundary");
+    assert!(!history_text.contains("editorial.generation.admission_denied"));
+    assert!(!history_text.contains("editorial.generation.admission_mismatch"));
+    assert!(!history_text.contains("editorial.generation.history_unverified"));
+    assert!(!history_text.contains("editorial.generation.outcome_unknown"));
+    let (state,attempts,receipts):(String,i64,i64)=sqlx::query_as(
+        "SELECT state,(SELECT count(*) FROM pipeline.editorial_generation_attempts_v1 WHERE grant_id=$1),
+          (SELECT count(*) FROM pipeline.editorial_generation_receipts_v1 WHERE grant_id=$1)
+         FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1")
+        .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!((state.as_str(),attempts,receipts),("start_confirmed",0,0));
+    for history in [validation_history,execution_history]{
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&editorial_bin).arg("--replay-history").arg(&files.history)
+            .env_remove("EDITORIAL_PROVIDER_DATABASE_URL").env_remove("EDITORIAL_PROVIDER_OPENAI_API_KEY")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"admitted native Editorial replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS"));
+    }
+    gate_a_pg_evidence(&generation_contract.reference,"admitted_editorial_transport_refused_no_send_both_replays");
 
     // Independent one-node reads: the verified row is fixture data,
     // not a required predecessor in the read plan.

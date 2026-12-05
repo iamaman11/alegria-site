@@ -287,3 +287,12 @@ rejects changed evidence/hash/cost and conflicting roles, persists the exact
 admission and reserves once. Source revocation invalidates the SQL evidence
 predicate used at first send. No Start is requested and attempts/receipts
 remain empty. This is admission-only evidence, not live provider acceptance.
+
+The subsequent ED-02 native Start fixture extends the exact SQL admission
+with the real build-pinned editorial owner, actual Temporal Start bytes and
+independent governance/Start confirmation. An explicitly empty bearer must
+fail at transport preparation after History and admission checks and before
+send preclaim. Both native Child Histories are read and replayed; attempts
+and receipts remain empty. No provider request, endpoint override, or
+positive live effect is claimed. Historical admission-only evidence remains
+separately identified.
