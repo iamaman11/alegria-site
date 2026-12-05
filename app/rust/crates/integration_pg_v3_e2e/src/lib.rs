@@ -89,7 +89,10 @@ mod tests {
             assert_eq!(&proof.producer, instance);
             assert_eq!(&proof.artifact_id, artifact_id);
             assert_eq!(proof.child_workflow_id, child_id);
-            assert_eq!(proof.dispatch_execution_key, expected.dispatch_execution_key);
+            assert_eq!(
+                proof.dispatch_execution_key,
+                expected.dispatch_execution_key
+            );
             assert_eq!(proof.result_hash, hash);
             assert_eq!(proof.receipt_hash, receipt_hash);
             assert_eq!(
