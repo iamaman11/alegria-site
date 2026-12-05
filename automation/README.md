@@ -208,3 +208,40 @@ A positive result requires actual provider cost and immutable task/receipt,
 independent Child result, actual History Replay, and a distinct SERP snapshot
 Start that verifies the source against SQL and Temporal. This is native
 integration evidence, not acceptance of an installed user environment.
+
+### Explicit paid Knowledge Vector acceptance (Gate A)
+
+The existing unadmitted native test remains in mandatory CI. The ignored
+`tests::live_paid_knowledge_vector_independent_search` shares its exact owner,
+catalog, query and Temporal setup. Only after explicit authorization, it
+provisions isolated SQL roles and an existing one-use grant, binds the actual
+server Start and requests one text ("passport") with at most one embedding
+and one rerank. The tariff maximum is at most 100000 USD micros ($0.10).
+
+Provide the existing exact-source generic parent and vector worker binaries and
+root-catalog prerequisites, an independently prepared disposable Qdrant
+collection on loopback with compatible vectors and an expected canonical key,
+and an operator-mounted private Voyage API key file. Set
+`CI_KNOWLEDGE_VECTOR_PAID_AUTHORIZED=true`,
+`CI_KNOWLEDGE_VECTOR_VOYAGE_KEY_FILE`,
+`CI_KNOWLEDGE_VECTOR_QDRANT_URL`,
+`CI_KNOWLEDGE_VECTOR_COLLECTION`,
+`CI_KNOWLEDGE_VECTOR_EXPECTED_CANONICAL_KEY`,
+`CI_KNOWLEDGE_VECTOR_EMBEDDING_MODEL`,
+`CI_KNOWLEDGE_VECTOR_RERANK_MODEL`,
+`CI_KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT`,
+`CI_KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT`,
+`CI_KNOWLEDGE_VECTOR_EMBEDDING_RATE` and
+`CI_KNOWLEDGE_VECTOR_RERANK_RATE` (rates in USD micros per million tokens).
+The test does not write to Qdrant or create its vectors. The collection must
+already contain compatible test vectors and canonical payloads; do not point
+at a production collection.
+
+```sh
+cargo test --locked -p integration_pg_v3_e2e --features e2e --lib \
+  tests::live_paid_knowledge_vector_independent_search -- --ignored --exact --nocapture
+```
+
+Success requires a genuine reranked expected candidate, exact SQL result
+bytes and usage, independent Child readback, both native History Replays.
+Do not start a second paid test after an uncertain result.

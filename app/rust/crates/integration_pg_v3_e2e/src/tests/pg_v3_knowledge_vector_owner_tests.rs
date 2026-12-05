@@ -3,6 +3,77 @@
 #[tokio::test]
 #[serial]
 async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
+    knowledge_vector_native_acceptance(None).await;
+}
+
+// Explicit live test configuration; no Debug/serialization of credentials.
+struct AuthorizedVectorAcceptance {
+    api_key: String,
+    qdrant_url: String,
+    collection: String,
+    expected_key: String,
+    embedding_model: String,
+    rerank_model: String,
+    embedding_limit: i64,
+    rerank_limit: i64,
+    embedding_rate: i64,
+    rerank_rate: i64,
+    max_cost: i64,
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "real Voyage AI calls require explicit bounded operator authorization"]
+async fn live_paid_knowledge_vector_independent_search() {
+    assert_eq!(env::var("CI_KNOWLEDGE_VECTOR_PAID_AUTHORIZED").as_deref(),Ok("true"));
+    let file=PathBuf::from(env::var_os("CI_KNOWLEDGE_VECTOR_VOYAGE_KEY_FILE")
+        .expect("private mounted Voyage key file required"));
+    let metadata=fs::symlink_metadata(&file).expect("credential file metadata");
+    assert!(file.is_absolute() && metadata.file_type().is_file() && (1..=8192).contains(&metadata.len()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(metadata.permissions().mode() & 0o077,0,"private key file required");
+    }
+    let api_key=fs::read_to_string(&file).expect("read private Voyage key").trim_end_matches(['\r','\n']).to_owned();
+    assert!(!api_key.is_empty() && !api_key.chars().any(|c|c.is_control()||c.is_whitespace()));
+    let qdrant_url=env::var("CI_KNOWLEDGE_VECTOR_QDRANT_URL").expect("isolated Qdrant required");
+    let url=Url::parse(&qdrant_url).unwrap();
+    // Read only from a separately prepared local fixture collection. No
+    // production Qdrant writes and no provider endpoint overrides.
+    assert!(matches!(url.scheme(),"http"|"https") && matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"))
+        && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none());
+    let text=|name:&str| {
+        let v=env::var(name).expect("explicit vector fixture/model required");
+        assert!(!v.is_empty() && v.len()<=128 && v.trim()==v && !v.chars().any(char::is_control));
+        v
+    };
+    let number=|name:&str,max:i64| {
+        let v:i64=env::var(name).expect("operator-confirmed tariff required").parse().unwrap();
+        assert!((1..=max).contains(&v));
+        v
+    };
+    let embedding_limit=number("CI_KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT",10_000_000);
+    let rerank_limit=number("CI_KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT",10_000_000);
+    let embedding_rate=number("CI_KNOWLEDGE_VECTOR_EMBEDDING_RATE",1_000_000_000);
+    let rerank_rate=number("CI_KNOWLEDGE_VECTOR_RERANK_RATE",1_000_000_000);
+    let ceil=|tokens:i64,rate:i64| (tokens*rate+999_999)/1_000_000;
+    let max_cost=ceil(embedding_limit,embedding_rate)+ceil(rerank_limit,rerank_rate);
+    // One text, at most one embedding + one rerank. Reuse the USD 0.10
+    // acceptance cap; no automatic retry of an uncertain paid invocation.
+    assert!((1..=100_000).contains(&max_cost));
+    knowledge_vector_native_acceptance(Some(AuthorizedVectorAcceptance {
+        api_key,qdrant_url,
+        collection:text("CI_KNOWLEDGE_VECTOR_COLLECTION"),
+        expected_key:text("CI_KNOWLEDGE_VECTOR_EXPECTED_CANONICAL_KEY"),
+        embedding_model:text("CI_KNOWLEDGE_VECTOR_EMBEDDING_MODEL"),
+        rerank_model:text("CI_KNOWLEDGE_VECTOR_RERANK_MODEL"),
+        embedding_limit,rerank_limit,embedding_rate,rerank_rate,max_cost,
+    })).await;
+}
+
+async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptance>) {
     use truth_domain::operation_owner_schema_json::knowledge_vector_owner_schema;
     use truth_domain::vector_candidates_contract::{
         CandidateQueryV1, SearchCanonicalVectorCandidates,
@@ -86,7 +157,9 @@ async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
     );
 
     let scope = RunScope {tenant_id:tenant,run_id:Uuid::new_v4().to_string()};
-    let input = CandidateQueryV1 {texts:vec!["passport".into(),"fee".into()]};
+    let input = CandidateQueryV1 {texts:if live.is_some() {
+        vec!["passport".into()]
+    } else {vec!["passport".into(),"fee".into()]} };
     input.validate().unwrap();
     let source_bytes = serde_json::to_vec(&input).unwrap();
     let mut catalog = ContractCatalog::default();
@@ -112,7 +185,7 @@ async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
         schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan,
         admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
             schema:source.schema,scope:scope.clone(),provenance:source.provenance,
-            payload:source_bytes,
+            payload:source_bytes.clone(),
         })]),
         owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1 {
             operation:contract.reference.clone(),owner:contract.owner.clone(),
@@ -143,53 +216,210 @@ async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
-    let _owner=ChildGuard {child:Command::new(&worker_bin)
-        .env("ALEGRIA_ENABLE_KNOWLEDGE_VECTOR_OWNER_V1","true")
+    let mut command=Command::new(&worker_bin);
+    command.env("ALEGRIA_ENABLE_KNOWLEDGE_VECTOR_OWNER_V1","true")
         .env("KNOWLEDGE_VECTOR_DATABASE_URL",&owner_dsn)
-        // Non-secret unusable credential, and no reachable Qdrant.
-        // The native Activity must stop at SQL admission, before networking.
-        .env("KNOWLEDGE_VECTOR_VOYAGE_API_KEY","ci-not-a-valid-key")
-        .env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1")
-        .env("KNOWLEDGE_VECTOR_COLLECTION","fixture-collection")
-        .env("KNOWLEDGE_VECTOR_EMBEDDING_MODEL","fixture-embedding")
-        .env("KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT","100")
-        .env("KNOWLEDGE_VECTOR_EMBEDDING_RATE","100000")
-        .env("KNOWLEDGE_VECTOR_RERANK_MODEL","fixture-rerank")
-        .env("KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT","200")
-        .env("KNOWLEDGE_VECTOR_RERANK_RATE","200000")
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
-        .env_remove("DATABASE_URL").spawn().unwrap()};
+        .env_remove("DATABASE_URL");
+    if let Some(config)=&live {
+        command.env("KNOWLEDGE_VECTOR_VOYAGE_API_KEY",&config.api_key)
+            .env("KNOWLEDGE_VECTOR_QDRANT_URL",&config.qdrant_url)
+            .env("KNOWLEDGE_VECTOR_COLLECTION",&config.collection)
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_MODEL",&config.embedding_model)
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT",config.embedding_limit.to_string())
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_RATE",config.embedding_rate.to_string())
+            .env("KNOWLEDGE_VECTOR_RERANK_MODEL",&config.rerank_model)
+            .env("KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT",config.rerank_limit.to_string())
+            .env("KNOWLEDGE_VECTOR_RERANK_RATE",config.rerank_rate.to_string());
+    } else {
+        command.env("KNOWLEDGE_VECTOR_VOYAGE_API_KEY","ci-not-a-valid-key")
+            .env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1")
+            .env("KNOWLEDGE_VECTOR_COLLECTION","fixture-collection")
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_MODEL","fixture-embedding")
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT","100")
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_RATE","100000")
+            .env("KNOWLEDGE_VECTOR_RERANK_MODEL","fixture-rerank")
+            .env("KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT","200")
+            .env("KNOWLEDGE_VECTOR_RERANK_RATE","200000");
+    }
+    let _owner=ChildGuard {child:command.spawn().unwrap()};
     let client=connect_client(&temporal.temporal_url,format!("ci-vector-search-{marker}"),&temporal.namespace)
         .await.unwrap();
+    // All authority is issued using the existing SQL identities and one-use
+    // grant. Only the explicit live test can reach this branch.
+    let parent_id=operation_dag_parent_workflow_id_v2(&scope.run_id);
+    let run_id=Uuid::parse_str(&scope.run_id).unwrap();
+    let grant=if let Some(config)=&live {
+        let tenant=&scope.tenant_id;
+        let context=format!("ci-vector-{marker}");
+        let password="disposable_vector_grant_password";
+        let names=["vector_business","vector_governance","vector_approver","vector_grant","vector_starter","vector_tariff"];
+        for role in names {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
+                 GRANT CONNECT ON DATABASE alegria TO {role};
+                 GRANT USAGE ON SCHEMA pipeline TO {role};"
+            ))).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+                .bind(role).bind(tenant).execute(&pg.pool).await.unwrap();
+        }
+        sqlx::raw_sql("GRANT INSERT ON pipeline.operation_dag_business_runs_v1 TO vector_business;
+            GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO vector_governance;
+            GRANT INSERT ON pipeline.operation_dag_one_step_request_approvals_v1 TO vector_approver;
+            GRANT SELECT ON pipeline.operation_dag_one_step_request_approvals_v1,
+                pipeline.operation_dag_one_step_principal_policies_v1 TO vector_grant;
+            GRANT INSERT,SELECT ON pipeline.operation_dag_one_step_request_grants_v1 TO vector_grant;
+            GRANT EXECUTE ON FUNCTION pipeline.one_step_limits_valid_v1(jsonb),
+                pipeline.one_step_expected_valid_v1(jsonb,text) TO vector_approver,vector_grant;
+            GRANT EXECUTE ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(uuid,uuid,text,text,text,text,text,uuid),
+                pipeline.mark_operation_dag_one_step_start_unknown_v1(uuid,uuid),
+                pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO vector_starter;
+            GRANT INSERT ON pipeline.knowledge_vector_admissions_v1 TO vector_tariff;")
+            .execute(&pg.pool).await.unwrap();
+        let pool=|role:&str|sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
+            "postgres://postgres:postgres_password@",&format!("postgres://{role}:{password}@"),1)).unwrap();
+        sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+            VALUES($1,'US','tourist','BY')").bind(&context).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+            .bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run_id).bind(tenant).bind(&context).bind(run.plan.hash.as_str()).bind(&parent_id)
+            .execute(&pool("vector_business")).await.unwrap();
+        let limits=serde_json::json!({"max_admitted_source_bytes":65536,
+            "max_effect_dispatches":1,"max_provider_requests":2,"currency_code":"USD","max_charge_minor_units":10}).to_string();
+        let source_hash=operation_protocol::owner_content_hash(&source_bytes);
+        let command_hash=operation_protocol::owner_content_hash(b"{}");
+        let expected=serde_json::json!({"schema_revision":1,"plan_hash":run.plan.hash,
+            "command_hashes":{"one_step":command_hash},"source_payload_hashes":{"source":source_hash}}).to_string();
+        for (sql,role) in [
+            ("INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
+              (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+              VALUES($1::name,$2,$3,'ci-user','ci-vector',$4::jsonb)","vector_approver"),
+            ("INSERT INTO pipeline.operation_dag_one_step_start_principals_v1
+              (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+              VALUES($1::name,$2,$3,'ci-user','ci-vector',$4::jsonb)","vector_starter"),
+        ] {sqlx::query(sql).bind(role).bind(&context).bind(tenant).bind(&limits).execute(&pg.pool).await.unwrap();}
+        let request=Uuid::new_v4();
+        let authorization=Uuid::new_v4();
+        for (sql,role) in [
+            ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
+              (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,context_key,
+               operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+              VALUES($1,$2,$3,$4,'ci-user','ci-vector',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '5 minutes')","vector_approver"),
+            ("INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
+              (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,context_key,
+               operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+              VALUES($1,$2,$3,$4,'ci-user','ci-vector',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '4 minutes')","vector_grant"),
+        ] {sqlx::query(sql).bind(authorization).bind(request).bind(run_id).bind(tenant)
+                .bind(&context).bind(contract.reference.id.as_str()).bind(&parent_id).bind(run.plan.hash.as_str())
+                .bind(&expected).bind(&limits).execute(&pool(role)).await.unwrap();}
+        let nonce=Uuid::new_v4();
+        let starter=pool("vector_starter");
+        let reserve=||sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,'ci-user','ci-vector',$4,$5,$6)")
+            .bind(request).bind(run_id).bind(tenant).bind(&context).bind(run.plan.hash.as_str()).bind(nonce)
+            .fetch_one(&starter);
+        assert!(!reserve().await.unwrap(),"no vector Start before independent tariff");
+        sqlx::query("INSERT INTO pipeline.knowledge_vector_admissions_v1
+            (grant_id,run_id,tenant_id,instance_id,artifact_id,source_hash,command_hash,source_bytes,
+             collection,embedding_model,rerank_model,text_count,embedding_token_limit,rerank_token_limit,
+             embedding_rate,rerank_rate,max_cost,expires_at)
+             VALUES($1,$2,$3,'one_step','source',$4,$5,$6,$7,$8,$9,1,$10,$11,$12,$13,$14,
+                 clock_timestamp()+interval '3 minutes')")
+            .bind(request).bind(run_id).bind(tenant).bind(&source_hash).bind(&command_hash).bind(&source_bytes)
+            .bind(&config.collection).bind(&config.embedding_model).bind(&config.rerank_model)
+            .bind(config.embedding_limit).bind(config.rerank_limit).bind(config.embedding_rate)
+            .bind(config.rerank_rate).bind(config.max_cost).execute(&pool("vector_tariff")).await.unwrap();
+        assert!(reserve().await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+            .bind(request).bind(nonce).fetch_one(&starter).await.unwrap());
+        Some((request,nonce,context,starter,pool("vector_governance")))
+    } else {None};
     let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
         RawValue::from_value(&run,&PayloadConverter::serde_json()),
-        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
-            operation_dag_parent_workflow_id_v2(&scope.run_id)).build())
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent_id.clone()).build())
         .await.unwrap();
-    let failed=timeout(Duration::from_secs(90),parent.get_result(WorkflowGetResultOptions::default()))
-        .await.expect("unadmitted vector operation did not terminate");
-    assert!(failed.is_err(),"unadmitted vector operation must fail");
+    let parent_run=parent.describe(temporalio_client::WorkflowDescribeOptions::builder().build())
+        .await.unwrap().run_id().to_owned();
+    if let Some((request,nonce,context,starter,governance))=&grant {
+        let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let starts=events.iter().filter_map(|event|match &event.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(starts.len(),1);
+        let payloads=&starts[0].input.as_ref().unwrap().payloads;
+        assert_eq!(payloads.len(),1);
+        let bytes=&payloads[0].data;
+        assert_eq!(*bytes,serde_json::to_vec(&run).unwrap());
+        let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(bytes).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '2 minutes')")
+            .bind(run_id).bind(&scope.tenant_id).bind(context).bind(&parent_id).bind(&parent_run)
+            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(run.plan.hash.as_str()).bind(&sha).execute(governance).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+            .bind(request).bind(nonce).bind(&parent_run).bind(&sha).fetch_one(starter).await.unwrap());
+    }
+    let completed=timeout(Duration::from_secs(if live.is_some(){240}else{90}),
+        parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("native vector operation did not terminate; do not retry an uncertain paid run");
+    if live.is_none(){assert!(completed.is_err(),"unadmitted vector operation must fail");}
     let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
         .into_events().await.unwrap();
     assert_eq!(events.iter().filter(|e| matches!(&e.attributes,
-        Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),1,
-        "real owner ValidateOnly must succeed");
+        Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),
+        if live.is_some(){2}else{1},"real owner ValidateOnly must succeed");
     assert_eq!(events.iter().filter(|e| matches!(&e.attributes,
-        Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_)))).count(),1,
-        "real operation Child must fail");
+        Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_)))).count(),
+        if live.is_some(){0}else{1},"real operation Child outcome");
     let children=events.iter().filter_map(|e| {
         let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes
             else {return None;};
         a.workflow_execution.as_ref().map(|x| x.workflow_id.clone())
     }).collect::<Vec<_>>();
     assert_eq!(children.len(),2);
+    let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
     let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
     let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
         .to_json().await.unwrap();
     assert_eq!(scheduled_temporal_activities(&history),
         vec!["search_knowledge_vector_owner_v1".to_string()]);
+    if let Some(config)=&live {
+        use truth_domain::vector_candidates_contract::{CandidateMatchesV1,CandidateRankingV1};
+        let receipt:operation_protocol::OperationDagReceiptV1=completed
+            .expect("authorized vector search failed; do not resubmit").to_value(&PayloadConverter::serde_json());
+        let output=&receipt.artifacts[&"result".into()];
+        let matches:CandidateMatchesV1=serde_json::from_slice(&output.payload).unwrap();
+        matches.validate_for(&input).unwrap();
+        assert_eq!(matches.collection,config.collection);
+        assert_eq!(matches.embedding_model,config.embedding_model);
+        assert_eq!(matches.groups[0].ranking,CandidateRankingV1::Reranked);
+        assert!(matches.groups[0].candidates.iter().any(|hit|hit.canonical_key==config.expected_key),
+            "expected fixture candidate missing");
+        let request=grant.as_ref().unwrap().0;
+        let row:(Vec<u8>,String,Vec<i64>,Vec<i64>,i64,String)=sqlx::query_as(
+            "SELECT r.result_bytes,r.result_sha256,r.embedding_call_tokens,r.rerank_call_tokens,
+                    r.actual_cost,t.dispatch_key FROM pipeline.knowledge_vector_receipts_v1 r
+              JOIN pipeline.knowledge_vector_attempts_v1 t USING(grant_id) WHERE r.grant_id=$1")
+            .bind(request).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(row.0,output.payload);
+        assert_eq!(row.2.len(),1);assert_eq!(row.3.len(),1);
+        assert!((1..=config.max_cost).contains(&row.4));
+        let owner=&receipt.owner_results[&"one_step".into()];
+        assert_eq!(row.5,owner.dispatch_execution_key);
+        let wire:serde_json::Value=serde_json::from_slice(&owner.receipt_bytes).unwrap();
+        assert_eq!(wire["grant_id"],request.to_string());
+        assert_eq!(wire["result_sha256"],row.1);
+        assert_eq!(wire["calculated_cost_usd_micros"],row.4);
+        gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+    } else {
     let history_text=std::str::from_utf8(&history).unwrap();
     assert!(history_text.contains("knowledge.vector_search.admission_or_read_pending")
         || history_text.contains("knowledge.vector_search.admission_denied"),
@@ -204,6 +434,8 @@ async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
         let count:i64=sqlx::query_scalar(sql).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,0,"unadmitted run cannot create paid-effect state");
     }
+    }
+    for history in [validation_history,history] {
     fs::write(&files.history,history).unwrap();
     let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
         .env_remove("KNOWLEDGE_VECTOR_DATABASE_URL").env_remove("KNOWLEDGE_VECTOR_VOYAGE_API_KEY")
@@ -211,6 +443,12 @@ async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
     assert!(replay.status.success(),"native knowledge vector SDK replay failed: {}",
         String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
-    gate_a_pg_evidence(&contract.reference, "unadmitted_no_effect_execution_replay");
-    eprintln!("CI_TEMPORAL_KNOWLEDGE_VECTOR_NO_ADMISSION=PASS");
+    }
+    gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+    if live.is_some(){
+        gate_a_pg_evidence(&contract.reference,"real_paid_vector_sql_child_both_replays");
+    }else{
+        gate_a_pg_evidence(&contract.reference,"unadmitted_no_effect_execution_replay");
+        eprintln!("CI_TEMPORAL_KNOWLEDGE_VECTOR_NO_ADMISSION=PASS");
+    }
 }
