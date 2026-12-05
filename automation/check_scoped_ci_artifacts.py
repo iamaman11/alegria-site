@@ -83,7 +83,7 @@ class ScopedArtifactPlanTests(unittest.TestCase):
         ))
         self.assertEqual(plan["harness"], ["qdrant_temporal_harness"])
         self.assertEqual(plan["runtime"], [
-            "v3", "acquisition_pure", "seo_steps_pure", "truth_pure",
+            "v3", "acquisition_pure", "acquisition_source_issuer", "seo_steps_pure", "truth_pure",
             "semantic_pure", "one_step_request_issuer",
         ])
         self.assertEqual(pure_packages_for_kinds(plan["runtime"]), [
@@ -91,6 +91,22 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_seo_steps_pure", "temporal_truth_pure",
             "temporal_semantic_pure", "one_step_request_issuer",
         ])
+
+    def test_acquisition_source_issuer_is_selected_independently_of_pure_owner(self) -> None:
+        semantic = planned_artifacts_for_report(report_for("semantic_pure_native_v2"))
+        self.assertIn("acquisition_pure", semantic["runtime"])
+        self.assertNotIn("acquisition_source_issuer", semantic["runtime"])
+        self.assertNotIn("acquisition_source_issuer",
+                         pure_packages_for_kinds(semantic["runtime"]))
+        acquisition = planned_artifacts_for_report(report_for("acquisition_native_v2"))
+        self.assertIn("acquisition_pure", acquisition["runtime"])
+        self.assertIn("acquisition_source_issuer", acquisition["runtime"])
+        self.assertEqual(RUNTIME_KIND_BY_BINARY["acquisition_source_issuer"],
+                         "acquisition_source_issuer")
+        self.assertEqual(KINDS["acquisition_pure"], ("temporal_acquisition_pure",))
+        self.assertEqual(KINDS["acquisition_source_issuer"], ("acquisition_source_issuer",))
+        self.assertIn("acquisition_source_issuer",
+                      pure_packages_for_kinds(acquisition["runtime"]))
 
     def test_historical_temporal_alias_stays_distinct_from_generic_parent(self) -> None:
         plan = planned_artifacts_for_report(report_for(
@@ -227,7 +243,7 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                 manifest = produce("runtime", source, output)
             self.assertEqual(json.loads((output / "plan.json").read_text()), manifest)
             self.assertEqual([call.args[0] for call in pack.call_args_list], [
-                "v3", "acquisition_pure", "semantic_pure", "qdrant_effects",
+                "v3", "acquisition_pure", "acquisition_source_issuer", "semantic_pure", "qdrant_effects",
                 "legacy_qdrant_parent",
             ])
             self.assertEqual(len(command_log), 3)
