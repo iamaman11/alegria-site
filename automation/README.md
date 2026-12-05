@@ -379,3 +379,16 @@ warming, not evidence that every dev-dependency or runtime-only feature has
 identical cache keys. Read-only PRs, the single trusted-main writer and full
 mandatory CI gate remain unchanged. Actual subsequent PR cache hits and
 wall time must be measured; the accepted-main warm-up itself may take longer.
+
+### Complete physical E2E critical-path measurement
+
+The first trusted-main warm-up in CI #1316 completed eight Cargo graphs,
+449/449 cache writes, zero unexpected errors, in 634 seconds. This is not a
+PR speed measurement. The pre-warm CI #1315 took 382 seconds. Its late PG
+Editorial and Acquisition runners show why the diagnostic must cover all
+physical shards, not just selected historical paths. The critical-path
+report now derives every runner/shard from the canonical partition, verifies
+the actual workflow prerequisites and successful live steps, and retains
+existing route labels. Skipped shards are never timing evidence. No job,
+test, compiler graph, cache policy or acceptance gate is changed here. The
+next full CI is the first post-warm measurement; its outcome is not assumed.
