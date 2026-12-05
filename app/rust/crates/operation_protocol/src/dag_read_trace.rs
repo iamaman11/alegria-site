@@ -46,18 +46,38 @@ pub struct OperationDagReadProgressStepV1 {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OperationDagReadChildProgressV1 {
     NotObserved,
-    Initiated { event_id: i64 },
-    Running { event_id: i64 },
-    Completed { event_id: i64 },
+    Initiated {
+        event_id: i64,
+    },
+    Running {
+        event_id: i64,
+    },
+    Completed {
+        event_id: i64,
+    },
     /// A completed ValidateOnly Child returned a bound negative decision.
-    Rejected { event_id: i64 },
+    Rejected {
+        event_id: i64,
+    },
     /// The observed completed Child result cannot be consumed by the parent.
-    InvalidResult { event_id: i64 },
-    StartFailed { event_id: i64 },
-    Failed { event_id: i64 },
-    Canceled { event_id: i64 },
-    TimedOut { event_id: i64 },
-    Terminated { event_id: i64 },
+    InvalidResult {
+        event_id: i64,
+    },
+    StartFailed {
+        event_id: i64,
+    },
+    Failed {
+        event_id: i64,
+    },
+    Canceled {
+        event_id: i64,
+    },
+    TimedOut {
+        event_id: i64,
+    },
+    Terminated {
+        event_id: i64,
+    },
 }
 
 /// A compact, read-only projection for the operator UI and MCP. It is never
@@ -280,7 +300,10 @@ impl OperationDagReadProgressV1 {
                     && instances.insert(step.instance.as_str())
                     && safe_identifier(step.operation.id.as_str())
                     && step.operation.revision > 0
-                    && !matches!(step.execution, OperationDagReadChildProgressV1::Rejected { .. })
+                    && !matches!(
+                        step.execution,
+                        OperationDagReadChildProgressV1::Rejected { .. }
+                    )
                     && [step.validation, step.execution]
                         .into_iter()
                         .filter_map(OperationDagReadChildProgressV1::event_id)
@@ -581,7 +604,10 @@ mod tests {
         step.execution = OperationDagReadChildProgressV1::InvalidResult { event_id: 9 };
         let invalid = step.observed_outcome();
         assert_eq!(invalid.state, ObservedStepState::ExecutionFailed);
-        assert_eq!(invalid.failure_kind, Some(ObservedFailureKind::InvalidResult));
+        assert_eq!(
+            invalid.failure_kind,
+            Some(ObservedFailureKind::InvalidResult)
+        );
         assert!(invalid.next_action.contains("reconcile"));
         progress.steps[0] = step;
         assert!(progress.has_valid_shape(1));
