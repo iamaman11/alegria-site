@@ -116,6 +116,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "real_paid_native_sql_child_both_replays",
     "paid_discovery_native_snapshot_sql_child_both_replays",
     "real_paid_vector_sql_child_both_replays",
+    "admitted_vector_transport_refused_no_send_both_replays",
     "admitted_delivery_unavailable_no_external_attempt_both_replays",
     "native_core_sql_files_loopback_http_no_temporal",
     "native_immutable_release_cloudflare_preflight_only",

@@ -4,14 +4,33 @@
 #[serial]
 async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
     knowledge_vector_native_acceptance(None).await;
+    // The same native operation, independently admitted, must refuse a
+    // missing credential before preclaim. No dummy key or provider call.
+    knowledge_vector_native_acceptance(Some(VectorAcceptanceConfig {
+        paid:None,
+        qdrant_url:"http://127.0.0.1:1".into(),
+        collection:"fixture-collection".into(),
+        embedding_model:"fixture-embedding".into(),
+        rerank_model:"fixture-rerank".into(),
+        embedding_limit:100,
+        rerank_limit:200,
+        embedding_rate:100_000,
+        rerank_rate:200_000,
+        max_cost:50,
+    })).await;
 }
 
-// Explicit live test configuration; no Debug/serialization of credentials.
-struct AuthorizedVectorAcceptance {
+// Explicit test configuration; only the separately authorized mode has a
+// credential and expected real Qdrant candidate. No Debug/serialization.
+struct AuthorizedVectorTransport {
     api_key: String,
+    expected_key: String,
+}
+
+struct VectorAcceptanceConfig {
+    paid: Option<AuthorizedVectorTransport>,
     qdrant_url: String,
     collection: String,
-    expected_key: String,
     embedding_model: String,
     rerank_model: String,
     embedding_limit: i64,
@@ -63,17 +82,21 @@ async fn live_paid_knowledge_vector_independent_search() {
     // One text, at most one embedding + one rerank. Reuse the USD 0.10
     // acceptance cap; no automatic retry of an uncertain paid invocation.
     assert!((1..=100_000).contains(&max_cost));
-    knowledge_vector_native_acceptance(Some(AuthorizedVectorAcceptance {
-        api_key,qdrant_url,
+    knowledge_vector_native_acceptance(Some(VectorAcceptanceConfig {
+        paid:Some(AuthorizedVectorTransport{
+            api_key,
+            expected_key:text("CI_KNOWLEDGE_VECTOR_EXPECTED_CANONICAL_KEY"),
+        }),
+        qdrant_url,
         collection:text("CI_KNOWLEDGE_VECTOR_COLLECTION"),
-        expected_key:text("CI_KNOWLEDGE_VECTOR_EXPECTED_CANONICAL_KEY"),
         embedding_model:text("CI_KNOWLEDGE_VECTOR_EMBEDDING_MODEL"),
         rerank_model:text("CI_KNOWLEDGE_VECTOR_RERANK_MODEL"),
         embedding_limit,rerank_limit,embedding_rate,rerank_rate,max_cost,
     })).await;
 }
 
-async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptance>) {
+async fn knowledge_vector_native_acceptance(admitted:Option<VectorAcceptanceConfig>) {
+    let paid=admitted.as_ref().and_then(|config|config.paid.as_ref());
     use truth_domain::operation_owner_schema_json::knowledge_vector_owner_schema;
     use truth_domain::vector_candidates_contract::{
         CandidateQueryV1, SearchCanonicalVectorCandidates,
@@ -157,7 +180,7 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
     );
 
     let scope = RunScope {tenant_id:tenant,run_id:Uuid::new_v4().to_string()};
-    let input = CandidateQueryV1 {texts:if live.is_some() {
+    let input = CandidateQueryV1 {texts:if admitted.is_some() {
         vec!["passport".into()]
     } else {vec!["passport".into(),"fee".into()]} };
     input.validate().unwrap();
@@ -223,9 +246,12 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL");
-    if let Some(config)=&live {
-        command.env("KNOWLEDGE_VECTOR_VOYAGE_API_KEY",&config.api_key)
-            .env("KNOWLEDGE_VECTOR_QDRANT_URL",&config.qdrant_url)
+    command.env_remove("KNOWLEDGE_VECTOR_VOYAGE_API_KEY");
+    if let Some(config)=&admitted {
+        if let Some(transport)=paid {
+            command.env("KNOWLEDGE_VECTOR_VOYAGE_API_KEY",&transport.api_key);
+        }
+        command.env("KNOWLEDGE_VECTOR_QDRANT_URL",&config.qdrant_url)
             .env("KNOWLEDGE_VECTOR_COLLECTION",&config.collection)
             .env("KNOWLEDGE_VECTOR_EMBEDDING_MODEL",&config.embedding_model)
             .env("KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT",config.embedding_limit.to_string())
@@ -234,8 +260,7 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
             .env("KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT",config.rerank_limit.to_string())
             .env("KNOWLEDGE_VECTOR_RERANK_RATE",config.rerank_rate.to_string());
     } else {
-        command.env("KNOWLEDGE_VECTOR_VOYAGE_API_KEY","ci-not-a-valid-key")
-            .env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1")
+        command.env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1")
             .env("KNOWLEDGE_VECTOR_COLLECTION","fixture-collection")
             .env("KNOWLEDGE_VECTOR_EMBEDDING_MODEL","fixture-embedding")
             .env("KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT","100")
@@ -248,10 +273,10 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
     let client=connect_client(&temporal.temporal_url,format!("ci-vector-search-{marker}"),&temporal.namespace)
         .await.unwrap();
     // All authority is issued using the existing SQL identities and one-use
-    // grant. Only the explicit live test can reach this branch.
+    // grant. The no-credential fixture exercises the same independent authority.
     let parent_id=operation_dag_parent_workflow_id_v2(&scope.run_id);
     let run_id=Uuid::parse_str(&scope.run_id).unwrap();
-    let grant=if let Some(config)=&live {
+    let grant=if let Some(config)=&admitted {
         let tenant=&scope.tenant_id;
         let context=format!("ci-vector-{marker}");
         let password="disposable_vector_grant_password";
@@ -367,18 +392,18 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
         assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
             .bind(request).bind(nonce).bind(&parent_run).bind(&sha).fetch_one(starter).await.unwrap());
     }
-    let completed=timeout(Duration::from_secs(if live.is_some(){240}else{90}),
+    let completed=timeout(Duration::from_secs(if paid.is_some(){240}else{90}),
         parent.get_result(WorkflowGetResultOptions::default()))
         .await.expect("native vector operation did not terminate; do not retry an uncertain paid run");
-    if live.is_none(){assert!(completed.is_err(),"unadmitted vector operation must fail");}
+    if paid.is_none(){assert!(completed.is_err(),"vector operation without credential must fail");}
     let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
         .into_events().await.unwrap();
     assert_eq!(events.iter().filter(|e| matches!(&e.attributes,
         Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),
-        if live.is_some(){2}else{1},"real owner ValidateOnly must succeed");
+        if paid.is_some(){2}else{1},"real owner ValidateOnly must succeed");
     assert_eq!(events.iter().filter(|e| matches!(&e.attributes,
         Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_)))).count(),
-        if live.is_some(){0}else{1},"real operation Child outcome");
+        if paid.is_some(){0}else{1},"real operation Child outcome");
     let children=events.iter().filter_map(|e| {
         let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes
             else {return None;};
@@ -391,7 +416,7 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
         .to_json().await.unwrap();
     assert_eq!(scheduled_temporal_activities(&history),
         vec!["search_knowledge_vector_owner_v1".to_string()]);
-    if let Some(config)=&live {
+    if let (Some(config),Some(transport))=(&admitted,paid) {
         use truth_domain::vector_candidates_contract::{CandidateMatchesV1,CandidateRankingV1};
         let receipt:operation_protocol::OperationDagReceiptV1=completed
             .expect("authorized vector search failed; do not resubmit").to_value(&PayloadConverter::serde_json());
@@ -401,12 +426,12 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
         assert_eq!(matches.collection,config.collection);
         assert_eq!(matches.embedding_model,config.embedding_model);
         assert_eq!(matches.groups[0].ranking,CandidateRankingV1::Reranked);
-        assert!(matches.groups[0].candidates.iter().any(|hit|hit.canonical_key==config.expected_key),
+        assert!(matches.groups[0].candidates.iter().any(|hit|hit.canonical_key==transport.expected_key),
             "expected fixture candidate missing");
         let request=grant.as_ref().unwrap().0;
-        let row:(Vec<u8>,String,Vec<i64>,Vec<i64>,i64,String)=sqlx::query_as(
+        let row:(Vec<u8>,String,Vec<i64>,Vec<i64>,i64,String,String,String)=sqlx::query_as(
             "SELECT r.result_bytes,r.result_sha256,r.embedding_call_tokens,r.rerank_call_tokens,
-                    r.actual_cost,t.dispatch_key FROM pipeline.knowledge_vector_receipts_v1 r
+                    r.actual_cost,t.dispatch_key,t.parent_run,t.child_run FROM pipeline.knowledge_vector_receipts_v1 r
               JOIN pipeline.knowledge_vector_attempts_v1 t USING(grant_id) WHERE r.grant_id=$1")
             .bind(request).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(row.0,output.payload);
@@ -414,11 +439,22 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
         assert!((1..=config.max_cost).contains(&row.4));
         let owner=&receipt.owner_results[&"one_step".into()];
         assert_eq!(row.5,owner.dispatch_execution_key);
+        assert_eq!(row.6,parent_run);
+        assert_eq!(row.7,child.describe(temporalio_client::WorkflowDescribeOptions::builder().build())
+            .await.unwrap().run_id());
         let wire:serde_json::Value=serde_json::from_slice(&owner.receipt_bytes).unwrap();
         assert_eq!(wire["grant_id"],request.to_string());
         assert_eq!(wire["result_sha256"],row.1);
         assert_eq!(wire["calculated_cost_usd_micros"],row.4);
         gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+    } else if admitted.is_some() {
+        let history_text=std::str::from_utf8(&history).unwrap();
+        assert!(history_text.contains("knowledge.vector_search.transport_unavailable"),
+            "admitted native execution must reach the transport configuration boundary");
+        assert!(!history_text.contains("knowledge.vector_search.admission_denied"));
+        assert!(!history_text.contains("knowledge.vector_search.admission_mismatch"));
+        assert!(!history_text.contains("knowledge.vector_search.history_unverified"));
+        assert!(!history_text.contains("knowledge.vector_search.outcome_unknown"));
     } else {
     let history_text=std::str::from_utf8(&history).unwrap();
     assert!(history_text.contains("knowledge.vector_search.admission_or_read_pending")
@@ -435,6 +471,15 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
         assert_eq!(count,0,"unadmitted run cannot create paid-effect state");
     }
     }
+    if let Some((request,_,_,_,_))=&grant {
+        let (state,attempts,receipts):(String,i64,i64)=sqlx::query_as(
+            "SELECT state,(SELECT count(*) FROM pipeline.knowledge_vector_attempts_v1 WHERE grant_id=$1),
+              (SELECT count(*) FROM pipeline.knowledge_vector_receipts_v1 WHERE grant_id=$1)
+             FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1")
+            .bind(request).fetch_one(&pg.pool).await.unwrap();
+        let count=if paid.is_some(){1_i64}else{0_i64};
+        assert_eq!((state.as_str(),attempts,receipts),("start_confirmed",count,count));
+    }
     for history in [validation_history,history] {
     fs::write(&files.history,history).unwrap();
     let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
@@ -445,8 +490,10 @@ async fn knowledge_vector_native_acceptance(live:Option<AuthorizedVectorAcceptan
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
     }
     gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
-    if live.is_some(){
+    if paid.is_some(){
         gate_a_pg_evidence(&contract.reference,"real_paid_vector_sql_child_both_replays");
+    }else if admitted.is_some(){
+        gate_a_pg_evidence(&contract.reference,"admitted_vector_transport_refused_no_send_both_replays");
     }else{
         gate_a_pg_evidence(&contract.reference,"unadmitted_no_effect_execution_replay");
         eprintln!("CI_TEMPORAL_KNOWLEDGE_VECTOR_NO_ADMISSION=PASS");
