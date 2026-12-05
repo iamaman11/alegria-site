@@ -512,4 +512,5 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     assert!(sqlx::query("UPDATE pipeline.dataforseo_paid_owner_receipts_v2 SET actual_cost_usd_micros=0")
         .execute(&pg.pool).await.is_err(),
         "immutable raw provider receipt cannot be rewritten");
+    eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=sql_fixture_snapshot_receipt_idempotency_no_temporal");
 }

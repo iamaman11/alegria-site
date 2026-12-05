@@ -921,6 +921,7 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             assert_eq!(counts, (1, 0, 0, 0));
             assert_eq!(stub.count("POST ", "independent paid query"), 0);
             grant.starter.close().await;
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=paid_budget_denial_no_provider_call");
             eprintln!("CI_DATAFORSEO_PAID_NATIVE_HISTORY_BUDGET_DENIAL=PASS");
             continue;
         }
