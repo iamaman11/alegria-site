@@ -121,9 +121,10 @@ class ImpactFixtures(unittest.TestCase):
             {
                 "id": f"workspace#{name}",
                 "name": name,
+                "manifest_path": str(self.root / path / "Cargo.toml"),
                 "targets": [{"kind": ["bin" if name in binary_only else "lib"]}],
             }
-            for name in self.owners.values()
+            for path, name in self.owners.items()
         ]
         return {
             "workspace_members": [pkg["id"] for pkg in packages],
