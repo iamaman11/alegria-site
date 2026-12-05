@@ -1,19 +1,11 @@
 #[cfg(all(feature = "e2e", unix))]
-#[tokio::test]
-#[serial]
-async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
+mod publication_http_fixture {
     use axum::{
         extract::State,
         http::{StatusCode, Uri},
         response::IntoResponse,
         routing::get,
         Router,
-    };
-    use contracts::generated::alegria::temporal::v1::{
-        FinalizePublishInputPayload, PublishArtifact, RenderPreviewValidateOutputPayload,
-    };
-    use infrastructure::adapters::sqlx_seo_cms_adapter::{
-        persist_finalize_publish_output_with_delivery, recover_pending_publication_with_delivery,
     };
     use seo_ports::{
         PublicReleaseDelivery, PublicReleaseFile, ReleaseDeliveryError, ReleaseDeliveryStage,
@@ -45,20 +37,20 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Fault {
+    pub(super) enum Fault {
         Upload,
         Readback,
     }
 
-    struct ControlledDelivery {
-        base_url: String,
+    pub(super) struct ControlledDelivery {
+        pub(super) base_url: String,
         http: Arc<PublicHttpState>,
         fault: Mutex<Option<Fault>>,
-        deployments: AtomicUsize,
+        pub(super) deployments: AtomicUsize,
     }
 
     impl ControlledDelivery {
-        fn set_fault(&self, next: Fault) {
+        pub(super) fn set_fault(&self, next: Fault) {
             *self.fault.lock().unwrap() = Some(next);
         }
 
@@ -178,6 +170,60 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
             Ok(())
         }
     }
+
+    pub(super) async fn start() -> (ControlledDelivery, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let http = Arc::new(PublicHttpState::default());
+        let server_http = http.clone();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                Router::new()
+                    .route("/{*path}", get(serve_file))
+                    .route("/", get(serve_file))
+                    .with_state(server_http),
+            )
+            .await;
+        });
+        let delivery = ControlledDelivery {
+            base_url: base_url.clone(),
+            http,
+            fault: Mutex::new(None),
+            deployments: AtomicUsize::new(0),
+        };
+        (delivery, server)
+    }
+}
+
+#[cfg(all(feature = "e2e", unix))]
+#[tokio::test]
+#[serial]
+async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
+    use axum::{
+        extract::State,
+        http::{StatusCode, Uri},
+        response::IntoResponse,
+        routing::get,
+        Router,
+    };
+    use contracts::generated::alegria::temporal::v1::{
+        FinalizePublishInputPayload, PublishArtifact, RenderPreviewValidateOutputPayload,
+    };
+    use infrastructure::adapters::sqlx_seo_cms_adapter::{
+        persist_finalize_publish_output_with_delivery, recover_pending_publication_with_delivery,
+    };
+    use seo_ports::{
+        PublicReleaseDelivery, PublicReleaseFile, ReleaseDeliveryError, ReleaseDeliveryStage,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        collections::HashMap,
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    use publication_http_fixture::Fault;
 
     async fn revision(
         pool: &sqlx::PgPool,
@@ -306,26 +352,8 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
             "https://staging.alegria.by".to_string(),
         ),
     ]);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let http = Arc::new(PublicHttpState::default());
-    let server_http = http.clone();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            Router::new()
-                .route("/{*path}", get(serve_file))
-                .route("/", get(serve_file))
-                .with_state(server_http),
-        )
-        .await;
-    });
-    let delivery = ControlledDelivery {
-        base_url: base_url.clone(),
-        http,
-        fault: Mutex::new(None),
-        deployments: AtomicUsize::new(0),
-    };
+    let (delivery, server) = publication_http_fixture::start().await;
+    let base_url = delivery.base_url.clone();
 
     let marker = Uuid::new_v4().simple().to_string();
     let page = format!("publish-a17-page-{marker}");

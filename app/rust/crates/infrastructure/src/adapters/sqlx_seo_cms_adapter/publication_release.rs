@@ -547,6 +547,7 @@ pub async fn observe_native_publishing_release(
     origin: &str,
     release_root: &ReleasePath,
     input: &seo_steps::publishing_operations::ReleaseVerifyInputV1,
+    delivery: &dyn PublicReleaseDelivery,
 ) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>,
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::{validate_release_verification, PublishingFailureV1 as F};
@@ -554,13 +555,32 @@ pub async fn observe_native_publishing_release(
     if input.artifact.candidate.base_url != origin {
         return Err(F::IdentityMismatch);
     }
-    let origin = publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
     verify_materialized_publishing_candidate(release_root, &input.artifact)?;
     let files = native_public_release_files(&input.artifact.candidate)?;
-    observe_live_release(&origin, &files).await.map_err(|detail| {
+    observe_native_verified_bytes(origin, &files, delivery).await
+}
+
+/// The production delivery port compares every actual HTTPS response byte,
+/// requires status 200 and refuses cross-origin redirects. Only after that
+/// comparison succeeds can the known immutable bytes describe observations.
+/// The same port is injected by existing private local-HTTP integration tests.
+async fn observe_native_verified_bytes(
+    origin: &str,
+    files: &[ReleaseArtifact],
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let observations = expected_public_file_observations(files);
+    if observations.is_empty() {
+        return Err(F::ContentMismatch);
+    }
+    delivery.verify(origin, files).await.map_err(|detail| {
         tracing::warn!(reason = %detail, "publishing public readback failed");
         F::ReadbackMismatch
-    })
+    })?;
+    Ok(observations)
 }
 
 /// Check the exact native candidate against current CMS authority, actual
@@ -714,6 +734,7 @@ pub async fn record_native_publishing_verification_in_tx(
     origin: &str,
     release_root: &ReleasePath,
     input: &seo_steps::publishing_operations::ReleaseVerifyInputV1,
+    delivery: &dyn PublicReleaseDelivery,
 ) -> Result<seo_steps::publishing_operations::ReleaseVerificationV1,
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::{
@@ -739,7 +760,7 @@ pub async fn record_native_publishing_verification_in_tx(
     if key != input.delivery.admission.admission_key {
         return Err(F::IdentityMismatch);
     }
-    let observations = observe_native_publishing_release(origin, release_root, input).await?;
+    let observations = observe_native_publishing_release(origin, release_root, input, delivery).await?;
     let Json(proof): Json<ReleaseVerificationV1> = sqlx::query_scalar(
         "SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)",
     )
@@ -1070,8 +1091,7 @@ pub async fn rollback_native_publishing_release(
         return Err(F::StaleRelease);
     }
     // Real public readback is independent of the upload acknowledgement.
-    let observations = observe_live_release(&publication_origin(origin).map_err(|_| F::InvalidInput)?, &files)
-        .await.map_err(|_| F::ReadbackMismatch)?;
+    let observations = observe_native_verified_bytes(origin, &files, delivery).await?;
     if observations != input.previous.observations {
         return Err(F::ReadbackMismatch);
     }
@@ -1118,11 +1138,12 @@ pub async fn finalize_native_publishing_release_in_tx(
     release_root: &ReleasePath,
     run_id: &str,
     input: &seo_steps::publishing_operations::ReleaseVerifyInputV1,
+    delivery: &dyn PublicReleaseDelivery,
 ) -> Result<seo_steps::publishing_operations::ReleaseVerificationV1,
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::PublishingFailureV1 as F;
     let proof = record_native_publishing_verification_in_tx(
-        tx, tenant, context, origin, release_root, input,
+        tx, tenant, context, origin, release_root, input, delivery,
     ).await?;
     let release = release_root.join(&input.delivery.release_key);
     let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
@@ -1222,7 +1243,7 @@ pub async fn verify_and_finalize_native_publishing_release(
     use seo_steps::publishing_operations::PublishingFailureV1 as F;
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
     let proof = finalize_native_publishing_release_in_tx(
-        &mut tx, tenant, context, origin, release_root, run_id, input,
+        &mut tx, tenant, context, origin, release_root, run_id, input, delivery,
     ).await?;
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
     cleanup_native_publication_journal(pool, &input.delivery.delivery_key, delivery).await;
