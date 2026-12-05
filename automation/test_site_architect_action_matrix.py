@@ -67,7 +67,9 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertFalse(rows["acquisition.classify_source_page@1"]["owner_route_declared"])
         self.assertEqual("v3_structural_report_only", rows["acquisition.classify_source_page@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["truth.judge_completeness@1"]["evidence_stage"])
-        self.assertEqual("proposed_port_only", rows["publishing.rebuild_impact.detect@1"]["evidence_stage"])
+        self.assertEqual("rust_source_declaration_only", rows["publishing.rebuild_impact.detect@1"]["evidence_stage"])
+        self.assertEqual(55, len(self.original["declared_rust_contracts"]))
+        self.assertEqual({}, self.original["proposed_ports"])
         self.assertTrue(rows["truth.judge_completeness@1"]["rust_declaration"])
         self.assertFalse(rows["truth.judge_completeness@1"]["v3_catalog_evidence"])
         self.assertTrue(all(row["readiness"] == "not_ready" for row in rows.values()))
@@ -136,7 +138,11 @@ class ActionMatrixTests(unittest.TestCase):
         report["operations"][0]["operation"]["id"] = "publishing.rebuild_impact.detect"
         report["operations"][0]["route_declared"] = True
         audited = audit_operations(report)
-        result = coverage(self.original, audited, declared_catalog_routes(report))
+        # Exercise the historical proposed-only state with a synthetic
+        # manifest; the canonical matrix now has all 55 declarations.
+        proposed = copy.deepcopy(self.original)
+        proposed["declared_rust_contracts"].pop("publishing.rebuild_impact.detect@1")
+        result = coverage(proposed, audited, declared_catalog_routes(report))
         row = next(row for row in result["operations"]
                    if row["operation"] == "publishing.rebuild_impact.detect@1")
         self.assertFalse(row["rust_declaration"])

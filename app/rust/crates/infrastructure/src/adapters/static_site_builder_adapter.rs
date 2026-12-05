@@ -2,16 +2,20 @@ use anyhow::{Context, Result};
 use pulldown_cmark::{
     html, CowStr, Event, Options as MarkdownOptions, Parser as MarkdownParser, Tag,
 };
+use seo_steps::publishing_operations::{
+    CmsApprovedRevisionV1, PublishingFailureV1, RenderedCandidateV1,
+};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::sqlx_static_site_adapter::{
-    load_static_site_candidate_snapshot, load_static_site_scope_snapshot,
-    load_static_site_snapshot, navigation_fingerprint, StaticCmsLinkRow, StaticCmsPageRow,
-    StaticNavigationItemRow, StaticPublishedLinkTargetRow, StaticSiteSnapshot,
+    load_native_publishing_snapshot, load_static_site_candidate_snapshot,
+    load_static_site_scope_snapshot, load_static_site_snapshot, navigation_fingerprint,
+    StaticCmsLinkRow, StaticCmsPageRow, StaticNavigationItemRow, StaticPublishedLinkTargetRow,
+    StaticSiteSnapshot,
 };
 
 // Bump only when published HTML/layout semantics change. The Worker uses this
@@ -929,6 +933,124 @@ pub async fn build_static_site_incremental(
     build_incremental_from_snapshot(snapshot, output_dir, base_url, target_page_keys)
 }
 
+/// Render the entire scoped candidate using the existing canonical renderer,
+/// without creating directories, writing artifacts or activating a release.
+/// The caller must independently verify current CMS authority.
+pub async fn render_static_site_candidate(
+    pool: &PgPool,
+    base_url: &str,
+    target_page_node_key: &str,
+    target_revision_id: &str,
+) -> Result<(Vec<StaticArtifact>, Vec<RenderPreviewPage>)> {
+    let snapshot =
+        load_static_site_candidate_snapshot(pool, target_page_node_key, target_revision_id).await?;
+    // Include all published dependencies; a partial release would drop pages.
+    build_static_artifacts(
+        &snapshot.pages,
+        &snapshot.links,
+        &snapshot.published_link_targets,
+        &snapshot.navigation_items,
+        base_url,
+    )
+}
+
+/// The native publication transaction core consumes the existing CMS
+/// decision and produces the exact canonical renderer bytes. It neither
+/// changes revision status nor writes an artifact or deploys a release.
+/// Tenant/context and origin must come from the authenticated runtime.
+/// The restricted Temporal owner admission is a separate boundary.
+pub async fn render_native_publishing_candidate_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    context: &str,
+    base_url: &str,
+    approved: &CmsApprovedRevisionV1,
+) -> Result<RenderedCandidateV1, PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let (scope, snapshot) = load_native_publishing_snapshot(tx, tenant, context, approved)
+        .await
+        .map_err(|_| F::AuthorityMissing)?;
+    typed_candidate_from_snapshot(&snapshot, scope, base_url, approved)
+}
+
+fn typed_candidate_from_snapshot(
+    snapshot: &StaticSiteSnapshot,
+    scope_signature: String,
+    base_url: &str,
+    approved: &CmsApprovedRevisionV1,
+) -> Result<RenderedCandidateV1, PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        prepare_publishing_materialization, PublishingFailureV1 as F, ReleasePreviewPageV1,
+        RenderedReleaseFileV1,
+    };
+    let identity = &approved.decision.checked.request.candidate;
+    if snapshot
+        .pages
+        .iter()
+        .filter(|page| {
+            page.page_node_key == identity.page_node_key
+                && page.revision_id == identity.revision_id
+                && page.current_status == "approved"
+        })
+        .count()
+        != 1
+        || snapshot.pages.iter().any(|page| {
+            page.page_node_key != identity.page_node_key && page.current_status != "published"
+        })
+    {
+        return Err(F::IdentityMismatch);
+    }
+    let (artifacts, previews) = build_static_artifacts(
+        &snapshot.pages,
+        &snapshot.links,
+        &snapshot.published_link_targets,
+        &snapshot.navigation_items,
+        base_url,
+    )
+    .map_err(|_| F::InvalidInput)?;
+    let files = artifacts
+        .into_iter()
+        .map(|file| {
+            let content = String::from_utf8(file.bytes).map_err(|_| F::InvalidInput)?;
+            Ok(RenderedReleaseFileV1::from_text(
+                file.relative_path,
+                content,
+            ))
+        })
+        .collect::<Result<Vec<_>, F>>()?;
+    let mut pages = Vec::with_capacity(previews.len());
+    for page in previews {
+        let mut required_link_paths = snapshot
+            .links
+            .iter()
+            .filter(|link| link.source_page_key == page.page_node_key && link.required_flag)
+            .map(|link| normalize_url_path(&link.canonical_url_path).map_err(|_| F::InvalidPath))
+            .collect::<Result<Vec<_>, F>>()?;
+        required_link_paths.sort();
+        required_link_paths.dedup();
+        pages.push(ReleasePreviewPageV1 {
+            relative_path: output_path_for_url(&page.canonical_url_path)
+                .map_err(|_| F::InvalidPath)?,
+            page_node_key: page.page_node_key,
+            revision_id: page.revision_id,
+            canonical_url_path: page.canonical_url_path,
+            required_link_paths,
+        });
+    }
+    let candidate = RenderedCandidateV1 {
+        revision: identity.clone(),
+        decision_key: approved.decision.decision_key.clone(),
+        scope_signature,
+        builder_version: STATIC_SITE_BUILDER_VERSION.into(),
+        base_url: base_url.into(),
+        files,
+        pages,
+    };
+    // Do not return an artifact that exceeds the existing wire budget.
+    prepare_publishing_materialization(&candidate)?;
+    Ok(candidate)
+}
+
 pub async fn build_static_site_candidate_incremental(
     pool: &PgPool,
     output_dir: &Path,
@@ -936,19 +1058,9 @@ pub async fn build_static_site_candidate_incremental(
     target_page_node_key: &str,
     target_revision_id: &str,
 ) -> Result<StaticBuildResult> {
-    let snapshot =
-        load_static_site_candidate_snapshot(pool, target_page_node_key, target_revision_id).await?;
-    // Each candidate release gets a separate directory, not an existing public
-    // tree to patch. Emit every published dependency along with the approved
-    // target revision; otherwise the sitemap/manifest would list missing pages.
-    // Only the target needs a preview for its per-page editorial gate.
-    let (artifacts, all_previews) = build_static_artifacts(
-        &snapshot.pages,
-        &snapshot.links,
-        &snapshot.published_link_targets,
-        &snapshot.navigation_items,
-        base_url,
-    )?;
+    let (artifacts, all_previews) =
+        render_static_site_candidate(pool, base_url, target_page_node_key, target_revision_id)
+            .await?;
     write_static_artifacts(output_dir, &artifacts)?;
     let previews = all_previews
         .into_iter()

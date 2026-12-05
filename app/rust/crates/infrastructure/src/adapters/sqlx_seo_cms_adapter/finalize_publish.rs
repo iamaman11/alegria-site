@@ -39,6 +39,10 @@ pub async fn persist_finalize_publish_output_with_delivery(
             .await
             .map_err(classify_sqlx)?;
 
+        require_legacy_publication_owner_in_tx(
+            &mut tx, &std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default(),
+        ).await?;
+
         // A retry after an ambiguous COMMIT is not a new publish attempt.
         // Preserve the committed revision and its one logical Outbox event,
         // but never claim success without re-reading the exact public bytes.

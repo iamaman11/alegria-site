@@ -7,6 +7,8 @@ pub mod hyper_adapter;
 pub mod manual_llm_queue;
 pub mod playwright_rs_adapter;
 pub mod proto_runtime_payload_store;
+#[cfg(unix)]
+pub mod publishing_owner_adapter;
 pub mod raw_crawl_adapter;
 pub mod reqwest_adapter;
 pub mod runtime_storage;

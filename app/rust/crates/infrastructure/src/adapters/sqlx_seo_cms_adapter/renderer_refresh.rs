@@ -149,6 +149,9 @@ pub async fn recover_pending_renderer_refresh_with_delivery(
     if !journal_path.exists() {
         return tx.commit().await.map_err(classify_sqlx);
     }
+    require_legacy_publication_owner_in_tx(
+        &mut tx, &std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default(),
+    ).await?;
     let pending = read_pending_publication(&journal_path).map_err(validation_failure)?;
     if pending.page_node_key != RENDER_REFRESH_OWNER {
         return Err(validation_failure("pending renderer journal has invalid owner"));
@@ -263,6 +266,11 @@ pub async fn refresh_published_renderer_if_stale_with_delivery(
     sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
         .bind(public.to_string_lossy().as_ref())
         .execute(&mut *tx).await.map_err(classify_sqlx)?;
+    if native_publication_owns_origin_in_tx(&mut tx, &origin_raw).await? {
+        // The native release ledger is authoritative. Navigation changes
+        // must use explicit typed Publishing operations, not a second writer.
+        return Ok(false);
+    }
     let pending = pending_publication_path(&public).map_err(validation_failure)?;
     let refresh_journal = renderer_refresh_journal(&public).map_err(validation_failure)?;
     if pending.exists() || refresh_journal.exists() {

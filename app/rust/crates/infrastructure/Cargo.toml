@@ -15,6 +15,7 @@ seo_ports = { path = "../seo_ports" }
 seo_steps = { path = "../seo_steps" }
 policies = { path = "../policies" }
 postgres_store = { path = "../postgres_store" }
+operation_protocol = { path = "../operation_protocol" }
 voyage_api = { path = "../voyage_api" }
 sqlx = { workspace = true }
 tokio-postgres = { workspace = true }

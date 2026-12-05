@@ -13,6 +13,9 @@ temporalio-common = { workspace = true }
 temporalio-macros = { workspace = true }
 temporalio-workflow = { workspace = true }
 temporal_gateway = { path = "../../crates/temporal_gateway" }
+operation_protocol = { path = "../../crates/operation_protocol" }
+temporal_owner_history = { path = "../../crates/temporal_owner_history" }
+trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 infrastructure = { path = "../../crates/infrastructure" }
 postgres_store = { path = "../../crates/postgres_store" }
 runtime_composition = { path = "../../crates/runtime_composition" }

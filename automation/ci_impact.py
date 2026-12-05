@@ -1832,7 +1832,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("external_source_attestation_pg_v1", "external_source_attestation_pg_", 1),
         ("one_step_grant_pg_v1", "one_step_grant_pg_", 1),
     ),
-    "pg_app_cms": (("cms_review_revision", "cms_revision_", 5),),
+    "pg_app_cms": (("cms_review_revision", "cms_revision_", 6),),
     "pg_app_planning": (("planning_atomicity", "planning_atomic_", 7),),
     "pg_app_delivery": (
         ("draft_qa_pg_persistence", "draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft", 1),

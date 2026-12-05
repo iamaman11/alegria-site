@@ -1161,3 +1161,528 @@ pub fn decode_openai_editorial_tariff(
         operation_protocol::decode_unique_schema_json(bytes).map_err(|_| Failure::InvalidBudget)?;
     serde_json::from_value(value).map_err(|_| Failure::InvalidBudget)
 }
+
+/// Canonical digest of the complete typed render candidate, not an IO receipt.
+pub fn publishing_candidate_hash(
+    candidate: &crate::publishing_contracts::RenderedCandidateV1,
+) -> Result<String, crate::publishing_contracts::PublishingFailureV1> {
+    let bytes = serde_json::to_vec(candidate)
+        .map_err(|_| crate::publishing_contracts::PublishingFailureV1::InvalidInput)?;
+    if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
+        return Err(crate::publishing_contracts::PublishingFailureV1::InputTooLarge);
+    }
+    Ok(operation_protocol::owner_content_hash(&bytes))
+}
+
+/// Prepare the exact bounded storage locator. This has no filesystem effect.
+/// The runtime must independently establish admission and verify stored bytes.
+pub fn prepare_publishing_materialization(
+    candidate: &crate::publishing_contracts::RenderedCandidateV1,
+) -> Result<
+    crate::publishing_contracts::ReleaseArtifactV1,
+    crate::publishing_contracts::PublishingFailureV1,
+> {
+    use crate::publishing_contracts::{
+        validate_rendered_candidate, PublishingFailureV1 as F, ReleaseArtifactV1,
+    };
+    validate_rendered_candidate(candidate)?;
+    let candidate_hash = publishing_candidate_hash(candidate)?;
+    let artifact = ReleaseArtifactV1 {
+        materialization_key: format!("candidate-{candidate_hash}"),
+        candidate_hash,
+        candidate: candidate.clone(),
+    };
+    let bytes = serde_json::to_vec(&artifact).map_err(|_| F::InvalidInput)?;
+    if bytes.len() > DAG_MAX_INPUT_BYTES.min(DAG_MAX_RESULT_BYTES) {
+        return Err(F::InputTooLarge);
+    }
+    Ok(artifact)
+}
+
+/// Schema declarations for the six independent effect operations. These
+/// descriptors are not installed routes and do not authorize any effect.
+pub fn publishing_effect_owner_schemas(
+) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    use crate::cms_review_contracts::CmsApprovedRevisionV1;
+    use crate::publishing_contracts::*;
+    fn schema<O: Operation>(
+        inputs: BTreeMap<PortId, OwnerDtoDescriptorV3>,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Output: JsonSchema,
+    {
+        let contract = O::contract();
+        let (output_port, output) = contract
+            .outputs
+            .iter()
+            .next()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        OwnerOperationSchemaV3 {
+            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            v2_contract_fingerprint: contract.fingerprint()?,
+            inputs,
+            outputs: BTreeMap::from([(
+                output_port.clone(),
+                descriptor::<O::Output>(output, WireRole::SerializeOutput)?,
+            )]),
+            failure: descriptor::<PublishingFailureV1>(
+                &ArtifactSchema {
+                    id: "publishing.failure".into(),
+                    revision: 1,
+                },
+                WireRole::SerializeFailure,
+            )?,
+        }
+        .seal(&contract)
+    }
+    fn port<O: Operation, T: JsonSchema>(
+        name: &str,
+    ) -> Result<(PortId, OwnerDtoDescriptorV3), OwnerSchemaErrorV3> {
+        let contract = O::contract();
+        let id = PortId::from(name);
+        let artifact = contract
+            .inputs
+            .get(&id)
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        Ok((id, descriptor::<T>(artifact, WireRole::DeserializeInput)?))
+    }
+    let entries = [
+        schema::<RenderPublishingCandidate>(BTreeMap::from([port::<
+            RenderPublishingCandidate,
+            CmsApprovedRevisionV1,
+        >("approved")?]))?,
+        schema::<MaterializePublishingArtifact>(BTreeMap::from([port::<
+            MaterializePublishingArtifact,
+            RenderedCandidateV1,
+        >("candidate")?]))?,
+        schema::<CheckPublishingRelease>(BTreeMap::from([
+            port::<CheckPublishingRelease, CmsApprovedRevisionV1>("approved")?,
+            port::<CheckPublishingRelease, ReleaseArtifactV1>("artifact")?,
+            port::<CheckPublishingRelease, PreviewAssessmentV1>("preview")?,
+        ]))?,
+        schema::<DeliverPublishingRelease>(BTreeMap::from([
+            port::<DeliverPublishingRelease, ReleaseAdmissionV1>("admission")?,
+            port::<DeliverPublishingRelease, ReleaseArtifactV1>("artifact")?,
+        ]))?,
+        schema::<VerifyPublishingRelease>(BTreeMap::from([
+            port::<VerifyPublishingRelease, DeliveryReceiptV1>("delivery")?,
+            port::<VerifyPublishingRelease, ReleaseArtifactV1>("artifact")?,
+        ]))?,
+        schema::<RollbackPublishingRelease>(BTreeMap::from([
+            port::<RollbackPublishingRelease, DeliveryReceiptV1>("delivery")?,
+            port::<RollbackPublishingRelease, ReleaseVerificationV1>("previous")?,
+        ]))?,
+    ];
+    Ok(entries
+        .into_iter()
+        .map(|entry| (entry.schema.operation.clone(), entry))
+        .collect())
+}
+
+/// Owner-local typed inputs. All effect authority must still be independently
+/// established from the existing admission and canonical state.
+#[derive(Debug)]
+pub enum PreparedPublishingEffectV1 {
+    Render(Box<crate::cms_review_contracts::CmsApprovedRevisionV1>),
+    Materialize(Box<crate::publishing_contracts::RenderedCandidateV1>),
+    Check(Box<crate::publishing_contracts::ReleaseCheckInputV1>),
+    Deliver(Box<crate::publishing_contracts::ReleaseDeliverInputV1>),
+    Verify(Box<crate::publishing_contracts::ReleaseVerifyInputV1>),
+    Rollback(Box<crate::publishing_contracts::ReleaseRollbackInputV1>),
+}
+
+pub fn prepare_publishing_effect(
+    operation: &OperationRef,
+    inputs: &BTreeMap<PortId, &[u8]>,
+) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
+    use crate::publishing_contracts::*;
+    use PreparedPublishingEffectV1 as Prepared;
+    use PublishingFailureV1 as F;
+    fn decode<T: serde::de::DeserializeOwned>(
+        inputs: &BTreeMap<PortId, &[u8]>,
+        port: &str,
+    ) -> Result<T, PublishingFailureV1> {
+        let bytes = inputs.get(&PortId::from(port)).ok_or(F::InvalidInput)?;
+        let value =
+            operation_protocol::decode_unique_schema_json(bytes).map_err(|_| F::InvalidInput)?;
+        serde_json::from_value(value).map_err(|_| F::InvalidInput)
+    }
+    let size = inputs
+        .values()
+        .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
+        .ok_or(F::InputTooLarge)?;
+    if size > DAG_MAX_INPUT_BYTES {
+        return Err(F::InputTooLarge);
+    }
+    if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
+        let input = decode(inputs, "approved")?;
+        validate_publishing_approval(&input)?;
+        return Ok(Prepared::Render(Box::new(input)));
+    }
+    if operation == &MaterializePublishingArtifact::contract().reference && inputs.len() == 1 {
+        let input = decode(inputs, "candidate")?;
+        prepare_publishing_materialization(&input)?;
+        return Ok(Prepared::Materialize(Box::new(input)));
+    }
+    if operation == &CheckPublishingRelease::contract().reference && inputs.len() == 3 {
+        let input = ReleaseCheckInputV1 {
+            approved: decode(inputs, "approved")?,
+            artifact: decode(inputs, "artifact")?,
+            preview: decode(inputs, "preview")?,
+        };
+        validate_release_check(&input)?;
+        return Ok(Prepared::Check(Box::new(input)));
+    }
+    if operation == &DeliverPublishingRelease::contract().reference && inputs.len() == 2 {
+        let input = ReleaseDeliverInputV1 {
+            admission: decode(inputs, "admission")?,
+            artifact: decode(inputs, "artifact")?,
+        };
+        validate_release_delivery(&input)?;
+        return Ok(Prepared::Deliver(Box::new(input)));
+    }
+    if operation == &VerifyPublishingRelease::contract().reference && inputs.len() == 2 {
+        let input = ReleaseVerifyInputV1 {
+            delivery: decode(inputs, "delivery")?,
+            artifact: decode(inputs, "artifact")?,
+        };
+        validate_release_verification(&input)?;
+        return Ok(Prepared::Verify(Box::new(input)));
+    }
+    if operation == &RollbackPublishingRelease::contract().reference && inputs.len() == 2 {
+        let input = ReleaseRollbackInputV1 {
+            delivery: decode(inputs, "delivery")?,
+            previous: decode(inputs, "previous")?,
+        };
+        validate_release_rollback(&input)?;
+        return Ok(Prepared::Rollback(Box::new(input)));
+    }
+    Err(F::InvalidInput)
+}
+
+/// All effect contracts, without a new route or executable authority.
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 6] {
+    use crate::publishing_contracts::*;
+    [
+        RenderPublishingCandidate::contract(),
+        MaterializePublishingArtifact::contract(),
+        CheckPublishingRelease::contract(),
+        DeliverPublishingRelease::contract(),
+        VerifyPublishingRelease::contract(),
+        RollbackPublishingRelease::contract(),
+    ]
+}
+
+fn publishing_effect_contract(
+    operation: &OperationRef,
+) -> Option<operation_protocol::OperationContract> {
+    publishing_effect_contracts()
+        .into_iter()
+        .find(|contract| &contract.reference == operation)
+}
+
+/// Gate A: external artifacts only. This is a local typed preflight, not
+/// authentication of the caller or evidence of any physical effect.
+pub fn validate_publishing_effect_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<
+    operation_protocol::OwnerValidationResultV1,
+    crate::publishing_contracts::PublishingFailureV1,
+> {
+    use crate::publishing_contracts::PublishingFailureV1 as F;
+    request.validate_shape().map_err(|_| F::InvalidInput)?;
+    let contract = publishing_effect_contract(&request.operation).ok_or(F::InvalidInput)?;
+    if request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| F::InvalidInput)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+        || request.parent.workflow_id
+            != operation_protocol::operation_dag_parent_workflow_id_v2(&request.scope.run_id)
+    {
+        return Err(F::InvalidInput);
+    }
+    let inputs = request
+        .external_inputs
+        .iter()
+        .map(|(port, artifact)| (port.clone(), artifact.payload.as_slice()))
+        .collect();
+    prepare_publishing_effect(&request.operation, &inputs)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request).map_err(|_| F::InvalidInput)
+}
+
+/// Repeat all contract/port checks before entering the private runtime.
+/// Actual worker integrity, reciprocal History and durable authority still
+/// have to be checked by the owner at the execution boundary.
+pub fn prepare_publishing_effect_invocation(
+    invocation: &operation_protocol::OwnerInvocationV1,
+) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
+    use crate::publishing_contracts::PublishingFailureV1 as F;
+    use operation_protocol::ArtifactBinding;
+    let checked = &invocation.checked_dispatch;
+    let contract = publishing_effect_contract(&checked.operation).ok_or(F::InvalidInput)?;
+    if checked.owner != contract.owner
+        || checked.effects != contract.effects
+        || checked.idempotency != contract.idempotency
+        || invocation.command_bytes != b"{}"
+        || invocation.bound_inputs.len() != contract.inputs.len()
+        || invocation.parent.workflow_id
+            != operation_protocol::operation_dag_parent_workflow_id_v2(&checked.scope.run_id)
+    {
+        return Err(F::InvalidInput);
+    }
+    let mut inputs = BTreeMap::new();
+    for (port, schema) in &contract.inputs {
+        let bound = invocation.bound_inputs.get(port).ok_or(F::InvalidInput)?;
+        if !matches!(&bound.source, ArtifactBinding::External { artifact }
+            if artifact == &bound.artifact_id)
+            || bound.produced_evidence.is_some()
+            || bound.artifact.scope != checked.scope
+            || &bound.artifact.schema != schema
+        {
+            return Err(F::InvalidInput);
+        }
+        inputs.insert(port.clone(), bound.artifact.payload.as_slice());
+    }
+    prepare_publishing_effect(&checked.operation, &inputs)
+}
+
+/// Exact Start authority returned by the existing one-step grant/governance
+/// check. This data is not itself a capability; the owner must establish
+/// reciprocal server History and use the restricted SQL boundary.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishingStartAuthorityV1 {
+    pub tenant_id: String,
+    pub context_key: String,
+    pub run_id: String,
+    pub parent_run_id: String,
+    pub operation_id: String,
+    pub source_payload_hashes: BTreeMap<String, String>,
+    pub command_hash: String,
+}
+
+impl PublishingStartAuthorityV1 {
+    pub fn verify(
+        &self,
+        invocation: &operation_protocol::OwnerInvocationV1,
+    ) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        let checked = &invocation.checked_dispatch;
+        let actual: BTreeMap<_, _> = invocation
+            .bound_inputs
+            .values()
+            .map(|bound| {
+                (
+                    bound.artifact_id.as_str().to_owned(),
+                    operation_protocol::owner_content_hash(&bound.artifact.payload),
+                )
+            })
+            .collect();
+        if self.tenant_id != checked.scope.tenant_id
+            || self.run_id != checked.scope.run_id
+            || self.parent_run_id != invocation.parent.run_id
+            || self.operation_id != checked.operation.id.as_str()
+            || self.context_key.trim().is_empty()
+            || actual.len() != invocation.bound_inputs.len()
+            || self.source_payload_hashes != actual
+            || self.command_hash
+                != operation_protocol::owner_content_hash(&invocation.command_bytes)
+        {
+            return Err(F::AuthorityMissing);
+        }
+        prepare_publishing_effect_invocation(invocation)?;
+        Ok(())
+    }
+}
+
+/// Pass the exact immutable input bytes by port, without converting them
+/// into a lossy generic DTO. SQL corroborates them against the server Start.
+pub fn publishing_start_source_bytes(
+    invocation: &operation_protocol::OwnerInvocationV1,
+) -> Result<BTreeMap<PortId, Vec<u8>>, crate::publishing_contracts::PublishingFailureV1> {
+    prepare_publishing_effect_invocation(invocation)?;
+    Ok(invocation
+        .bound_inputs
+        .iter()
+        .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
+        .collect())
+}
+
+/// Strict output union. Neither the runtime nor a caller chooses the port
+/// independently of the concrete result variant.
+pub enum PublishingEffectOutputV1 {
+    Candidate(Box<crate::publishing_contracts::RenderedCandidateV1>),
+    Artifact(Box<crate::publishing_contracts::ReleaseArtifactV1>),
+    Admission(Box<crate::publishing_contracts::ReleaseAdmissionV1>),
+    Delivery(Box<crate::publishing_contracts::DeliveryReceiptV1>),
+    Verification(Box<crate::publishing_contracts::ReleaseVerificationV1>),
+    Rollback(Box<crate::publishing_contracts::RollbackReceiptV1>),
+}
+
+impl PublishingEffectOutputV1 {
+    pub fn encode(
+        &self,
+        operation: &OperationRef,
+    ) -> Result<(PortId, Vec<u8>), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::*;
+        use PublishingFailureV1 as F;
+        let (expected, port, bytes) = match self {
+            Self::Candidate(value) => (
+                RenderPublishingCandidate::contract(),
+                "candidate",
+                serde_json::to_vec(value),
+            ),
+            Self::Artifact(value) => (
+                MaterializePublishingArtifact::contract(),
+                "artifact",
+                serde_json::to_vec(value),
+            ),
+            Self::Admission(value) => (
+                CheckPublishingRelease::contract(),
+                "admission",
+                serde_json::to_vec(value),
+            ),
+            Self::Delivery(value) => (
+                DeliverPublishingRelease::contract(),
+                "delivery",
+                serde_json::to_vec(value),
+            ),
+            Self::Verification(value) => (
+                VerifyPublishingRelease::contract(),
+                "proof",
+                serde_json::to_vec(value),
+            ),
+            Self::Rollback(value) => (
+                RollbackPublishingRelease::contract(),
+                "receipt",
+                serde_json::to_vec(value),
+            ),
+        };
+        if &expected.reference != operation {
+            return Err(F::IdentityMismatch);
+        }
+        let bytes = bytes.map_err(|_| F::InvalidInput)?;
+        if bytes.is_empty() || bytes.len() > DAG_MAX_RESULT_BYTES {
+            return Err(F::InputTooLarge);
+        }
+        Ok((PortId::from(port), bytes))
+    }
+}
+
+#[cfg(test)]
+mod publishing_effect_tests {
+    use super::*;
+    use crate::cms_review_contracts::CmsRevisionIdentityV1;
+    use crate::publishing_contracts::*;
+
+    fn candidate() -> RenderedCandidateV1 {
+        let content = "page";
+        RenderedCandidateV1 {
+            revision: CmsRevisionIdentityV1 {
+                page_node_key: "page".into(),
+                revision_id: "revision".into(),
+                draft_key: "draft".into(),
+                revision_hash: "a".repeat(64),
+            },
+            decision_key: "decision".into(),
+            scope_signature: "scope".into(),
+            builder_version: "builder".into(),
+            base_url: "https://example.test".into(),
+            files: vec![RenderedReleaseFileV1 {
+                relative_path: "index.html".into(),
+                content: content.into(),
+                content_hash: operation_protocol::owner_content_hash(content.as_bytes()),
+            }],
+            pages: vec![ReleasePreviewPageV1 {
+                page_node_key: "page".into(),
+                revision_id: "revision".into(),
+                canonical_url_path: "/".into(),
+                relative_path: "index.html".into(),
+                required_link_paths: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn typed_output_cannot_be_substituted_across_operations() {
+        let candidate = candidate();
+        let operation = RenderPublishingCandidate::contract().reference;
+        let output = PublishingEffectOutputV1::Candidate(Box::new(candidate.clone()));
+        let (port, bytes) = output.encode(&operation).unwrap();
+        assert_eq!(port, PortId::from("candidate"));
+        assert_eq!(
+            serde_json::from_slice::<RenderedCandidateV1>(&bytes).unwrap(),
+            candidate
+        );
+        assert_eq!(
+            output.encode(&MaterializePublishingArtifact::contract().reference),
+            Err(PublishingFailureV1::IdentityMismatch)
+        );
+        let contracts = publishing_effect_contracts();
+        assert_eq!(contracts.len(), 6);
+        assert_eq!(
+            contracts
+                .iter()
+                .filter(|contract| contract.owner.as_str() == "postgres_store")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn exact_effect_schemas_and_verification_to_rollback_port() {
+        let schemas = publishing_effect_owner_schemas().unwrap();
+        assert_eq!(schemas.len(), 6);
+        let verification = VerifyPublishingRelease::contract();
+        let rollback = RollbackPublishingRelease::contract();
+        assert_eq!(
+            verification.outputs.get(&PortId::from("proof")),
+            rollback.inputs.get(&PortId::from("previous"))
+        );
+        assert_eq!(
+            schemas[&verification.reference].schema.outputs[&PortId::from("proof")].schema_id,
+            schemas[&rollback.reference].schema.inputs[&PortId::from("previous")].schema_id
+        );
+    }
+
+    #[test]
+    fn materialization_rejects_altered_bytes_paths_and_wire_authority() {
+        let operation = MaterializePublishingArtifact::contract().reference;
+        let prepare = |input: &RenderedCandidateV1| {
+            let bytes = serde_json::to_vec(input).unwrap();
+            prepare_publishing_effect(
+                &operation,
+                &BTreeMap::from([("candidate".into(), bytes.as_slice())]),
+            )
+        };
+        let mut input = candidate();
+        assert!(matches!(
+            prepare(&input),
+            Ok(PreparedPublishingEffectV1::Materialize(_))
+        ));
+        input.files[0].content.push('!');
+        assert!(matches!(
+            prepare(&input),
+            Err(PublishingFailureV1::ContentMismatch)
+        ));
+        let mut input = candidate();
+        let mut extra = input.files[0].clone();
+        extra.relative_path = "index.html/child.txt".into();
+        input.files.push(extra);
+        assert!(matches!(
+            prepare(&input),
+            Err(PublishingFailureV1::InvalidPath)
+        ));
+        let duplicate = br#"{"revision":{},"revision":{}}"#;
+        assert!(matches!(
+            prepare_publishing_effect(
+                &operation,
+                &BTreeMap::from([("candidate".into(), duplicate.as_slice())]),
+            ),
+            Err(PublishingFailureV1::InvalidInput)
+        ));
+    }
+}
