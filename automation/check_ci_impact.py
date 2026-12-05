@@ -468,7 +468,7 @@ class ImpactFixtures(unittest.TestCase):
                 self.assertNotIn(filename, monolith)
                 source = (owner_root / "src/tests" / filename).read_text(encoding="utf-8")
                 expected = {
-                    "pg_v3_truth_review_effect_tests.rs": 2,
+                    "pg_v3_truth_review_effect_tests.rs": 3,
                     "pg_v3_truth_source_observation_tests.rs": 1,
                     "pg_v3_manual_editorial_task_tests.rs": 1,
                     "pg_v3_automatic_editorial_owner_tests.rs": 1,
@@ -512,10 +512,11 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
         self.assertEqual(len(physical_test_names), 18, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(explicit_live_test_names, [
+            "live_paid_editorial_independent_generate",
             "live_paid_knowledge_vector_independent_search",
             "live_native_web_owner_capture_and_raw_registration",
         ])
-        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 20)
+        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 21)
         for name in explicit_live_test_names:
             self.assertNotIn("pg_v3_", name)
             self.assertNotIn("temporal_effect_v3_", name)

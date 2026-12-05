@@ -447,6 +447,64 @@ async fn pg_v3_assert_no_effect(pool: &sqlx::PgPool, fixture: &PgV3ReviewFixture
 #[tokio::test]
 #[serial]
 async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boundary() {
+    truth_review_editorial_acceptance(None).await;
+}
+
+// Only the explicit ignored live test can construct this configuration.
+// No Debug/serialization of secrets, no environment opt-in in mandatory CI.
+#[cfg(feature = "e2e")]
+struct AuthorizedEditorialAcceptance {
+    api_key: String,
+    tariff: editorial_core::generation::OpenAiEditorialTariffV1,
+    max_output_tokens: u32,
+    max_cost: u64,
+}
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+#[ignore = "real OpenAI request requires explicit bounded operator authorization"]
+async fn live_paid_editorial_independent_generate() {
+    assert_eq!(env::var("CI_EDITORIAL_PAID_AUTHORIZED").as_deref(),Ok("true"));
+    let file=PathBuf::from(env::var_os("CI_EDITORIAL_OPENAI_KEY_FILE")
+        .expect("private mounted OpenAI key file required"));
+    let metadata=fs::symlink_metadata(&file).expect("credential file metadata");
+    assert!(file.is_absolute() && metadata.file_type().is_file() && (1..=8192).contains(&metadata.len()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(metadata.permissions().mode() & 0o077,0,"private key file required");
+    }
+    let api_key=fs::read_to_string(&file).expect("read private OpenAI key")
+        .trim_end_matches(['\r','\n']).to_owned();
+    assert!(!api_key.is_empty() && !api_key.chars().any(|c|c.is_control()||c.is_whitespace()));
+    let model=env::var("CI_EDITORIAL_OPENAI_MODEL").expect("explicit pinned response model required");
+    assert!(!model.is_empty() && model.len()<=128 && model.trim()==model
+        && !model.chars().any(|c|c.is_control()||c.is_whitespace()));
+    let number=|name:&str,max:u64| {
+        let v:u64=env::var(name).expect("operator-confirmed tariff required").parse().unwrap();
+        assert!((1..=max).contains(&v));
+        v
+    };
+    let max_context_tokens=number("CI_EDITORIAL_MAX_CONTEXT_TOKENS",10_000_000);
+    let max_output_tokens=number("CI_EDITORIAL_MAX_OUTPUT_TOKENS",16_384) as u32;
+    let input_rate=number("CI_EDITORIAL_INPUT_RATE",1_000_000_000);
+    let output_rate=number("CI_EDITORIAL_OUTPUT_RATE",1_000_000_000);
+    let ceil=|tokens:u64,rate:u64| (tokens*rate+999_999)/1_000_000;
+    let max_cost=ceil(max_context_tokens,input_rate)+ceil(u64::from(max_output_tokens),output_rate);
+    // Same ten-cent maximum as the other explicitly authorized provider
+    // acceptance cases; one single send, no new attempt on unknown outcome.
+    assert!((1..=100_000).contains(&max_cost));
+    truth_review_editorial_acceptance(Some(AuthorizedEditorialAcceptance{
+        api_key,tariff:editorial_core::generation::OpenAiEditorialTariffV1{
+            model,max_context_tokens,input_usd_micros_per_million_tokens:input_rate,
+            output_usd_micros_per_million_tokens:output_rate,
+        },max_output_tokens,max_cost,
+    })).await;
+}
+
+#[cfg(feature = "e2e")]
+async fn truth_review_editorial_acceptance(live:Option<AuthorizedEditorialAcceptance>) {
     use postgres_store::truth_review_effect_v3::{
         assert_unprivileged_pg_effect_role, execute_admitted_reconcile,
         ReconcileTruthReviewsError,
@@ -1327,12 +1385,12 @@ async fn pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boun
         .unwrap();
     assert_eq!(registered, 0, "raw persistence must not mint source authority");
     eprintln!("CI_PG_RAW_SNAPSHOT_TRANSACTION_BOUNDARY=PASS");
-    pg_v3_native_exact_review_request(&postgres).await;
+    pg_v3_native_exact_review_request(&postgres,live.as_ref()).await;
     eprintln!("CI_PG_V3_POSTGRES_E2E=PASS");
 }
 
 #[cfg(unix)]
-async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
+async fn pg_v3_native_exact_review_request(pg: &PostgresHarness, live:Option<&AuthorizedEditorialAcceptance>) {
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1,
         ArtifactBinding, ContractCatalog, ExecutionPlan, ExternalArtifact, Operation,
@@ -2157,46 +2215,51 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let generation_input=GenerateEditorialDraftInputV1{
         scope:EditorialEffectScopeV1{tenant_id:tenant.clone(),run_id:generation_scope.run_id.clone()},
         request_id:Uuid::new_v4().to_string(),truth_snapshot_ref:evidence.snapshot_ref().unwrap(),
-        assembly,provider:EditorialProviderV1::Openai,model:"ci-fixture-model".into(),
-        max_output_tokens:1000,max_cost_usd_micros:10_000,
+        assembly,provider:EditorialProviderV1::Openai,
+        model:live.map_or_else(||"ci-fixture-model".into(),|c|c.tariff.model.clone()),
+        max_output_tokens:live.map_or(1000,|c|c.max_output_tokens),
+        max_cost_usd_micros:live.map_or(10_000,|c|c.max_cost),
     };
     let source=serde_json::to_vec(&generation_input).unwrap();
     let source_hash=owner_content_hash(&source);
     let command_hash=owner_content_hash(b"{}");
-    let tariff=OpenAiEditorialTariffV1{
+    let tariff=live.map_or_else(||OpenAiEditorialTariffV1{
         model:generation_input.model.clone(),max_context_tokens:2000,
         input_usd_micros_per_million_tokens:1_000_000,
         output_usd_micros_per_million_tokens:2_000_000,
-    };
+    },|c|c.tariff.clone());
     let admit=|observation:&editorial_core::admission::EditorialEvidenceObservationV1| {
         prepare_editorial_admission(&source,b"{}",&generation_scope,commit_context,
             &source_hash,&command_hash,observation,&tariff)
     };
     let admission=admit(&evidence).unwrap();
-    assert_eq!(admission.request.maximum_cost(),4000);
+    let maximum_cost=i64::try_from(admission.request.maximum_cost()).unwrap();
+    assert_eq!(admission.request.maximum_cost(),live.map_or(4000,|c|c.max_cost));
     let prepared=PreparedEditorialGeneration::prepare(generation_input.clone(),&generation_scope).unwrap();
-    // A deterministic wire response exercises only the strict response
-    // parser, cost reconciliation and renderer. It is not a paid call or
-    // evidence of provider availability, SQL admission or successful Start.
-    let response_content=serde_json::json!({
-        "claims":{"fees":[{"support_ref":row.support_ref,"text":"Консульский сбор за эту визу составляет 35 EUR."}]},
-        "metadata":{"title":"Консульский сбор","description":"Официальные сведения о консульском сборе за визу."}
-    });
-    let response=serde_json::json!({
-        "id":"chatcmpl-ci-evidence","object":"chat.completion","model":"ci-fixture-model",
-        "service_tier":"default","choices":[{"index":0,"finish_reason":"stop",
-            "message":{"role":"assistant","content":response_content.to_string()}}],
-        "usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}
-    });
-    let raw=serde_json::to_vec(&response).unwrap();
-    let validated=admission.request.validate_response(&prepared,&raw).unwrap();
-    assert_eq!(validated.actual_cost_usd_micros,1035);
-    let draft=decode_editorial_draft_result(&validated.draft_bytes,&validated.draft_content_hash).unwrap();
-    assert_eq!(draft.page_node_key,editorial_page);
-    assert_eq!(draft.draft.truth_snapshot_ref,generation_input.truth_snapshot_ref);
-    assert!(draft.draft.body_markdown.contains("35"));
-    let forged=String::from_utf8(raw).unwrap().replace("35 EUR","36 EUR");
-    assert!(admission.request.validate_response(&prepared,forged.as_bytes()).is_err());
+    if live.is_none(){
+        // A deterministic wire response exercises only the strict response
+        // parser, cost reconciliation and renderer. It is not a paid call or
+        // evidence of provider availability, SQL admission or successful Start.
+        let response_content=serde_json::json!({
+            "claims":{"fees":[{"support_ref":row.support_ref,"text":"Консульский сбор за эту визу составляет 35 EUR."}]},
+            "metadata":{"title":"Консульский сбор","description":"Официальные сведения о консульском сборе за визу."}
+        });
+        let response=serde_json::json!({
+            "id":"chatcmpl-ci-evidence","object":"chat.completion","model":"ci-fixture-model",
+            "service_tier":"default","choices":[{"index":0,"finish_reason":"stop",
+                "message":{"role":"assistant","content":response_content.to_string()}}],
+            "usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}
+        });
+        let raw=serde_json::to_vec(&response).unwrap();
+        let validated=admission.request.validate_response(&prepared,&raw).unwrap();
+        assert_eq!(validated.actual_cost_usd_micros,1035);
+        let draft=decode_editorial_draft_result(&validated.draft_bytes,&validated.draft_content_hash).unwrap();
+        assert_eq!(draft.page_node_key,editorial_page);
+        assert_eq!(draft.draft.truth_snapshot_ref,generation_input.truth_snapshot_ref);
+        assert!(draft.draft.body_markdown.contains("35"));
+        let forged=String::from_utf8(raw).unwrap().replace("35 EUR","36 EUR");
+        assert!(admission.request.validate_response(&prepared,forged.as_bytes()).is_err());
+    }
     let mut changed=evidence.clone();
     changed.support[0].support.fragment_text="Forged evidence".into();
     assert!(admit(&changed).is_err());
@@ -2204,8 +2267,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
 
     // Exercise the real guarded issuance transaction, using the same
     // immutable plan/hash and independent LOGINs as a real paid request.
-    // Continue through the native owner Start below, but with no credential:
-    // no send preclaim, no fabricated provider receipt and no network call.
+    // Mandatory CI has no credential. Only the explicit ignored test
+    // supplies the bounded independent live configuration.
     let generation_contract=GenerateEditorialDraft::contract();
     let mut generation_catalog=ContractCatalog::default();
     generation_catalog.register_contract(generation_contract.clone()).unwrap();
@@ -2233,7 +2296,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let generation_policy="ci-editorial-single-request";
     let generation_limits=serde_json::json!({
         "max_admitted_source_bytes":65536,"max_effect_dispatches":1,
-        "max_provider_requests":1,"max_charge_minor_units":1,"currency_code":"USD",
+        "max_provider_requests":1,"max_charge_minor_units":live.map_or(1,|c|(c.max_cost+9999)/10000),"currency_code":"USD",
     }).to_string();
     let generation_expected=serde_json::json!({
         "schema_revision":1,"plan_hash":generation_plan.hash.as_str(),
@@ -2305,26 +2368,26 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     };
     let forged_observation=serde_json::to_string(&changed).unwrap();
     for (hash,observation,cost) in [
-        ("0".repeat(64),observed.clone(),4000_i64),
-        (source_hash.clone(),forged_observation,4000),
-        (source_hash.clone(),observed.clone(),4001),
+        ("0".repeat(64),observed.clone(),maximum_cost),
+        (source_hash.clone(),forged_observation,maximum_cost),
+        (source_hash.clone(),observed.clone(),maximum_cost+1),
     ] {
         assert!(issue_generation(&hash,&observation,cost).fetch_one(&commit_reader_pool).await.is_err());
     }
-    assert!(issue_generation(&source_hash,&observed,4000).fetch_one(&curator_pool).await.is_err());
-    assert!(issue_generation(&source_hash,&observed,4000).fetch_one(&issuer_pool).await.is_err());
+    assert!(issue_generation(&source_hash,&observed,maximum_cost).fetch_one(&curator_pool).await.is_err());
+    assert!(issue_generation(&source_hash,&observed,maximum_cost).fetch_one(&issuer_pool).await.is_err());
     let absent:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.editorial_generation_admissions_v1 WHERE grant_id=$1")
         .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(absent,0);
-    assert_eq!(issue_generation(&source_hash,&observed,4000).fetch_one(&commit_reader_pool).await.unwrap(),generation_grant);
+    assert_eq!(issue_generation(&source_hash,&observed,maximum_cost).fetch_one(&commit_reader_pool).await.unwrap(),generation_grant);
     let (stored_source,stored_body,stored_cost,stored_issuer):(Vec<u8>,Vec<u8>,i64,String)=sqlx::query_as(
         "SELECT source_bytes,request_body,max_cost,issued_by::text FROM pipeline.editorial_generation_admissions_v1 WHERE grant_id=$1")
         .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(stored_source,source);
     assert_eq!(stored_body,admission.request.body());
-    assert_eq!(stored_cost,4000);
+    assert_eq!(stored_cost,maximum_cost);
     assert_eq!(stored_issuer,commit_reader);
-    assert!(issue_generation(&source_hash,&observed,4000).fetch_one(&commit_reader_pool).await.is_err(),
+    assert!(issue_generation(&source_hash,&observed,maximum_cost).fetch_one(&commit_reader_pool).await.is_err(),
         "a second issuance must not replace an immutable admission");
     assert!(reserve_generation().fetch_one(&starter_pool).await.unwrap());
     assert!(!reserve_generation().fetch_one(&starter_pool).await.unwrap(),
@@ -2336,8 +2399,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
 
 
     // Exercise the admitted independent Start with the exact native owner.
-    // The existing transport refuses an empty bearer BEFORE SQL preclaim.
-    // No endpoint override or provider credential is passed to the process.
+    // Default CI refuses an empty bearer BEFORE SQL preclaim; explicit live
+    // acceptance supplies only the operator-mounted key. No endpoint override.
     let editorial_role=format!("ed_native_{marker}");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {editorial_role} LOGIN NOINHERIT PASSWORD '{password}';
@@ -2355,7 +2418,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     let _editorial_worker=ChildGuard {child:Command::new(&editorial_bin)
         .env("ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1","true")
         .env("EDITORIAL_PROVIDER_DATABASE_URL",&editorial_dsn)
-        .env("EDITORIAL_PROVIDER_OPENAI_API_KEY","")
+        .env("EDITORIAL_PROVIDER_OPENAI_API_KEY",live.map_or("",|c|c.api_key.as_str()))
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
@@ -2404,16 +2467,16 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
         .bind(generation_grant).bind(generation_nonce).bind(&generation_parent_run)
         .bind(&generation_sha).fetch_one(&starter_pool).await.unwrap());
-    let failure=timeout(Duration::from_secs(90),
+    let completed=timeout(Duration::from_secs(if live.is_some(){240}else{90}),
         generation_handle.get_result(WorkflowGetResultOptions::default()))
-        .await.expect("admitted Editorial native Start timed out");
-    assert!(failure.is_err(),"empty credential must refuse the admitted operation");
+        .await.expect("admitted Editorial native Start timed out; do not retry an uncertain paid request");
+    if live.is_none(){assert!(completed.is_err(),"empty credential must refuse the admitted operation");}
     let events=generation_handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
         .into_events().await.unwrap();
     assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
-        Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),1);
+        Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),if live.is_some(){2}else{1});
     assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
-        Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_)))).count(),1);
+        Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_)))).count(),if live.is_some(){0}else{1});
     let children=events.iter().filter_map(|event|{
         let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&event.attributes
         else{return None;};
@@ -2426,19 +2489,56 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .to_json().await.unwrap();
     assert_eq!(scheduled_temporal_activities(&execution_history),
         vec!["generate_editorial_owner_v1".to_string()]);
-    let history_text=std::str::from_utf8(&execution_history).unwrap();
-    assert!(history_text.contains("editorial.generation.transport_unavailable"),
-        "admitted native execution must reach the transport configuration boundary");
-    assert!(!history_text.contains("editorial.generation.admission_denied"));
-    assert!(!history_text.contains("editorial.generation.admission_mismatch"));
-    assert!(!history_text.contains("editorial.generation.history_unverified"));
-    assert!(!history_text.contains("editorial.generation.outcome_unknown"));
+
+    if let Some(config)=live {
+        let receipt:OperationDagReceiptV1=completed
+            .expect("authorized Editorial generation failed; do not resubmit").to_value(&PayloadConverter::serde_json());
+        let output=&receipt.artifacts[&"draft".into()];
+        assert_eq!(output.schema,generation_contract.outputs[&"output".into()]);
+        assert_eq!(output.scope,generation_scope);
+        let owner=&receipt.owner_results[&"one_step".into()];
+        let (raw,stored_bytes,stored_sha,input_tokens,output_tokens,cost,dispatch,parent_run,child_run):
+            (Vec<u8>,Vec<u8>,String,i64,i32,i64,String,String,String)=sqlx::query_as(
+            "SELECT r.provider_response,r.result_bytes,r.result_sha256,r.input_tokens,r.output_tokens,
+                    r.actual_cost,t.dispatch_key,t.parent_run,t.child_run
+             FROM pipeline.editorial_generation_receipts_v1 r
+             JOIN pipeline.editorial_generation_attempts_v1 t USING(grant_id) WHERE r.grant_id=$1")
+            .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
+        let validated=admission.request.validate_response(&prepared,&raw).unwrap();
+        assert_eq!(stored_bytes,output.payload);
+        assert_eq!(validated.draft_bytes,output.payload);
+        let draft=decode_editorial_draft_result(&stored_bytes,&validated.draft_content_hash).unwrap();
+        assert_eq!(draft.page_node_key,editorial_page);
+        assert_eq!(draft.draft.truth_snapshot_ref,generation_input.truth_snapshot_ref);
+        assert!(draft.draft.body_markdown.contains("35"));
+        assert_eq!(u64::try_from(input_tokens).unwrap(),validated.usage.billable_input_tokens);
+        assert_eq!(u32::try_from(output_tokens).unwrap(),validated.usage.billable_output_tokens);
+        assert_eq!(u64::try_from(cost).unwrap(),validated.actual_cost_usd_micros);
+        assert!((1..=config.max_cost).contains(&validated.actual_cost_usd_micros));
+        assert_eq!(dispatch,owner.dispatch_execution_key);
+        assert_eq!(parent_run,generation_parent_run);
+        assert_eq!(child_run,child.describe(WorkflowDescribeOptions::builder().build())
+            .await.unwrap().run_id());
+        let encoded=editorial_core::operation_owner_schema_json::encode_editorial_generation_receipt(
+            &generation_grant.to_string(),&dispatch,&config.tariff.model,&stored_sha,&validated).unwrap();
+        assert_eq!(encoded,owner.receipt_bytes);
+        gate_a_pg_child_readback(&client,&generation_contract.reference,&receipt).await;
+    }else{
+        let history_text=std::str::from_utf8(&execution_history).unwrap();
+        assert!(history_text.contains("editorial.generation.transport_unavailable"),
+            "admitted native execution must reach the transport configuration boundary");
+        assert!(!history_text.contains("editorial.generation.admission_denied"));
+        assert!(!history_text.contains("editorial.generation.admission_mismatch"));
+        assert!(!history_text.contains("editorial.generation.history_unverified"));
+        assert!(!history_text.contains("editorial.generation.outcome_unknown"));
+    }
     let (state,attempts,receipts):(String,i64,i64)=sqlx::query_as(
         "SELECT state,(SELECT count(*) FROM pipeline.editorial_generation_attempts_v1 WHERE grant_id=$1),
           (SELECT count(*) FROM pipeline.editorial_generation_receipts_v1 WHERE grant_id=$1)
          FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE request_id=$1")
         .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
-    assert_eq!((state.as_str(),attempts,receipts),("start_confirmed",0,0));
+    let expected_effect_count=if live.is_some(){1_i64}else{0_i64};
+    assert_eq!((state.as_str(),attempts,receipts),("start_confirmed",expected_effect_count,expected_effect_count));
     for history in [validation_history,execution_history]{
         fs::write(&files.history,history).unwrap();
         let replay=Command::new(&editorial_bin).arg("--replay-history").arg(&files.history)
@@ -2448,7 +2548,11 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
             String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS"));
     }
-    gate_a_pg_evidence(&generation_contract.reference,"admitted_editorial_transport_refused_no_send_both_replays");
+    if live.is_some(){
+        gate_a_pg_evidence(&generation_contract.reference,"real_paid_editorial_sql_child_both_replays");
+    }else{
+        gate_a_pg_evidence(&generation_contract.reference,"admitted_editorial_transport_refused_no_send_both_replays");
+    }
 
     // Independent one-node reads: the verified row is fixture data,
     // not a required predecessor in the read plan.
@@ -2475,9 +2579,11 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
                 "SELECT (SELECT count(*) FROM pipeline.editorial_generation_attempts_v1),
                         (SELECT count(*) FROM pipeline.editorial_generation_receipts_v1)")
                 .fetch_one(&pg.pool).await.unwrap();
-            assert_eq!((attempts,receipts),(0,0));
-            eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_exact_admission_reservation_revoked_evidence_no_send");
-            eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_evidence_quote_response_fixture_no_provider");
+            assert_eq!((attempts,receipts),(expected_effect_count,expected_effect_count));
+            if live.is_none(){
+                eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_exact_admission_reservation_revoked_evidence_no_send");
+                eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_evidence_quote_response_fixture_no_provider");
+            }
         }
         let support_run_id=Uuid::new_v4();
         let support_scope=RunScope{tenant_id:tenant.clone(),run_id:support_run_id.to_string()};
@@ -2596,6 +2702,6 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
 }
 
 #[cfg(not(unix))]
-async fn pg_v3_native_exact_review_request(_pg: &PostgresHarness) {
+async fn pg_v3_native_exact_review_request(_pg: &PostgresHarness, _live:Option<&AuthorizedEditorialAcceptance>) {
     panic!("native Review request requires existing trusted catalog Unix fence");
 }

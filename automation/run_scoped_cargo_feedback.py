@@ -121,6 +121,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "pg_evidence_quote_response_fixture_no_provider",
     "pg_exact_admission_reservation_revoked_evidence_no_send",
     "admitted_editorial_transport_refused_no_send_both_replays",
+    "real_paid_editorial_sql_child_both_replays",
 })
 # The existing native test suites each run a distinct set of positive and
 # negative fixtures. Count the paired observations, not the number of Rust

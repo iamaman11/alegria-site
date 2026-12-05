@@ -296,3 +296,38 @@ send preclaim. Both native Child Histories are read and replayed; attempts
 and receipts remain empty. No provider request, endpoint override, or
 positive live effect is claimed. Historical admission-only evidence remains
 separately identified.
+
+### Explicit live Editorial ED-02 acceptance
+
+The ignored `tests::live_paid_editorial_independent_generate` shares the
+mandatory Truth/Editorial PostgreSQL and Temporal fixture. It executes one
+independent ED-02 Start with existing restricted issuer/owner roles and a
+single native provider send. The verified source and page are disposable
+synthetic CI fixture data, not a production site or actual visa advice.
+Mandatory CI always supplies an empty bearer even if a key file is present.
+Only explicit invocation of this ignored test and the authorization flag
+can select the positive path. No endpoint override, fallback or resend.
+
+Provide the existing exact-source generic parent, PG and Editorial worker
+binaries and root-catalog prerequisites, then the operator's private
+absolute OpenAI key file and independently verified pinned model tariff:
+
+- `CI_EDITORIAL_PAID_AUTHORIZED=true`
+- `CI_EDITORIAL_OPENAI_KEY_FILE`
+- `CI_EDITORIAL_OPENAI_MODEL` (exact response model, not an alias)
+- `CI_EDITORIAL_MAX_CONTEXT_TOKENS` (verified conservative model limit)
+- `CI_EDITORIAL_MAX_OUTPUT_TOKENS`
+- `CI_EDITORIAL_INPUT_RATE`, `CI_EDITORIAL_OUTPUT_RATE` (USD micros per million tokens)
+
+The computed maximum is at most 100000 USD micros ($0.10), with one send.
+No test runs automatically with live credentials. After an uncertain or
+failed paid call inspect its durable attempt/receipt and do not resubmit.
+The positive test compares actual response, usage, canonical draft, owner
+receipt and exact SQL bytes, checks one committed attempt/receipt, and
+independently reads and replays both native Child Histories. The test only
+passes if the real provider returns the strict supported response contract.
+
+```sh
+cargo test --locked -p integration_pg_v3_e2e --features e2e --lib \\
+  tests::live_paid_editorial_independent_generate -- --ignored --exact --nocapture
+```
