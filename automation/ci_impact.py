@@ -976,6 +976,7 @@ SUITE_OWNERS = {
     # It does NOT contact a paid DataForSEO endpoint.
     "dataforseo_native_v2": {
         "paths": {
+            "app/db/migrations/20261204_0007_native_serp_snapshot_persist.sql",
             "app/rust/crates/integration_qdrant_temporal_e2e/src/lib.rs",
             "app/rust/crates/integration_qdrant_temporal_e2e/Cargo.toml",
             "app/rust/crates/integration_qdrant_temporal_e2e/src/tests/native_temporal_dataforseo_tests.rs",

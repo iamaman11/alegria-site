@@ -3,7 +3,7 @@
 //! The caller must attest the exact server execution and independently issued
 //! admission before invoking this core. No production route is enabled here.
 
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
 
 use dataforseo_contracts::{
     verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
@@ -20,63 +20,29 @@ use super::paid_provider::{
 
 const MAX_LEDGER_RECEIPT_BYTES: usize = 524288;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PaidFailure {
-    AdmissionDenied,
-    BudgetDenied,
-    OutcomeUnknown,
-    Pending,
-    ReadUnavailable,
-    EvidenceInvalid,
-    LedgerUnavailable,
-}
+pub(super) use dataforseo_contracts::DataForSeoPaidFailureV1 as PaidFailure;
 
-impl fmt::Display for PaidFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::AdmissionDenied => "dataforseo.paid.admission_denied",
-            Self::BudgetDenied => "dataforseo.paid.budget_denied",
-            Self::OutcomeUnknown => "dataforseo.paid.outcome_unknown",
-            Self::Pending => "dataforseo.paid.task_pending",
-            Self::ReadUnavailable => "dataforseo.paid.read_unavailable",
-            Self::EvidenceInvalid => "dataforseo.paid.evidence_invalid",
-            Self::LedgerUnavailable => "dataforseo.paid.ledger_unavailable",
-        })
-    }
-}
-
-impl std::error::Error for PaidFailure {}
-
-impl PaidFailure {
-    pub(super) fn retryable(self) -> bool {
-        matches!(
-            self,
-            Self::Pending | Self::ReadUnavailable | Self::LedgerUnavailable
-        )
-    }
-
-    fn from_sql(error: sqlx::Error) -> Self {
-        match &error {
-            sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001") => {
-                Self::AdmissionDenied
-            }
-            sqlx::Error::Database(db) if db.code().as_deref() == Some("P0002") => Self::Pending,
-            sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
-                Self::LedgerUnavailable
-            }
-            sqlx::Error::Database(db)
-                if db.code().is_some_and(|code| {
-                    code.starts_with("08")
-                        || matches!(
-                            code.as_ref(),
-                            "40001" | "40003" | "40P01" | "55P03" | "57P01" | "57P02" | "57P03"
-                        )
-                }) =>
-            {
-                Self::LedgerUnavailable
-            }
-            _ => Self::EvidenceInvalid,
+fn paid_failure_from_sql(error: sqlx::Error) -> PaidFailure {
+    match &error {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001") => {
+            PaidFailure::AdmissionDenied
         }
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("P0002") => PaidFailure::Pending,
+        sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
+            PaidFailure::LedgerUnavailable
+        }
+        sqlx::Error::Database(db)
+            if db.code().is_some_and(|code| {
+                code.starts_with("08")
+                    || matches!(
+                        code.as_ref(),
+                        "40001" | "40003" | "40P01" | "55P03" | "57P01" | "57P02" | "57P03"
+                    )
+            }) =>
+        {
+            PaidFailure::LedgerUnavailable
+        }
+        _ => PaidFailure::EvidenceInvalid,
     }
 }
 
@@ -221,7 +187,7 @@ impl PaidRuntime {
         .bind(&invocation.checked_dispatch.execution_key)
         .fetch_optional(&self.pool)
         .await
-        .map_err(PaidFailure::from_sql)?;
+        .map_err(paid_failure_from_sql)?;
         row.map(|row| verify_evidence(input, &invocation.checked_dispatch.execution_key, row))
             .transpose()
     }
@@ -232,7 +198,7 @@ impl PaidRuntime {
         invocation: &OwnerInvocationV1,
         cap: u64,
     ) -> Result<Claim, PaidFailure> {
-        let mut tx = self.pool.begin().await.map_err(PaidFailure::from_sql)?;
+        let mut tx = self.pool.begin().await.map_err(paid_failure_from_sql)?;
         let state: String =
             sqlx::query_scalar("SELECT pipeline.begin_dataforseo_paid_owner_v2($1,$2,$3,$4)")
                 .bind(admission)
@@ -241,10 +207,10 @@ impl PaidRuntime {
                 .bind(i64::try_from(cap).map_err(|_| PaidFailure::BudgetDenied)?)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(PaidFailure::from_sql)?;
+                .map_err(paid_failure_from_sql)?;
         // A failed/ambiguous COMMIT may leave an unknown attempt, but cannot
         // supply a send permit. A replay must read the same durable ledger.
-        tx.commit().await.map_err(PaidFailure::from_sql)?;
+        tx.commit().await.map_err(paid_failure_from_sql)?;
         Claim::decode(&state)
     }
 
@@ -359,7 +325,7 @@ impl PaidRuntime {
             return Ok(saved);
         }
         match confirmed {
-            Err(error) => Err(PaidFailure::from_sql(error)),
+            Err(error) => Err(paid_failure_from_sql(error)),
             _ => Err(PaidFailure::EvidenceInvalid),
         }
     }
