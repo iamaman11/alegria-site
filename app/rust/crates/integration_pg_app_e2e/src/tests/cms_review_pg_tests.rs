@@ -731,6 +731,20 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
 
         let input = ReleaseDeliverInputV1 {admission,artifact};
         let run = Uuid::new_v4();
+        if ordinal == 1 {
+            // An unresolved legacy renderer journal must not be bypassed
+            // by the first native delivery. No reservation or upload.
+            let renderer_journal = root.join(".alegria-pending-render-refresh.json");
+            std::fs::write(&renderer_journal, b"unresolved legacy refresh").unwrap();
+            assert!(cms::deliver_native_publishing_release(
+                pool,tenant,context,origin,&root,run,&input,&transport,
+            ).await.is_err());
+            let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1")
+                .fetch_one(pool).await.unwrap();
+            assert_eq!(attempts,0);
+            assert_eq!(transport.deployments.load(Ordering::SeqCst),0);
+            std::fs::remove_file(renderer_journal).unwrap();
+        }
         let delivery = cms::deliver_native_publishing_release(
             pool,tenant,context,origin,&root,run,&input,&transport,
         ).await.unwrap();
@@ -766,6 +780,27 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_published'")
             .bind(page).fetch_one(pool).await.unwrap();
         assert_eq!(count,i64::from(ordinal));
+        // A second publication mechanism must never replace a native
+        // immutable release, even after its pending journal was removed.
+        assert!(!cms::refresh_published_renderer_if_stale_with_delivery(pool,&transport).await.unwrap());
+        use contracts::generated::alegria::temporal::v1::{
+            FinalizePublishInputPayload, RenderPreviewValidateOutputPayload,
+        };
+        let legacy = FinalizePublishInputPayload {
+            run_id:Uuid::new_v4().to_string(),page_node_key:page.into(),
+            revision_id:revision_id.clone(),
+            render_validation:Some(RenderPreviewValidateOutputPayload {
+                verdict:"render_ready".into(),..Default::default()
+            }),
+            ..Default::default()
+        };
+        let planned=seo_application::review_publish::plan_finalize_publish(&legacy);
+        let denied=cms::persist_finalize_publish_output_with_delivery(
+            pool,&legacy,&planned,&transport,
+        ).await.unwrap_err();
+        assert!(denied.to_string().contains("native Publishing owns this public origin"));
+        assert_eq!(std::fs::read_link(&public).unwrap(),root.join(&delivery.release_key));
+        assert_eq!(transport.deployments.load(Ordering::SeqCst),ordinal as usize);
         let repeated = cms::verify_and_finalize_native_publishing_release(
             pool,tenant,context,origin,&root,&verify_run,&verify,&transport,
         ).await.unwrap();
@@ -811,5 +846,6 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
     }
     server.abort();
     std::fs::remove_dir_all(&root).unwrap();
+    eprintln!("CI_PG_NATIVE_PUBLISHING_EXCLUSIVE_ORIGIN_OWNER=PASS");
     eprintln!("CI_PG_NATIVE_PUBLISHING_LOCAL_HTTP_DELIVER_VERIFY_ROLLBACK=PASS");
 }

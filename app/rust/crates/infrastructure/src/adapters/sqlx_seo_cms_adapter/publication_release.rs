@@ -4,6 +4,38 @@ use std::path::{Path as ReleasePath, PathBuf as ReleasePathBuf};
 
 type ReleaseArtifact = PublicReleaseFile;
 
+/// Called under the existing public-site transaction lock by legacy
+/// external writers. Also acquire the native origin lock so an origin cannot
+/// cross the ownership boundary even with separately configured output paths.
+/// Installing the optional native migration alone does not claim an origin.
+async fn native_publication_owns_origin_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    origin: &str,
+) -> Result<bool, DomainError> {
+    let installed: bool = sqlx::query_scalar(
+        "SELECT to_regclass('pipeline.publishing_delivery_attempts_v1') IS NOT NULL",
+    ).fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
+    if !installed {
+        return Ok(false);
+    }
+    publication_origin(origin).map_err(validation_failure)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('publishing-origin|'||$1,0))")
+        .bind(origin).execute(&mut **tx).await.map_err(classify_sqlx)?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 WHERE origin=$1)",
+    ).bind(origin).fetch_one(&mut **tx).await.map_err(classify_sqlx)
+}
+
+async fn require_legacy_publication_owner_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    origin: &str,
+) -> Result<(), DomainError> {
+    if native_publication_owns_origin_in_tx(tx, origin).await? {
+        return Err(validation_failure("native Publishing owns this public origin"));
+    }
+    Ok(())
+}
+
 fn publication_origin(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|err| format!("invalid origin: {err}"))?;
     let host = url.host_str().ok_or("origin has no host")?.to_ascii_lowercase();
@@ -844,6 +876,15 @@ pub async fn deliver_native_publishing_release(
         if existing.as_ref().map(|key| format!("publishing-{key}")).as_deref() != Some(journal.artifact_key.as_str()) {
             return Err(F::StaleRelease);
         }
+    }
+    // A renderer-only journal from the previous publication owner must
+    // be reconciled before the first native reservation claims the origin.
+    let renderer_journal = renderer_refresh_journal(ReleasePath::new(&public))
+        .map_err(|_| F::StorageUnavailable)?;
+    match std::fs::symlink_metadata(renderer_journal) {
+        Ok(_) => return Err(F::StaleRelease),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(F::StorageUnavailable),
     }
     // Reject invalid storage/layout before reserving an external effect.
     native_deployed_release_files(release_root, &input.artifact, origin, &run_id.to_string())?;
@@ -1839,6 +1880,9 @@ pub async fn recover_pending_publication_with_delivery(
         tx.commit().await.map_err(classify_sqlx)?;
         return Ok(());
     }
+    require_legacy_publication_owner_in_tx(
+        &mut tx, &std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default(),
+    ).await?;
     // Both database state and the file pointer must agree. Never infer
     // commitment from the presence of a ready-looking release directory.
     let committed: bool = sqlx::query_scalar(
