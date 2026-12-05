@@ -60,6 +60,8 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<AssembleEditorialDraft>()?;
     catalog.register::<NormalizeEditorialDraft>()?;
     catalog.register::<CheckCmsReviewDecision>()?;
+    catalog.register::<crate::publishing_operations::ValidatePublishingPreview>()?;
+    catalog.register::<crate::publishing_operations::DetectPublishingRebuildImpact>()?;
     Ok(catalog)
 }
 
@@ -1447,7 +1449,7 @@ mod tests {
         assert!(check.effects.is_empty());
         assert_eq!(check.inputs.len(), 2);
         assert_eq!(check.outputs.len(), 1);
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 14);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 16);
     }
 
     #[test]

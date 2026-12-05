@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 import tempfile
@@ -11,7 +12,7 @@ from unittest import mock
 import subprocess
 
 from deploy_seo_static_cloudflare import (
-    CLOUD_CONFIG, EXPECTED_ACCOUNT, EXPECTED_ORIGIN, preflight,
+    CLOUD_CONFIG, EXPECTED_ACCOUNT, EXPECTED_ORIGIN, main, preflight,
     prepare_public_assets, run_cf_deploy, validate_release, verify_with_retry,
 )
 
@@ -255,6 +256,37 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                     self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release))
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0][1], "build")
+
+    def test_native_upload_only_never_verifies_or_redeploys(self) -> None:
+        # Stub the provider command only: validate the actual immutable release
+        # and CLI contract without any external account access.
+        cf = Path(self.temp.name) / "cf" / "node_modules" / ".bin" / "cf"
+        cf.parent.mkdir(parents=True)
+        cf.touch()
+        argv = [str(self.release), "--release-root", str(self.root),
+                "--deploy", "--upload-only"]
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": EXPECTED_ACCOUNT,
+                                          "CLOUDFLARE_API_TOKEN": "fixture"}):
+            with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", cf.parents[2]):
+                for uploaded in (True, False):
+                    with self.subTest(uploaded=uploaded):
+                        with mock.patch("deploy_seo_static_cloudflare.run_cf_deploy",
+                                        return_value=uploaded) as upload:
+                            with mock.patch("deploy_seo_static_cloudflare.verify_with_retry") as readback:
+                                self.assertEqual(main(argv), 0 if uploaded else 1)
+                                upload.assert_called_once_with(cf, self.release)
+                                readback.assert_not_called()
+
+    def test_native_upload_only_rejects_combined_effect_arguments(self) -> None:
+        base = [str(self.release), "--release-root", str(self.root), "--upload-only"]
+        for extra in ([], ["--deploy", "--previous-release", str(self.release)],
+                      ["--deploy", "--report", str(self.root / "report.json")]):
+            with self.subTest(extra=extra):
+                with mock.patch("deploy_seo_static_cloudflare.run_cf_deploy") as upload:
+                    with self.assertRaises(SystemExit) as error:
+                        main(base + extra)
+                    self.assertEqual(error.exception.code, 2)
+                    upload.assert_not_called()
 
     def test_readback_retries_without_upload(self) -> None:
         report = {"published_page_count": 1}

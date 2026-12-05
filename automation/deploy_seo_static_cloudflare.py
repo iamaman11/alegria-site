@@ -171,8 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-root", type=Path, required=True)
     parser.add_argument("--previous-release", type=Path)
     parser.add_argument("--deploy", action="store_true", help="explicitly allow Cloudflare deployment")
+    parser.add_argument("--upload-only", action="store_true",
+                        help="independent Publishing delivery; no readback or implicit rollback")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args(argv)
+    if args.upload_only and (not args.deploy or args.previous_release is not None or args.report is not None):
+        parser.error("--upload-only requires --deploy and excludes --previous-release and --report")
 
     try:
         print("SEO_CLOUDFLARE_STAGE=preflight", flush=True)
@@ -196,6 +200,16 @@ def main(argv: list[str] | None = None) -> int:
         cf = CLOUD_CONFIG / "node_modules" / ".bin" / "cf"
         if not cf.is_file():
             raise ValueError("pinned cf CLI missing; install infra/cloudflare/seo-static dependencies")
+
+        # Native Publishing separates a single provider upload from the
+        # independent verification and explicitly authorized rollback effects.
+        # Neither an ambiguous upload nor a readback failure can cause a
+        # second deployment here. The owner retains its durable reservation.
+        if args.upload_only:
+            if not run_cf_deploy(cf, release):
+                raise RuntimeError("Cloudflare CLI deployment returned non-zero")
+            print("SEO_CLOUDFLARE_DEPLOY: UPLOAD_ACKNOWLEDGED")
+            return 0
 
         try:
             if not run_cf_deploy(cf, release):

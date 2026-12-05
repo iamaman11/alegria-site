@@ -153,6 +153,104 @@ use crate::site_reconcile_operation::{
 };
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 
+use crate::publishing_operations::{DetectPublishingRebuildImpact, ValidatePublishingPreview};
+use editorial_core::publishing_contracts::{
+    PublishingArtifactLineageV1, PublishingFailureV1, PublishingRebuildInputV1,
+    PublishingSourceChangeV1, ReleaseArtifactV1,
+};
+
+/// Exact semantic ports are decoded independently. No wrapper artifact type.
+pub fn execute_publishing_pure_ports(
+    operation: &OperationRef,
+    ports: &BTreeMap<PortId, Vec<u8>>,
+) -> Result<(&'static str, Vec<u8>), SeoStepsPureWireError> {
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    fn decode<T: DeserializeOwned>(
+        ports: &BTreeMap<PortId, Vec<u8>>,
+        name: &str,
+    ) -> Result<T, SeoStepsPureWireError> {
+        decode_cms_port(
+            ports
+                .get(&PortId::from(name))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)
+    }
+    let failure = |failure: PublishingFailureV1| {
+        serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
+            SeoStepsPureWireError::DomainFailure {
+                operation: operation.clone(),
+                failure_json,
+            }
+        })
+    };
+    if operation == &ValidatePublishingPreview::contract().reference && ports.len() == 1 {
+        let input: ReleaseArtifactV1 = decode(ports, "artifact")?;
+        let output = ValidatePublishingPreview::evaluate(&input).map_err(failure)?;
+        return Ok(("assessment", serialize_output(&output)?));
+    }
+    if operation == &DetectPublishingRebuildImpact::contract().reference && ports.len() == 2 {
+        let input = PublishingRebuildInputV1 {
+            change: decode(ports, "change")?,
+            lineage: decode(ports, "lineage")?,
+        };
+        let output = DetectPublishingRebuildImpact::evaluate(&input).map_err(failure)?;
+        return Ok(("impact", serialize_output(&output)?));
+    }
+    Err(SeoStepsPureWireError::InvalidInput)
+}
+
+fn publishing_failure_schema() -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
+    descriptor::<PublishingFailureV1>(
+        &ArtifactSchema {
+            id: "publishing.failure".into(),
+            revision: 1,
+        },
+        WireRole::SerializeFailure,
+    )
+}
+
+fn publishing_rebuild_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    use editorial_core::publishing_contracts::PublishingRebuildImpactV1;
+    let contract = DetectPublishingRebuildImpact::contract();
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                "change".into(),
+                descriptor::<PublishingSourceChangeV1>(
+                    &contract.inputs[&PortId::from("change")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+            (
+                "lineage".into(),
+                descriptor::<PublishingArtifactLineageV1>(
+                    &contract.inputs[&PortId::from("lineage")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            "impact".into(),
+            descriptor::<PublishingRebuildImpactV1>(
+                &contract.outputs[&PortId::from("impact")],
+                WireRole::SerializeOutput,
+            )?,
+        )]),
+        failure: publishing_failure_schema()?,
+    }
+    .seal(&contract)
+}
+
 /// The CMS check is a two-port pure evaluation, never a persisted decision.
 pub fn execute_cms_decision_check_ports(
     ports: &BTreeMap<PortId, Vec<u8>>,
@@ -373,6 +471,8 @@ pub fn seo_steps_owner_schemas(
             WireRole::SerializeFailure,
         )?)?,
         site_reconcile_schema()?,
+        owner_schema::<ValidatePublishingPreview>(publishing_failure_schema()?)?,
+        publishing_rebuild_schema()?,
         cms_review_owner_schemas()?
             .remove(&CheckCmsReviewDecision::contract().reference)
             .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?,
@@ -582,7 +682,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 14);
+        assert_eq!(schemas.len(), 16);
         for (operation, entry) in &schemas {
             let contract = [
                 ExtractProceduralRules::contract(),
@@ -599,6 +699,8 @@ mod tests {
                 AssessEditorialPageAdmissibility::contract(),
                 AssembleEditorialDraft::contract(),
                 NormalizeEditorialDraft::contract(),
+                ValidatePublishingPreview::contract(),
+                DetectPublishingRebuildImpact::contract(),
             ]
             .into_iter()
             .find(|contract| &contract.reference == operation)
@@ -639,6 +741,8 @@ mod tests {
             AssessEditorialPageAdmissibility::contract().reference,
             AssembleEditorialDraft::contract().reference,
             NormalizeEditorialDraft::contract().reference,
+            ValidatePublishingPreview::contract().reference,
+            DetectPublishingRebuildImpact::contract().reference,
         ] {
             let schema: Value =
                 serde_json::from_slice(&schemas[&operation].schema.failure.descriptor_bytes)

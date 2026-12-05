@@ -20,12 +20,13 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::operation_owner_schema_json::{
-    execute_cms_decision_check_ports, execute_seo_steps_pure, execute_site_reconcile_ports,
-    seo_steps_owner_schemas, validate_seo_steps_pure_input,
+    execute_cms_decision_check_ports, execute_publishing_pure_ports, execute_seo_steps_pure,
+    execute_site_reconcile_ports, seo_steps_owner_schemas, validate_seo_steps_pure_input,
 };
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, CheckCmsReviewDecision, PrepareOpportunityInput,
 };
+use seo_steps::publishing_operations::{DetectPublishingRebuildImpact, ValidatePublishingPreview};
 use seo_steps::site_reconcile_operation::ReconcileSite;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
@@ -62,9 +63,15 @@ fn supports_produced(operation: &OperationRef) -> bool {
         || operation == &BuildSeoOpportunities::contract().reference
 }
 
+fn publishing_pure_owner(operation: &OperationRef) -> bool {
+    operation == &ValidatePublishingPreview::contract().reference
+        || operation == &DetectPublishingRebuildImpact::contract().reference
+}
+
 fn exact_multi_port_owner(operation: &OperationRef) -> bool {
     operation == &ReconcileSite::contract().reference
         || operation == &CheckCmsReviewDecision::contract().reference
+        || publishing_pure_owner(operation)
 }
 
 /// The command is deliberately *only* an empty owner-authored settings DTO;
@@ -116,6 +123,8 @@ fn verify_owner_validation_with_produced(
             .collect();
         if request.operation == CheckCmsReviewDecision::contract().reference {
             execute_cms_decision_check_ports(&inputs)
+        } else if publishing_pure_owner(&request.operation) {
+            execute_publishing_pure_ports(&request.operation, &inputs).map(|(_, bytes)| bytes)
         } else {
             execute_site_reconcile_ports(&inputs)
         }
@@ -182,6 +191,12 @@ fn execute_checked(
             .collect();
         if checked.operation == CheckCmsReviewDecision::contract().reference {
             ("decision", execute_cms_decision_check_ports(&inputs))
+        } else if publishing_pure_owner(&checked.operation) {
+            let (port, output) = execute_publishing_pure_ports(&checked.operation, &inputs)
+                .map_err(|error| {
+                    anyhow::anyhow!("publishing pure execution rejected: {error:?}")
+                })?;
+            (port, Ok(output))
         } else {
             ("changes", execute_site_reconcile_ports(&inputs))
         }
@@ -860,7 +875,33 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 2);
+        assert_eq!(entries.len(), sample_operations().len() + 4);
+        for contract in [
+            ValidatePublishingPreview::contract(),
+            DetectPublishingRebuildImpact::contract(),
+        ] {
+            assert_eq!(
+                installed.catalog().contract(&contract.reference),
+                Some(&contract)
+            );
+            let entry = entries
+                .iter()
+                .find(|entry| {
+                    entry["contract"]["reference"]["id"] == contract.reference.id.as_str()
+                })
+                .unwrap();
+            let schemas = seo_steps_owner_schemas().unwrap();
+            let schema = &schemas[&contract.reference];
+            schema.validate(&contract).unwrap();
+            assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
+            assert_eq!(entry["route"]["build_id"], build_id.as_str());
+            assert_eq!(entry["route"]["task_queue"], OWNER_QUEUE_V1);
+            assert_eq!(
+                entry["route"]["workflow_type"],
+                OWNER_OPERATION_CHILD_TYPE_V1
+            );
+            assert_eq!(entry["owner_schema"], serde_json::to_value(schema).unwrap());
+        }
         let check = CheckCmsReviewDecision::contract();
         assert_eq!(installed.catalog().contract(&check.reference), Some(&check));
         seo_steps_owner_schemas().unwrap()[&check.reference]

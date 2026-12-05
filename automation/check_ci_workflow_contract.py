@@ -708,7 +708,14 @@ def check() -> None:
     assert pg_runner.count('--kind v3 --source-sha "$GITHUB_SHA"') == 1
     # The reviewed PG-to-Acquisition composition also installs the same
     # independently compiled Acquisition artifact for verify_d only.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 7
+    # Publishing uses the existing exact-source runtime executable, only
+    # on verify_d. Authenticate its bundle before any native owner test.
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 8
+    assert pg_runner.count('name: rust-e2e-legacy-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
+    assert "if: matrix.shard == 'verify_d'\n        with:\n          name: rust-e2e-legacy-" in pg_runner
+    assert "name: Authenticate existing exact-source Publishing runtime executable\n        if: matrix.shard == 'verify_d'" in pg_runner
+    assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
     assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in architecture
