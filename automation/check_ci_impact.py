@@ -1001,6 +1001,7 @@ class ImpactFixtures(unittest.TestCase):
 
     def test_full_only_compiler_handoff_jobs_not_selected_for_scoped_changes(self) -> None:
         full_only = {
+            "rust-e2e-pure-owners", "rust-e2e-effect-owners",
             "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-pg-app-harness",
             "rust-e2e-temporal-harness", "rust-e2e-truth-harness", "rust-e2e-pg-harness",
             "rust-e2e-outbox-harness", "rust-e2e-legacy-binaries", "rust-e2e-v3-binaries",

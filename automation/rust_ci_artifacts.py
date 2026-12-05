@@ -48,10 +48,10 @@ KINDS = {
     "editorial_provider": ("temporal_editorial_provider",),
     "knowledge_vector": ("temporal_knowledge_vector",),
     "web_owner": ("temporal_web_fetch",),
-    # Two independently privileged Acquisition executables built once in the
-    # existing architecture owner job: pure Temporal Child and source-only SQL
-    # issuer. Each filename is pinned and hash-verified separately at install.
-    "acquisition_pure": ("temporal_acquisition_pure", "acquisition_source_issuer"),
+    # Separate physical producer graphs: pure Temporal Child and SQL issuer.
+    # Each executable is independently source- and digest-verified.
+    "acquisition_pure": ("temporal_acquisition_pure",),
+    "acquisition_source_issuer": ("acquisition_source_issuer",),
     # Independently built native pure owners. Each has its own strictly
     # content-verified artifact, Task Queue and trusted V3 route, never a
     # synthetic path through the generic parent binary.

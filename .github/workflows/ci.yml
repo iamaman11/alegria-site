@@ -371,150 +371,6 @@ jobs:
           SQLX_OFFLINE: "true"
         run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only
 
-      # Compile the independently deployed paid-provider owner, pure Temporal
-      # Acquisition/SEO Steps/Truth Children, raw-HTML source issuer and
-      # independently credentialed one-step request issuer
-      # as real executables in this already-required compiler job. Transfer
-      # their exact SHA-bound bytes into the native Temporal E2E runner; no
-      # second owner compilation in the E2E job.
-      - name: Compile independent DataForSEO and pure owner groups with source issuers
-        if: needs.impact.outputs.cargo_scope == 'full'
-        env:
-          SQLX_OFFLINE: "true"
-        working-directory: app/rust
-        run: cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector --bins
-
-      # Reuse the independently compiled owner as an exact-source artifact.
-      # The pure Temporal/PG binary job must never recompile or transitively
-      # link this provider SDK just to supply the physical E2E runner.
-      - name: Pack isolated DataForSEO owner from its existing compile
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind dataforseo_effects --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/dataforseo_effects
-
-      - name: Publish independently compiled DataForSEO E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-dataforseo-effects-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/dataforseo_effects/
-          if-no-files-found: error
-
-      - name: Pack independent editorial provider owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind editorial_provider --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/editorial_provider
-
-      - name: Publish independently compiled editorial provider E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-editorial-provider-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/editorial_provider/
-          if-no-files-found: error
-
-      - name: Pack independent knowledge vector owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind knowledge_vector --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/knowledge_vector
-
-      - name: Publish independently compiled knowledge vector E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-knowledge-vector-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/knowledge_vector/
-          if-no-files-found: error
-
-      - name: Pack independent Web owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind web_owner --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/web_owner
-
-      - name: Publish independently compiled Web E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-web-owner-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/web_owner/
-          if-no-files-found: error
-
-      - name: Pack independent Acquisition owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind acquisition_pure --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/acquisition_pure
-
-      - name: Publish independently compiled Acquisition E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-acquisition-pure-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/acquisition_pure/
-          if-no-files-found: error
-
-      - name: Pack independent pure SEO Steps owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind seo_steps_pure --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/seo_steps_pure
-
-      - name: Publish independently compiled pure SEO Steps E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-seo-steps-pure-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/seo_steps_pure/
-          if-no-files-found: error
-
-      - name: Pack independent pure Truth owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind truth_pure --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/truth_pure
-
-      - name: Publish independently compiled pure Truth E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-truth-pure-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/truth_pure/
-          if-no-files-found: error
-
-      - name: Pack independent semantic owner for native E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind semantic_pure --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/semantic_pure
-
-      - name: Publish independently compiled semantic E2E artifact
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-semantic-pure-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/semantic_pure/
-          if-no-files-found: error
-
-      # One extra typed issuer, built in the existing compiler job, never
-      # linked into Temporal or the generic PostgreSQL effect owner.
-      - name: Pack independently authenticated request-grant issuer
-        if: needs.impact.outputs.cargo_scope == 'full'
-        run: |
-          python3 automation/rust_ci_artifacts.py pack --kind one_step_request_issuer --source-sha "$GITHUB_SHA" \
-            --directory automation/reports/rust-ci-artifacts/one_step_request_issuer
-
-      - name: Publish exact-source grant issuer for physical E2E
-        if: needs.impact.outputs.cargo_scope == 'full'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-e2e-one-step-request-issuer-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/one_step_request_issuer/
-          if-no-files-found: error
-
       - name: Publish Rust compiler cache hit/miss statistics
         if: always()
         run: sccache --show-stats
@@ -539,6 +395,254 @@ jobs:
             automation/reports/physical_coldwarm_ab.json
             app/rust/target/cargo-timings/cargo-timing*.html
           if-no-files-found: error
+
+  # Full E2E runtime producers resolve independent Cargo feature graphs.
+  # The pure graph never selects SQL issuers or effect-owner packages.
+  rust-e2e-pure-owners:
+    needs: impact
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pure-owners') && needs.impact.outputs.cargo_scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "on"
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+      SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
+      SCCACHE_LOG: sccache::server=debug
+      RUSTC_WRAPPER: sccache
+      SQLX_OFFLINE: "true"
+      CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact source and impact plan
+        env:
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
+      - name: Install native Rust compiler dependencies
+        run: bash automation/install_ci_native_tools.sh protoc
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.1"
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.16.0"
+      - name: Authorize read-only Rust object cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error('Rust cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+      - name: Compile independent pure Temporal owners
+        working-directory: app/rust
+        run: cargo build --locked -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins
+
+      - name: Pack independent Acquisition owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind acquisition_pure --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/acquisition_pure
+
+      - name: Publish independently compiled Acquisition E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-acquisition-pure-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/acquisition_pure/
+          if-no-files-found: error
+
+      - name: Pack independent pure SEO Steps owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind seo_steps_pure --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/seo_steps_pure
+
+      - name: Publish independently compiled pure SEO Steps E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-seo-steps-pure-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/seo_steps_pure/
+          if-no-files-found: error
+
+      - name: Pack independent pure Truth owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind truth_pure --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/truth_pure
+
+      - name: Publish independently compiled pure Truth E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-truth-pure-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/truth_pure/
+          if-no-files-found: error
+
+      - name: Pack independent semantic owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind semantic_pure --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/semantic_pure
+
+      - name: Publish independently compiled semantic E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-semantic-pure-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/semantic_pure/
+          if-no-files-found: error
+
+      - name: Report Rust cache hits and misses
+        if: always()
+        run: sccache --show-stats
+      - name: Classify Rust cache failures
+        if: always()
+        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+
+  rust-e2e-effect-owners:
+    needs: impact
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-effect-owners') && needs.impact.outputs.cargo_scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "on"
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+      SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
+      SCCACHE_LOG: sccache::server=debug
+      RUSTC_WRAPPER: sccache
+      SQLX_OFFLINE: "true"
+      CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact source and impact plan
+        env:
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
+      - name: Install native Rust compiler dependencies
+        run: bash automation/install_ci_native_tools.sh protoc
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.1"
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.16.0"
+      - name: Authorize read-only Rust object cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error('Rust cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+      - name: Compile independent effect owners and SQL issuers
+        working-directory: app/rust
+        run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer --bins
+
+      - name: Pack isolated DataForSEO owner from its existing compile
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind dataforseo_effects --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/dataforseo_effects
+
+      - name: Publish independently compiled DataForSEO E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-dataforseo-effects-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/dataforseo_effects/
+          if-no-files-found: error
+
+      - name: Pack independent editorial provider owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind editorial_provider --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/editorial_provider
+
+      - name: Publish independently compiled editorial provider E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-editorial-provider-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/editorial_provider/
+          if-no-files-found: error
+
+      - name: Pack independent knowledge vector owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind knowledge_vector --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/knowledge_vector
+
+      - name: Publish independently compiled knowledge vector E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-knowledge-vector-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/knowledge_vector/
+          if-no-files-found: error
+
+      - name: Pack independent Web owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind web_owner --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/web_owner
+
+      - name: Publish independently compiled Web E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-web-owner-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/web_owner/
+          if-no-files-found: error
+
+      - name: Pack independently authenticated request-grant issuer
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind one_step_request_issuer --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/one_step_request_issuer
+
+      - name: Publish exact-source grant issuer for physical E2E
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-one-step-request-issuer-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/one_step_request_issuer/
+          if-no-files-found: error
+
+      - name: Pack independent Acquisition source SQL issuer
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind acquisition_source_issuer --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/acquisition_source_issuer
+
+      - name: Publish exact-source Acquisition SQL issuer
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-acquisition-source-issuer-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/acquisition_source_issuer/
+          if-no-files-found: error
+
+      - name: Report Rust cache hits and misses
+        if: always()
+        run: sccache --show-stats
+      - name: Classify Rust cache failures
+        if: always()
+        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
 
   # Scope-limited direct unit tests are mandatory but independent of the
   # dependent-consumer Cargo check. Keep both selected by one impact report
@@ -1823,8 +1927,8 @@ jobs:
   # All source-owned E2E shards still run and remain required by the gate.
   rust-qdrant-temporal-e2e:
     name: rust-qdrant-temporal-e2e (${{ matrix.shard }})
-    needs: [impact, architecture-and-rust, rust-e2e-qdrant-temporal-harness, rust-e2e-qdrant-effects-binaries, rust-e2e-v3-binaries]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-qdrant-temporal-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.architecture-and-rust.result == 'success' && needs.rust-e2e-qdrant-temporal-harness.result == 'success' && needs.rust-e2e-qdrant-effects-binaries.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success'
+    needs: [impact, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-qdrant-temporal-harness, rust-e2e-qdrant-effects-binaries, rust-e2e-v3-binaries]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-qdrant-temporal-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-qdrant-temporal-harness.result == 'success' && needs.rust-e2e-qdrant-effects-binaries.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1870,6 +1974,11 @@ jobs:
           name: rust-e2e-acquisition-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/acquisition_pure
       - uses: actions/download-artifact@v7
+        if: contains(fromJSON('["temporal_acquisition","temporal_grant_composition"]'), matrix.shard)
+        with:
+          name: rust-e2e-acquisition-source-issuer-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/acquisition_source_issuer
+      - uses: actions/download-artifact@v7
         if: matrix.shard == 'temporal_grant_composition'
         with:
           name: rust-e2e-one-step-request-issuer-${{ github.sha }}
@@ -1901,8 +2010,8 @@ jobs:
           case '${{ matrix.shard }}' in
             temporal_mixed_v6|temporal_mixed_v7|temporal_mixed_v2) kinds=(qdrant_effects v3) ;;
             temporal_dataforseo) kinds=(v3 dataforseo_effects) ;;
-            temporal_acquisition) kinds=(v3 acquisition_pure) ;;
-            temporal_grant_composition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure) ;;
+            temporal_acquisition) kinds=(v3 acquisition_pure acquisition_source_issuer) ;;
+            temporal_grant_composition) kinds=(v3 acquisition_pure acquisition_source_issuer one_step_request_issuer seo_steps_pure truth_pure semantic_pure) ;;
             temporal_seo_steps) kinds=(v3 seo_steps_pure) ;;
             temporal_truth) kinds=(v3 truth_pure) ;;
             temporal_semantic) kinds=(v3 acquisition_pure semantic_pure) ;;
@@ -1987,8 +2096,8 @@ jobs:
   # source-bound test compiler and, if needed, independently compiled Workers.
   rust-pg-app-e2e:
     name: rust-pg-app-e2e (${{ matrix.shard }})
-    needs: [impact, rust-e2e-pg-app-harness, architecture-and-rust]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-app-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-app-harness.result == 'success' && needs.architecture-and-rust.result == 'success'
+    needs: [impact, rust-e2e-pg-app-harness, rust-e2e-effect-owners]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-app-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-app-harness.result == 'success' && needs.rust-e2e-effect-owners.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -2141,8 +2250,8 @@ jobs:
   # business step or a way to skip any selected full-scope test.
   rust-pg-e2e:
     name: rust-pg-e2e (${{ matrix.shard }})
-    needs: [impact, architecture-and-rust, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.architecture-and-rust.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
+    needs: [impact, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -2743,6 +2852,8 @@ jobs:
     needs:
       - impact
       - architecture-and-rust
+      - rust-e2e-pure-owners
+      - rust-e2e-effect-owners
       - rust-scoped-cargo-tests
       - rust-scoped-runtime-compiler
       - rust-scoped-harness-compiler
@@ -2854,7 +2965,8 @@ jobs:
           expected_jobs = {
               "impact",
               "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
-              "architecture-and-rust", "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
+              "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners",
+              "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
               "rust-e2e-qdrant-temporal-harness", "rust-e2e-qdrant-effects-binaries",
               "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",
               "rust-e2e-pg-harness", "rust-e2e-outbox-harness", "rust-e2e-truth-harness",

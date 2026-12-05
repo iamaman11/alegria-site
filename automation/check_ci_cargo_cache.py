@@ -17,7 +17,7 @@ import report_sccache_failures as sccache_reporter
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "a" * 40
 OWNERS = (
-    "architecture-and-rust", "rust-scoped-cargo-tests",
+    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-scoped-cargo-tests",
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "verify",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",

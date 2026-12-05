@@ -19,7 +19,7 @@ from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNERS = (
-    "architecture-and-rust", "rust-scoped-cargo-tests",
+    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-scoped-cargo-tests",
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "rust-scoped-native-e2e",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness",
@@ -139,7 +139,7 @@ def check() -> None:
     assert len(re.findall(r"(?m)^    if: github.event_name == 'pull_request' && needs\.impact\.result == 'success'", workflow)) == len(OWNERS)
     # The real Outbox quarantine fence must be a required PR architecture
     # regression, not merely an opt-in comprehensive/deep check.
-    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-scoped-cargo-tests:\n", 1)[0]
+    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-e2e-pure-owners:\n", 1)[0]
     assert "python3 automation/check_reliability_contracts.py" in architecture
     for inventory_gate in (
         "python3 automation/check_temporal_activity_owner_inventory.py",
@@ -289,7 +289,7 @@ def check() -> None:
 
     # The full workspace unit suite runs in the existing verify owner while
     # architecture runs Worker/E2E. Scoped edits retain Rust's narrow runner.
-    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-scoped-cargo-tests:\n", 1)[0]
+    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-e2e-pure-owners:\n", 1)[0]
     product = workflow.split("  product-truth:\n", 1)[1].split("  rust-security:\n", 1)[0]
     verify = workflow.split("  verify:\n", 1)[1].split("  windows-operator-smoke:\n", 1)[0]
     assert "python3 automation/run_scoped_cargo_feedback.py" in architecture
@@ -600,7 +600,9 @@ def check() -> None:
         assert "rust-e2e-legacy-" not in runner and "rust-e2e-v3-" not in runner
         assert "rust-e2e-truth-harness" not in runner
     pg_app_runner = runner_blocks["rust-pg-app-e2e"]
-    assert "needs.architecture-and-rust.result == 'success'" in pg_app_runner
+    assert "needs.rust-e2e-effect-owners.result == 'success'" in pg_app_runner
+    assert "needs.architecture-and-rust" not in pg_app_runner
+    assert "needs.rust-e2e-pure-owners" not in pg_app_runner
     assert "name: rust-e2e-one-step-request-issuer-${{ github.sha }}" in pg_app_runner
     assert '--kind one_step_request_issuer --source-sha "$GITHUB_SHA"' in pg_app_runner
     for owner, worker in (
@@ -623,7 +625,7 @@ def check() -> None:
     assert 'name: rust-e2e-v3-${{ github.sha }}' in runner_blocks["rust-pg-e2e"]
     qdrant_runner = runner_blocks["rust-qdrant-temporal-e2e"]
     assert (
-        "needs: [impact, architecture-and-rust, rust-e2e-qdrant-temporal-harness, "
+        "needs: [impact, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-qdrant-temporal-harness, "
         "rust-e2e-qdrant-effects-binaries, rust-e2e-v3-binaries]"
     ) in qdrant_runner
     assert "needs.rust-e2e-qdrant-effects-binaries.result == 'success'" in qdrant_runner
@@ -659,6 +661,7 @@ def check() -> None:
         "qdrant-effects": 'contains(fromJSON(\'["temporal_mixed_v6","temporal_mixed_v7","temporal_mixed_v2"]\'), matrix.shard)',
         "dataforseo-effects": "matrix.shard == 'temporal_dataforseo'",
         "acquisition-pure": 'contains(fromJSON(\'["temporal_acquisition","temporal_grant_composition","temporal_semantic"]\'), matrix.shard)',
+        "acquisition-source-issuer": 'contains(fromJSON(\'["temporal_acquisition","temporal_grant_composition"]\'), matrix.shard)',
         "one-step-request-issuer": "matrix.shard == 'temporal_grant_composition'",
         "seo-steps-pure": 'contains(fromJSON(\'["temporal_seo_steps","temporal_grant_composition"]\'), matrix.shard)',
         "truth-pure": 'contains(fromJSON(\'["temporal_truth","temporal_grant_composition"]\'), matrix.shard)',
@@ -676,32 +679,47 @@ def check() -> None:
             f"        with:\n"
             f"          name: rust-e2e-{artifact}-${{{{ github.sha }}}}"
         ) in qdrant_runner, artifact
-    # The separately compiled DataForSEO provider artifact is published once
-    # from an already-required parallel owner. No second Cargo pass may be
-    # appended to the generic parent/PG binary chain on the slowest PR path.
-    issuer_build = 'cargo build --locked -p temporal_dataforseo -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure -p acquisition_source_issuer -p one_step_request_issuer -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector --bins'
-    assert issuer_build in architecture
-    assert '--kind dataforseo_effects --source-sha "$GITHUB_SHA"' in architecture
-    assert 'name: rust-e2e-dataforseo-effects-${{ github.sha }}' in architecture
-    assert issuer_build not in v3_job
+    # Each physical runtime producer has a disjoint Cargo package set.
+    pure_owner_job = scoped_job("rust-e2e-pure-owners")
+    effect_owner_job = scoped_job("rust-e2e-effect-owners")
+    pure_build = 'cargo build --locked -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
+    effect_build = 'cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer --bins'
+    assert pure_build in pure_owner_job and effect_build in effect_owner_job
+    assert pure_owner_job.count("cargo build --locked") == 1
+    assert effect_owner_job.count("cargo build --locked") == 1
+    assert "cargo build --locked" not in architecture
+    assert "cargo build --locked" not in pure_owner_job.split(pure_build, 1)[0]
+    assert "-p acquisition_source_issuer" not in pure_owner_job
+    assert "-p one_step_request_issuer" not in pure_owner_job
+    assert "-p temporal_acquisition_pure" not in effect_owner_job
+    assert "needs.architecture-and-rust" not in qdrant_runner
+    for name in ("rust-e2e-pure-owners", "rust-e2e-effect-owners"):
+        assert f"needs.{name}.result == 'success'" in qdrant_runner
+        assert f"needs.{name}.result == 'success'" in runner_blocks["rust-pg-e2e"]
+    for job, bundles in (
+        (pure_owner_job, (("acquisition_pure", "acquisition-pure"),
+                         ("seo_steps_pure", "seo-steps-pure"), ("truth_pure", "truth-pure"),
+                         ("semantic_pure", "semantic-pure"))),
+        (effect_owner_job, (("dataforseo_effects", "dataforseo-effects"),
+                           ("editorial_provider", "editorial-provider"),
+                           ("knowledge_vector", "knowledge-vector"), ("web_owner", "web-owner"),
+                           ("acquisition_source_issuer", "acquisition-source-issuer"),
+                           ("one_step_request_issuer", "one-step-request-issuer"))),
+    ):
+        assert "test \"$CI_PLAN_SHA\" = \"$GITHUB_SHA\"" in job
+        assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
+        assert "uses: actions/cache/restore@v4" in job
+        for kind, artifact in bundles:
+            assert f'--kind {kind} --source-sha "$GITHUB_SHA"' in job
+            assert f'name: rust-e2e-{artifact}-${{{{ github.sha }}}}' in job
+            assert f'--kind {kind} --source-sha "$GITHUB_SHA"' not in architecture
     assert '--kind dataforseo_effects --source-sha "$GITHUB_SHA"' not in v3_job
     assert 'name: rust-e2e-dataforseo-effects-${{ github.sha }}' not in v3_job
-    assert 'needs.architecture-and-rust.result == \'success\'' in qdrant_runner
-    assert '--kind acquisition_pure --source-sha "$GITHUB_SHA"' in architecture
-    assert 'name: rust-e2e-acquisition-pure-${{ github.sha }}' in architecture
-    for kind, artifact in (("seo_steps_pure", "seo-steps-pure"), ("truth_pure", "truth-pure"),
-                           ("semantic_pure", "semantic-pure")):
-        assert f'--kind {kind} --source-sha "$GITHUB_SHA"' in architecture
-        assert f'name: rust-e2e-{artifact}-${{{{ github.sha }}}}' in architecture
-    # Separate SQL identity boundary, separately compiled and digest-checked;
-    # never smuggle grant issuance into a Temporal effect-owner binary.
-    assert '--kind one_step_request_issuer --source-sha "$GITHUB_SHA"' in architecture
-    assert 'name: rust-e2e-one-step-request-issuer-${{ github.sha }}' in architecture
     expected_installs = (
         "temporal_mixed_v6|temporal_mixed_v7|temporal_mixed_v2) kinds=(qdrant_effects v3)",
         "temporal_dataforseo) kinds=(v3 dataforseo_effects)",
-        "temporal_acquisition) kinds=(v3 acquisition_pure)",
-        "temporal_grant_composition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure)",
+        "temporal_acquisition) kinds=(v3 acquisition_pure acquisition_source_issuer)",
+        "temporal_grant_composition) kinds=(v3 acquisition_pure acquisition_source_issuer one_step_request_issuer seo_steps_pure truth_pure semantic_pure)",
         "temporal_seo_steps) kinds=(v3 seo_steps_pure)",
         "temporal_truth) kinds=(v3 truth_pure)",
         "temporal_semantic) kinds=(v3 acquisition_pure semantic_pure)",
@@ -739,13 +757,13 @@ def check() -> None:
     assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
-    assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in architecture
+    assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-knowledge-vector-${{ github.sha }}') == 1
     assert pg_runner.count('--kind knowledge_vector --source-sha "$GITHUB_SHA"') == 1
-    assert '--kind knowledge_vector --source-sha "$GITHUB_SHA"' in architecture
+    assert '--kind knowledge_vector --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-web-owner-${{ github.sha }}') == 1
     assert pg_runner.count('--kind web_owner --source-sha "$GITHUB_SHA"') == 1
-    assert '--kind web_owner --source-sha "$GITHUB_SHA"' in architecture
+    assert '--kind web_owner --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-acquisition-pure-${{ github.sha }}') == 1
     assert pg_runner.count('--kind acquisition_pure --source-sha "$GITHUB_SHA"') == 1
     assert "if: matrix.shard != 'pg_temporal'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
