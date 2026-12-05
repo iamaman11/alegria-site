@@ -47,6 +47,7 @@ class ImpactFixtures(unittest.TestCase):
             "app/rust/crates/integration_pg_v3_e2e": "integration_pg_v3_e2e",
             "app/rust/crates/integration_graph_e2e": "integration_graph_e2e",
             "app/rust/crates/integration_qdrant_e2e": "integration_qdrant_e2e",
+            "app/rust/crates/integration_qdrant_temporal_e2e": "integration_qdrant_temporal_e2e",
             "app/rust/crates/integration_pg_app_e2e": "integration_pg_app_e2e",
             "app/rust/crates/integration_temporal_e2e": "integration_temporal_e2e",
             "app/rust/crates/runtime_models": "runtime_models",
@@ -73,6 +74,7 @@ class ImpactFixtures(unittest.TestCase):
             "integration_pg_v3_e2e": set(),
             "integration_graph_e2e": set(),
             "integration_qdrant_e2e": set(),
+            "integration_qdrant_temporal_e2e": set(),
             "integration_pg_app_e2e": set(),
             "integration_temporal_e2e": set(),
             "runtime_models": {"seo_steps", "seo_application"},
@@ -1182,6 +1184,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertTrue(main_cache_prime_required(renamed))
         self.assertTrue(main_cache_prime_required(["app/rust/Cargo.lock"]))
         self.assertFalse(main_cache_prime_required([".github/workflows/ci.yml"]))
+        self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
         self.assertFalse(main_cache_prime_required(["app/rust/crates/integration_harness/src/tests/foo.rs"]))
         self.assertFalse(main_cache_prime_required(["app/rust/services/temporal/Dockerfile"]))
@@ -1202,7 +1205,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(report["selected_suites"], ["pg_effect_v3"])
         self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [
             ["cargo", "build", "--locked", "--lib", "--package", "http_client"],
-            ["cargo", "build", "--locked", "--package", "integration_harness",
+            ["cargo", "build", "--locked", "--package", "integration_pg_v3_e2e",
              "--features", "e2e", "--lib"],
         ])
 
@@ -1217,7 +1220,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(report["selected_suites"], ["outbox_a14"])
         self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [
             ["cargo", "build", "--locked", "--lib", "--package", "outbox_worker"],
-            ["cargo", "build", "--locked", "--package", "integration_harness",
+            ["cargo", "build", "--locked", "--package", "integration_outbox_e2e",
              "--features", "e2e", "--lib"],
         ])
 
@@ -1233,10 +1236,13 @@ class ImpactFixtures(unittest.TestCase):
                 self.assertIn("--package", commands[0])
                 self.assertNotIn("--no-run", str(commands))
                 self.assertNotIn("--bin", str(commands))
-                self.assertEqual(commands[-1], [
-                    "cargo", "build", "--locked", "--package", "integration_harness",
-                    "--features", "e2e", "--lib",
+                expected = sorted({SUITE_OWNERS[name]["command"][3]
+                                   for name in report["selected_suites"]})
+                self.assertEqual(commands[1:], [
+                    ["cargo", "build", "--locked", "--package", package,
+                     "--features", "e2e", "--lib"] for package in expected
                 ])
+                self.assertGreaterEqual(len(expected), 7)
 
     def test_main_prime_scoped_lockfile_tracks_real_consumer_and_suite(self) -> None:
         old = self.lock(("temporal_worker", "0.1.0", ("temporalio-client 1.0.0",)),
@@ -1247,7 +1253,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(report["analysis"], "scoped")
         self.assertEqual(report["selected_suites"], ["temporal_restart"])
         self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [
-            ["cargo", "build", "--locked", "--package", "integration_harness",
+            ["cargo", "build", "--locked", "--package", "integration_temporal_e2e",
              "--features", "e2e", "--lib"],
         ])
 
@@ -1260,10 +1266,31 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("temporal_restart", report["selected_suites"])
         commands = prime_commands_for_report(report, self.cargo_metadata())
         self.assertNotIn(list(WORKER_E2E_PREPARE), commands)
-        self.assertEqual(commands[-1], [
-            "cargo", "build", "--locked", "--package", "integration_harness",
-            "--features", "e2e", "--lib",
+        e2e = [command for command in commands if "--features" in command]
+        self.assertEqual(e2e, [
+            ["cargo", "build", "--locked", "--package", package,
+             "--features", "e2e", "--lib"]
+            for package in sorted({SUITE_OWNERS[name]["command"][3]
+                                   for name in report["selected_suites"]})
         ])
+        self.assertIn("integration_harness", [command[4] for command in e2e])
+        self.assertIn("integration_temporal_e2e", [command[4] for command in e2e])
+
+    def test_main_prime_rejects_missing_selected_e2e_library(self) -> None:
+        report = self.impact("app/rust/crates/http_client/src/lib.rs")
+        metadata = self.cargo_metadata()
+        for package in metadata["packages"]:
+            if package["name"] == "integration_pg_v3_e2e":
+                package["targets"] = [{"kind": ["bin"]}]
+        with self.assertRaisesRegex(ValueError, "without integration_pg_v3_e2e library"):
+            prime_commands_for_report(report, metadata)
+
+    def test_main_prime_rejects_unrecognized_e2e_command_shape(self) -> None:
+        report = self.impact("app/rust/crates/http_client/src/lib.rs")
+        with patch("run_main_cache_prime.suite_commands_for_report",
+                   return_value=[("pg_effect_v3", ["cargo", "test", "--workspace"])]):
+            with self.assertRaisesRegex(ValueError, "unsupported cache-prime E2E command"):
+                prime_commands_for_report(report, self.cargo_metadata())
 
     def test_main_prime_rejects_affected_crate_missing_from_cargo_metadata(self) -> None:
         report = self.impact("app/rust/crates/http_client/src/lib.rs")

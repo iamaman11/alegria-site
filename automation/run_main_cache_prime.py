@@ -5,7 +5,8 @@ The mandatory PR CI already compiled and ran the actual unit/integration
 tests. Main must not spend minutes relinking those tests and worker binaries:
 sccache cannot cache targets that invoke the system linker. A trusted-main
 writer therefore warms only cacheable rlib dependency objects for the exact
-impact graph, including the E2E feature graph when a live suite was selected.
+impact graph, including each selected physical E2E library feature graph.
+This does not claim to warm test-only dev-dependencies or linked binaries.
 """
 
 from __future__ import annotations
@@ -49,17 +50,27 @@ def prime_commands_for_report(report: dict, metadata: dict) -> list[list[str]]:
             command.extend(["--package", name])
         commands.append(command)
 
-    # A live PR suite compiled a second E2E feature graph. Prime only its
-    # cacheable libraries; the non-cacheable harness executable and worker
-    # processes were already built and exercised by mandatory PR CI.
-    if selected_suites:
-        if "integration_harness" not in by_name or not any(
+    # The physical suite registry is authoritative for the package and
+    # features. Compile one library graph per distinct selected package.
+    # Joining them into one Cargo invocation would unify features across
+    # owners and populate different compiler cache keys than the PR readers.
+    # Fail closed if a new suite changes the supported command shape.
+    e2e_packages: set[str] = set()
+    for suite, command in selected_suites:
+        if (len(command) != 11 or command[:3] != ["cargo", "test", "-p"]
+                or command[4:7] != ["--features", "e2e", "--lib"]
+                or not command[7] or command[8:] != ["--locked", "--", "--nocapture"]):
+            raise ValueError(f"unsupported cache-prime E2E command for {suite}")
+        package = command[3]
+        if package not in by_name or not any(
             "lib" in target["kind"] or "rlib" in target["kind"]
-            for target in by_name["integration_harness"]["targets"]
+            for target in by_name[package]["targets"]
         ):
-            raise ValueError("E2E suite selected without integration_harness library")
+            raise ValueError(f"E2E suite {suite} selected without {package} library")
+        e2e_packages.add(package)
+    for package in sorted(e2e_packages):
         commands.append([
-            "cargo", "build", "--locked", "--package", "integration_harness",
+            "cargo", "build", "--locked", "--package", package,
             "--features", "e2e", "--lib",
         ])
     return commands
