@@ -292,14 +292,52 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         "native-cms-publishing-{}", Uuid::new_v4()
     ));
     std::fs::create_dir(&root).unwrap();
+    #[cfg(unix)]
+    let artifact = {
+        use seo_steps::publishing_operations::{PreparedPublishingEffectV1 as P, PublishingEffectOutputV1 as O};
+        let transport = sqlx_seo_cms_adapter::CloudflareStaticDelivery;
+        let run = Uuid::new_v4();
+        let rendered_result = sqlx_seo_cms_adapter::execute_native_publication_runtime(
+            pool, "native-cms-tenant", "native-cms-context", "https://staging.alegria.by",
+            &root, run, P::Render(Box::new(approved.clone())), &transport,
+        ).await.unwrap();
+        let O::Candidate(candidate) = rendered_result else { panic!("wrong render output"); };
+        assert_eq!(*candidate,rendered);
+        let mut forged = rendered.clone();
+        forged.files[0].content.push('!');
+        forged.files[0].content_hash = operation_protocol::owner_content_hash(forged.files[0].content.as_bytes());
+        assert!(sqlx_seo_cms_adapter::execute_native_publication_runtime(
+            pool, "native-cms-tenant", "native-cms-context", "https://staging.alegria.by",
+            &root, run, P::Materialize(Box::new(forged)), &transport,
+        ).await.is_err());
+        assert!(sqlx_seo_cms_adapter::execute_native_publication_runtime(
+            pool, "other-tenant", "native-cms-context", "https://staging.alegria.by",
+            &root, run, P::Materialize(Box::new(rendered.clone())), &transport,
+        ).await.is_err());
+        let result = sqlx_seo_cms_adapter::execute_native_publication_runtime(
+            pool, "native-cms-tenant", "native-cms-context", "https://staging.alegria.by",
+            &root, run, P::Materialize(candidate), &transport,
+        ).await.unwrap();
+        let O::Artifact(artifact) = result else { panic!("wrong materialization output"); };
+        eprintln!("CI_PG_PUBLISHING_TYPED_RUNTIME_RENDER_AND_MATERIALIZE=PASS");
+        *artifact
+    };
+    #[cfg(not(unix))]
     let artifact = sqlx_seo_cms_adapter::materialize_publishing_candidate(&root, &rendered).unwrap();
     let preview = ValidatePublishingPreview::evaluate(&artifact).unwrap();
     let input = ReleaseCheckInputV1 { approved: approved.clone(), artifact, preview };
     let mut tx = pool.begin().await.unwrap();
-    let admission = sqlx_seo_cms_adapter::record_native_publishing_admission_in_tx(
+    use seo_steps::publishing_operations::{PreparedPublishingEffectV1 as P, PublishingEffectOutputV1 as O};
+    assert!(sqlx_seo_cms_adapter::execute_native_publishing_admission_in_tx(
         &mut tx, "native-cms-tenant", "native-cms-context",
-        "https://staging.alegria.by", &root, &input,
+        "https://staging.alegria.by", &root, P::Render(Box::new(approved.clone())),
+    ).await.is_err());
+    let result = sqlx_seo_cms_adapter::execute_native_publishing_admission_in_tx(
+        &mut tx, "native-cms-tenant", "native-cms-context",
+        "https://staging.alegria.by", &root, P::Check(Box::new(input.clone())),
     ).await.unwrap();
+    let O::Admission(admission) = result else { panic!("wrong admission output"); };
+    let admission = *admission;
     tx.commit().await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     let replay = sqlx_seo_cms_adapter::record_native_publishing_admission_in_tx(
