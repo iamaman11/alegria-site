@@ -276,7 +276,7 @@ def selected_preparations(
     return schedule
 
 
-def suite_runtime_environment(report: dict, name: str) -> dict[str, str]:
+def suite_runtime_environment(report: dict, name: str, *, shard: str | None = None) -> dict[str, str]:
     """Preserve all exact-source suite overrides for Cargo and precompiled runs."""
     owner = SUITE_OWNERS[name]
     target = Path(os.environ.get("CARGO_TARGET_DIR", WORKSPACE / "target"))
@@ -285,7 +285,15 @@ def suite_runtime_environment(report: dict, name: str) -> dict[str, str]:
     runtime_env = suite_environment_for_report(report, name)
     if name == "truth_certification":
         print("CI_SUITE_FIXTURE_IDS=" + runtime_env.get("TRUTH_CERT_FIXTURE_IDS", "ALL"), flush=True)
-    for variable, binary in owner.get("runtime_binaries", {}).items():
+    binaries = owner.get("runtime_binaries", {})
+    if shard == "pg_effect_admission":
+        if name != "pg_effect_v3" or report.get("analysis") != "full":
+            raise ValueError("independent PG admission runtime requires exact full shard")
+        # These four admission/privilege tests use SQL and the native PG
+        # operator CLI only, not a parent or provider executable.
+        binaries = {"INTEGRATION_PG_EFFECT_WORKER_BIN":
+                    binaries["INTEGRATION_PG_EFFECT_WORKER_BIN"]}
+    for variable, binary in binaries.items():
         path = target / "debug" / (binary + (".exe" if os.name == "nt" else ""))
         if not path.is_file() or not os.access(path, os.X_OK):
             raise FileNotFoundError(f"selected suite {name} lacks prebuilt runtime binary: {path}")
@@ -537,7 +545,7 @@ def run_exact_precompiled_e2e_shard(
         if selected != [("pg_effect_v3", command, test, 1) for test in names]:
             raise ValueError("PG shard does not match the reviewed exact test group")
         require_clean_truth_filter_environment("pg_effect_v3")
-        runtime_env = suite_runtime_environment(report, "pg_effect_v3")
+        runtime_env = suite_runtime_environment(report, "pg_effect_v3", shard=shard)
         print(f"CI_PG_EXACT_GROUP={shard} tests={','.join(names)}", flush=True)
         results.append(run_precompiled_e2e_suite(
             "pg_effect_v3", command, exact_e2e_executable(PG_E2E_PACKAGE).resolve(),

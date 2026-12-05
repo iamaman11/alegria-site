@@ -1038,6 +1038,26 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                     )
                 run.assert_not_called()
 
+    def test_independent_pg_admission_requires_only_the_real_pg_operator(self) -> None:
+        from run_scoped_cargo_feedback import suite_runtime_environment
+        from tempfile import TemporaryDirectory
+        report = self.report(["pg_effect_v3"])
+        with TemporaryDirectory() as directory:
+            target = Path(directory)
+            binary = target / "debug" / "temporal_pg_effects"
+            binary.parent.mkdir()
+            binary.write_bytes(b"exact-source executable")
+            binary.chmod(0o755)
+            with patch.dict(os.environ, {"CARGO_TARGET_DIR": str(target)}):
+                env = suite_runtime_environment(report, "pg_effect_v3", shard="pg_effect_admission")
+                self.assertEqual(env["INTEGRATION_PG_EFFECT_WORKER_BIN"], str(binary))
+                self.assertNotIn("INTEGRATION_EFFECT_DAG_WORKER_BIN", env)
+                with self.assertRaises(FileNotFoundError):
+                    suite_runtime_environment(report, "pg_effect_v3")
+                with self.assertRaisesRegex(ValueError, "exact full shard"):
+                    suite_runtime_environment({**report, "analysis": "scoped"}, "pg_effect_v3",
+                                              shard="pg_effect_admission")
+
     def test_pg_group_uses_one_exact_libtest_process_and_rejects_inventory_drift(self) -> None:
         from ci_impact import PG_EFFECT_SHARDS, PG_EFFECT_TEST_NAMES
         names = PG_EFFECT_SHARDS["pg_effect_admission"]

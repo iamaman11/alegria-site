@@ -567,6 +567,8 @@ class ImpactFixtures(unittest.TestCase):
 
     def test_pg_runner_does_not_require_legacy_harness_or_drop_live_shards(self) -> None:
         self.assertEqual(E2E_PG_SHARDS, ("pg_temporal", *PG_EFFECT_SHARDS))
+        self.assertEqual(E2E_RUNNER_PARTITIONS["rust-pg-local-e2e"], ("pg_temporal", "pg_effect_admission"))
+        self.assertEqual(set(E2E_RUNNER_PARTITIONS["rust-pg-e2e"]), set(E2E_PG_SHARDS) - {"pg_temporal", "pg_effect_admission"})
         self.assertEqual(E2E_OUTBOX_SHARDS, ("outbox",))
         self.assertEqual(
             set().union(*(set(names) for names in E2E_RUNNER_PARTITIONS.values())),

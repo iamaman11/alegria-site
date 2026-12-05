@@ -29,7 +29,7 @@ OWNERS = (
     "rust-e2e-v3-binaries", "rust-e2e-qdrant-effects-binaries",
     "rust-graph-e2e", "rust-qdrant-e2e", "rust-qdrant-temporal-e2e",
     "rust-qdrant-temporal-legacy-e2e", "rust-pg-app-e2e",
-    "rust-temporal-legacy-e2e", "rust-temporal-v3-e2e", "rust-pg-e2e",
+    "rust-temporal-legacy-e2e", "rust-temporal-v3-e2e", "rust-pg-e2e", "rust-pg-local-e2e",
     "rust-outbox-e2e", "rust-truth-e2e", "product-truth",
     "rust-security", "cloudflare-static-build",
     "stack-temporal-postgres18", "stack-storage-graph", "verify",
@@ -309,6 +309,7 @@ def check() -> None:
     for name in ("graph", "qdrant", "pg_app", "temporal_legacy", "temporal_v3", "truth"):
         assert f"{name}_e2e_shards: ${{{{ steps.decide.outputs.{name}_e2e_shards }}}}" in workflow
     assert "pg_e2e_shards: ${{ steps.decide.outputs.pg_e2e_shards }}" in workflow
+    assert "pg_local_e2e_shards: ${{ steps.decide.outputs.pg_local_e2e_shards }}" in workflow
     assert "report.get('scope') not in {'none', 'scoped', 'full'}" in workflow
     assert "not {'architecture-and-rust', 'verify'}.issubset(selected)" in workflow
     assert "f.write('cargo_scope=' + report['scope'] + '\\n')" in workflow
@@ -470,8 +471,8 @@ def check() -> None:
     assert "actual !== expected" in optional_pg_ab
     assert "head_sha: expected, event: 'pull_request'" in optional_pg_ab
     assert "fullRunMarkers.every(name => completedJobs.has(name))" in optional_pg_ab
-    assert "from ci_impact import E2E_PG_SHARDS" in optional_pg_ab
-    assert "...pgShards.map(name => 'rust-pg-e2e (' + name + ')')" in optional_pg_ab
+    assert "from ci_impact import E2E_RUNNER_PARTITIONS" in optional_pg_ab
+    assert "...pgShards," in optional_pg_ab
     assert "'rust-qdrant-temporal-legacy-e2e (temporal_qdrant)'" in optional_pg_ab
     assert "'CI', 'impact', 'verify'" in optional_pg_ab
     assert "result.total_count !== result.jobs.length" in optional_pg_ab
@@ -560,7 +561,7 @@ def check() -> None:
         "rust-graph-e2e", "rust-qdrant-e2e", "rust-qdrant-temporal-e2e",
         "rust-qdrant-temporal-legacy-e2e", "rust-pg-app-e2e",
         "rust-temporal-legacy-e2e", "rust-temporal-v3-e2e",
-        "rust-pg-e2e", "rust-outbox-e2e", "rust-truth-e2e",
+        "rust-pg-e2e", "rust-pg-local-e2e", "rust-outbox-e2e", "rust-truth-e2e",
     )
     runner_following = (*runner_names[1:], "product-truth")
     runner_blocks = {
@@ -577,6 +578,7 @@ def check() -> None:
         "rust-temporal-legacy-e2e": ("rust-e2e-temporal-harness", "temporal_harness"),
         "rust-temporal-v3-e2e": ("rust-e2e-temporal-harness", "temporal_harness"),
         "rust-pg-e2e": ("rust-e2e-pg-harness", "pg_harness"),
+        "rust-pg-local-e2e": ("rust-e2e-pg-harness", "pg_harness"),
         "rust-outbox-e2e": ("rust-e2e-outbox-harness", "outbox_harness"),
         "rust-truth-e2e": ("rust-e2e-truth-harness", "harness"),
     }
@@ -738,8 +740,14 @@ def check() -> None:
     assert 'sudo install -d -o root -g root -m 0755 /etc/alegria' in legacy_qdrant_runner
     assert "name: Prove live Temporal history and durable PostgreSQL/Qdrant receipt" in legacy_qdrant_runner
     assert 'name: rust-e2e-qdrant-effects-${{ github.sha }}' not in runner_blocks['rust-qdrant-e2e']
-    assert "if: matrix.shard == 'pg_temporal'" in runner_blocks["rust-pg-e2e"]
-    assert "if: matrix.shard != 'pg_temporal'" in runner_blocks["rust-pg-e2e"]
+    local_pg = runner_blocks["rust-pg-local-e2e"]
+    assert "needs: [impact, rust-e2e-pg-harness, rust-e2e-v3-binaries]" in local_pg
+    assert "needs.rust-e2e-v3-binaries.result == 'success'" in local_pg
+    assert "rust-e2e-legacy" not in local_pg
+    assert "rust-e2e-pure-owners" not in local_pg
+    assert "rust-e2e-effect-owners" not in local_pg
+    assert '--kind v3 --source-sha "$GITHUB_SHA"' in local_pg
+    assert "if: matrix.shard" not in local_pg
     # PG effect shards execute a real native operator CLI: all PG shards must
     # authenticate and install the independently compiled PG V3 binary, never
     # silently run with only the test executable or rebuild on the runner.
@@ -753,8 +761,8 @@ def check() -> None:
     assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 8
     assert pg_runner.count('name: rust-e2e-legacy-${{ github.sha }}') == 1
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
-    assert "if: matrix.shard != 'pg_temporal'\n        with:\n          name: rust-e2e-legacy-" in pg_runner
-    assert "name: Authenticate existing exact-source Publishing runtime executable\n        if: matrix.shard != 'pg_temporal'" in pg_runner
+    assert "if: matrix.shard" not in pg_runner
+    assert "name: Authenticate existing exact-source Publishing runtime executable" in pg_runner
     assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
@@ -767,11 +775,9 @@ def check() -> None:
     assert '--kind web_owner --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-acquisition-pure-${{ github.sha }}') == 1
     assert pg_runner.count('--kind acquisition_pure --source-sha "$GITHUB_SHA"') == 1
-    assert "if: matrix.shard != 'pg_temporal'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
-    assert "name: Authenticate exact Acquisition executable for PG Truth composition\n        if: matrix.shard != 'pg_temporal'" in pg_runner
-    assert "if: matrix.shard == 'pg_temporal'\n        with:\n          name: rust-e2e-v3-" not in pg_runner
+    assert "name: Authenticate exact Acquisition executable for PG Truth composition" in pg_runner
     assert "E2E_RUNNER_PARTITIONS" in workflow
-    for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "outbox", "truth"):
+    for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "pg_local", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
     assert len(E2E_ARCH_SHARDS) == 16 and len(E2E_VERIFY_SHARDS) == 13
     assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_tenant"}
