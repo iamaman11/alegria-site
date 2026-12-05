@@ -1501,6 +1501,7 @@ CI_PR_OWNERS = (
     "rust-temporal-legacy-e2e",
     "rust-temporal-v3-e2e",
     "rust-pg-e2e",
+    "rust-pg-local-e2e",
     "rust-outbox-e2e",
     "rust-truth-e2e",
     "product-truth",
@@ -1814,6 +1815,8 @@ E2E_PG_APP_SHARDS = ("pg_app_truth", "pg_app_cms", "pg_app_planning", "pg_app_de
 E2E_TEMPORAL_LEGACY_SHARDS = ("temporal_manual", "temporal_blocked", "temporal_draft")
 E2E_TEMPORAL_V3_SHARDS = ("temporal_pure",)
 E2E_PG_SHARDS = ("pg_temporal", *PG_EFFECT_SHARDS)
+E2E_PG_LOCAL_SHARDS = ("pg_temporal", "pg_effect_admission")
+E2E_PG_LIVE_SHARDS = tuple(shard for shard in E2E_PG_SHARDS if shard not in E2E_PG_LOCAL_SHARDS)
 E2E_OUTBOX_SHARDS = ("outbox",)
 E2E_TRUTH_SHARDS = ("truth_certification",)
 E2E_RUNNER_PARTITIONS = {
@@ -1824,7 +1827,8 @@ E2E_RUNNER_PARTITIONS = {
     "rust-pg-app-e2e": E2E_PG_APP_SHARDS,
     "rust-temporal-legacy-e2e": E2E_TEMPORAL_LEGACY_SHARDS,
     "rust-temporal-v3-e2e": E2E_TEMPORAL_V3_SHARDS,
-    "rust-pg-e2e": E2E_PG_SHARDS,
+    "rust-pg-e2e": E2E_PG_LIVE_SHARDS,
+    "rust-pg-local-e2e": E2E_PG_LOCAL_SHARDS,
     "rust-outbox-e2e": E2E_OUTBOX_SHARDS,
     "rust-truth-e2e": E2E_TRUTH_SHARDS,
 }

@@ -45,6 +45,7 @@ RUNNER_COMPILERS = {
     "rust-temporal-legacy-e2e": ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
     "rust-temporal-v3-e2e": ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
     "rust-pg-e2e": PG_COMPILERS,
+    "rust-pg-local-e2e": ("rust-e2e-pg-harness", "rust-e2e-v3-binaries"),
     "rust-outbox-e2e": ("rust-e2e-outbox-harness", "rust-e2e-legacy-binaries"),
     "rust-truth-e2e": ("rust-e2e-truth-harness", "rust-e2e-legacy-binaries"),
 }
@@ -99,14 +100,14 @@ RUNNER_LIVE_STEPS = {
     "rust-temporal-legacy-e2e": "Execute exact selected temporal legacy real E2E shard",
     "rust-temporal-v3-e2e": "Execute exact selected temporal v3 real E2E shard",
     "rust-pg-e2e": "Execute exact selected PG V3 effect and pure-DAG shard",
+    "rust-pg-local-e2e": "Execute exact selected independent PG shard",
     "rust-outbox-e2e": "Execute nine exact A14 PostgreSQL/Worker E2E checks",
     "rust-truth-e2e": "Execute one exact Truth PostgreSQL/Worker E2E checks",
 }
 if RUNNER_LIVE_STEPS.keys() != E2E_RUNNER_PARTITIONS.keys():
     raise ValueError("critical-path live steps differ from canonical partition")
 LIVE_E2E_STEPS = {
-    route: ("Execute exact selected PG V3 architecture shard" if route == "pg-temporal"
-            else RUNNER_LIVE_STEPS[display.partition(" (")[0]])
+    route: RUNNER_LIVE_STEPS[display.partition(" (")[0]]
     for route, (display, _) in E2E_PATHS.items()
 }
 

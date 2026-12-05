@@ -437,3 +437,17 @@ feature-unified test command. Compare actual test counts and timings before
 accepting the new full CI shape (#1323 Verify log: 130 libtest result rows,
 1273 passed, 1 ignored, 0 filtered; verify exact named test coverage too); Cargo timing reports are retained for both
 package groups. No new application packages or cache writers.
+
+### Independent PG operator and direct Activity shards
+
+#177 accepted after #1328 exact named test/status multiset matched #1323:
+925 crate + 348 service passes, one retained ignore. Full elapsed 371s vs
+356s; workspace compilation shortened but historical binary graph remained
+critical. Separate existing pg_temporal and pg_effect_admission shards
+from live PG matrix without adding physical test slots. Their exact-source
+PG harness and v3 binary bundle are sufficient; the admission shard uses
+only the native PG operator, not the historical parent or effect providers.
+Scoped suite retains its full artifact requirements. Live shards retain all
+previous prerequisite binaries; historical History/Publishing checks are
+not rewritten. All 17 PG effect and one direct Activity tests remain gated.
+Measure actual timing and coverage, no speed claim before green CI.
