@@ -163,7 +163,11 @@ cargo run -q --manifest-path app/rust/services/cli_tools/Cargo.toml -- \
 
 In the existing **ci** workflow, choose `public-web-acceptance` and the
 branch to test, and set `expected_source_sha` to that branch's exact 40-character
-commit SHA. The job rejects a moved source before compiling. It uses disposable
+commit SHA. Alternatively add the `public-web-acceptance` label to a PR from
+this repository targeting `main` before its next push. The same optional job
+runs against the exact PR merge checkout and records both the PR head and
+tested source tree. No label event or separate workflow is needed. A manual
+dispatch rejects a moved source before compiling. Both modes use disposable
 PostgreSQL and Temporal and the existing native Web and raw registration owners;
 only bounded public HTTPS to example.org is authorized. It does not use a paid
 provider, credentials, an endpoint substitution, or a production database.

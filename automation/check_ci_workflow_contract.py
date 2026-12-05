@@ -504,7 +504,13 @@ def check() -> None:
     assert "expected_source_sha:" in workflow and "physical_study:" in workflow
     public_web = workflow.split("  public-web-acceptance:\n", 1)[1].split("  rust-cache-prime:\n", 1)[0]
     assert "- public-web-acceptance" in workflow.split("jobs:\n", 1)[0]
-    assert "if: github.event_name == 'workflow_dispatch' && inputs.operation == 'public-web-acceptance'" in public_web
+    assert "(github.event_name == 'workflow_dispatch' && inputs.operation == 'public-web-acceptance')" in public_web
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in public_web
+    assert "github.event.pull_request.base.ref == 'main'" in public_web
+    assert "contains(github.event.pull_request.labels.*.name, 'public-web-acceptance')" in public_web
+    assert "github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha" in public_web
+    assert '["git", "rev-parse", "HEAD^{tree}"]' in public_web
+    assert 'pr_head_sha=os.environ["PR_HEAD_SHA"] or None' in public_web
     assert "public-web-acceptance" not in OWNERS
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web

@@ -3061,9 +3061,15 @@ jobs:
           if-no-files-found: ignore
 
   # Explicit real HTTPS acceptance is outside the mandatory PR gate.
-  # No paid credentials, endpoint override, or production database.
+  # A same-repository PR may opt in by label before the next synchronization;
+  # manual dispatch remains available. No secrets or production effects.
   public-web-acceptance:
-    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'public-web-acceptance'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'public-web-acceptance') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.base.ref == 'main' &&
+       contains(github.event.pull_request.labels.*.name, 'public-web-acceptance'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -3071,7 +3077,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       SQLX_OFFLINE: "true"
-      EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+      EXPECTED_SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       INTEGRATION_EFFECT_DAG_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_orchestrator
       INTEGRATION_PG_EFFECT_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_pg_effects
       INTEGRATION_WEB_OWNER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_web_fetch
@@ -3119,7 +3126,7 @@ jobs:
             tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture) 2>&1 | tee "$log"
           mkdir -p automation/reports
           python3 - "$log" <<'PY'
-          import json, os, re, sys
+          import json, os, re, subprocess, sys
           from pathlib import Path
           sys.path.insert(0, "automation")
           from run_scoped_cargo_feedback import gate_a_fixture_observations
@@ -3141,6 +3148,9 @@ jobs:
           if set(observed) != set(expected):
               raise SystemExit("unexpected operation in public Web acceptance")
           report.update(source_sha=os.environ["GITHUB_SHA"], run_id=os.environ["GITHUB_RUN_ID"],
+                        source_tree=subprocess.check_output(
+                            ["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
+                        pr_head_sha=os.environ["PR_HEAD_SHA"] or None,
                         status="passed_public_https_ci", deployed_user_acceptance=False)
           Path("automation/reports/public_web_acceptance.json").write_text(
               json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
