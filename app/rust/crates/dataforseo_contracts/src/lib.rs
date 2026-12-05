@@ -89,7 +89,9 @@ pub struct DataForSeoGoogleOrganicSearchOutputV1 {
 
 /// Closed paid Activity failure codes shared by the contract and native owner.
 /// Retain the stable Temporal messages; never expose raw HTTP/SQL errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DataForSeoPaidFailureV1 {
     #[error("dataforseo.paid.admission_denied")]
@@ -117,7 +119,9 @@ impl DataForSeoPaidFailureV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DataForSeoContractError {
     #[error("unsupported DataForSEO operation input revision")]
@@ -283,7 +287,8 @@ impl Operation for DataForSeoGoogleOrganicSearchV1 {
 /// Owner-authored V3 schema derived from the exact compiled DTOs. This
 /// declaration cannot issue a paid grant or authenticate a discovery.
 pub fn dataforseo_owner_schema_v3(
-) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3> {
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+{
     use operation_protocol::{
         OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3,
         OwnerSchemaErrorV3, PlanError, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
@@ -393,7 +398,8 @@ pub fn validate_parameters_only(
     if !(1..=MAX_REQUEST_COST_USD_MICROS).contains(&input.max_cost_usd_micros) {
         return Err(DataForSeoContractError::CostCap);
     }
-    let parameter_bytes = serde_json::to_vec(input).map_err(|_| DataForSeoContractError::Encoding)?;
+    let parameter_bytes =
+        serde_json::to_vec(input).map_err(|_| DataForSeoContractError::Encoding)?;
     Ok(DataForSeoParameterPreflightV1 {
         status: "pending_owner_admission",
         parameter_hash: blake3::hash(&parameter_bytes).to_hex().to_string(),
@@ -799,9 +805,9 @@ mod tests {
         let contract = DataForSeoGoogleOrganicSearchV1::contract();
         let pinned = dataforseo_owner_schema_v3().unwrap();
         pinned.validate(&contract).unwrap();
-        let input: serde_json::Value = serde_json::from_slice(
-            &pinned.schema.inputs[&INPUT_PORT.into()].descriptor_bytes,
-        ).unwrap();
+        let input: serde_json::Value =
+            serde_json::from_slice(&pinned.schema.inputs[&INPUT_PORT.into()].descriptor_bytes)
+                .unwrap();
         assert_eq!(input["type"], "object");
         assert_eq!(input["additionalProperties"], false);
         assert!(input["properties"]["scope"].is_object());
@@ -812,7 +818,8 @@ mod tests {
         );
         assert_eq!(error.to_string(), "dataforseo.paid.budget_denied");
         assert_eq!(
-            serde_json::from_value::<DataForSeoContractError>(serde_json::to_value(error).unwrap()).unwrap(),
+            serde_json::from_value::<DataForSeoContractError>(serde_json::to_value(error).unwrap())
+                .unwrap(),
             error
         );
     }

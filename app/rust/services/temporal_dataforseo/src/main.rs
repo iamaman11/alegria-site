@@ -9,10 +9,11 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::{
     validate_dataforseo_owner_request, validate_discovery_shape_only,
-    verify_dataforseo_owner_invocation, DataForSeoContractError, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoGoogleOrganicSearchV1, DataForSeoOrganicHitV1,
-    DataForSeoSourceStatusV1, DATAFORSEO_ACTIVITY_QUEUE_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT,
-    OUTPUT_PORT, SCHEMA_REVISION,
+    verify_dataforseo_owner_invocation, DataForSeoContractError,
+    DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchOutputV1,
+    DataForSeoGoogleOrganicSearchV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
+    DATAFORSEO_ACTIVITY_QUEUE_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT, OUTPUT_PORT,
+    SCHEMA_REVISION,
 };
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, AdmittedArtifactV1, Operation,
@@ -618,13 +619,13 @@ impl DataForSeoActivities {
             .admitted_id(&ctx, &invocation, OwnerMode::Paid)
             .await
             .map_err(admission_probe_error)?
-            .ok_or_else(|| non_retryable(typed_failure_message(PaidFailure::AdmissionDenied.into())))?;
+            .ok_or_else(|| {
+                non_retryable(typed_failure_message(PaidFailure::AdmissionDenied.into()))
+            })?;
         paid.execute(admission, &invocation).await.map_err(|error| {
             let message = typed_failure_message(error.into());
             if error.retryable() {
-                ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                    message,
-                )))
+                ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
             } else {
                 non_retryable(message)
             }
@@ -1042,7 +1043,10 @@ async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next() {
         if arg == "--export-trusted-catalog-v3" {
-            ensure!(args.next().is_none(), "unexpected DataForSEO catalog arguments");
+            ensure!(
+                args.next().is_none(),
+                "unexpected DataForSEO catalog arguments"
+            );
             println!("{}", export_catalog(&std::env::var("WORKER_BUILD_ID")?)?);
             return Ok(());
         }
