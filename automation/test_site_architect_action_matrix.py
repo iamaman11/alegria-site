@@ -56,7 +56,7 @@ class ActionMatrixTests(unittest.TestCase):
     def test_coverage_distinguishes_rust_declaration_from_v3_evidence(self) -> None:
         report = coverage(self.original, {"acquisition.classify_source_page@1"})
         rows = {row["operation"]: row for row in report["operations"]}
-        self.assertEqual(2, report["schema_revision"])
+        self.assertEqual(3, report["schema_revision"])
         self.assertEqual("planning_and_structural_evidence_only", report["status"])
         self.assertEqual({"proposed_actions": 55, "rust_source_declared": len(self.original["declared_rust_contracts"]),
                           "v3_reported_for_source_declared": 1,
@@ -75,6 +75,24 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertTrue(all(row["readiness"] == "not_ready" for row in rows.values()))
         self.assertTrue(all("independent_runtime_admission_and_execution_receipt" in row["missing_evidence"]
                             for row in rows.values()))
+
+    def test_exact_source_dto_evidence_is_derived_for_all_55_actions(self) -> None:
+        details: dict[str, dict] = {}
+        self.assertEqual([], validate(self.original, self.source_rows, self.phases,
+                                      source_details=details))
+        self.assertEqual(set(self.original["declared_rust_contracts"]), set(details))
+        report = coverage(self.original, set(), source_details=details)
+        for row in report["operations"]:
+            with self.subTest(operation=row["operation"]):
+                detail = row["source_contract"]
+                self.assertEqual(self.original["declared_rust_contracts"][row["operation"]],
+                                 detail["path"])
+                self.assertRegex(detail["source_text_sha256"], r"^[0-9a-f]{64}$")
+                for direction in ("input", "output", "failure"):
+                    self.assertTrue(detail[direction])
+                self.assertEqual("not_ready", row["readiness"])
+        self.assertEqual("ClassifySourcePageInput", details["acquisition.classify_source_page@1"]["input"])
+        self.assertEqual("Infallible", details["acquisition.classify_source_page@1"]["failure"])
 
     def test_every_action_reports_individual_diagnostic_evidence_gaps(self) -> None:
         report = coverage(self.original, set(self.original["declared_rust_contracts"]),

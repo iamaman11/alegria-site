@@ -8,6 +8,7 @@ particular, source declarations cannot confer Temporal admission or readiness.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -45,8 +46,8 @@ OPERATION_ID_CONST = re.compile(
 UNBOUND_DTO = re.compile(r"\b(?:serde_json\s*::\s*)?Value\b|\bdyn\b")
 
 
-def verify_typed_rust_operation(source: str, operation_id: str) -> bool:
-    """Conservatively prove an existing source declaration has its *own* DTOs.
+def describe_typed_rust_operation(source: str, operation_id: str) -> dict[str, str]:
+    """Describe the exact concrete DTO declarations of one source operation.
 
     This is an early, limited source check, not a Rust parser or evidence of
     owner installation. The mandatory Rust compiler remains authoritative.
@@ -78,13 +79,28 @@ def verify_typed_rust_operation(source: str, operation_id: str) -> bool:
         if direct_id or constant_id:
             matching.append(body)
     if len(matching) != 1:
-        return False
+        raise ValueError(f"expected exactly one matching Operation impl, found {len(matching)}")
     body = matching[0]
+    dtos: dict[str, str] = {}
     for association in ("Input", "Output", "Failure"):
         found = re.findall(rf"(?m)^\s*type\s+{association}\s*=\s*([^;]+);", body)
-        if len(found) != 1 or not found[0].strip() or UNBOUND_DTO.search(found[0]):
-            return False
-    return bool(re.search(r"\bfn\s+contract\s*\(\s*\)\s*->\s*OperationContract\b", body))
+        if len(found) != 1:
+            raise ValueError(f"{association}: expected one associated DTO, found {len(found)}")
+        if not found[0].strip() or UNBOUND_DTO.search(found[0]):
+            raise ValueError(f"{association}: missing or unbound associated DTO")
+        dtos[association.lower()] = " ".join(found[0].split())
+    if not re.search(r"\bfn\s+contract\s*\(\s*\)\s*->\s*OperationContract\b", body):
+        raise ValueError("missing OperationContract declaration")
+    return dtos
+
+
+def verify_typed_rust_operation(source: str, operation_id: str) -> bool:
+    """Retain the boolean source-check interface for audit callers."""
+    try:
+        describe_typed_rust_operation(source, operation_id)
+    except ValueError:
+        return False
+    return True
 
 
 def validate(
@@ -92,6 +108,7 @@ def validate(
     source_rows: list[dict],
     legacy_phases: list[dict],
     root: Path = ROOT,
+    *, source_details: dict[str, dict] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if set(manifest) != MATRIX_FIELDS:
@@ -173,6 +190,8 @@ def validate(
     proposed = manifest.get("proposed_ports")
     if not isinstance(proposed, dict) or set(proposed) != set(referenced) - set(declared):
         errors.append("each action awaiting its Rust contract needs its own proposed ports")
+    # Read each shared Rust declaration source at most once in this audit.
+    source_cache: dict[Path, tuple[str, str]] = {}
     for operation_id, source in declared.items():
         if not isinstance(source, str):
             errors.append(f"{operation_id}: declaration source is not a path")
@@ -182,13 +201,26 @@ def validate(
             errors.append(f"{operation_id}: Rust declaration source does not exist: {source}")
             continue
         name, revision = operation_id.rsplit("@", 1)
-        if revision != "1" or not verify_typed_rust_operation(
-            full.read_text(encoding="utf-8"), name
-        ):
+        try:
+            if revision != "1":
+                raise ValueError(f"unsupported source revision {revision}")
+            if full not in source_cache:
+                code = full.read_text(encoding="utf-8")
+                source_cache[full] = (code, hashlib.sha256(code.encode("utf-8")).hexdigest())
+            code, digest = source_cache[full]
+            dtos = describe_typed_rust_operation(code, name)
+        except (OSError, ValueError) as error:
             errors.append(
                 f"{operation_id}: no literal v1 contract ID with concrete "
-                f"Operation<Input, Output, Failure> at {source}"
+                f"Operation<Input, Output, Failure> at {source}: {error}"
             )
+            continue
+        if source_details is not None:
+            source_details[operation_id] = {
+                "path": source,
+                "source_text_sha256": digest,
+                **dtos,
+            }
 
     mappings = manifest.get("legacy_phase_mapping")
     if not isinstance(mappings, dict):
@@ -318,7 +350,10 @@ def _check_descriptor(operation: str, label: str, descriptor: object) -> None:
         raise ValueError(f"{operation}: missing or malformed {label} DTO descriptor")
 
 
-def coverage(manifest: dict, audited: set[str], catalog_routes: set[str] | None = None) -> dict:
+def coverage(
+    manifest: dict, audited: set[str], catalog_routes: set[str] | None = None,
+    *, source_details: dict[str, dict] | None = None,
+) -> dict:
     declared = set(manifest["declared_rust_contracts"])
     # Keep the source boundary explicit: an unimplemented planning port cannot
     # become a real Rust contract just by appearing in a caller-supplied audit.
@@ -329,7 +364,7 @@ def coverage(manifest: dict, audited: set[str], catalog_routes: set[str] | None 
         for operation in row["operations"]:
             candidates[operation].append(row["id"])
     return {
-        "schema_revision": 2,
+        "schema_revision": 3,
         "status": "planning_and_structural_evidence_only",
         "summary": {
             "proposed_actions": len(candidates),
@@ -343,6 +378,9 @@ def coverage(manifest: dict, audited: set[str], catalog_routes: set[str] | None 
                 "operation": operation,
                 "candidates": sorted(candidates[operation]),
                 "rust_declaration": operation in declared,
+                "source_contract": (
+                    (source_details or {}).get(operation) if operation in declared else None
+                ),
                 "v3_catalog_evidence": operation in audited,
                 "owner_route_declared": operation in route_declarations,
                 "evidence_stage": (
@@ -388,7 +426,10 @@ def main() -> int:
     source_rows, source_errors = ledger.candidates()
     phases, phase_errors = ledger.legacy_phases()
     manifest = json.loads(MATRIX.read_text(encoding="utf-8"))
-    errors = source_errors + phase_errors + validate(manifest, source_rows, phases)
+    source_details: dict[str, dict] = {}
+    errors = source_errors + phase_errors + validate(
+        manifest, source_rows, phases, source_details=source_details,
+    )
     if errors:
         for error in errors:
             print(f"FAIL {error}", file=sys.stderr)
@@ -426,7 +467,7 @@ def main() -> int:
     # machine-readable report. Otherwise a downstream reader can accidentally
     # consume the JSON body while ignoring the non-zero process exit code.
     if args.coverage_json:
-        print(json.dumps(coverage(manifest, audited, catalog_routes), indent=2))
+        print(json.dumps(coverage(manifest, audited, catalog_routes, source_details=source_details), indent=2))
         return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
