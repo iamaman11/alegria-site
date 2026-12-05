@@ -1066,8 +1066,22 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             );
             let stored: operation_protocol::OwnerResultV1 = serde_json::from_slice(&row.4).unwrap();
             assert_eq!(stored.receipt_bytes, *payload);
+            let owner_result = receipt.owner_results.values().next().unwrap();
+            let proof = &receipt.produced_evidence[&"serp_discovery".into()];
+            let child = client.get_workflow_handle::<UntypedWorkflow>(proof.child_workflow_id.clone());
+            let actual: operation_protocol::OwnerResultV1 = child
+                .get_result(WorkflowGetResultOptions::default())
+                .await
+                .expect("read native DataForSEO Child independently")
+                .to_value(&PayloadConverter::serde_json());
+            assert_eq!(
+                operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+                operation_protocol::canonical_owner_result_hash(owner_result).unwrap()
+            );
+            assert_eq!(actual.receipt_bytes, stored.receipt_bytes);
             assert_eq!(stub.count("POST ", "reliable owner task"), 1);
             assert!(stub.count("GET ", "stub-serp-71") >= 2);
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_fixture_sql_child_readback_restart");
             eprintln!("CI_DATAFORSEO_NATIVE_TEMPORAL_SQL_HTTP_RESTART_GET_ONLY=PASS");
         } else {
             let failed = timeout(
@@ -1127,6 +1141,7 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             );
             worker_pool.close().await;
             assert_eq!(stub.count("POST ", "ambiguous owner task"), 1);
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_ambiguous_post_no_second_effect");
             eprintln!("CI_DATAFORSEO_NATIVE_AMBIGUOUS_POST_FAIL_CLOSED=PASS");
         }
     }

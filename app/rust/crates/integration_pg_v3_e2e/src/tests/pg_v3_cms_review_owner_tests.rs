@@ -629,6 +629,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 },
                 _=>unreachable!(),
             }
+            gate_a_pg_child_readback(&client, &contract.reference, &output).await;
         } else {
             assert!(result.is_err(),"forged, unadmitted or stale operation must fail");
         }
@@ -664,6 +665,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert!(String::from_utf8_lossy(&replay.stdout).contains(if publishing {
             "CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"
         } else { "CI_TEMPORAL_PG_OWNER_REPLAY=PASS" }));
+        gate_a_pg_evidence(&contract.reference, if case<6 {
+            "execution_replay_after_typed_fixture_checks"
+        } else {
+            "native_effect_refused_execution_replay"
+        });
     }
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM pipeline.cms_review_receipts_v1),

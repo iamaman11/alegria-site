@@ -211,5 +211,6 @@ async fn pg_v3_knowledge_vector_native_owner_denies_unadmitted_start() {
     assert!(replay.status.success(),"native knowledge vector SDK replay failed: {}",
         String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
+    gate_a_pg_evidence(&contract.reference, "unadmitted_no_effect_execution_replay");
     eprintln!("CI_TEMPORAL_KNOWLEDGE_VECTOR_NO_ADMISSION=PASS");
 }

@@ -517,6 +517,8 @@ async fn pg_v3_manual_editorial_native_temporal(
         .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
     assert!(replay.status.success(),"native manual owner SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    gate_a_pg_child_readback(&client, &contract.reference, &receipt).await;
+    gate_a_pg_evidence(&contract.reference, "sql_receipt_readback_and_execution_replay");
     eprintln!("CI_TEMPORAL_PG_MANUAL_EDITORIAL_COMPLETION=PASS");
 }
 

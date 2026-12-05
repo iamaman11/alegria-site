@@ -245,6 +245,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let count:i64=sqlx::query_scalar(sql).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,0,"unadmitted Web runs cannot create effect state");
     }
+    for run in &sql_fixtures {
+        gate_a_pg_evidence(&run.plan.nodes[0].operation, "unadmitted_no_effect_execution_replay");
+    }
     eprintln!("CI_TEMPORAL_WEB_BOTH_OPERATIONS_NO_ADMISSION=PASS");
 
     // SQL-only capability proof. These fixture History identifiers are NOT
@@ -538,6 +541,12 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             .bind(native_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(receipts,0);
         assert_eq!(fs::read_dir(&files.archive).unwrap().count(),0);
+        gate_a_pg_evidence(
+            &operation_protocol::OperationRef {
+                id: "evidence.raw_source.register".into(), revision: 1,
+            },
+            "forged_capture_no_receipt_execution_replay",
+        );
         eprintln!("CI_TEMPORAL_PG_RAW_SOURCE_FORGED_CAPTURE_DENIED=PASS");
 
         let register_bytes=serde_json::to_vec(&register_run).unwrap();
