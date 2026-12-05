@@ -1,5 +1,6 @@
 # CI-only build: Windows imports attested images and must never compile sources.
-# One builder compiles the six independently deployable siteArchitect owners.
+# One builder packages all standalone native owners and issuers.
+# Publishing remains in the existing worker-image release with its official cf CLI.
 FROM rust:1.100.0-slim-bookworm AS builder
 
 WORKDIR /app
@@ -18,6 +19,15 @@ RUN cargo build --release --locked --no-default-features \
     -p temporal_pg_effects -p temporal_orchestrator \
     -p temporal_acquisition_pure -p temporal_semantic_pure -p one_step_request_issuer \
     -p acquisition_source_issuer --bins
+
+# Keep the new pure and effect package resolutions separate as in native CI.
+RUN cargo build --release --locked --no-default-features \
+    --manifest-path /app/app/rust/Cargo.toml \
+    -p temporal_seo_steps_pure -p temporal_truth_pure --bins
+RUN cargo build --release --locked --no-default-features \
+    --manifest-path /app/app/rust/Cargo.toml \
+    -p temporal_dataforseo -p temporal_web_fetch \
+    -p temporal_knowledge_vector -p temporal_editorial_provider --bins
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -59,3 +69,27 @@ ENTRYPOINT ["/usr/local/bin/one_step_access_approver"]
 FROM runtime AS source-issuer
 COPY --from=builder /app/app/rust/target/release/acquisition_source_issuer /usr/local/bin/acquisition_source_issuer
 ENTRYPOINT ["/usr/local/bin/acquisition_source_issuer"]
+
+FROM runtime AS seo-steps
+COPY --from=builder /app/app/rust/target/release/temporal_seo_steps_pure /usr/local/bin/temporal_seo_steps_pure
+ENTRYPOINT ["/usr/local/bin/temporal_seo_steps_pure"]
+
+FROM runtime AS truth
+COPY --from=builder /app/app/rust/target/release/temporal_truth_pure /usr/local/bin/temporal_truth_pure
+ENTRYPOINT ["/usr/local/bin/temporal_truth_pure"]
+
+FROM runtime AS dataforseo
+COPY --from=builder /app/app/rust/target/release/temporal_dataforseo /usr/local/bin/temporal_dataforseo
+ENTRYPOINT ["/usr/local/bin/temporal_dataforseo"]
+
+FROM runtime AS web
+COPY --from=builder /app/app/rust/target/release/temporal_web_fetch /usr/local/bin/temporal_web_fetch
+ENTRYPOINT ["/usr/local/bin/temporal_web_fetch"]
+
+FROM runtime AS knowledge-vector
+COPY --from=builder /app/app/rust/target/release/temporal_knowledge_vector /usr/local/bin/temporal_knowledge_vector
+ENTRYPOINT ["/usr/local/bin/temporal_knowledge_vector"]
+
+FROM runtime AS editorial-provider
+COPY --from=builder /app/app/rust/target/release/temporal_editorial_provider /usr/local/bin/temporal_editorial_provider
+ENTRYPOINT ["/usr/local/bin/temporal_editorial_provider"]

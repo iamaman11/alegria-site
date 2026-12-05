@@ -10,13 +10,13 @@ try {
     [IO.File]::WriteAllBytes($archive, [byte[]](1, 2, 3, 4, 5))
     $checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $root 'site-architect-images.tar.gz.sha256'), "$checksum  site-architect-images.tar.gz`n")
-    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')
     $images = @(for ($i = 0; $i -lt $owners.Count; $i++) {
         $owner = $owners[$i]
-        [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + ([string]([char](97 + $i)) * 64))}
+        [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + (($i + 1).ToString('x64')))}
     })
     $manifest = [ordered]@{
-        schema_revision = 2
+        schema_revision = 3
         source_sha = $source
         archive_sha256 = $checksum
         images = $images
@@ -25,7 +25,7 @@ try {
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
 
     $ok = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
-    if ($ok.Images.Count -ne 6) { throw 'Positive fixture did not pass' }
+    if ($ok.Images.Count -ne 12) { throw 'Positive fixture did not pass' }
 
     $manifest.schema_revision = 1
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
@@ -35,7 +35,35 @@ try {
     } catch {
         if ($_.Exception.Message -eq 'Legacy unsigned manifest schema was accepted') { throw }
     }
+    # A formerly signed six-owner archive is not a complete new release.
     $manifest.schema_revision = 2
+    $manifest.images = @($images[0..5])
+    [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
+    try {
+        $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
+        throw 'Incomplete former six-owner manifest was accepted'
+    } catch {
+        if ($_.Exception.Message -eq 'Incomplete former six-owner manifest was accepted') { throw }
+    }
+    $manifest.schema_revision = 3
+    $manifest.images = @($images[0..10])
+    [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
+    try {
+        $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
+        throw 'Missing native owner was accepted'
+    } catch {
+        if ($_.Exception.Message -eq 'Missing native owner was accepted') { throw }
+    }
+    $manifest.images = $images
+    $manifest.images[11].image_id = $manifest.images[10].image_id
+    [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
+    try {
+        $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
+        throw 'Duplicate native owner image ID was accepted'
+    } catch {
+        if ($_.Exception.Message -eq 'Duplicate native owner image ID was accepted') { throw }
+    }
+    $manifest.images[11].image_id = 'sha256:' + (12).ToString('x64')
 
     # Even if the detached SHA256 receipt remains valid, the sidecar must
     # cryptographically identify these exact gzip archive bytes.
@@ -58,7 +86,7 @@ try {
     if ($modifiedSidecar.Images[1].image_id -cne ('sha256:' + ('9' * 64))) {
         throw 'Adversarial sidecar image identity fixture was not exercised'
     }
-    $manifest.images[1].image_id = 'sha256:' + ('b' * 64)
+    $manifest.images[1].image_id = 'sha256:' + (2).ToString('x64')
 
     $manifest.images[2].tag = 'wrong:tag'
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))

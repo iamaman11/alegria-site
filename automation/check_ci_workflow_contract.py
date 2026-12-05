@@ -207,17 +207,17 @@ def check() -> None:
     assert "uses: actions/attest@v4" in site_architect
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
     # EX-02 requires a separate signed native owner, not only a CI harness
-    # binary. All release lists and the Windows importer must agree on six IDs.
-    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer)" in site_architect
-    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')" in site_architect
-    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer; do" in site_architect
+    # binary. All release lists and the Windows importer must agree exactly.
+    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider)" in site_architect
+    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')" in site_architect
+    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider; do" in site_architect
     assert "semantic:temporal_semantic_pure" in site_architect
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
     assert "-p temporal_semantic_pure" in native_dockerfile
     assert "FROM runtime AS semantic" in native_dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
     image_verify = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
-    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer')" in image_verify
+    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')" in image_verify
     owner_compose = (ROOT / "infra/site_architect/compose.pure-owners-pilot.yml").read_text(encoding="utf-8")
     assert "  semantic:\n" in owner_compose
     assert "alegria_site_architect_semantic_pilot_v1" in owner_compose
@@ -239,6 +239,34 @@ def check() -> None:
     )
     windows_installer = (ROOT / "infra/local/windows_site_architect_images.ps1").read_text(encoding="utf-8")
     assert "docker load" in windows_installer
+    assert "manifest['schema_revision'] = 3" in site_architect
+    assert "$manifest.schema_revision -ne 3" in image_verify
+    # Packaging must include every independent executable owner used by
+    # Gate A, not just the original pure pilot. Keep Publishing on the
+    # existing worker-image path that includes the real Cloudflare CLI.
+    image_owners = (
+        ("pg", "temporal_pg_effects"),
+        ("orchestrator", "temporal_orchestrator"),
+        ("acquisition", "temporal_acquisition_pure"),
+        ("semantic", "temporal_semantic_pure"),
+        ("request-issuer", "one_step_request_issuer"),
+        ("source-issuer", "acquisition_source_issuer"),
+        ("seo-steps", "temporal_seo_steps_pure"),
+        ("truth", "temporal_truth_pure"),
+        ("dataforseo", "temporal_dataforseo"),
+        ("web", "temporal_web_fetch"),
+        ("knowledge-vector", "temporal_knowledge_vector"),
+        ("editorial-provider", "temporal_editorial_provider"),
+    )
+    for owner, binary in image_owners:
+        assert f"{owner}:{binary}" in site_architect
+        assert f"-p {binary}" in native_dockerfile
+        stage = native_dockerfile.split(f"FROM runtime AS {owner}\n", 1)[1].split("\nFROM ", 1)[0]
+        assert f"/target/release/{binary} /usr/local/bin/{binary}" in stage
+        assert f'ENTRYPOINT ["/usr/local/bin/{binary}"]' in stage
+        assert re.search(rf"(?m)^    '?{re.escape(owner)}'? = '{re.escape(binary)}'$", windows_installer)
+    assert "temporal_worker" not in native_dockerfile
+    assert "temporal_worker" in dockerfile
     installer_commands = "\n".join(line for line in windows_installer.splitlines() if not line.lstrip().startswith("#"))
     assert not re.search(r"\bdocker\s+(?:build|compose\s+build)\b", installer_commands)
     assert "report['worker_release_decision']" in release
