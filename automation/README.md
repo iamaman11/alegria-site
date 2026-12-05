@@ -178,3 +178,33 @@ three canonical operation IDs' positive Child/SQL/Replay observations. The
 This is real public-network CI evidence, not deployed-user acceptance. External
 egress failures are visible failures; do not retry an uncertain effect inside the
 owner or mark it accepted. The explicit mode is outside mandatory PR CI.
+
+### Explicit paid DataForSEO / SERP acceptance (Gate A)
+
+The existing DataForSEO native E2E retains its unpaid fixture and budget-denial
+cases. The separate ignored test
+`tests::live_paid_dataforseo_and_independent_serp_persist` reuses that same
+native setup and adds a single real standard query, followed by an independent
+PostgreSQL SERP Start. The paid test is never selected by ordinary CI.
+
+Run only after the account owner authorizes the one paid query and verifies the
+standard page tariff. Provide the exact-source Temporal, PG and DataForSEO
+binaries using the existing integration environment; mount a private regular
+`login:password` file (0400/0600), set
+`CI_DATAFORSEO_PAID_CREDENTIALS_FILE` to its absolute path,
+`CI_DATAFORSEO_STANDARD_PAGE_CEILING_USD_MICROS` to the verified ceiling
+(1–100000 USD micros), and explicitly set `CI_DATAFORSEO_PAID_AUTHORIZED=true`.
+The fixed fixture grants one provider request with a 100000 USD-micros (USD 0.10)
+budget. Do not retry an uncertain paid task by starting the test again.
+
+From app/rust, with the existing isolated root-catalog prerequisites:
+
+```sh
+cargo test --locked -p integration_qdrant_temporal_e2e --features e2e --lib \
+  tests::live_paid_dataforseo_and_independent_serp_persist -- --ignored --exact --nocapture
+```
+
+A positive result requires actual provider cost and immutable task/receipt,
+independent Child result, actual History Replay, and a distinct SERP snapshot
+Start that verifies the source against SQL and Temporal. This is native
+integration evidence, not acceptance of an installed user environment.
