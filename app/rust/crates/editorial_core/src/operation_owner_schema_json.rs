@@ -1449,7 +1449,6 @@ pub fn prepare_publishing_effect_invocation(
     prepare_publishing_effect(&checked.operation, &inputs)
 }
 
-
 /// Exact Start authority returned by the existing one-step grant/governance
 /// check. This data is not itself a capability; the owner must establish
 /// reciprocal server History and use the restricted SQL boundary.
@@ -1489,7 +1488,8 @@ impl PublishingStartAuthorityV1 {
             || self.context_key.trim().is_empty()
             || actual.len() != invocation.bound_inputs.len()
             || self.source_payload_hashes != actual
-            || self.command_hash != operation_protocol::owner_content_hash(&invocation.command_bytes)
+            || self.command_hash
+                != operation_protocol::owner_content_hash(&invocation.command_bytes)
         {
             return Err(F::AuthorityMissing);
         }

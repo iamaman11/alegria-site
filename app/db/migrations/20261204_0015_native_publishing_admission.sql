@@ -807,4 +807,100 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.require_publishing_start_v1(UUID,TEXT,BYTEA,TEXT,JSONB) FROM PUBLIC;
+-- One durable attempt per canonical Start. The restricted authorization
+-- LOGIN cannot read/write raw CMS tables. The already trusted internal
+-- publication executor is separate from this narrow admission capability.
+CREATE TABLE pipeline.publishing_owner_attempts_v1 (
+    run_id UUID PRIMARY KEY REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
+    parent_run TEXT NOT NULL,
+    child_run TEXT NOT NULL,
+    dispatch_key TEXT NOT NULL UNIQUE CHECK(dispatch_key ~ '^[0-9a-f]{64}$'),
+    authority JSONB NOT NULL CHECK(jsonb_typeof(authority)='object'),
+    send_nonce UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    started_by NAME NOT NULL DEFAULT session_user,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE pipeline.publishing_owner_results_v1 (
+    run_id UUID PRIMARY KEY REFERENCES pipeline.publishing_owner_attempts_v1(run_id),
+    result_bytes BYTEA NOT NULL CHECK(octet_length(result_bytes) BETWEEN 1 AND 524288),
+    result_sha256 TEXT GENERATED ALWAYS AS (encode(public.digest(result_bytes,'sha256'),'hex')) STORED,
+    confirmed_by NAME NOT NULL DEFAULT session_user,
+    confirmed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE pipeline.publishing_owner_attempts_v1 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pipeline.publishing_owner_results_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pipeline.publishing_owner_attempts_v1,pipeline.publishing_owner_results_v1 FROM PUBLIC;
+CREATE TRIGGER publishing_owner_attempt_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.publishing_owner_attempts_v1 FOR EACH ROW EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_owner_attempt_no_truncate BEFORE TRUNCATE
+    ON pipeline.publishing_owner_attempts_v1 FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_owner_result_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.publishing_owner_results_v1 FOR EACH ROW EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_owner_result_no_truncate BEFORE TRUNCATE
+    ON pipeline.publishing_owner_results_v1 FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+
+CREATE FUNCTION pipeline.begin_publishing_owner_v1(
+    p_run UUID,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,p_parent BYTEA,p_operation TEXT,p_sources JSONB)
+RETURNS TABLE(authority JSONB,send_permit UUID,result_bytes BYTEA,result_sha256 TEXT)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_authority JSONB;v_attempt pipeline.publishing_owner_attempts_v1%ROWTYPE;
+BEGIN
+    IF p_child_run IS NULL OR octet_length(p_child_run) NOT BETWEEN 1 AND 128
+       OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
+    THEN RAISE EXCEPTION 'Publishing execution identity denied' USING ERRCODE='AV001'; END IF;
+    v_authority:=pipeline.require_publishing_start_v1(p_run,p_parent_run,p_parent,p_operation,p_sources);
+    SELECT * INTO v_attempt FROM pipeline.publishing_owner_attempts_v1 a WHERE a.run_id=p_run;
+    IF FOUND THEN
+        IF v_attempt.parent_run IS DISTINCT FROM p_parent_run
+           OR v_attempt.child_run IS DISTINCT FROM p_child_run
+           OR v_attempt.dispatch_key IS DISTINCT FROM p_dispatch
+           OR v_attempt.authority IS DISTINCT FROM v_authority
+           OR v_attempt.started_by<>session_user
+        THEN RAISE EXCEPTION 'Publishing attempt identity differs' USING ERRCODE='AV001'; END IF;
+        RETURN QUERY SELECT v_authority,NULL::uuid,r.result_bytes,r.result_sha256
+            FROM pipeline.publishing_owner_attempts_v1 a
+            LEFT JOIN pipeline.publishing_owner_results_v1 r ON r.run_id=a.run_id
+            WHERE a.run_id=p_run;
+        RETURN;
+    END IF;
+    INSERT INTO pipeline.publishing_owner_attempts_v1(run_id,parent_run,child_run,dispatch_key,authority)
+        VALUES(p_run,p_parent_run,p_child_run,p_dispatch,v_authority) RETURNING * INTO v_attempt;
+    RETURN QUERY SELECT v_authority,v_attempt.send_nonce,NULL::bytea,NULL::text;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.begin_publishing_owner_v1(UUID,TEXT,TEXT,TEXT,BYTEA,TEXT,JSONB) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.confirm_publishing_owner_v1(
+    p_run UUID,p_dispatch TEXT,p_nonce UUID,p_result BYTEA)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_attempt pipeline.publishing_owner_attempts_v1%ROWTYPE;v_result JSONB;v_sha TEXT;v_old BYTEA;
+BEGIN
+    IF NOT pipeline.one_step_is_separate_login_v1() OR p_nonce IS NULL
+       OR p_result IS NULL OR octet_length(p_result) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Publishing completion denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
+    SELECT * INTO v_attempt FROM pipeline.publishing_owner_attempts_v1 a WHERE a.run_id=p_run;
+    IF NOT FOUND OR v_attempt.started_by<>session_user OR v_attempt.send_nonce IS DISTINCT FROM p_nonce
+       OR v_attempt.dispatch_key IS DISTINCT FROM p_dispatch
+       OR v_attempt.authority->>'tenant_id' IS DISTINCT FROM pipeline.current_session_tenant_v1()
+    THEN RAISE EXCEPTION 'Publishing completion identity denied' USING ERRCODE='AV001'; END IF;
+    v_result:=convert_from(p_result,'UTF8')::jsonb;
+    IF v_result->>'dispatch_execution_key' IS DISTINCT FROM p_dispatch
+       OR jsonb_typeof(v_result->'outputs') IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_result->'receipt_bytes') IS DISTINCT FROM 'array'
+       OR jsonb_array_length(v_result->'receipt_bytes')=0
+    THEN RAISE EXCEPTION 'Publishing completion shape denied' USING ERRCODE='AV001'; END IF;
+    SELECT r.result_bytes,r.result_sha256 INTO v_old,v_sha
+        FROM pipeline.publishing_owner_results_v1 r WHERE r.run_id=p_run;
+    IF FOUND THEN
+        IF v_old IS DISTINCT FROM p_result
+        THEN RAISE EXCEPTION 'Publishing completion replay differs' USING ERRCODE='AV001'; END IF;
+        RETURN v_sha;
+    END IF;
+    INSERT INTO pipeline.publishing_owner_results_v1(run_id,result_bytes)
+        VALUES(p_run,p_result) RETURNING result_sha256 INTO v_sha;
+    RETURN v_sha;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.confirm_publishing_owner_v1(UUID,TEXT,UUID,BYTEA) FROM PUBLIC;
 COMMIT;

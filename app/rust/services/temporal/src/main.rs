@@ -8,6 +8,8 @@ use temporalio_sdk::{Runtime, Worker};
 
 mod activities;
 mod metrics;
+#[cfg(unix)]
+mod publishing_owner;
 mod workflows;
 
 #[tokio::main]
@@ -16,6 +18,10 @@ async fn main() -> Result<()> {
     // It runs the same registered workflow code entirely offline and exits.
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        #[cfg(unix)]
+        if argument == "--publishing-owner" {
+            return publishing_owner::command(args).await;
+        }
         if argument == std::ffi::OsStr::new("--replay-history") {
             let path = args
                 .next()
