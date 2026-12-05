@@ -178,3 +178,70 @@ three canonical operation IDs' positive Child/SQL/Replay observations. The
 This is real public-network CI evidence, not deployed-user acceptance. External
 egress failures are visible failures; do not retry an uncertain effect inside the
 owner or mark it accepted. The explicit mode is outside mandatory PR CI.
+
+### Explicit paid DataForSEO / SERP acceptance (Gate A)
+
+The existing DataForSEO native E2E retains its unpaid fixture and budget-denial
+cases. The separate ignored test
+`tests::live_paid_dataforseo_and_independent_serp_persist` reuses that same
+native setup and adds a single real standard query, followed by an independent
+PostgreSQL SERP Start. The paid test is never selected by ordinary CI.
+
+Run only after the account owner authorizes the one paid query and verifies the
+standard page tariff. Provide the exact-source Temporal, PG and DataForSEO
+binaries using the existing integration environment; mount a private regular
+`login:password` file (0400/0600), set
+`CI_DATAFORSEO_PAID_CREDENTIALS_FILE` to its absolute path,
+`CI_DATAFORSEO_STANDARD_PAGE_CEILING_USD_MICROS` to the verified ceiling
+(1–100000 USD micros), and explicitly set `CI_DATAFORSEO_PAID_AUTHORIZED=true`.
+The fixed fixture grants one provider request with a 100000 USD-micros (USD 0.10)
+budget. Do not retry an uncertain paid task by starting the test again.
+
+From app/rust, with the existing isolated root-catalog prerequisites:
+
+```sh
+cargo test --locked -p integration_qdrant_temporal_e2e --features e2e --lib \
+  tests::live_paid_dataforseo_and_independent_serp_persist -- --ignored --exact --nocapture
+```
+
+A positive result requires actual provider cost and immutable task/receipt,
+independent Child result, actual History Replay, and a distinct SERP snapshot
+Start that verifies the source against SQL and Temporal. This is native
+integration evidence, not acceptance of an installed user environment.
+
+### Explicit paid Knowledge Vector acceptance (Gate A)
+
+The existing unadmitted native test remains in mandatory CI. The ignored
+`tests::live_paid_knowledge_vector_independent_search` shares its exact owner,
+catalog, query and Temporal setup. Only after explicit authorization, it
+provisions isolated SQL roles and an existing one-use grant, binds the actual
+server Start and requests one text ("passport") with at most one embedding
+and one rerank. The tariff maximum is at most 100000 USD micros ($0.10).
+
+Provide the existing exact-source generic parent and vector worker binaries and
+root-catalog prerequisites, an independently prepared disposable Qdrant
+collection on loopback with compatible vectors and an expected canonical key,
+and an operator-mounted private Voyage API key file. Set
+`CI_KNOWLEDGE_VECTOR_PAID_AUTHORIZED=true`,
+`CI_KNOWLEDGE_VECTOR_VOYAGE_KEY_FILE`,
+`CI_KNOWLEDGE_VECTOR_QDRANT_URL`,
+`CI_KNOWLEDGE_VECTOR_COLLECTION`,
+`CI_KNOWLEDGE_VECTOR_EXPECTED_CANONICAL_KEY`,
+`CI_KNOWLEDGE_VECTOR_EMBEDDING_MODEL`,
+`CI_KNOWLEDGE_VECTOR_RERANK_MODEL`,
+`CI_KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT`,
+`CI_KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT`,
+`CI_KNOWLEDGE_VECTOR_EMBEDDING_RATE` and
+`CI_KNOWLEDGE_VECTOR_RERANK_RATE` (rates in USD micros per million tokens).
+The test does not write to Qdrant or create its vectors. The collection must
+already contain compatible test vectors and canonical payloads; do not point
+at a production collection.
+
+```sh
+cargo test --locked -p integration_pg_v3_e2e --features e2e --lib \
+  tests::live_paid_knowledge_vector_independent_search -- --ignored --exact --nocapture
+```
+
+Success requires a genuine reranked expected candidate, exact SQL result
+bytes and usage, independent Child readback, both native History Replays.
+Do not start a second paid test after an uncertain result.
