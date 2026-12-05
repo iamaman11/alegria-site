@@ -1455,9 +1455,13 @@ def main_cache_prime_required(changed: list[str]) -> bool:
     The main job obtains these paths from ``changed_paths``; its old
     ``git diff --name-only`` dropped the source of a rename. Test-only harness
     changes are verified by PR CI and never need a second compiler warm-up.
+    An accepted change to the prime algorithm itself also schedules one
+    trusted warm-up, so newly selected graphs are actually populated.
     """
     if not changed or any(not isinstance(path, str) or not path for path in changed):
         raise ValueError("MAIN_CACHE_PRIME=FAIL invalid changed paths")
+    if "automation/run_main_cache_prime.py" in changed:
+        return True
     return any(
         path.startswith("app/rust/")
         and not path.startswith(("app/rust/crates/integration_harness/src/tests/",

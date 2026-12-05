@@ -362,3 +362,20 @@ worker and legacy parent; it no longer waits for unrelated architecture
 compilation. The architecture job remains mandatory at the final gate.
 The critical-path report uses those exact three predecessors. Measure the
 new full CI before claiming improvement or the <=180s target.
+
+### Trusted-main cache warming for physical E2E packages
+
+CI #1313 (389s) proved the balanced PG shards (51.03s and 68.76s) and
+reported only 105/425 Rust compiler object hits (24.71%) in the architecture
+job. The prior warmer built the historical integration_harness for every
+selected native suite, although the current suite registry selects physically
+independent packages. The accepted-main warmer now derives the package and
+feature graph from each exact selected suite command, validates the library
+target using Cargo metadata and builds each distinct library separately. It
+never links test or Worker executables or merges unrelated feature graphs.
+Changes to the prime algorithm trigger a trusted-main warm-up themselves;
+ordinary CI-only/test fixture changes still do not. This is library-object
+warming, not evidence that every dev-dependency or runtime-only feature has
+identical cache keys. Read-only PRs, the single trusted-main writer and full
+mandatory CI gate remain unchanged. Actual subsequent PR cache hits and
+wall time must be measured; the accepted-main warm-up itself may take longer.
