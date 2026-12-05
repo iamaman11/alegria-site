@@ -41,7 +41,7 @@ E2E_PATHS = {
     ),
     "native-qdrant": (
         "rust-qdrant-temporal-legacy-e2e (temporal_qdrant)",
-        ("architecture-and-rust", "rust-e2e-qdrant-temporal-harness",
+        ("rust-e2e-qdrant-temporal-harness",
          "rust-e2e-qdrant-effects-binaries", "rust-e2e-legacy-binaries"),
     ),
     "native-mixed-v6": (

@@ -324,7 +324,9 @@ class CriticalPathEvidence(unittest.TestCase):
         report = analyze(RUN, complete, NOW, checkout_sha="f" * 40, expected_attempt=1)
         routes = {path["route"]: path for path in report["measured_paths"]}
         self.assertEqual(set(routes), {"manual-temporal", "native-qdrant", "outbox"})
-        self.assertEqual(len(routes["native-qdrant"]["compiler_steps"]), 4)
+        self.assertEqual(len(routes["native-qdrant"]["compiler_steps"]), 3)
+        self.assertNotIn("architecture-and-rust",
+                         {row["owner"] for row in routes["native-qdrant"]["compiler_steps"]})
         self.assertEqual(routes["native-qdrant"]["last_compiler"],
                          "rust-e2e-legacy-binaries")
         self.assertEqual(routes["outbox"]["last_compiler"], "rust-e2e-legacy-binaries")

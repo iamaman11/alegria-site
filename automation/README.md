@@ -344,3 +344,21 @@ not real Cloudflare deployment or positive native Temporal Start evidence.
 The staging Worker explicitly forbids publishing synthetic test fixtures.
 Follow the real independent acceptance procedure in
 `infra/cloudflare/seo-static/README.md` on actual expert-approved revisions.
+
+### CI critical-path partition (full run #1311)
+
+Full CI #1311 measured 426s wall time, with 174s independent-owner Cargo
+build and 104.34s for five serial PG editorial/CMS/site-planning tests on one
+runner. The same 17 mandatory PG V3 effect tests now execute once each across
+five effect shards (plus the existing PG Temporal shard). The new
+`pg_effect_cms_planning` runner takes the actual native CMS and Site Plan
+checks; Editorial retains Manual, Automatic and Truth review. Source suite,
+exact test inventory, expected counts, artifact SHA/size checks and root-owned
+catalog fencing remain unchanged. The full physical matrix still runs all 79
+checks including optional Truth certification when selected.
+
+Historical Qdrant/Temporal E2E installs only its own harness, Qdrant effect
+worker and legacy parent; it no longer waits for unrelated architecture
+compilation. The architecture job remains mandatory at the final gate.
+The critical-path report uses those exact three predecessors. Measure the
+new full CI before claiming improvement or the <=180s target.

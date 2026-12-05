@@ -534,7 +534,7 @@ class ImpactFixtures(unittest.TestCase):
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
         self.assertEqual(quarantine["scope"], "full")
         self.assertIn("pg_effect_v3", quarantine["selected_suites"])
-        self.assertEqual(sorted(len(E2E_SHARD_RUNS[shard]) for shard in PG_EFFECT_SHARDS), [4, 4, 4, 5])
+        self.assertEqual(sorted(len(E2E_SHARD_RUNS[shard]) for shard in PG_EFFECT_SHARDS), [2, 3, 4, 4, 4])
         self.assertIn(("pure_dag_v3", "pure_v3_", 1), E2E_SHARD_RUNS["temporal_pure"])
         self.assertEqual(E2E_SHARD_RUNS["pg_temporal"], (("pg_temporal_v3", "temporal_effect_v3_", 1),))
 
