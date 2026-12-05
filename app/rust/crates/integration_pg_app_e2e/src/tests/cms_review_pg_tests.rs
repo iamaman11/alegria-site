@@ -457,6 +457,26 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     assert_eq!(previous.3,publication_run);
     assert_eq!(previous.4,"a".repeat(64));
     eprintln!("CI_PG_PUBLISHING_EXACT_ROLLBACK_PREDECESSOR=PASS");
+    let rollback_reserve = "SELECT * FROM pipeline.reserve_publishing_rollback_v1($1,$2,$3,$4,$5)";
+    let (rollback_key, fresh): (String,bool) = sqlx::query_as(rollback_reserve)
+        .bind("native-cms-tenant").bind("native-cms-context").bind("https://staging.alegria.by")
+        .bind(&later_receipt).bind(&proof).fetch_one(&mut *tx).await.unwrap();
+    assert!(fresh);
+    let again: (String,bool) = sqlx::query_as(rollback_reserve)
+        .bind("native-cms-tenant").bind("native-cms-context").bind("https://staging.alegria.by")
+        .bind(&later_receipt).bind(&proof).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(again,(rollback_key.clone(),false));
+    let rollback: serde_json::Value = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_rollback_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        .bind("native-cms-tenant").bind("native-cms-context").bind("https://staging.alegria.by")
+        .bind(&later_receipt).bind(&proof).bind(&observed).bind("fixture-rollback-run")
+        .bind("fixture-rollback-outbox").bind("b".repeat(64)).bind("2026-12-05T00:00:00Z")
+        .fetch_one(&mut *tx).await.unwrap();
+    let typed_rollback: seo_steps::publishing_operations::RollbackReceiptV1 =
+        serde_json::from_value(rollback).unwrap();
+    assert_eq!(typed_rollback.rollback_key,rollback_key);
+    assert_eq!(typed_rollback.restored,typed.release);
+    eprintln!("CI_PG_PUBLISHING_ROLLBACK_RESERVATION_AND_RECEIPT=PASS");
     assert!(tx.commit().await.is_err());
     let status: String = sqlx::query_scalar(
         "SELECT revision_status FROM site.cms_page_revisions WHERE revision_id='native-cms-revision'")

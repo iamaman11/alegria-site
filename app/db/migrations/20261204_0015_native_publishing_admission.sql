@@ -172,14 +172,18 @@ BEGIN
         WHERE d.admission_key=a.admission_key;
     IF FOUND THEN RETURN QUERY SELECT v_existing,FALSE; RETURN; END IF;
     IF EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
-        WHERE d.origin=p_origin AND NOT EXISTS (
-            SELECT 1 FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=d.delivery_key))
+        WHERE d.origin=p_origin AND (
+            (NOT EXISTS (SELECT 1 FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=d.delivery_key)
+             AND NOT EXISTS (SELECT 1 FROM pipeline.publishing_rollback_receipts_v1 r WHERE r.delivery_key=d.delivery_key))
+            OR EXISTS (SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra
+                WHERE ra.delivery_key=d.delivery_key AND NOT EXISTS (
+                    SELECT 1 FROM pipeline.publishing_rollback_receipts_v1 rr WHERE rr.delivery_key=d.delivery_key))))
     THEN RAISE EXCEPTION 'publishing delivery outcome unresolved' USING ERRCODE='AV001'; END IF;
     -- Pin the actual predecessor at reservation, never accept a caller's
     -- arbitrary historical release. The runtime also checks the live pointer.
-    SELECT d.delivery_key INTO v_previous
-        FROM pipeline.publishing_delivery_attempts_v1 d
-        JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
+    SELECT CASE WHEN rr.delivery_key IS NOT NULL THEN d.previous_delivery_key ELSE d.delivery_key END
+        INTO v_previous FROM pipeline.publishing_delivery_attempts_v1 d
+        LEFT JOIN pipeline.publishing_rollback_receipts_v1 rr ON rr.delivery_key=d.delivery_key
         WHERE d.origin=p_origin ORDER BY d.reserved_at DESC,d.delivery_key DESC LIMIT 1;
     v_key:=encode(public.digest('publishing-delivery-v1|'||a.admission_key,'sha256'),'hex');
     INSERT INTO pipeline.publishing_delivery_attempts_v1(
@@ -306,6 +310,8 @@ DECLARE
     v_admission TEXT;v_delivery TEXT;v_key TEXT;v_at TIMESTAMPTZ;v_result JSONB;
 BEGIN
     v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
+    IF EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra WHERE ra.delivery_key=p_delivery->>'delivery_key')
+    THEN RAISE EXCEPTION 'publishing rollback already reserved' USING ERRCODE='AV001'; END IF;
     SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
         WHERE admission_key=v_admission;
     IF p_observations IS DISTINCT FROM a.expected_observations
@@ -338,6 +344,8 @@ CREATE TABLE pipeline.publishing_finalizations_v1 (
     run_id TEXT NOT NULL CHECK(btrim(run_id)<>''),
     outbox_idempotency_key TEXT NOT NULL CHECK(btrim(outbox_idempotency_key)<>''),
     outbox_payload_hash TEXT NOT NULL CHECK(outbox_payload_hash ~ '^[0-9a-f]{64}$'),
+    cms_before JSONB NOT NULL,
+    cms_after JSONB NOT NULL,
     finalized_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 ALTER TABLE pipeline.publishing_finalizations_v1 ENABLE ROW LEVEL SECURITY;
@@ -360,12 +368,14 @@ LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
     v_admission TEXT;v_delivery TEXT;v_key TEXT;v_selected JSONB;
-    v_artifact TEXT;
+    v_artifact TEXT;v_before JSONB;v_after JSONB;
 BEGIN
     v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
     SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
         WHERE admission_key=v_admission;
     v_delivery:=p_delivery->>'delivery_key';
+    IF EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra WHERE ra.delivery_key=v_delivery)
+    THEN RAISE EXCEPTION 'publishing rollback already reserved' USING ERRCODE='AV001'; END IF;
     IF NOT EXISTS(SELECT 1 FROM pipeline.publishing_verification_receipts_v1 v
         WHERE v.delivery_key=v_delivery AND v.result_payload=p_verification)
     THEN RAISE EXCEPTION 'publishing exact verification missing' USING ERRCODE='AV001'; END IF;
@@ -388,6 +398,7 @@ BEGIN
         p_tenant,p_context,a.approved_payload->'revision',a.approved_payload->'decision');
     IF v_selected IS DISTINCT FROM a.approved_payload
     THEN RAISE EXCEPTION 'publishing current approval differs' USING ERRCODE='AV001'; END IF;
+    v_before:=pipeline.lock_publishing_cms_state_v1(a.page_node_key,a.revision_id);
     v_key:='cms-published-'||v_delivery;
     v_artifact:='publishing-'||v_delivery;
     INSERT INTO site.publish_artifacts(artifact_key,page_node_key,revision_id,
@@ -416,9 +427,10 @@ BEGIN
         'seo_system','publishing.release.verify','seo_cms_event@1',
         jsonb_build_object('verdict','published','delivery_key',v_delivery,
             'verification_key',p_verification #>> '{release,verification_key}'));
+    v_after:=pipeline.lock_publishing_cms_state_v1(a.page_node_key,a.revision_id);
     INSERT INTO pipeline.publishing_finalizations_v1(delivery_key,event_key,run_id,
-        outbox_idempotency_key,outbox_payload_hash)
-    VALUES(v_delivery,v_key,p_run,p_outbox_key,p_payload_hash);
+        outbox_idempotency_key,outbox_payload_hash,cms_before,cms_after)
+    VALUES(v_delivery,v_key,p_run,p_outbox_key,p_payload_hash,v_before,v_after);
     RETURN QUERY SELECT v_key,TRUE;
 END;
 $$;
@@ -434,7 +446,7 @@ BEGIN
         SELECT 1 FROM site.cms_publish_events e
         JOIN system.sync_outbox o ON o.aggregate_key=e.page_node_key
         WHERE e.event_key=NEW.event_key AND o.aggregate_type='cms_page'
-          AND o.target_system='cms' AND o.event_type='seo_page_published'
+          AND o.target_system='cms' AND o.event_type=e.event_type
           AND o.payload_type='alegria.outbox.seo_cms_event.v1'
           AND o.idempotency_key=NEW.outbox_idempotency_key
           AND o.payload_hash=NEW.outbox_payload_hash AND octet_length(o.payload_bytes)>0
@@ -494,4 +506,138 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.require_publishing_rollback_v1(TEXT,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
+-- Shared snapshot of exactly the canonical CMS rows mutated by publication.
+-- Compare full row contents (except update timestamps) before restoration.
+CREATE FUNCTION pipeline.lock_publishing_cms_state_v1(p_page TEXT,p_revision TEXT)
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE v_state JSONB;
+BEGIN
+    SELECT jsonb_build_object('page',to_jsonb(p)-'updated_at',
+        'node',to_jsonb(n)-'updated_at','revision',to_jsonb(r)-'updated_at')
+      INTO v_state FROM site.page_nodes n
+      JOIN site.cms_pages p ON p.page_node_key=n.page_node_key
+      JOIN site.cms_page_revisions r ON r.page_node_key=n.page_node_key
+      WHERE n.page_node_key=p_page AND r.revision_id=p_revision
+      FOR UPDATE OF n,p,r;
+    IF NOT FOUND THEN RAISE EXCEPTION 'publishing CMS state missing' USING ERRCODE='AV001'; END IF;
+    RETURN v_state;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.lock_publishing_cms_state_v1(TEXT,TEXT) FROM PUBLIC;
+
+CREATE TABLE pipeline.publishing_rollback_attempts_v1 (
+    delivery_key TEXT PRIMARY KEY REFERENCES pipeline.publishing_delivery_receipts_v1(delivery_key),
+    previous_delivery_key TEXT NOT NULL REFERENCES pipeline.publishing_finalizations_v1(delivery_key),
+    previous_payload JSONB NOT NULL,
+    rollback_key TEXT NOT NULL UNIQUE CHECK(rollback_key ~ '^[0-9a-f]{64}$'),
+    reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE pipeline.publishing_rollback_receipts_v1 (
+    delivery_key TEXT PRIMARY KEY REFERENCES pipeline.publishing_rollback_attempts_v1(delivery_key),
+    result_payload JSONB NOT NULL,
+    event_key TEXT NOT NULL UNIQUE REFERENCES site.cms_publish_events(event_key),
+    run_id TEXT NOT NULL CHECK(btrim(run_id)<>''),
+    outbox_idempotency_key TEXT NOT NULL CHECK(btrim(outbox_idempotency_key)<>''),
+    outbox_payload_hash TEXT NOT NULL CHECK(outbox_payload_hash ~ '^[0-9a-f]{64}$')
+);
+ALTER TABLE pipeline.publishing_rollback_attempts_v1 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pipeline.publishing_rollback_receipts_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pipeline.publishing_rollback_attempts_v1,pipeline.publishing_rollback_receipts_v1 FROM PUBLIC;
+CREATE TRIGGER publishing_rollback_attempt_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.publishing_rollback_attempts_v1 FOR EACH ROW EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_rollback_attempt_no_truncate BEFORE TRUNCATE
+    ON pipeline.publishing_rollback_attempts_v1 FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_rollback_receipt_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.publishing_rollback_receipts_v1 FOR EACH ROW EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE TRIGGER publishing_rollback_receipt_no_truncate BEFORE TRUNCATE
+    ON pipeline.publishing_rollback_receipts_v1 FOR EACH STATEMENT EXECUTE FUNCTION pipeline.guard_publishing_admission_v1();
+CREATE CONSTRAINT TRIGGER publishing_rollback_requires_outbox
+    AFTER INSERT ON pipeline.publishing_rollback_receipts_v1
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pipeline.assert_publishing_outbox_v1();
+
+-- A committed rollback reservation authorizes at most one external upload.
+-- If the CMS has moved since publication, refuse before changing public bytes.
+CREATE FUNCTION pipeline.reserve_publishing_rollback_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_previous JSONB)
+RETURNS TABLE(rollback_key TEXT,newly_reserved BOOLEAN)
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE v_delivery TEXT;v_previous TEXT;v_key TEXT;v_state JSONB;v_after JSONB;
+BEGIN
+    PERFORM * FROM pipeline.require_publishing_rollback_v1(p_tenant,p_context,p_origin,p_delivery,p_previous);
+    v_delivery:=p_delivery->>'delivery_key';
+    v_previous:=p_previous->>'delivery_key';
+    SELECT ra.rollback_key INTO v_key FROM pipeline.publishing_rollback_attempts_v1 ra
+        WHERE ra.delivery_key=v_delivery AND ra.previous_payload=p_previous;
+    IF FOUND THEN RETURN QUERY SELECT v_key,FALSE; RETURN; END IF;
+    SELECT f.cms_after INTO v_after FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=v_delivery;
+    IF FOUND THEN
+        v_state:=pipeline.lock_publishing_cms_state_v1(
+            p_delivery #>> '{admission,revision,page_node_key}',p_delivery #>> '{admission,revision,revision_id}');
+        IF v_state IS DISTINCT FROM v_after
+        THEN RAISE EXCEPTION 'publishing CMS changed since finalization' USING ERRCODE='AV001'; END IF;
+    END IF;
+    v_key:=encode(public.digest('publishing-rollback-v1|'||v_delivery||'|'||v_previous,'sha256'),'hex');
+    INSERT INTO pipeline.publishing_rollback_attempts_v1(delivery_key,previous_delivery_key,previous_payload,rollback_key)
+    VALUES(v_delivery,v_previous,p_previous,v_key);
+    RETURN QUERY SELECT v_key,TRUE;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.reserve_publishing_rollback_v1(TEXT,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
+
+-- Private completion after actual exact predecessor HTTPS observation.
+-- Restore only fields changed by the publication, never a later editor's work.
+CREATE FUNCTION pipeline.record_publishing_rollback_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_previous JSONB,p_observations JSONB,
+    p_run TEXT,p_outbox_key TEXT,p_payload_hash TEXT,p_verified_at TEXT)
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    a pipeline.publishing_release_admissions_v1%ROWTYPE;
+    f pipeline.publishing_finalizations_v1%ROWTYPE;
+    v_delivery TEXT;v_key TEXT;v_event TEXT;v_result JSONB;v_state JSONB;
+BEGIN
+    PERFORM * FROM pipeline.require_publishing_rollback_v1(p_tenant,p_context,p_origin,p_delivery,p_previous);
+    v_delivery:=p_delivery->>'delivery_key';
+    IF p_observations IS DISTINCT FROM p_previous->'observations'
+    THEN RAISE EXCEPTION 'publishing restored bytes differ' USING ERRCODE='AV001'; END IF;
+    SELECT ra.rollback_key INTO v_key FROM pipeline.publishing_rollback_attempts_v1 ra
+        WHERE ra.delivery_key=v_delivery AND ra.previous_payload=p_previous;
+    IF NOT FOUND THEN RAISE EXCEPTION 'publishing rollback not reserved' USING ERRCODE='AV001'; END IF;
+    SELECT rr.result_payload INTO v_result FROM pipeline.publishing_rollback_receipts_v1 rr WHERE rr.delivery_key=v_delivery;
+    IF FOUND THEN RETURN v_result; END IF;
+    SELECT ad.* INTO STRICT a FROM pipeline.publishing_release_admissions_v1 ad
+        JOIN pipeline.publishing_delivery_attempts_v1 d ON d.admission_key=ad.admission_key WHERE d.delivery_key=v_delivery;
+    SELECT * INTO f FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=v_delivery;
+    IF FOUND THEN
+        v_state:=pipeline.lock_publishing_cms_state_v1(a.page_node_key,a.revision_id);
+        IF v_state IS DISTINCT FROM f.cms_after
+        THEN RAISE EXCEPTION 'publishing CMS changed since finalization' USING ERRCODE='AV001'; END IF;
+        UPDATE site.cms_page_revisions SET revision_status=f.cms_before #>> '{revision,revision_status}',
+            updated_at=clock_timestamp() WHERE revision_id=a.revision_id;
+        UPDATE site.cms_pages SET current_status=f.cms_before #>> '{page,current_status}',
+            current_revision_id=f.cms_before #>> '{page,current_revision_id}',
+            rollback_revision_id=f.cms_before #>> '{page,rollback_revision_id}',
+            published_at=(f.cms_before #>> '{page,published_at}')::timestamptz,
+            updated_at=clock_timestamp() WHERE page_node_key=a.page_node_key;
+        UPDATE site.page_nodes SET lifecycle_state=f.cms_before #>> '{node,lifecycle_state}',
+            updated_at=clock_timestamp() WHERE page_node_key=a.page_node_key;
+        UPDATE site.publish_artifacts SET status='superseded',updated_at=clock_timestamp()
+            WHERE artifact_key='publishing-'||v_delivery;
+        UPDATE site.publish_artifact_entries SET status='superseded',updated_at=clock_timestamp()
+            WHERE artifact_key='publishing-'||v_delivery;
+    END IF;
+    v_event:='cms-rolled-back-'||v_delivery;
+    v_result:=jsonb_build_object('rollback_key',v_key,'superseded_delivery_key',v_delivery,
+        'restored',p_previous->'release','verified_at',p_verified_at);
+    INSERT INTO site.cms_publish_events(event_key,event_type,page_node_key,scope_signature,revision_id,
+        actor_role,causal_step,payload_version,event_payload)
+    VALUES(v_event,'seo_page_rolled_back',a.page_node_key,a.scope_signature,a.revision_id,
+        'seo_system','publishing.release.rollback','seo_cms_event@1',
+        jsonb_build_object('delivery_key',v_delivery,'restored',p_previous->'release'));
+    INSERT INTO pipeline.publishing_rollback_receipts_v1(delivery_key,result_payload,event_key,run_id,
+        outbox_idempotency_key,outbox_payload_hash)
+    VALUES(v_delivery,v_result,v_event,p_run,p_outbox_key,p_payload_hash);
+    RETURN v_result;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.record_publishing_rollback_v1(TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
 COMMIT;
