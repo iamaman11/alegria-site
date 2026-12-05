@@ -235,5 +235,6 @@ async fn pg_v3_automatic_editorial_native_owner_denies_unadmitted_start() {
     assert!(replay.status.success(),"native automatic editorial SDK replay failed: {}",
         String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_EDITORIAL_PROVIDER_OWNER_REPLAY=PASS"));
+    gate_a_pg_evidence(&contract.reference, "unadmitted_no_effect_execution_replay");
     eprintln!("CI_TEMPORAL_EDITORIAL_PROVIDER_NO_ADMISSION=PASS");
 }

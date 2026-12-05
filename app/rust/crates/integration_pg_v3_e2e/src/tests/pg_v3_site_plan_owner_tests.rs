@@ -394,6 +394,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let after:i64=sqlx::query_scalar("SELECT count(*) FROM system.sync_outbox WHERE run_id=$1")
                 .bind(run_id.to_string()).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(before,after);
+            gate_a_pg_child_readback(&client, &contract.reference, &receipt).await;
         } else {
             assert!(result.is_err(),"stale or ungranted change set must fail");
             if case==1 {
@@ -410,6 +411,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .output().unwrap();
         assert!(replay.status.success(),"native site plan SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        gate_a_pg_evidence(&contract.reference, if case==0 {
+            "sql_receipt_readback_and_execution_replay"
+        } else {
+            "native_effect_refused_execution_replay"
+        });
     }
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM site.page_nodes WHERE scope_signature=$1),

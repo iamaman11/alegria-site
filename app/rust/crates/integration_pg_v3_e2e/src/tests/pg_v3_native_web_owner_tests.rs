@@ -245,6 +245,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let count:i64=sqlx::query_scalar(sql).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,0,"unadmitted Web runs cannot create effect state");
     }
+    for run in &sql_fixtures {
+        gate_a_pg_evidence(&run.plan.nodes[0].operation, "unadmitted_no_effect_execution_replay");
+    }
     eprintln!("CI_TEMPORAL_WEB_BOTH_OPERATIONS_NO_ADMISSION=PASS");
 
     // SQL-only capability proof. These fixture History identifiers are NOT
@@ -538,6 +541,12 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             .bind(native_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(receipts,0);
         assert_eq!(fs::read_dir(&files.archive).unwrap().count(),0);
+        gate_a_pg_evidence(
+            &operation_protocol::OperationRef {
+                id: "evidence.raw_source.register".into(), revision: 1,
+            },
+            "forged_capture_no_receipt_execution_replay",
+        );
         eprintln!("CI_TEMPORAL_PG_RAW_SOURCE_FORGED_CAPTURE_DENIED=PASS");
 
         let register_bytes=serde_json::to_vec(&register_run).unwrap();
@@ -757,6 +766,29 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             .unwrap_or_else(|error| panic!("live {} failed: {error}",contract.reference.id.as_str()));
         let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
         assert_eq!(receipt.order,vec!["one_step".into()]);
+        let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events().await.unwrap();
+        let children=events.iter().filter_map(|event|match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+            _=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(children.len(),2);
+        let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+        fs::write(&files.history,validation_history).unwrap();
+        let registration=contract.reference==raw_contract.reference;
+        let mut replay=Command::new(if registration {&pg_worker_bin} else {&worker_bin});
+        replay.arg(if registration {"--replay-owner-history"} else {"--replay-history"});
+        let result=replay.arg(&files.history)
+            .env_remove("WEB_OWNER_DATABASE_URL").env_remove("WEB_OWNER_ARCHIVE_ROOT")
+            .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+            .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(result.status.success(),"native ValidateOnly replay: {}",String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains(if registration {
+            "CI_TEMPORAL_PG_OWNER_REPLAY=PASS"
+        } else {"CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"}));
+        gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
         (run_id,receipt,parent_run,actual)
     };
 
@@ -832,6 +864,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                     Some(i64::try_from(seed.captured_at_unix_millis).unwrap()))
             };
         assert!(body_bytes>0);
+        gate_a_pg_evidence(&contract.reference,"public_https_native_child_sql_receipt_both_replays");
         eprintln!("LIVE_TEMPORAL_WEB_OPERATION=PASS operation={operation}");
 
         // Registration consumes a proven prior artifact in a distinct run.
@@ -884,6 +917,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(replay.status.success(),"successful native raw owner SDK replay failed: {}",
             String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        gate_a_pg_evidence(&raw_contract.reference,"verified_archive_registration_sql_receipt_both_replays");
         eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS source={operation}");
     }
     assert_eq!(capture_runs.len(),2);

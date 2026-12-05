@@ -65,7 +65,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         routes.register(contract,route).unwrap();
     }
     // Authenticate the separately built exact-source publication runtime.
-    let publishing_bin=workspace_root().join("target/debug/temporal_worker");
+    let publishing_bin=PathBuf::from(env::var_os("INTEGRATION_PUBLISHING_OWNER_BIN")
+        .expect("exact-source Publishing owner binary must be supplied by CI"));
     let publishing_export=Command::new(&publishing_bin)
         .args(["--publishing-owner","--export-trusted-catalog-v3"])
         .env("WORKER_BUILD_ID",&build).output().unwrap();
@@ -563,7 +564,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(scheduled_temporal_activities(&history),vec![if publishing {
             "execute_publishing_owner_v1".to_string()
         } else { "execute_cms_review_owner_v1".to_string() }]);
+        let mut replay_histories=vec![history];
         if case<6 {
+            let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+            replay_histories.insert(0,validation_history);
             let output:OperationDagReceiptV1=result.expect("native CMS operation").to_value(&PayloadConverter::serde_json());
             assert_eq!(output.order,vec!["one_step".into()]);
             let artifact=&output.artifacts[&"result".into()];
@@ -629,6 +633,16 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 },
                 _=>unreachable!(),
             }
+            gate_a_pg_child_readback(&client, &contract.reference, &output).await;
+            if publishing {
+                let (stored,sha):(Vec<u8>,String)=sqlx::query_as(
+                    "SELECT result_bytes,result_sha256 FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(stored,serde_json::to_vec(&output.owner_results[&"one_step".into()]).unwrap());
+                let expected_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                    .bind(&stored).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(sha,expected_sha);
+            }
         } else {
             assert!(result.is_err(),"forged, unadmitted or stale operation must fail");
         }
@@ -651,6 +665,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 assert_eq!(counts,(0,0,0));
             }
         }
+        for history in replay_histories {
         fs::write(&files.history,history).unwrap();
         let mut replay_command=Command::new(if publishing {&publishing_bin} else {&worker_bin});
         if publishing {
@@ -664,6 +679,18 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert!(String::from_utf8_lossy(&replay.stdout).contains(if publishing {
             "CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"
         } else { "CI_TEMPORAL_PG_OWNER_REPLAY=PASS" }));
+        }
+        if case<6 {
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+            if publishing {
+                gate_a_pg_evidence(&contract.reference,"sql_receipt_readback_and_execution_replay");
+            }
+        }
+        gate_a_pg_evidence(&contract.reference, if case<6 {
+            "execution_replay_after_typed_fixture_checks"
+        } else {
+            "native_effect_refused_execution_replay"
+        });
     }
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM pipeline.cms_review_receipts_v1),

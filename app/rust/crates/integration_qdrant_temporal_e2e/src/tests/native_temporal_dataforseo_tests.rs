@@ -547,6 +547,7 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
         include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql"),
         include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
+        include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -592,11 +593,37 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
         dataforseo_v2_fixture(ambiguous_id, tenant, "ambiguous owner task", &build_id);
     let (paid_run, paid_routes) =
         dataforseo_v2_fixture(paid_id, tenant, "independent paid query", &build_id);
-    let catalog = mixed_v2_install_ci_trusted_catalog(&[
-        (&success, &success_routes),
-        (&ambiguous, &ambiguous_routes),
-        (&paid_run, &paid_routes),
-    ]);
+    // Use real owner-exported V3 declarations, not the historical V1
+    // fixture registry. SERP persistence requires both exact source schemas.
+    use operation_protocol::Operation;
+    let export = |binary: &PathBuf, flag: &str| {
+        let result = Command::new(binary).arg(flag)
+            .env("WORKER_BUILD_ID", &build_id).output().unwrap();
+        assert!(result.status.success(), "native catalog export: {}",
+            String::from_utf8_lossy(&result.stderr));
+        let document: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(document["schema_revision"], 3);
+        assert_eq!(document["entries"].as_array().unwrap().len(), 1);
+        document
+    };
+    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3");
+    let serp_document = export(&pg_bin, "--export-serp-snapshot-catalog");
+    let source = &document["entries"][0];
+    assert_eq!(
+        source["owner_schema"],
+        serde_json::to_value(dataforseo_contracts::dataforseo_owner_schema_v3().unwrap()).unwrap()
+    );
+    assert_eq!(source["route"], serde_json::to_value(&success.pinned_routes[0]).unwrap());
+    document["entries"].as_array_mut().unwrap().push(serp_document["entries"][0].clone());
+    let catalog = SiteArchitectV2CiRootCatalog::new();
+    catalog.install(&document);
+    let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
+    let persist_contract = dataforseo_contracts::PersistSerpSnapshotV1::contract();
+    assert_eq!(installed.routes.catalog().contract(&persist_contract.reference), Some(&persist_contract));
+    let source_contract = dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract();
+    assert_eq!(source_contract.outputs[&dataforseo_contracts::OUTPUT_PORT.into()],
+        persist_contract.inputs[&"discovery".into()]);
+    eprintln!("CI_TEMPORAL_DATAFORSEO_NATIVE_V3_CATALOG=PASS");
     let catalogs = [
         mixed_v6_governance_issuer_catalog(&success, &success_routes),
         mixed_v6_governance_issuer_catalog(&ambiguous, &ambiguous_routes),
@@ -607,6 +634,31 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
     let roles = dataforseo_native_roles(&pg, tenant, false).await;
     let paid_roles = dataforseo_native_roles(&pg, tenant, true).await;
     let locators = MixedV2PrivateLocatorFiles::new();
+    let serp_role = format!("ci_serp_writer_{}", Uuid::new_v4().simple());
+    const SERP_PASSWORD: &str = "disposable_serp_writer_password";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {serp_role} LOGIN NOINHERIT PASSWORD '{SERP_PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {serp_role};
+         GRANT EXECUTE ON FUNCTION pipeline.persist_serp_snapshot_v1(uuid,text,text,text,bytea,bytea),
+             pipeline.read_serp_snapshot_source_v1(uuid) TO {serp_role};"
+    ))).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+        .bind(&serp_role).bind(tenant).execute(&pg.pool).await.unwrap();
+    let serp_dsn = pg.database_url.replacen(
+        "postgres://postgres:postgres_password@",
+        &format!("postgres://{serp_role}:{SERP_PASSWORD}@"), 1,
+    );
+    let serp_file = locators.request("serp-snapshot-writer", &serp_dsn);
+    let _pg_guard = ChildGuard(Some(Command::new(&pg_bin)
+        .env("ALEGRIA_ENABLE_PG_EFFECT_V3", "true")
+        .env("ALEGRIA_ENABLE_PG_OWNER_V1", "true")
+        .env("PG_EFFECT_WORKER_DATABASE_URL", &base_roles.pg_worker_url)
+        .env("PG_SERP_SNAPSHOT_DATABASE_URL_FILE", &serp_file)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+        .env("WORKER_BUILD_ID", &build_id)
+        .env("TEMPORAL_URL", &temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()));
     let _parent_guard = ChildGuard(Some(
         Command::new(&parent_bin)
             .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION", "true")
@@ -614,7 +666,7 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
                 "TEMPORAL_ORCHESTRATOR_TASK_QUEUE",
                 OPERATION_DAG_PARENT_QUEUE_V2,
             )
-            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
             .env("WORKER_BUILD_ID", &build_id)
             .env("TEMPORAL_URL", &temporal.temporal_url)
             .env("TEMPORAL_NAMESPACE", &temporal.namespace)
@@ -921,6 +973,7 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             assert_eq!(counts, (1, 0, 0, 0));
             assert_eq!(stub.count("POST ", "independent paid query"), 0);
             grant.starter.close().await;
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=paid_budget_denial_no_provider_call");
             eprintln!("CI_DATAFORSEO_PAID_NATIVE_HISTORY_BUDGET_DENIAL=PASS");
             continue;
         }
@@ -1066,9 +1119,153 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             );
             let stored: operation_protocol::OwnerResultV1 = serde_json::from_slice(&row.4).unwrap();
             assert_eq!(stored.receipt_bytes, *payload);
+            let owner_result = receipt.owner_results.values().next().unwrap();
+            let proof = &receipt.produced_evidence[&"serp_discovery".into()];
+            let child = client.get_workflow_handle::<UntypedWorkflow>(proof.child_workflow_id.clone());
+            let actual: operation_protocol::OwnerResultV1 = child
+                .get_result(WorkflowGetResultOptions::default())
+                .await
+                .expect("read native DataForSEO Child independently")
+                .to_value(&PayloadConverter::serde_json());
+            assert_eq!(
+                operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+                operation_protocol::canonical_owner_result_hash(owner_result).unwrap()
+            );
+            assert_eq!(actual.receipt_bytes, stored.receipt_bytes);
             assert_eq!(stub.count("POST ", "reliable owner task"), 1);
             assert!(stub.count("GET ", "stub-serp-71") >= 2);
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_fixture_sql_child_readback_restart");
             eprintln!("CI_DATAFORSEO_NATIVE_TEMPORAL_SQL_HTTP_RESTART_GET_ONLY=PASS");
+
+            // Independent SERP Starts consume typed discovery bytes, not a
+            // Produced edge. The native stub must fail ValidateOnly. Merely
+            // changing its source status cannot mint a paid source receipt.
+            use operation_protocol::{
+                AdmittedArtifactV1, ArtifactBinding, ExecutionPlan, ExternalArtifact,
+                OperationDagRunV6, OperationNode, OwnerCommandWireV1, PlanHash, RunScope,
+                OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
+            };
+            use std::collections::{BTreeMap, BTreeSet};
+            for forged in [false, true] {
+                let mut discovery = typed.clone();
+                if forged {
+                    discovery.source_status = DataForSeoSourceStatusV1::SerpDiscoveryOnly;
+                }
+                let discovery = serde_json::to_vec(&discovery).unwrap();
+                assert_eq!(
+                    dataforseo_contracts::decode_serp_persist_input(&discovery).is_ok(),
+                    forged
+                );
+                let scope = RunScope {
+                    tenant_id: tenant.into(), run_id: Uuid::new_v4().to_string(),
+                };
+                let input = ExternalArtifact {
+                    schema: persist_contract.inputs[&"discovery".into()].clone(),
+                    scope: scope.clone(),
+                    provenance: "ci:independent-serp-discovery".into(),
+                };
+                let plan = ExecutionPlan {
+                    schema_revision: PLAN_SCHEMA_REVISION, scope: scope.clone(),
+                    allowed_effects: persist_contract.effects.clone(),
+                    external_artifacts: BTreeMap::from([("source".into(), input.clone())]),
+                    pinned_contracts: Vec::new(),
+                    nodes: vec![OperationNode {
+                        instance: "persist".into(), operation: persist_contract.reference.clone(),
+                        inputs: BTreeMap::from([("discovery".into(), ArtifactBinding::External {
+                            artifact: "source".into(),
+                        })]),
+                        outputs: BTreeMap::from([("snapshot".into(), "result".into())]),
+                        after: BTreeSet::new(), permitted_effects: persist_contract.effects.clone(),
+                    }],
+                    hash: PlanHash(String::new()),
+                }.seal(installed.routes.catalog()).unwrap();
+                let persist_run = OperationDagRunV6 {
+                    schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6, plan,
+                    admitted: BTreeMap::from([("source".into(), AdmittedArtifactV1 {
+                        schema: input.schema, scope: scope.clone(), provenance: input.provenance,
+                        payload: discovery,
+                    })]),
+                    owner_commands: BTreeMap::from([("persist".into(), OwnerCommandWireV1 {
+                        operation: persist_contract.reference.clone(), owner: persist_contract.owner.clone(),
+                        contract_hash: persist_contract.fingerprint().unwrap(), command_bytes: b"{}".to_vec(),
+                    })]),
+                    pinned_routes: installed.routes.trusted_snapshot_for([&persist_contract.reference]).unwrap(),
+                };
+                let persist_parent_id = operation_dag_parent_workflow_id_v2(&scope.run_id);
+                if forged {
+                    mixed_v2_authorize_business_root(&roots, &persist_run, context, &persist_parent_id).await;
+                }
+                let handle = client.start_workflow(
+                    UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                    RawValue::from_value(&persist_run, &PayloadConverter::serde_json()),
+                    WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, persist_parent_id.clone()).build(),
+                ).await.unwrap();
+                if forged {
+                    let parent_run = handle.info().run_id.clone().expect("SERP parent run ID");
+                    let locator = locators.request("serp-persist-governance", &serde_json::json!({
+                        "canonical_run_id": scope.run_id, "context_key": context,
+                        "parent_workflow_id": persist_parent_id, "parent_workflow_run_id": parent_run,
+                        "expires_in_seconds": 600
+                    }).to_string());
+                    let issuer_catalog = mixed_v6_governance_issuer_catalog(&persist_run, &installed.routes);
+                    let result = Command::new(&pg_bin)
+                        .arg("--operator-admit-dag-run-v2").arg(locator)
+                        .env("ALEGRIA_ENABLE_OPERATION_DAG_GOVERNANCE_OPERATOR_V2", "true")
+                        .env("OPERATION_DAG_GOVERNANCE_V2_OPERATOR_DATABASE_URL", &roots.governance_issuer_url)
+                        .env("OPERATION_DAG_GOVERNANCE_TENANT_ID", tenant)
+                        .env("OPERATION_DAG_GOVERNANCE_TEMPORAL_URL", &temporal.temporal_url)
+                        .env("OPERATION_DAG_GOVERNANCE_TEMPORAL_NAMESPACE", &temporal.namespace)
+                        .env("OPERATION_DAG_GOVERNANCE_TRUSTED_CATALOG_FILE", issuer_catalog)
+                        .env_remove("DATABASE_URL").output().unwrap();
+                    assert!(result.status.success(), "SERP governance: {}", String::from_utf8_lossy(&result.stderr));
+                }
+                let denied = timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default()))
+                    .await.expect("SERP refusal must terminate");
+                assert!(denied.is_err(), "unverified discovery cannot create a snapshot");
+                let events = handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let children = events.iter().filter_map(|event| match &event.attributes {
+                    Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a)) =>
+                        a.workflow_execution.as_ref().map(|x| x.workflow_id.clone()),
+                    _ => None,
+                }).collect::<Vec<_>>();
+                assert_eq!(children.len(), if forged { 2 } else { 1 });
+                assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+                if forged {
+                    assert!(children[1].starts_with("alegria-owner-operation-v2-"));
+                }
+                for child_id in &children {
+                    let native = client.get_workflow_handle::<UntypedWorkflow>(child_id.clone());
+                    let history = native.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                        .to_json().await.unwrap();
+                    let history_text = std::str::from_utf8(&history).unwrap();
+                    if !forged {
+                        assert!(history_text.contains("SERP snapshot requires a real provider discovery, not a stub"));
+                    } else if child_id.starts_with("alegria-owner-operation-v2-") {
+                        assert!(history_text.contains("execute_serp_snapshot_owner_v1"));
+                        assert!(history_text.contains("SERP snapshot source receipt or tenant/context authority denied"));
+                    }
+                    let file = secret("serp-persist-child-history", history_text);
+                    let replay = Command::new(&pg_bin).arg("--replay-owner-history").arg(&file)
+                        .env_remove("PG_SERP_SNAPSHOT_DATABASE_URL_FILE")
+                        .env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+                        .env_remove("DATABASE_URL").output().unwrap();
+                    fs::remove_file(file).unwrap();
+                    assert!(replay.status.success(), "SERP owner replay: {}", String::from_utf8_lossy(&replay.stderr));
+                    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+                }
+                let counts: (i64,i64) = sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.serp_snapshot_receipts_v1),
+                            (SELECT count(*) FROM serp.raw_snapshots WHERE run_id=$1)"
+                ).bind(&scope.run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts, (0,0));
+                if forged {
+                    eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=forged_discovery_no_receipt_execution_replay");
+                } else {
+                    eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=stub_discovery_validate_only_denied_replay");
+                }
+            }
         } else {
             let failed = timeout(
                 Duration::from_secs(90),
@@ -1127,6 +1324,7 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
             );
             worker_pool.close().await;
             assert_eq!(stub.count("POST ", "ambiguous owner task"), 1);
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_ambiguous_post_no_second_effect");
             eprintln!("CI_DATAFORSEO_NATIVE_AMBIGUOUS_POST_FAIL_CLOSED=PASS");
         }
     }

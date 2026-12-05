@@ -17,6 +17,7 @@ from scoped_ci_artifacts import (
     pure_packages_for_kinds, role_manifest, scoped_harness_compile_command,
     install_selected, verify_role_bundle, assert_safe_combined_features,
     provider_free_combined_command, RUNTIME_COMMANDS,
+    combined_effect_command, combined_historical_command, EFFECT_KIND_PACKAGES,
 )
 
 
@@ -64,6 +65,16 @@ class ScopedArtifactPlanTests(unittest.TestCase):
                 binaries = SUITE_OWNERS[suite].get("runtime_binaries", {}).values()
                 for binary in binaries:
                     self.assertIn(RUNTIME_KIND_BY_BINARY[binary], plan["runtime"])
+
+    def test_pg_effect_scoped_artifact_includes_publishing_owner(self) -> None:
+        plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
+        self.assertIn("legacy", plan["runtime"])
+        self.assertIn("pg_harness", plan["harness"])
+        self.assertIn("temporal_worker", KINDS["legacy"])
+        self.assertEqual(
+            SUITE_OWNERS["pg_effect_v3"]["runtime_binaries"]["INTEGRATION_PUBLISHING_OWNER_BIN"],
+            "temporal_worker",
+        )
 
     def test_six_owner_canary_builds_one_harness_and_dedupes_pure_owners(self) -> None:
         plan = planned_artifacts_for_report(report_for(
@@ -162,6 +173,23 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_orchestrator", "temporal_pg_effects", *packages,
         ])
 
+    def test_provider_batch_is_exact_and_cannot_enable_legacy_parent_features(self) -> None:
+        kinds = list(EFFECT_KIND_PACKAGES)
+        command = combined_effect_command(kinds)
+        packages = list(EFFECT_KIND_PACKAGES.values())
+        self.assertEqual([command[i+1] for i, x in enumerate(command) if x == "-p"], packages)
+        self.assertEqual([command[i+1] for i, x in enumerate(command) if x == "--bin"], packages)
+        self.assertNotIn("--features", command)
+        with self.assertRaisesRegex(ValueError, "distinct reviewed"):
+            combined_effect_command(["qdrant_effects", "legacy_qdrant_parent"])
+        with self.assertRaisesRegex(ValueError, "distinct reviewed"):
+            combined_effect_command(["qdrant_effects", "qdrant_effects"])
+        with patch("scoped_ci_artifacts.tomllib.loads", return_value={
+            "package": {"name": "temporal_qdrant_effects"}, "features": {"default": ["new"]},
+        }):
+            with self.assertRaisesRegex(ValueError, "unreviewed Cargo features"):
+                combined_effect_command(["qdrant_effects", "dataforseo_effects"])
+
     def test_featureful_package_or_default_temporal_cannot_enter_combined_graph(self) -> None:
         with self.assertRaisesRegex(ValueError, "unreviewed package"):
             provider_free_combined_command(["temporal_dataforseo"])
@@ -207,6 +235,30 @@ class ScopedArtifactProducerTests(unittest.TestCase):
             self.assertEqual(command_log[0][-1], "--bins")
             self.assertNotIn("--features", command_log[0])
             self.assertIn("--features", command_log[-1])
+
+    def test_full_scoped_runtime_selection_batches_providers_and_historical_owners(self) -> None:
+        source = report_for("acquisition_native_v2", "dataforseo_native_v2",
+                            "pg_effect_v3", "temporal_qdrant_v8")
+        commands = []
+        events = []
+        with tempfile.TemporaryDirectory() as directory:
+            with (patch("scoped_ci_artifacts.assert_source_sha"),
+                  patch("scoped_ci_artifacts.run_cargo", side_effect=lambda command, **_: (
+                      commands.append(command), events.append(("build", command))
+                  )),
+                  patch("scoped_ci_artifacts.package_ci_artifact", side_effect=lambda kind, *_:
+                        events.append(("pack", kind)))):
+                manifest = produce("runtime", source, Path(directory) / "runtime")
+        self.assertEqual(len(commands), 3)
+        self.assertIn("--no-default-features", commands[0])
+        self.assertEqual(commands[1], combined_effect_command(
+            [kind for kind in manifest["kinds"] if kind in EFFECT_KIND_PACKAGES]
+        ))
+        self.assertEqual(commands[2], combined_historical_command())
+        self.assertEqual(sorted(kind for event, kind in events if event == "pack"),
+                         sorted(manifest["kinds"]))
+        self.assertLess(events.index(("pack", "v3")), events.index(("build", commands[2])))
+        self.assertEqual(events[-2:], [("pack", "legacy"), ("pack", "legacy_qdrant_parent")])
 
     def test_single_mode_remains_canonical_when_only_v3_or_pure_selected(self) -> None:
         scenarios = [

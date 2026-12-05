@@ -9,10 +9,11 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::{
     validate_dataforseo_owner_request, validate_discovery_shape_only,
-    verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoGoogleOrganicSearchV1, DataForSeoOrganicHitV1,
-    DataForSeoSourceStatusV1, DATAFORSEO_ACTIVITY_QUEUE_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT,
-    OUTPUT_PORT, SCHEMA_REVISION,
+    verify_dataforseo_owner_invocation, DataForSeoContractError,
+    DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchOutputV1,
+    DataForSeoGoogleOrganicSearchV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
+    DATAFORSEO_ACTIVITY_QUEUE_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT, OUTPUT_PORT,
+    SCHEMA_REVISION,
 };
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, AdmittedArtifactV1, Operation,
@@ -110,9 +111,20 @@ fn posted_stub_get_error(error: anyhow::Error) -> ActivityError {
     }
 }
 
-fn validation_failure(error: impl std::fmt::Display) -> WorkflowTermination {
+fn typed_failure_message(error: DataForSeoContractError) -> String {
+    format!(
+        "{} {}",
+        error,
+        serde_json::to_string(&error).expect("closed DataForSEO failure DTO")
+    )
+}
+
+fn validation_failure(error: DataForSeoContractError) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other(format!("DataForSEO typed owner validation: {error}")),
+        std::io::Error::other(format!(
+            "DataForSEO typed owner validation: {}",
+            typed_failure_message(error)
+        )),
     ))
 }
 
@@ -607,14 +619,15 @@ impl DataForSeoActivities {
             .admitted_id(&ctx, &invocation, OwnerMode::Paid)
             .await
             .map_err(admission_probe_error)?
-            .ok_or_else(|| non_retryable(PaidFailure::AdmissionDenied))?;
+            .ok_or_else(|| {
+                non_retryable(typed_failure_message(PaidFailure::AdmissionDenied.into()))
+            })?;
         paid.execute(admission, &invocation).await.map_err(|error| {
+            let message = typed_failure_message(error.into());
             if error.retryable() {
-                ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                    error.to_string(),
-                )))
+                ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
             } else {
-                non_retryable(error)
+                non_retryable(message)
             }
         })
     }
@@ -994,10 +1007,49 @@ async fn replay_history(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn export_catalog(build: &str) -> Result<String> {
+    ensure!(
+        build.len() == 40
+            && build.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && build.bytes().any(|byte| byte != b'0'),
+        "DataForSEO owner requires immutable build SHA"
+    );
+    let contract = DataForSeoGoogleOrganicSearchV1::contract();
+    let owner_schema = dataforseo_contracts::dataforseo_owner_schema_v3()?;
+    let route = operation_protocol::PinnedOwnerRouteV1 {
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        contract_hash: contract.fingerprint()?,
+        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+        task_queue: DATAFORSEO_OWNER_QUEUE_V1.into(),
+        build_id: build.into(),
+    };
+    let parameters: Value = serde_json::from_slice(
+        &owner_schema.schema.inputs[&PortId::from(INPUT_PORT)].descriptor_bytes,
+    )?;
+    Ok(serde_json::to_string(&json!({
+        "schema_revision": 3,
+        "entries": [{
+            "contract": contract,
+            "route": route,
+            "parameter_schema": parameters,
+            "owner_schema": owner_schema,
+        }],
+    }))?)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next() {
+        if arg == "--export-trusted-catalog-v3" {
+            ensure!(
+                args.next().is_none(),
+                "unexpected DataForSEO catalog arguments"
+            );
+            println!("{}", export_catalog(&std::env::var("WORKER_BUILD_ID")?)?);
+            return Ok(());
+        }
         ensure!(
             arg == "--replay-history"
                 || arg == "--issue-stub-admission"

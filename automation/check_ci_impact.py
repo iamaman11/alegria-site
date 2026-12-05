@@ -968,7 +968,9 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
             "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
             "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
+            "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
         })
+        self.assertIn("temporal_worker", SUITE_OWNERS["pg_effect_v3"]["prepare"])
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
             "temporal_orchestrator_legacy_qdrant_v1": "temporal_orchestrator",
         })

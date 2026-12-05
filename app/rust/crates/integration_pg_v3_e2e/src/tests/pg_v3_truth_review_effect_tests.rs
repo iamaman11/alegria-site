@@ -1717,6 +1717,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
     assert!(replay.status.success(),"native request SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    gate_a_pg_child_readback(&client, &contract.reference, &receipt).await;
+    gate_a_pg_evidence(&contract.reference, "sql_receipt_readback_and_execution_replay");
     eprintln!("CI_TEMPORAL_PG_EXACT_TRUTH_REVIEW_REQUEST=PASS");
 
     // A separate one-node run consumes the existing task identity as an
@@ -1894,6 +1896,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
     assert!(replay.status.success(),"native vote SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    gate_a_pg_child_readback(&client, &submit_contract.reference, &vote_receipt).await;
+    gate_a_pg_evidence(&submit_contract.reference, "sql_receipt_readback_and_execution_replay");
     eprintln!("CI_TEMPORAL_PG_EXACT_TRUTH_REVIEW_SUBMIT=PASS");
 
     // Independent native commit fixture. No Review workflow is a predecessor;
@@ -2169,6 +2173,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         assert!(replay.status.success(),"native support SDK replay failed: {}",
             String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        gate_a_pg_child_readback(&client, &support_contract.reference, &read_dag).await;
+        gate_a_pg_evidence(&support_contract.reference, "native_read_scope_and_execution_replay");
     }
     eprintln!("CI_TEMPORAL_PG_VERIFIED_SUPPORT_INDEPENDENT=PASS");
     assert_eq!(read_scope(tenant,&country).fetch_one(&commit_reader_pool).await.unwrap(),
@@ -2193,6 +2199,8 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
     assert!(replay.status.success(),"native Verified Truth replay failed: {}",String::from_utf8_lossy(&replay.stderr));
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    gate_a_pg_child_readback(&client, &commit_contract.reference, &dag).await;
+    gate_a_pg_evidence(&commit_contract.reference, "sql_receipt_readback_and_execution_replay");
     eprintln!("CI_TEMPORAL_PG_VERIFIED_TRUTH_COMMIT=PASS");
 }
 

@@ -64,6 +64,126 @@ mod tests {
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
+    // The test reads the exact native Child independently of its parent
+    // receipt. This is separate from the SQL or filesystem assertions in
+    // the calling fixture; it is not a production attestation or live gate.
+    async fn gate_a_pg_child_readback(
+        client: &Client,
+        operation: &operation_protocol::OperationRef,
+        receipt: &operation_protocol::OperationDagReceiptV1,
+    ) {
+        use operation_protocol::{canonical_owner_result_hash, owner_content_hash, OwnerResultV1};
+        use temporalio_common::data_converters::PayloadConverter;
+
+        assert_eq!(receipt.order.len(), 1);
+        assert_eq!(receipt.owner_results.len(), 1);
+        let instance = &receipt.order[0];
+        let expected = &receipt.owner_results[instance];
+        assert!(!expected.receipt_bytes.is_empty());
+        assert!(!receipt.produced_evidence.is_empty());
+        let hash = canonical_owner_result_hash(expected).unwrap();
+        let receipt_hash = owner_content_hash(&expected.receipt_bytes);
+        let child_id =
+            operation_protocol::owner_child_workflow_id_v2(&expected.dispatch_execution_key);
+        for (artifact_id, proof) in &receipt.produced_evidence {
+            assert_eq!(&proof.producer, instance);
+            assert_eq!(&proof.artifact_id, artifact_id);
+            assert_eq!(proof.child_workflow_id, child_id);
+            assert_eq!(
+                proof.dispatch_execution_key,
+                expected.dispatch_execution_key
+            );
+            assert_eq!(proof.result_hash, hash);
+            assert_eq!(proof.receipt_hash, receipt_hash);
+            assert_eq!(
+                proof.payload_hash,
+                owner_content_hash(&receipt.artifacts[artifact_id].payload)
+            );
+            assert_eq!(
+                expected.outputs[&proof.port],
+                receipt.artifacts[artifact_id]
+            );
+        }
+        let child = client.get_workflow_handle::<UntypedWorkflow>(child_id);
+        let completed = timeout(
+            Duration::from_secs(90),
+            child.get_result(WorkflowGetResultOptions::default()),
+        )
+        .await
+        .expect("independent PG owner result readback timed out")
+        .expect("independent PG owner result readback failed");
+        let actual: OwnerResultV1 = completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(canonical_owner_result_hash(&actual).unwrap(), hash);
+        assert_eq!(actual.receipt_bytes, expected.receipt_bytes);
+        gate_a_pg_evidence(operation, "one_node_typed_result_child_readback");
+    }
+
+    // Read the immutable validation request directly from the actual Child
+    // history, then verify the independently fetched accepted result.
+    async fn gate_a_validation_history(
+        client: &Client,
+        run: &operation_protocol::OperationDagRunV6,
+        parent_run: &str,
+        child_id: &str,
+    ) -> Vec<u8> {
+        use operation_protocol::{
+            owner_validation_child_workflow_id_v1, OwnerValidationRequestV1,
+            OwnerValidationResultV1,
+        };
+        use temporalio_common::data_converters::PayloadConverter;
+
+        let child = client.get_workflow_handle::<UntypedWorkflow>(child_id.to_owned());
+        let history = child
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .to_json()
+            .await
+            .expect("independent ValidateOnly history");
+        let decoded: History = serde_json::from_slice(&history).unwrap();
+        let starts = decoded
+            .events
+            .iter()
+            .filter_map(|event| match &event.attributes {
+                Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) => Some(start),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts.len(), 1);
+        let payloads = &starts[0].input.as_ref().unwrap().payloads;
+        assert_eq!(payloads.len(), 1);
+        let request: OwnerValidationRequestV1 = serde_json::from_slice(&payloads[0].data).unwrap();
+        request.verify_against_run(run).unwrap();
+        assert_eq!(request.parent.run_id, parent_run);
+        assert_eq!(
+            child_id,
+            owner_validation_child_workflow_id_v1(
+                &request.parent,
+                &request.plan_hash,
+                &request.instance,
+            )
+        );
+        assert!(request.produced_input_ports.is_empty());
+        assert!(scheduled_temporal_activities(&history).is_empty());
+        let completed = timeout(
+            Duration::from_secs(90),
+            child.get_result(WorkflowGetResultOptions::default()),
+        )
+        .await
+        .expect("independent ValidateOnly result timeout")
+        .expect("independent ValidateOnly result unavailable");
+        let result: OwnerValidationResultV1 = completed.to_value(&PayloadConverter::serde_json());
+        result.verify_success(&request).unwrap();
+        history
+    }
+
+    fn gate_a_pg_evidence(operation: &operation_protocol::OperationRef, evidence: &str) {
+        eprintln!(
+            "CI_GATE_A_OPERATION={}@{} evidence={}",
+            operation.id.as_str(),
+            operation.revision,
+            evidence
+        );
+    }
+
     /// Reject missing/unknown scheduled-event protobuf layouts rather than
     /// interpreting them as an empty Activity sequence.
     fn scheduled_temporal_activities(history_json: &[u8]) -> Vec<String> {

@@ -402,6 +402,10 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             assert!(String::from_utf8_lossy(&replay.stdout)
                 .contains("CI_TEMPORAL_TRUTH_PURE_OWNER_REPLAY=PASS"));
         }
+        assert_eq!(proof.child_workflow_id, operations[0].1);
+        gate_a_pure_child_readback(
+            &client, &run.plan.nodes[0].operation, operations[0].1, owner_result,
+        ).await;
     }
 
     // Native, schema-identical TR-01 -> TR-06 with a separate external
@@ -568,5 +572,10 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
                 if a.workflow_id.starts_with("alegria-owner-operation-v2-")
         )).count(), 0, "invalid DTO must never reach executable owner Child");
+        assert!(denied_history.iter().any(|event| matches!(
+            &event.attributes,
+            Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
+        )));
+        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation);
     }
 }

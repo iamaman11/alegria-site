@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Mapping
 
 from cargo_feedback import run_cargo
+from check_site_architect_action_matrix import MATRIX
 from ci_impact import (
     ROOT, SUITE_OWNERS, WORKSPACE, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_SHARD_RUNS,
     PG_EFFECT_SHARDS, PG_EFFECT_TEST_NAMES,
@@ -89,6 +90,92 @@ EXACT_EXECUTABLE_NAMES = {
 }
 E2E_MAX_PROCESSES = 2
 TEST_RESULT_COUNT = re.compile(r"test result: ok\. (\d+) passed;")
+GATE_A_MARKER = re.compile(
+    r"CI_GATE_A_OPERATION=([a-z][a-z0-9._]*@[1-9][0-9]*) evidence=([a-z][a-z0-9_]*)"
+)
+GATE_A_POSITIVE_PURE = "one_node_typed_result_child_readback_both_replays"
+GATE_A_NEGATIVE_PURE = "invalid_input_validate_only_no_execution"
+GATE_A_EVIDENCE_KINDS = frozenset({
+    GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
+    "one_node_typed_result_child_readback",
+    "execution_replay_after_typed_fixture_checks",
+    "native_effect_refused_execution_replay",
+    "sql_receipt_readback_and_execution_replay",
+    "native_read_scope_and_execution_replay",
+    "unadmitted_no_effect_execution_replay",
+    "forged_capture_no_receipt_execution_replay",
+    "stub_fixture_sql_child_readback_restart",
+    "stub_ambiguous_post_no_second_effect",
+    "paid_budget_denial_no_provider_call",
+    "sql_fixture_snapshot_receipt_idempotency_no_temporal",
+    "forged_discovery_no_receipt_execution_replay",
+    "stub_discovery_validate_only_denied_replay",
+    "validate_only_readback_and_replay",
+    "public_https_native_child_sql_receipt_both_replays",
+    "verified_archive_registration_sql_receipt_both_replays",
+})
+# The existing native test suites each run a distinct set of positive and
+# negative fixtures. Count the paired observations, not the number of Rust
+# test functions or a successful group marker. The SEO suite additionally
+# exercises one internal helper that is intentionally outside the 55 actions.
+GATE_A_PURE_SUITE_COUNTS = {
+    "acquisition_native_v2": 4,
+    "semantic_pure_native_v2": 8,
+    "truth_native_v2": 6,
+    "seo_steps_native_v2": 16,
+}
+GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
+
+
+def gate_a_fixture_observations(
+    suite: str, marker_lines: list[str], *, successful: bool,
+) -> dict:
+    """Bounded, per-operation CI observations, never deployed/live acceptance.
+
+    Only completed exact test processes can contribute passing observations.
+    A failed process may retain diagnostic records but cannot confer coverage.
+    The canonical matrix owns the operation IDs, not this feedback runner.
+    """
+    if not marker_lines and suite not in GATE_A_PURE_SUITE_COUNTS:
+        return {"status": "not_observed", "operations": []}
+    matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
+    canonical = set(matrix["declared_rust_contracts"])
+    if canonical & GATE_A_INTERNAL_OPERATIONS:
+        raise ValueError("Gate A internal operation is now part of the canonical matrix")
+    observations: dict[str, set[str]] = {}
+    for line in marker_lines:
+        match = GATE_A_MARKER.fullmatch(line.rstrip("\r\n"))
+        if match is None:
+            raise ValueError("invalid bounded Gate A evidence marker")
+        operation, evidence = match.groups()
+        if operation not in canonical and operation not in GATE_A_INTERNAL_OPERATIONS:
+            raise ValueError(f"Gate A observation has unknown operation: {operation}")
+        if evidence not in GATE_A_EVIDENCE_KINDS:
+            raise ValueError(f"Gate A observation has unknown evidence kind: {evidence}")
+        observations.setdefault(operation, set()).add(evidence)
+    required = GATE_A_PURE_SUITE_COUNTS.get(suite)
+    if successful and required is not None:
+        positive = {op for op, evidence in observations.items() if GATE_A_POSITIVE_PURE in evidence}
+        negative = {op for op, evidence in observations.items() if GATE_A_NEGATIVE_PURE in evidence}
+        if positive != negative or len(positive) != required:
+            raise ValueError(
+                f"Gate A pure evidence incomplete: {suite} positive={len(positive)} "
+                f"negative={len(negative)} required={required} "
+                f"without_positive={sorted(negative - positive)} "
+                f"without_negative={sorted(positive - negative)}"
+            )
+    return {
+        "status": "passed_fixture_suite" if successful else "failed_suite_diagnostic_only",
+        "operations": [
+            {
+                "operation": op,
+                "in_canonical_matrix": op in canonical,
+                "evidence": sorted(evidence),
+                "live_acceptance": False,
+            }
+            for op, evidence in sorted(observations.items())
+        ],
+    }
 
 
 def cargo_commands_for_ci(
@@ -333,6 +420,7 @@ def run_precompiled_e2e_suite(
         print(f"CI_PG_TEST_INVENTORY=PASS tests={len(required)}", flush=True)
     start = time.monotonic()
     matched_count = 0
+    gate_a_markers: list[str] = []
     process = subprocess.Popen(
         executed, cwd=WORKSPACE, env=environment, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1,
@@ -342,9 +430,14 @@ def run_precompiled_e2e_suite(
         match = TEST_RESULT_COUNT.search(line)
         if match:
             matched_count = int(match.group(1))
+        if line.startswith("CI_GATE_A_OPERATION="):
+            gate_a_markers.append(line)
         with output_lock:
             print(f"[{name}] {line}", end="", flush=True)
     exit_code = process.wait()
+    successful = (exit_code == 0 and matched_count > 0
+                  and (expected_tests is None or matched_count == expected_tests))
+    gate_a = gate_a_fixture_observations(name, gate_a_markers, successful=successful)
     measurement = {
         "command": executed,
         "selected_cargo_command": command,
@@ -354,6 +447,7 @@ def run_precompiled_e2e_suite(
         "matched_tests": matched_count,
         "required_exact_tests": expected_tests,
         "exact_test_filters": list(exact_test_filters) if exact_test_filters is not None else None,
+        "gate_a_fixture_observations": gate_a,
         "elapsed_seconds": round(time.monotonic() - start, 3),
         "compiler_seconds": None,
         "post_compiler_seconds": None,

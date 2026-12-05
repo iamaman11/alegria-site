@@ -27,7 +27,8 @@ from run_scoped_cargo_feedback import (
     run_exact_precompiled_e2e_shard, run_precompiled_e2e_suites,
     run_precompiled_e2e_suite, scoped_suite_expected_test_count, scoped_suite_for_ci,
     selected_preparations, suite_runtime_environment,
-    stage_selected_runtime_binaries,
+    stage_selected_runtime_binaries, gate_a_fixture_observations,
+    GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
 )
 
 
@@ -553,6 +554,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_ACQUISITION_PURE_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN=", output)
+        self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_PUBLISHING_OWNER_BIN=", output)
         self.assertNotIn("INTEGRATION_TEMPORAL_WORKER_BIN", output)
         self.assertNotIn("INTEGRATION_OUTBOX_WORKER_BIN", output)
 
@@ -590,6 +592,11 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 web = runtime / "temporal_web_fetch"
                 web.write_bytes(b"exact Web owner runtime")
                 web.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_worker"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                publishing = runtime / "temporal_worker"
+                publishing.write_bytes(b"exact publishing owner runtime")
+                publishing.chmod(0o755)
                 with patch("sys.stdout", new_callable=io.StringIO):
                     env = suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
                 self.assertEqual(env["INTEGRATION_PG_EFFECT_WORKER_BIN"], str(pg))
@@ -598,6 +605,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 self.assertEqual(env["INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN"], str(editorial))
                 self.assertEqual(env["INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN"], str(vector))
                 self.assertEqual(env["INTEGRATION_WEB_OWNER_BIN"], str(web))
+                self.assertEqual(env["INTEGRATION_PUBLISHING_OWNER_BIN"], str(publishing))
 
     def test_full_workspace_tests_delegated_only_to_parallel_verify_owner(self) -> None:
         suites = ["cms_review_revision", "knowledge_a13", "temporal_restart"]
@@ -845,6 +853,61 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                         prebuilt_executable=broad,
                         prebuilt_outbox_executable=outbox,
                     )
+
+    def test_gate_a_pure_fixture_records_require_paired_canonical_operations(self) -> None:
+        operations = [
+            "acquisition.classify_source_page@1",
+            "acquisition.evaluate_dom_blocks@1",
+            "acquisition.html.section@1",
+            "acquisition.pdf.parse@1",
+        ]
+        lines = [
+            f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
+            for op in operations for kind in (GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE)
+        ]
+        evidence = gate_a_fixture_observations("acquisition_native_v2", lines, successful=True)
+        self.assertEqual(evidence["status"], "passed_fixture_suite")
+        self.assertEqual({row["operation"] for row in evidence["operations"]}, set(operations))
+        self.assertTrue(all(row["in_canonical_matrix"] and not row["live_acceptance"]
+                            for row in evidence["operations"]))
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("acquisition_native_v2", lines[:-1], successful=True)
+        failed = gate_a_fixture_observations("acquisition_native_v2", lines[:-1], successful=False)
+        self.assertEqual(failed["status"], "failed_suite_diagnostic_only")
+        with self.assertRaisesRegex(ValueError, "unknown operation"):
+            gate_a_fixture_observations("acquisition_native_v2", [
+                "CI_GATE_A_OPERATION=unknown.operation@1 evidence=" + GATE_A_POSITIVE_PURE,
+            ], successful=True)
+        with self.assertRaisesRegex(ValueError, "unknown evidence kind"):
+            gate_a_fixture_observations("pg_effect_v3", [
+                "CI_GATE_A_OPERATION=web.site.crawl@1 evidence=live_accepted",
+            ], successful=True)
+
+    def test_gate_a_precompiled_fixture_does_not_promote_sql_or_stub_to_live_acceptance(self) -> None:
+        command = list(SUITE_OWNERS["dataforseo_paid_owner_pg_v2"]["command"])
+        marker = ("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 "
+                  "evidence=sql_fixture_snapshot_receipt_idempotency_no_temporal\n")
+        with patch("run_scoped_cargo_feedback.subprocess.Popen", return_value=FakeProcess([
+            marker, marker, "test result: ok. 1 passed; 0 failed; finished\n",
+        ])):
+            result = run_precompiled_e2e_suite(
+                "dataforseo_paid_owner_pg_v2", command, Path("/tmp/pg-app-exact"),
+                {}, threading.Lock(), expected_tests=1,
+            )
+        self.assertEqual(result["gate_a_fixture_observations"], {
+            "status": "passed_fixture_suite",
+            "operations": [{
+                "operation": "seo.serp_snapshot.persist@1",
+                "in_canonical_matrix": True,
+                "evidence": ["sql_fixture_snapshot_receipt_idempotency_no_temporal"],
+                "live_acceptance": False,
+            }],
+        })
+        internal = gate_a_fixture_observations("pg_effect_v3", [
+            "CI_GATE_A_OPERATION=seo_steps.prepare_opportunity_input@1 evidence="
+            + GATE_A_POSITIVE_PURE,
+        ], successful=True)
+        self.assertFalse(internal["operations"][0]["in_canonical_matrix"])
 
     def test_precompiled_filter_is_process_isolated_and_cannot_pass_zero_tests(self) -> None:
         command = list(SUITE_OWNERS["cms_review_revision"]["command"])

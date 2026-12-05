@@ -528,6 +528,10 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             assert!(String::from_utf8_lossy(&replay.stdout)
                 .contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
         }
+        assert_eq!(proof.child_workflow_id, operations[0].1);
+        gate_a_pure_child_readback(
+            &client, &run.plan.nodes[0].operation, operations[0].1, owner_result,
+        ).await;
     }
 
     // A real native recipe uses the same contracts and owner binary. The
@@ -675,6 +679,14 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             PrepareOpportunityInput::contract(),
             br#"{"scope_signature":"fixture","normalized_query_count":1,"serp_patterns":[]}"#.as_slice(),
         ),
+        (BuildInformationArchitecture::contract(), b"null".as_slice()),
+        (RecommendInternalLinks::contract(), b"null".as_slice()),
+        (RedactEditorialPii::contract(), b"null".as_slice()),
+        (AssessEditorialContentContract::contract(), b"null".as_slice()),
+        (AssessEditorialDraftQuality::contract(), b"null".as_slice()),
+        (AssessEditorialPageAdmissibility::contract(), b"null".as_slice()),
+        (AssembleEditorialDraft::contract(), b"null".as_slice()),
+        (NormalizeEditorialDraft::contract(), b"null".as_slice()),
     ].into_iter().map(|(contract,payload)| seo_steps_native_v2_case(contract,payload.to_vec(),&build_id))
         .collect::<Vec<_>>();
     let mut invalid_reconcile = reconcile_input.clone();
@@ -722,5 +734,10 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
                 if a.workflow_id.starts_with("alegria-owner-operation-v2-")
         )).count(), 0, "invalid DTO must never reach executable owner Child");
+        assert!(denied_history.iter().any(|event| matches!(
+            &event.attributes,
+            Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
+        )));
+        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation);
     }
 }
