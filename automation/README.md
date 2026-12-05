@@ -434,5 +434,6 @@ selected packages with no test-name or target filters. The two Cargo
 resolutions intentionally no longer unify all workspace default features.
 The explicit comprehensive workflow retains the original workspace-wide
 feature-unified test command. Compare actual test counts and timings before
-accepting the new full CI shape; Cargo timing reports are retained for both
+accepting the new full CI shape (#1323 Verify log: 130 libtest result rows,
+1273 passed, 1 ignored, 0 filtered; verify exact named test coverage too); Cargo timing reports are retained for both
 package groups. No new application packages or cache writers.

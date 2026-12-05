@@ -188,6 +188,7 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/report_ci_critical_path.py",
     "automation/test_report_ci_critical_path.py",
     "automation/run_main_cache_prime.py",
+    "automation/run_workspace_tests.py",
     "automation/report_sccache_failures.py",
     "automation/report_ci_cargo_cache.py",
     "automation/ci_impact.py",

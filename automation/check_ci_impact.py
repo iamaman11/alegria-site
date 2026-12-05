@@ -142,6 +142,7 @@ class ImpactFixtures(unittest.TestCase):
             ".github/workflows/ci.yml", "automation/ci_impact.py", "automation/check_ci_impact.py",
             "automation/scoped_ci_artifacts.py", "automation/check_scoped_ci_artifacts.py",
             "automation/report_ci_critical_path.py", "automation/test_report_ci_critical_path.py",
+            "automation/run_workspace_tests.py",
         ]
         report = self.impact(*paths)
         self.assertEqual(report["scope"], "full")
