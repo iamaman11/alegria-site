@@ -236,6 +236,8 @@ def main() -> int:
         for needle, label in [
             ("impl PublicReleaseDelivery for CloudflareStaticDelivery", "native production delivery binding"),
             ("deploy_cloudflare_static_release", "native Cloudflare publishing"),
+            ("impl PublicReleaseDelivery for NativeCloudflareStaticDelivery", "independent Publishing upload binding"),
+            ("CloudflareDeploymentMode::UploadOnly", "native upload without implicit readback or rollback"),
             ("verify_live_release", "public HTTPS verification"),
         ]:
             failures += require(publication_release, needle, label)

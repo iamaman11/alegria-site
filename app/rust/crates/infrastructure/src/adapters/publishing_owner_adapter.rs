@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::sqlx_seo_cms_adapter::{
     execute_native_publication_runtime, execute_native_publishing_admission_in_tx,
-    CloudflareStaticDelivery,
+    NativeCloudflareStaticDelivery,
 };
 
 #[derive(Debug)]
@@ -213,7 +213,7 @@ impl PublishingOwnerAdapter {
                 &self.root,
                 run,
                 prepared,
-                &CloudflareStaticDelivery,
+                &NativeCloudflareStaticDelivery,
             )
             .await?
         };

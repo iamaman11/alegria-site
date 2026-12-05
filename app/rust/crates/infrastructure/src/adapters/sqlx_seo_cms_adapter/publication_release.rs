@@ -1478,6 +1478,20 @@ fn deploy_cloudflare_static_release(
     release: &ReleasePath,
     previous: Option<&ReleasePath>,
 ) -> Result<(), String> {
+    deploy_cloudflare_static_release_mode(release, CloudflareDeploymentMode::Legacy { previous })
+}
+
+#[cfg(unix)]
+enum CloudflareDeploymentMode<'a> {
+    Legacy { previous: Option<&'a ReleasePath> },
+    UploadOnly,
+}
+
+#[cfg(unix)]
+fn deploy_cloudflare_static_release_mode(
+    release: &ReleasePath,
+    mode: CloudflareDeploymentMode<'_>,
+) -> Result<(), String> {
     // Deployment is a synchronous critical section under the PostgreSQL
     // advisory lock: cancellation must not leave a detached upload running.
     // The adapter does not accept raw HTML or a candidate directory.
@@ -1488,8 +1502,14 @@ fn deploy_cloudflare_static_release(
     let mut command = std::process::Command::new("python3");
     command.arg(script).arg(release)
         .arg("--release-root").arg(release_root).arg("--deploy");
-    if let Some(old) = previous {
-        command.arg("--previous-release").arg(old);
+    match mode {
+        CloudflareDeploymentMode::Legacy { previous: Some(old) } => {
+            command.arg("--previous-release").arg(old);
+        }
+        CloudflareDeploymentMode::Legacy { previous: None } => {}
+        CloudflareDeploymentMode::UploadOnly => {
+            command.arg("--upload-only");
+        }
     }
     let result = command.output().map_err(|err| format!("start Cloudflare deployment: {err}"))?;
     if !result.status.success() {
@@ -1581,6 +1601,33 @@ impl PublicReleaseDelivery for CloudflareStaticDelivery {
             stage: ReleaseDeliveryStage::Readback,
             detail,
         })
+    }
+}
+
+/// Native independent Publishing binding. Upload acknowledgement is not
+/// HTTPS proof. Never delegate an implicit rollback to the provider adapter.
+#[cfg(unix)]
+pub struct NativeCloudflareStaticDelivery;
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
+    fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+        CloudflareStaticDelivery.preflight()
+    }
+
+    fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+        -> Result<(), ReleaseDeliveryError> {
+        deploy_cloudflare_static_release_mode(release, CloudflareDeploymentMode::UploadOnly)
+            .map_err(|detail| ReleaseDeliveryError {
+                stage: ReleaseDeliveryStage::Upload,
+                detail,
+            })
+    }
+
+    async fn verify(&self, origin: &str, files: &[PublicReleaseFile])
+        -> Result<(), ReleaseDeliveryError> {
+        CloudflareStaticDelivery.verify(origin, files).await
     }
 }
 
