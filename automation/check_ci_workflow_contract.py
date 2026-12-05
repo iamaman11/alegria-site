@@ -502,6 +502,17 @@ def check() -> None:
         assert opt_in_probe not in architecture, "physical experiments must not stretch the required PR gate"
     assert "- physical-study" in workflow
     assert "expected_source_sha:" in workflow and "physical_study:" in workflow
+    public_web = workflow.split("  public-web-acceptance:\n", 1)[1].split("  rust-cache-prime:\n", 1)[0]
+    assert "- public-web-acceptance" in workflow.split("jobs:\n", 1)[0]
+    assert "if: github.event_name == 'workflow_dispatch' && inputs.operation == 'public-web-acceptance'" in public_web
+    assert "public-web-acceptance" not in OWNERS
+    assert "      - public-web-acceptance\n" not in gate
+    assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
+    assert "cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
+    assert "cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch" in public_web
+    assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
+    assert "gate_a_fixture_observations" in public_web and "deployed_user_acceptance=False" in public_web
+    assert "CLOUDFLARE_API_TOKEN" not in public_web and "secrets." not in public_web
     # The expensive default-vs-legacy rustc A/B remains a manual exact-green
     # SHA experiment in the ONE workflow, never a mandatory PR job.
     assert "- dag-parent-ab" in workflow

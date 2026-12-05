@@ -218,6 +218,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
         }).collect::<Vec<_>>();
         assert_eq!(children.len(),2);
+        let parent_run=parent.describe(WorkflowDescribeOptions::builder().build())
+            .await.unwrap().run_id().to_owned();
+        let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
             .to_json().await.unwrap();
@@ -229,13 +232,16 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(!history_text.contains("web.owner.page_capture_failed"));
         assert!(!history_text.contains("web.owner.site_crawl_failed"));
         assert_eq!(fs::read_dir(&files.archive).unwrap().count(),0);
-        fs::write(&files.history,history).unwrap();
-        let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
-            .env_remove("WEB_OWNER_DATABASE_URL").env_remove("WEB_OWNER_ARCHIVE_ROOT")
-            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
-        assert!(replay.status.success(),"native Web SDK replay failed: {}",
-            String::from_utf8_lossy(&replay.stderr));
-        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"));
+        for history in [validation_history,history] {
+            fs::write(&files.history,history).unwrap();
+            let replay=Command::new(&worker_bin).arg("--replay-history").arg(&files.history)
+                .env_remove("WEB_OWNER_DATABASE_URL").env_remove("WEB_OWNER_ARCHIVE_ROOT")
+                .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+            assert!(replay.status.success(),"native Web SDK replay failed: {}",
+                String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"));
+        }
+        gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
         sql_fixtures.push(run);
     }
     for sql in [

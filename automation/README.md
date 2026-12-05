@@ -158,3 +158,19 @@ cargo run -q --manifest-path app/rust/services/cli_tools/Cargo.toml -- \
   --root . \
   --report-json automation/reports/fact_verifier_parity.rust.json
 ```
+
+### Explicit public Web acceptance (Gate A)
+
+In the existing **ci** workflow, choose `public-web-acceptance` and the
+branch to test, and set `expected_source_sha` to that branch's exact 40-character
+commit SHA. The job rejects a moved source before compiling. It uses disposable
+PostgreSQL and Temporal and the existing native Web and raw registration owners;
+only bounded public HTTPS to example.org is authorized. It does not use a paid
+provider, credentials, an endpoint substitution, or a production database.
+
+The exact ignored test must complete with one test passed and must produce the
+three canonical operation IDs' positive Child/SQL/Replay observations. The
+`public-web-acceptance-<sha>` artifact contains bounded per-operation evidence.
+This is real public-network CI evidence, not deployed-user acceptance. External
+egress failures are visible failures; do not retry an uncertain effect inside the
+owner or mark it accepted. The explicit mode is outside mandatory PR CI.

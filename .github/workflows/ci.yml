@@ -18,8 +18,9 @@ on:
           - site-architect-images
           - dependency-refresh
           - physical-study
+          - public-web-acceptance
       expected_source_sha:
-        description: Exact previously green Draft PR head SHA for a physical study
+        description: Exact source SHA for physical study or public Web acceptance
         required: false
         type: string
       physical_study:
@@ -3058,6 +3059,100 @@ jobs:
             automation/reports/ci_phase_timings.jsonl
             automation/reports/consistency_report.json
           if-no-files-found: ignore
+
+  # Explicit real HTTPS acceptance is outside the mandatory PR gate.
+  # No paid credentials, endpoint override, or production database.
+  public-web-acceptance:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'public-web-acceptance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SQLX_OFFLINE: "true"
+      EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+      INTEGRATION_EFFECT_DAG_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_orchestrator
+      INTEGRATION_PG_EFFECT_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_pg_effects
+      INTEGRATION_WEB_OWNER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_web_fetch
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Require exact explicitly selected source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install native build prerequisites
+        run: bash automation/install_ci_native_tools.sh protoc
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.1"
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+      - name: Provision isolated native catalog directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d -o root -g root -m 0755 /etc/alegria
+          test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
+          echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
+      - name: Compile exact generic parent, PostgreSQL and public Web owners
+        working-directory: app/rust
+        run: |
+          cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins
+          cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch
+      - name: Execute exact public HTTPS and independent raw registration
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/public-web-acceptance.log"
+          (cd app/rust && cargo test --locked -p integration_pg_v3_e2e --features e2e --lib \
+            tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture) 2>&1 | tee "$log"
+          mkdir -p automation/reports
+          python3 - "$log" <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          sys.path.insert(0, "automation")
+          from run_scoped_cargo_feedback import gate_a_fixture_observations
+
+          lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+          if sum(bool(re.fullmatch(r"test result: ok\. 1 passed; 0 failed;.*", line)) for line in lines) != 1:
+              raise SystemExit("public Web acceptance requires exactly one successful native test")
+          markers = [line for line in lines if line.startswith("CI_GATE_A_OPERATION=")]
+          report = gate_a_fixture_observations("pg_effect_v3", markers, successful=True)
+          expected = {
+              "web.public_page.fetch@1": "public_https_native_child_sql_receipt_both_replays",
+              "web.site.crawl@1": "public_https_native_child_sql_receipt_both_replays",
+              "evidence.raw_source.register@1": "verified_archive_registration_sql_receipt_both_replays",
+          }
+          observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
+          for operation, proof in expected.items():
+              if not {proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay"} <= observed.get(operation, set()):
+                  raise SystemExit(f"missing real public Web acceptance proof: {operation}")
+          if set(observed) != set(expected):
+              raise SystemExit("unexpected operation in public Web acceptance")
+          report.update(source_sha=os.environ["GITHUB_SHA"], run_id=os.environ["GITHUB_RUN_ID"],
+                        status="passed_public_https_ci", deployed_user_acceptance=False)
+          Path("automation/reports/public_web_acceptance.json").write_text(
+              json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          print("CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=3 deployed_user_acceptance=false")
+          PY
+      - name: Preserve exact-source public Web acceptance evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: public-web-acceptance-${{ github.sha }}
+          path: automation/reports/public_web_acceptance.json
+          if-no-files-found: error
 
   # Compiler objects can be written only from an accepted main merge.
   # This remains INSIDE the single CI workflow; PRs consume cache read-only.
