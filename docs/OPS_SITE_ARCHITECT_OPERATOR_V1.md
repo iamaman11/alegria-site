@@ -562,3 +562,21 @@ zero paid attempts/receipts. The explicitly authorized ignored positive
 Voyage/Qdrant case retains its real transport, budget and immutable receipt;
 its paid attempt is not automatically executed. No key, endpoint, provider
 or staging mutation was performed in this source cut.
+
+### Gate A — complete immutable native image inventory
+
+The accepted-main-only `site-architect-images` package now covers twelve
+separate exact-source executable images: PG, Orchestrator, Acquisition,
+Semantic, request issuer, source issuer, SEO Steps, Truth, DataForSEO,
+Web, Knowledge Vector and Editorial provider. Manifest revision 3 requires
+the entire ordered inventory, exact source SHA, twelve distinct immutable
+image IDs, archive digest and both GitHub attestations. The old six-image
+manifest is not a complete release and the new importer rejects it. Existing
+installed images/containers are not removed or modified by this source cut.
+The six new images do not advertise unimplemented healthcheck capabilities.
+Publishing continues to use the existing accepted-main `worker-image`
+package (`temporal_worker --publishing-owner`) with its real Cloudflare CLI,
+not a second Publishing implementation. Outbox remains separately packaged.
+This inventory is packaging only: catalog export/installation, owner routes,
+per-owner credentials/roles, activation and live independent Starts still
+require physical acceptance. No image release or deployment is claimed.
