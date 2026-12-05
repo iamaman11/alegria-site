@@ -256,3 +256,15 @@ pointer or additional release files and no success receipt. Both actual native
 Children replay; refusal cases also replay their validation Child. This is
 negative integration evidence only, not a successful deployment or a claim of
 live Publishing acceptance. The production delivery binding is unchanged.
+
+### Native Publishing positive transaction core (Gate A)
+
+The mandatory `publishing_a17_` suite retains the legacy delivery fault
+regression and runs an independent native-core case: two CMS-approved
+revisions, actual canonical PG receipts and immutable releases, the existing
+isolated loopback HTTP delivery port, verification denial and successful
+readback, and explicit restoration of the verified predecessor. The new
+case exercises production transaction functions, not the Temporal Activity
+or a Cloudflare upload; its evidence marker deliberately says `no_temporal`.
+No alternate runtime provider binding is installed. A live provider and
+independent native Temporal success remain separate acceptance prerequisites.

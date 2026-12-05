@@ -117,6 +117,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "paid_discovery_native_snapshot_sql_child_both_replays",
     "real_paid_vector_sql_child_both_replays",
     "admitted_delivery_unavailable_no_external_attempt_both_replays",
+    "native_core_sql_files_loopback_http_no_temporal",
 })
 # The existing native test suites each run a distinct set of positive and
 # negative fixtures. Count the paired observations, not the number of Rust

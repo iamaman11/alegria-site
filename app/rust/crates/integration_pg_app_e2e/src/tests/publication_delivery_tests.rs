@@ -746,3 +746,265 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
     server.abort();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+ 
+// Positive checks of the very same native transaction core invoked by the
+// Temporal Publishing owner. Only the existing narrow delivery port is
+// controlled: real PG, canonical CMS receipts, immutable files and actual
+// loopback HTTP reads. No production transport override or live acceptance.
+#[cfg(all(feature = "e2e", unix))]
+#[tokio::test]
+#[serial]
+async fn publishing_a17_native_core_delivery_verification_and_rollback() {
+    use editorial_core::cms_review_contracts::{
+        cms_document_id, CheckCmsReviewDecision, CmsApprovedRevisionV1,
+        CmsDecisionCheckInputV1, CmsDecisionReceiptV1, CmsReviewRequestV1,
+        CmsRevisionIdentityV1,
+    };
+    use editorial_core::operation_owner_schema_json::cms_revision_hash;
+    use editorial_core::owner_pure_operations::{
+        EditorialContractEvidenceV1, EditorialDraftInputV1, NormalizeEditorialDraft,
+    };
+    use editorial_core::publishing_contracts::{
+        PreviewAssessmentV1, PreviewStatusV1, PublishingFailureV1,
+        ReleaseCheckInputV1, ReleaseDeliverInputV1, ReleaseVerifyInputV1,
+        ReleaseRollbackInputV1, ReleaseVerificationV1,
+    };
+    use infrastructure::adapters::sqlx_seo_cms_adapter::{
+        deliver_native_publishing_release, materialize_publishing_candidate,
+        record_native_publishing_admission_in_tx, rollback_native_publishing_release,
+        verify_and_finalize_native_publishing_release,
+    };
+    use infrastructure::adapters::static_site_builder_adapter::render_native_publishing_candidate_in_tx;
+    use operation_protocol::{owner_content_hash, OwnerPureOperation};
+    use serde_json::{json, Value};
+    use std::sync::atomic::Ordering;
+    const TENANT: &str = "native-publishing-tenant";
+    const CONTEXT: &str = "native-publishing-context";
+    const PAGE: &str = "native-publishing-page";
+    const ORIGIN: &str = "https://staging.alegria.by";
+
+    let pg = PostgresHarness::start().await.unwrap();
+    for migration in [
+        include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
+        include_str!("../../../../../db/migrations/20261125_0018_pg_generic_owner_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0019_qdrant_generic_owner_v3.sql"),
+        include_str!("../../../../../db/migrations/20261125_0020_operation_dag_run_governance_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0021_pg_vector_projection_v1.sql"),
+        include_str!("../../../../../db/migrations/20261125_0022_pg_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261125_0023_qdrant_owner_v2_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0001_dataforseo_owner_v1_admission.sql"),
+        include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
+        include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
+        include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql"),
+        include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0003_manual_editorial_native_task_ownership.sql"),
+        include_str!("../../../../../db/migrations/20261203_0004_manual_editorial_native_completion.sql"),
+        include_str!("../../../../../db/migrations/20261203_0005_manual_editorial_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
+        include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
+        include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
+        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
+        include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
+        include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+    let pool = &pg.pool;
+    sqlx::raw_sql(r#"
+        INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+            VALUES ('native-publishing-context','ZZ','tourist','BY');
+        INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
+            VALUES ('native-publishing-context','native-publishing-tenant');
+        INSERT INTO site.site_scopes(scope_signature,locale,context_key)
+            VALUES ('native-publishing-scope','en','native-publishing-context');
+        INSERT INTO site.page_blueprints(blueprint_key,page_type_key,dominant_intent)
+            VALUES ('native-publishing-blueprint','country_hub_page','informational');
+        INSERT INTO site.page_nodes(page_node_key,scope_signature,blueprint_key,page_type_key,
+            dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
+            VALUES ('native-publishing-page','native-publishing-scope','native-publishing-blueprint',
+                'country_hub_page','informational','review','/review/','draft_ready');
+        INSERT INTO site.page_briefs(page_brief_key,page_node_key,blueprint_key,title,meta_description,status,required_sections)
+            VALUES ('native-publishing-brief','native-publishing-page','native-publishing-blueprint',
+                'Review','Terms','ready','["overview"]');
+    "#).execute(pool).await.unwrap();
+
+    let root = std::env::temp_dir().join(format!("alegria-native-publishing-{}", Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    struct ReleaseRoot(std::path::PathBuf);
+    impl Drop for ReleaseRoot {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root_guard = ReleaseRoot(root);
+    let root = &root_guard.0;
+    let _env = env_overrides::EnvOverrideGuard::apply([
+        ("SEO_STATIC_OUTPUT_DIR".into(), root.join("public").to_str().unwrap().into()),
+        ("SEO_STATIC_RELEASE_ROOT".into(), root.to_str().unwrap().into()),
+        ("SEO_STATIC_BASE_URL".into(), ORIGIN.into()),
+    ]);
+    let (delivery, server) = publication_http_fixture::start().await;
+    let mut previous: Option<ReleaseVerificationV1> = None;
+    let mut latest = None;
+    for ordinal in 1..=2 {
+        let draft_key = format!("native-publishing-draft-{ordinal}");
+        let revision_id = format!("native-publishing-revision-{ordinal}");
+        let body = format!("Native release number {ordinal}");
+        let markdown = format!("# Review\n\n## Coverage\n\n{body}\n");
+        let truth_ref = format!("truth-{ordinal}");
+        let draft: EditorialDraftInputV1 = serde_json::from_value(json!({
+            "page_node_key":PAGE,"draft_key":draft_key,"title":"Review","meta_description":"Terms",
+            "draft":{"body_markdown":markdown,"locale":"en","truth_snapshot_ref":truth_ref,
+                "schema_markup_json":"{\"@type\":\"Article\"}",
+                "sections":[{"role":"overview","heading":"Coverage","body_markdown":body,
+                    "support_refs":[],"required":true}],
+                "expected_required_sections":["overview"],
+                "blocks":[{"role":"overview","block_type":"prose","heading":"Coverage",
+                    "markdown":body,"support_refs":[],"required":true}],
+                "claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}
+        })).unwrap();
+        let normalized = NormalizeEditorialDraft::evaluate(&draft).unwrap();
+        let normalized_json = serde_json::to_value(&normalized).unwrap();
+        sqlx::query("INSERT INTO site.page_drafts(page_draft_key,page_node_key,page_brief_key,
+            draft_revision,body_markdown,truth_snapshot_ref,qa_verdict,traceability_manifest,
+            normalized_editorial_revision,qa_blockers)
+            VALUES($1,$2,'native-publishing-brief',$3,$4,$5,'publish_ready',$6,$7,$8)")
+            .bind(&draft_key).bind(PAGE).bind(ordinal).bind(&markdown).bind(&truth_ref)
+            .bind(json!({"content_blocks":[{"section_role":"overview","block_type":"prose",
+                "heading":"Coverage","markdown":body,"support_refs":[],"required":true}],
+                "claim_ledger":[],"traceability_entries":[],
+                "schema_markup_json":"{\"@type\":\"Article\"}","faq_json":"[]","llm_provider_key":"manual"}))
+            .bind(&normalized_json)
+            .bind(json!({"blocking_reasons":[],"blockers":[],"required_next_action":"request_human_review"}))
+            .execute(pool).await.unwrap();
+        // Exercise the existing private CMS transaction functions to obtain
+        // real immutable prerequisites. They are not user or Temporal Starts.
+        let candidate = CmsRevisionIdentityV1 {
+            page_node_key: PAGE.into(), revision_id: revision_id.clone(),
+            draft_key: draft_key.clone(), revision_hash: cms_revision_hash(&normalized).unwrap(),
+        };
+        let request_key = owner_content_hash(format!("native-request-{ordinal}").as_bytes());
+        let request: CmsReviewRequestV1 = serde_json::from_value(sqlx::query_scalar::<_,Value>(
+            "SELECT pipeline.record_cms_review_request_v1($1,$2,$3,$4,$5,$6,$7)")
+            .bind(TENANT).bind(CONTEXT).bind(&request_key)
+            .bind(serde_json::to_value(&candidate).unwrap()).bind(&normalized_json)
+            .bind(json!({"page_node_key":PAGE,"revision_id":revision_id,
+                "status":"conditionally_eligible","evidence_basis":"caller_supplied","issues":[]}))
+            .bind(cms_document_id(PAGE)).fetch_one(pool).await.unwrap()).unwrap();
+        let decision_input: CmsDecisionCheckInputV1 = serde_json::from_value(json!({
+            "request":request,"decision":{"request_key":request.request_key,"candidate":request.candidate,
+                "actor_role":"seo_editor","decision":"approved","reason":"checked","source":"cms"}
+        })).unwrap();
+        let checked = CheckCmsReviewDecision::evaluate(&decision_input).unwrap();
+        let decision: CmsDecisionReceiptV1 = serde_json::from_value(sqlx::query_scalar::<_,Value>(
+            "SELECT pipeline.record_cms_review_decision_v1($1,$2,$3,$4,$5,$6)")
+            .bind(TENANT).bind(CONTEXT)
+            .bind(owner_content_hash(format!("native-decision-{ordinal}").as_bytes()))
+            .bind("isolated-editor").bind(serde_json::to_value(&checked).unwrap())
+            .bind("resolved").fetch_one(pool).await.unwrap()).unwrap();
+        let approved = CmsApprovedRevisionV1 { revision: normalized, decision };
+        let mut tx = pool.begin().await.unwrap();
+        let rendered = render_native_publishing_candidate_in_tx(
+            &mut tx, TENANT, CONTEXT, ORIGIN, &approved).await.unwrap();
+        tx.commit().await.unwrap();
+        let artifact = materialize_publishing_candidate(root, &rendered).unwrap();
+        let preview = PreviewAssessmentV1 {
+            candidate_hash: artifact.candidate_hash.clone(),
+            materialization_key: artifact.materialization_key.clone(),
+            status: PreviewStatusV1::ConditionallyReady,
+            evidence_basis: EditorialContractEvidenceV1::CallerSupplied,
+            diagnostics: Vec::new(),
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let admission = record_native_publishing_admission_in_tx(
+            &mut tx, TENANT, CONTEXT, ORIGIN, root,
+            &ReleaseCheckInputV1 { approved, artifact: artifact.clone(), preview }).await.unwrap();
+        tx.commit().await.unwrap();
+        let input = ReleaseDeliverInputV1 { admission, artifact: artifact.clone() };
+
+        // Delivery acknowledges a deployed release, not verified or
+        // finalized CMS state. Repetition must not upload another time.
+        let deliver_run = Uuid::new_v4();
+        let receipt = deliver_native_publishing_release(
+            pool, TENANT, CONTEXT, ORIGIN, root, deliver_run, &input, &delivery).await.unwrap();
+        assert_eq!(receipt.admission, input.admission);
+        assert_eq!(delivery.deployments.load(Ordering::SeqCst), ordinal as usize);
+        assert_eq!(std::fs::read_link(root.join("public")).unwrap(), root.join(&receipt.release_key));
+        let stored: Value = sqlx::query_scalar(
+            "SELECT result_payload FROM pipeline.publishing_delivery_receipts_v1 WHERE delivery_key=$1")
+            .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
+        assert_eq!(stored, serde_json::to_value(&receipt).unwrap());
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
+            .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
+        assert_eq!(count,0);
+        let repeated = deliver_native_publishing_release(
+            pool, TENANT, CONTEXT, ORIGIN, root, Uuid::new_v4(), &input, &delivery).await.unwrap();
+        assert_eq!(receipt,repeated);
+        assert_eq!(delivery.deployments.load(Ordering::SeqCst), ordinal as usize);
+        assert!(delivery.read_page("/review/").await.contains(&body));
+
+        // New independent verification input and run. Failed public HTTP
+        // readback must not commit verification or canonical publication.
+        let verify = ReleaseVerifyInputV1 { delivery: receipt.clone(), artifact };
+        delivery.set_fault(publication_http_fixture::Fault::Readback);
+        let rejected = verify_and_finalize_native_publishing_release(
+            pool,TENANT,CONTEXT,ORIGIN,root,&Uuid::new_v4().to_string(),&verify,&delivery).await;
+        assert_eq!(rejected.unwrap_err(), PublishingFailureV1::ReadbackMismatch);
+        let missing: (i64,i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1),
+                    (SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1)")
+            .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
+        assert_eq!(missing,(0,0));
+        let proof = verify_and_finalize_native_publishing_release(
+            pool,TENANT,CONTEXT,ORIGIN,root,&Uuid::new_v4().to_string(),&verify,&delivery).await.unwrap();
+        let stored: Value = sqlx::query_scalar(
+            "SELECT result_payload FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1")
+            .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
+        assert_eq!(stored,serde_json::to_value(&proof).unwrap());
+        let current: (String,String) = sqlx::query_as(
+            "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
+            .bind(PAGE).fetch_one(pool).await.unwrap();
+        assert_eq!(current,(revision_id,"published".into()));
+        assert!(!root.join(".alegria-pending-publication.json").exists());
+        assert_eq!(delivery.deployments.load(Ordering::SeqCst), ordinal as usize);
+        if ordinal==1 { previous=Some(proof); } else { latest=Some(receipt); }
+    }
+    let previous = previous.unwrap();
+    let rollback = ReleaseRollbackInputV1 { delivery: latest.unwrap(), previous: previous.clone() };
+    let receipt = rollback_native_publishing_release(
+        pool,TENANT,CONTEXT,ORIGIN,root,&Uuid::new_v4().to_string(),&rollback,&delivery).await.unwrap();
+    assert_eq!(receipt.restored,previous.release);
+    assert_eq!(receipt.superseded_delivery_key,rollback.delivery.delivery_key);
+    assert_eq!(std::fs::read_link(root.join("public")).unwrap(),root.join(&receipt.restored.release_key));
+    assert!(delivery.read_page("/review/").await.contains("Native release number 1"));
+    let stored: Value = sqlx::query_scalar(
+        "SELECT result_payload FROM pipeline.publishing_rollback_receipts_v1 WHERE delivery_key=$1")
+        .bind(&rollback.delivery.delivery_key).fetch_one(pool).await.unwrap();
+    assert_eq!(stored,serde_json::to_value(&receipt).unwrap());
+    let state: (String,String) = sqlx::query_as(
+        "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
+        .bind(PAGE).fetch_one(pool).await.unwrap();
+    assert_eq!(state,("native-publishing-revision-1".into(),"published".into()));
+    assert_eq!(delivery.deployments.load(Ordering::SeqCst),3);
+    let counts: (i64,i64,i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM pipeline.publishing_delivery_receipts_v1),
+                (SELECT count(*) FROM pipeline.publishing_finalizations_v1),
+                (SELECT count(*) FROM pipeline.publishing_rollback_receipts_v1)")
+        .fetch_one(pool).await.unwrap();
+    assert_eq!(counts,(2,2,1));
+    let outbox: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1
+            AND event_type IN ('seo_page_published','seo_page_rolled_back')")
+        .bind(PAGE).fetch_one(pool).await.unwrap();
+    assert_eq!(outbox,3);
+    assert!(!root.join(".alegria-pending-publication.json").exists());
+    server.abort();
+    for op in ["publishing.release.deliver@1","publishing.release.verify@1","publishing.release.rollback@1"] {
+        eprintln!("CI_GATE_A_OPERATION={op} evidence=native_core_sql_files_loopback_http_no_temporal");
+    }
+}
