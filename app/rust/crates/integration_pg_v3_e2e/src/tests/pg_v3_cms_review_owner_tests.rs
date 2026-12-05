@@ -28,7 +28,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     use editorial_core::publishing_contracts::{
         RenderPublishingCandidate, MaterializePublishingArtifact, CheckPublishingRelease,
         RenderedCandidateV1, ReleaseArtifactV1, ReleaseAdmissionV1, PreviewAssessmentV1,
-        PreviewStatusV1,
+        PreviewStatusV1, DeliverPublishingRelease, VerifyPublishingRelease,
+        RollbackPublishingRelease, DeliveryReceiptV1, ReleaseVerificationV1,
+        VerifiedReleaseV1, PublicFileObservationV1,
     };
     use editorial_core::operation_owner_schema_json::{publishing_effect_contracts,publishing_effect_owner_schemas};
     use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
@@ -302,8 +304,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
-    // Only the three non-public effects are started below. The disposable
-    // trusted runtime DSN is a fixture, not a production role grant.
+    // Positive non-public effects and negative delivery/readback/rollback
+    // Starts use the exact production binary. No external provider secrets,
+    // test mode or alternate delivery script is permitted in this fixture.
     let publishing_worker=|owner:&str| ChildGuard {child:Command::new(&publishing_bin)
         .args(["--publishing-owner",owner])
         .env("ALEGRIA_ENABLE_PUBLISHING_OWNER_V1","true")
@@ -311,6 +314,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("DATABASE_URL",&pg.database_url)
         .env("SEO_STATIC_RELEASE_ROOT",&files.release_root)
         .env("SEO_STATIC_BASE_URL","https://staging.alegria.by")
+        .env("SEO_STATIC_OUTPUT_DIR",files.release_root.join("public"))
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env_remove("SEO_STATIC_DEPLOY_SCRIPT")
+        .env_remove("SEO_STATIC_PUBLISH_BACKEND")
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url)
@@ -326,9 +334,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let mut approved:Option<CmsApprovedRevisionV1>=None;
     let mut rendered:Option<RenderedCandidateV1>=None;
     let mut materialized:Option<ReleaseArtifactV1>=None;
+    let mut admission:Option<ReleaseAdmissionV1>=None;
     // Each case has a fresh canonical business run and one exact owner
     // Child. Earlier outputs are simply caller-supplied typed data here.
-    for case in 0..10 {
+    for case in 0..16 {
+        let granted = !matches!(case,7|11|13|15);
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
             0=>(RequestCmsReview::contract(),BTreeMap::from([
                 ("revision".into(),revision_bytes.clone()),
@@ -376,6 +386,54 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     ("artifact".into(),serde_json::to_vec(artifact).unwrap()),
                     ("preview".into(),serde_json::to_vec(&preview).unwrap()),
                 ]))
+            },
+            // Exact typed payloads are necessary, not sufficient authority.
+            // Each pair tests a granted Start with a forged durable receipt,
+            // then the same operation without an independent grant.
+            10|11=>{
+                let mut forged=admission.clone().unwrap();
+                forged.admission_key="1".repeat(64);
+                (DeliverPublishingRelease::contract(),BTreeMap::from([
+                    ("admission".into(),serde_json::to_vec(&forged).unwrap()),
+                    ("artifact".into(),serde_json::to_vec(materialized.as_ref().unwrap()).unwrap()),
+                ]))
+            },
+            12|13|14|15=>{
+                let admitted=admission.clone().unwrap();
+                let forged=DeliveryReceiptV1{
+                    delivery_key:"2".repeat(64),admission:admitted.clone(),
+                    release_key:format!("release-{}-published","2".repeat(64)),
+                    activated_at:admitted.checked_at.clone(),
+                };
+                if case<14 {
+                    (VerifyPublishingRelease::contract(),BTreeMap::from([
+                        ("delivery".into(),serde_json::to_vec(&forged).unwrap()),
+                        ("artifact".into(),serde_json::to_vec(materialized.as_ref().unwrap()).unwrap()),
+                    ]))
+                } else {
+                    let artifact=materialized.as_ref().unwrap();
+                    let previous=ReleaseVerificationV1{
+                        delivery_key:"3".repeat(64),
+                        release:VerifiedReleaseV1{
+                            release_key:format!("release-{}-published","3".repeat(64)),
+                            scope_signature:admitted.scope_signature.clone(),
+                            revision:admitted.revision.clone(),
+                            candidate_hash:admitted.candidate_hash.clone(),
+                            verification_key:"4".repeat(64),
+                            verified_at:admitted.checked_at.clone(),
+                        },
+                        observations:artifact.candidate.files.iter()
+                            .filter(|file|file.relative_path!="alegria-static-manifest.json")
+                            .map(|file|PublicFileObservationV1{
+                                relative_path:file.relative_path.clone(),content_hash:file.content_hash.clone(),
+                                byte_len:file.content.len() as u64,http_status:200,
+                            }).collect(),
+                    };
+                    (RollbackPublishingRelease::contract(),BTreeMap::from([
+                        ("delivery".into(),serde_json::to_vec(&forged).unwrap()),
+                        ("previous".into(),serde_json::to_vec(&previous).unwrap()),
+                    ]))
+                }
             },
             _=>{
                 let mut receipt=decision.clone().unwrap();
@@ -433,7 +491,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
             .execute(&business_pg).await.unwrap();
         let request_id=Uuid::new_v4();let event_id=Uuid::new_v4();let nonce=Uuid::new_v4();
-        if case!=7 {
+        if granted {
             let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1{
                 schema_revision:operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
                 plan_hash:run.plan.hash.clone(),
@@ -486,7 +544,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
             .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
             .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pg).await.unwrap();
-        if case!=7 {
+        if granted {
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
                 .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
                 .fetch_one(&start_pg).await.unwrap());
@@ -567,6 +625,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     let stored:serde_json::Value=sqlx::query_scalar("SELECT result_payload FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$1")
                         .bind(&value.admission_key).fetch_one(&pg.pool).await.unwrap();
                     assert_eq!(stored,serde_json::to_value(&value).unwrap());
+                    admission=Some(value);
                 },
                 _=>unreachable!(),
             }
@@ -577,6 +636,20 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,if case<6 {1} else {0});
+            if case>=10 {
+                // A granted run must reach the durable owner attempt.
+                // An ungranted run must never obtain an effect permit.
+                let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(attempts,if granted {1} else {0});
+                assert!(!files.release_root.join("public").exists());
+                let counts:(i64,i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1),
+                     (SELECT count(*) FROM pipeline.publishing_verification_receipts_v1),
+                     (SELECT count(*) FROM pipeline.publishing_rollback_attempts_v1)")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts,(0,0,0));
+            }
         }
         fs::write(&files.history,history).unwrap();
         let mut replay_command=Command::new(if publishing {&publishing_bin} else {&worker_bin});
@@ -609,6 +682,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .fetch_one(&pg.pool).await.unwrap();
     assert_eq!(publishing_counts,(3,1,0));
     assert!(sqlx::query("SELECT * FROM pipeline.publishing_owner_results_v1").fetch_all(&pool_for(publishing_writer)).await.is_err());
+    eprintln!("CI_TEMPORAL_PUBLISHING_EXTERNAL_EFFECTS_FORGED_OR_UNGRANTED_DENIED=PASS");
     eprintln!("CI_TEMPORAL_PUBLISHING_INDEPENDENT_RENDER_MATERIALIZE_CHECK=PASS");
     eprintln!("CI_TEMPORAL_PG_CMS_INDEPENDENT_REVIEW_SELECTION=PASS");
 }

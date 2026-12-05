@@ -809,7 +809,6 @@ pub async fn deliver_native_publishing_release(
     {
         return Err(F::AuthorityMissing);
     }
-    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
     let journal_path = pending_publication_path(ReleasePath::new(&public))
         .map_err(|_| F::StorageUnavailable)?;
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
@@ -848,6 +847,7 @@ pub async fn deliver_native_publishing_release(
     }
     // Reject invalid storage/layout before reserving an external effect.
     native_deployed_release_files(release_root, &input.artifact, origin, &run_id.to_string())?;
+    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
     let (key, newly_reserved): (String, bool) = sqlx::query_as(
         "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)",
     ).bind(tenant).bind(context).bind(origin).bind(Json(&input.admission)).bind(run_id)
@@ -1012,7 +1012,6 @@ pub async fn rollback_native_publishing_release(
 ) -> Result<seo_steps::publishing_operations::RollbackReceiptV1,
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::{PublishingFailureV1 as F, RollbackReceiptV1};
-    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
     let public = ReleasePathBuf::from(std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?);
     let path = pending_publication_path(&public).map_err(|_| F::StorageUnavailable)?;
     let current = release_root.join(native_release_key(&input.delivery.delivery_key)?);
@@ -1020,6 +1019,7 @@ pub async fn rollback_native_publishing_release(
     let identity = &input.delivery.admission.revision;
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
     prepare_native_publishing_rollback_in_tx(&mut tx, tenant, context, origin, release_root, input).await?;
+    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {
             let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
