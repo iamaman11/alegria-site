@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use anyhow::{ensure, Context, Result};
-use operation_protocol::{OperationRef, OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4};
+use operation_protocol::{
+    OperationRef, OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4,
+};
 use seo_steps::publishing_operations::{
     publishing_start_source_bytes, PreparedPublishingEffectV1, PublishingEffectOutputV1,
     PublishingFailureV1 as F, PublishingStartAuthorityV1,
@@ -54,21 +56,37 @@ pub struct PublishingOwnerAdapter {
 
 impl PublishingOwnerAdapter {
     pub async fn from_env() -> Result<Self> {
-        let root = PathBuf::from(std::env::var_os("SEO_STATIC_RELEASE_ROOT").context("release root required")?);
+        let root = PathBuf::from(
+            std::env::var_os("SEO_STATIC_RELEASE_ROOT").context("release root required")?,
+        );
         let root_meta = std::fs::symlink_metadata(&root)?;
-        ensure!(root.is_absolute() && root_meta.is_dir() && !root_meta.file_type().is_symlink(), "invalid immutable release root");
+        ensure!(
+            root.is_absolute() && root_meta.is_dir() && !root_meta.file_type().is_symlink(),
+            "invalid immutable release root"
+        );
         let origin = std::env::var("SEO_STATIC_BASE_URL")?;
-        let path = PathBuf::from(std::env::var_os("PUBLISHING_AUTHORITY_DATABASE_URL_FILE")
-            .context("independent authority DSN file required")?);
+        let path = PathBuf::from(
+            std::env::var_os("PUBLISHING_AUTHORITY_DATABASE_URL_FILE")
+                .context("independent authority DSN file required")?,
+        );
         use std::os::unix::fs::PermissionsExt;
         let meta = std::fs::symlink_metadata(&path)?;
-        ensure!(meta.is_file() && !meta.file_type().is_symlink()
-            && meta.permissions().mode() & 0o077 == 0 && meta.len() <= 16384,
-            "Publishing authority DSN file must be private");
+        ensure!(
+            meta.is_file()
+                && !meta.file_type().is_symlink()
+                && meta.permissions().mode() & 0o077 == 0
+                && meta.len() <= 16384,
+            "Publishing authority DSN file must be private"
+        );
         let dsn = std::fs::read_to_string(path).context("read Publishing authority DSN")?;
-        let dsn = dsn.trim_end_matches(['\r','\n']);
-        ensure!(!dsn.is_empty() && dsn.trim() == dsn && !dsn.contains(['\r','\n']), "malformed Publishing authority DSN");
-        let authority_pool = PgPool::connect(dsn).await.map_err(|_| anyhow::anyhow!("Publishing authority database unavailable"))?;
+        let dsn = dsn.trim_end_matches(['\r', '\n']);
+        ensure!(
+            !dsn.is_empty() && dsn.trim() == dsn && !dsn.contains(['\r', '\n']),
+            "malformed Publishing authority DSN"
+        );
+        let authority_pool = PgPool::connect(dsn)
+            .await
+            .map_err(|_| anyhow::anyhow!("Publishing authority database unavailable"))?;
         // Do not call a private helper through the restricted LOGIN. Inspect
         // its role and narrow executable privileges through pg_catalog.
         let rights: bool = sqlx::query_scalar(
@@ -83,13 +101,29 @@ impl PublishingOwnerAdapter {
               AND NOT has_any_column_privilege(current_user,'pipeline.cms_review_receipts_v1','SELECT')
               AND NOT has_function_privilege(current_user,'pipeline.require_publishing_start_v1(uuid,text,bytea,text,jsonb)','EXECUTE')",
         ).fetch_one(&authority_pool).await?;
-        ensure!(rights,"restricted Publishing authority role not provisioned");
+        ensure!(
+            rights,
+            "restricted Publishing authority role not provisioned"
+        );
         let runtime_pool = PgPool::connect(&std::env::var("DATABASE_URL")?)
-            .await.map_err(|_| anyhow::anyhow!("Publishing runtime database unavailable"))?;
-        let authority_login: String = sqlx::query_scalar("SELECT session_user::text").fetch_one(&authority_pool).await?;
-        let runtime_login: String = sqlx::query_scalar("SELECT session_user::text").fetch_one(&runtime_pool).await?;
-        ensure!(authority_login != runtime_login,"Publishing authority must be separate from trusted runtime");
-        Ok(Self { authority_pool, runtime_pool, root, origin })
+            .await
+            .map_err(|_| anyhow::anyhow!("Publishing runtime database unavailable"))?;
+        let authority_login: String = sqlx::query_scalar("SELECT session_user::text")
+            .fetch_one(&authority_pool)
+            .await?;
+        let runtime_login: String = sqlx::query_scalar("SELECT session_user::text")
+            .fetch_one(&runtime_pool)
+            .await?;
+        ensure!(
+            authority_login != runtime_login,
+            "Publishing authority must be separate from trusted runtime"
+        );
+        Ok(Self {
+            authority_pool,
+            runtime_pool,
+            root,
+            origin,
+        })
     }
 
     pub async fn begin(
@@ -103,23 +137,43 @@ impl PublishingOwnerAdapter {
         let checked = &invocation.checked_dispatch;
         let mut tx = self.authority_pool.begin().await.map_err(sql_error)?;
         let (Json(authority), permit, stored, digest): (
-            Json<PublishingStartAuthorityV1>, Option<Uuid>, Option<Vec<u8>>, Option<String>,
-        ) = sqlx::query_as("SELECT * FROM pipeline.begin_publishing_owner_v1($1,$2,$3,$4,$5,$6,$7)")
-            .bind(run).bind(&invocation.parent.run_id).bind(&execution.run_id)
-            .bind(&checked.execution_key).bind(parent_start_bytes)
-            .bind(checked.operation.id.as_str()).bind(Json(sources))
-            .fetch_one(&mut *tx).await.map_err(sql_error)?;
+            Json<PublishingStartAuthorityV1>,
+            Option<Uuid>,
+            Option<Vec<u8>>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT * FROM pipeline.begin_publishing_owner_v1($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(run)
+        .bind(&invocation.parent.run_id)
+        .bind(&execution.run_id)
+        .bind(&checked.execution_key)
+        .bind(parent_start_bytes)
+        .bind(checked.operation.id.as_str())
+        .bind(Json(sources))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(sql_error)?;
         authority.verify(invocation)?;
         let decision = match (permit, stored, digest) {
-            (Some(permit), None, None) if !permit.is_nil() => PublishingOwnerDecision::First(authority, permit),
+            (Some(permit), None, None) if !permit.is_nil() => {
+                PublishingOwnerDecision::First(authority, permit)
+            }
             (None, Some(bytes), Some(expected)) => {
-                let actual: String = sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-                    .bind(&bytes).fetch_one(&mut *tx).await.map_err(sql_error)?;
-                if actual != expected { return Err(F::ContentMismatch.into()); }
-                let result = serde_json::from_slice::<OwnerResultV1>(&bytes).map_err(|_| F::ContentMismatch)?;
+                let actual: String =
+                    sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                        .bind(&bytes)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(sql_error)?;
+                if actual != expected {
+                    return Err(F::ContentMismatch.into());
+                }
+                let result = serde_json::from_slice::<OwnerResultV1>(&bytes)
+                    .map_err(|_| F::ContentMismatch)?;
                 PublishingOwnerDecision::Confirmed(Box::new(result))
             }
-            (None,None,None) => PublishingOwnerDecision::Uncertain,
+            (None, None, None) => PublishingOwnerDecision::Uncertain,
             _ => return Err(F::IdentityMismatch.into()),
         };
         tx.commit().await.map_err(sql_error)?;
@@ -139,16 +193,29 @@ impl PublishingOwnerAdapter {
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;
             let output = execute_native_publishing_admission_in_tx(
-                &mut tx, &authority.tenant_id, &authority.context_key, &self.origin, &self.root, prepared,
-            ).await?;
+                &mut tx,
+                &authority.tenant_id,
+                &authority.context_key,
+                &self.origin,
+                &self.root,
+                prepared,
+            )
+            .await?;
             output.encode(operation)?;
             tx.commit().await.map_err(sql_error)?;
             output
         } else {
             execute_native_publication_runtime(
-                &self.runtime_pool, &authority.tenant_id, &authority.context_key, &self.origin,
-                &self.root, run, prepared, &CloudflareStaticDelivery,
-            ).await?
+                &self.runtime_pool,
+                &authority.tenant_id,
+                &authority.context_key,
+                &self.origin,
+                &self.root,
+                run,
+                prepared,
+                &CloudflareStaticDelivery,
+            )
+            .await?
         };
         Ok(output)
     }
@@ -162,12 +229,24 @@ impl PublishingOwnerAdapter {
     ) -> Result<(), PublishingOwnerError> {
         let bytes = serde_json::to_vec(result).map_err(|_| F::ContentMismatch)?;
         let mut tx = self.authority_pool.begin().await.map_err(sql_error)?;
-        let expected: String = sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(&bytes).fetch_one(&mut *tx).await.map_err(sql_error)?;
-        let actual: String = sqlx::query_scalar("SELECT pipeline.confirm_publishing_owner_v1($1,$2,$3,$4)")
-            .bind(run).bind(execution_key).bind(permit).bind(bytes)
-            .fetch_one(&mut *tx).await.map_err(sql_error)?;
-        if actual != expected { return Err(F::ContentMismatch.into()); }
+        let expected: String =
+            sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                .bind(&bytes)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        let actual: String =
+            sqlx::query_scalar("SELECT pipeline.confirm_publishing_owner_v1($1,$2,$3,$4)")
+                .bind(run)
+                .bind(execution_key)
+                .bind(permit)
+                .bind(bytes)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        if actual != expected {
+            return Err(F::ContentMismatch.into());
+        }
         tx.commit().await.map_err(sql_error)?;
         Ok(())
     }

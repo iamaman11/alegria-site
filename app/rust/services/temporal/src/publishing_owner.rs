@@ -13,8 +13,7 @@ use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
     PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::publishing_operations::{
     prepare_publishing_effect_invocation, publishing_effect_contracts,
