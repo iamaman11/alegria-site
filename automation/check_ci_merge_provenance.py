@@ -259,7 +259,8 @@ class MainMergeProvenanceTests(unittest.TestCase):
                 self.assertIn("neither selected shards", message)
         for skipped in ("rust-graph-e2e (graph)", "rust-qdrant-e2e (qdrant_knowledge)",
                         "rust-pg-app-e2e (pg_app_truth)", "rust-temporal-v3-e2e (temporal_pure)",
-                        "rust-pg-e2e (verify_d)", "rust-truth-e2e (truth_certification)"):
+                        *(f"rust-pg-e2e ({shard})" for shard in E2E_RUNNER_PARTITIONS["rust-pg-e2e"]),
+                        "rust-truth-e2e (truth_certification)"):
             with self.subTest(skipped=skipped):
                 ok, message, _ = execute_gate(skipped_job=skipped)
                 self.assertFalse(ok)

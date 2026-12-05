@@ -469,6 +469,8 @@ def check() -> None:
     assert "actual !== expected" in optional_pg_ab
     assert "head_sha: expected, event: 'pull_request'" in optional_pg_ab
     assert "fullRunMarkers.every(name => completedJobs.has(name))" in optional_pg_ab
+    assert "from ci_impact import E2E_PG_SHARDS" in optional_pg_ab
+    assert "...pgShards.map(name => 'rust-pg-e2e (' + name + ')')" in optional_pg_ab
     assert "'rust-qdrant-temporal-legacy-e2e (temporal_qdrant)'" in optional_pg_ab
     assert "'CI', 'impact', 'verify'" in optional_pg_ab
     assert "result.total_count !== result.jobs.length" in optional_pg_ab
@@ -700,16 +702,16 @@ def check() -> None:
     assert 'name: rust-e2e-qdrant-effects-${{ github.sha }}' not in runner_blocks['rust-qdrant-e2e']
     assert "if: matrix.shard == 'pg_temporal'" in runner_blocks["rust-pg-e2e"]
     assert "if: matrix.shard != 'pg_temporal'" in runner_blocks["rust-pg-e2e"]
-    # verify_d now executes a real native operator CLI: both PG shards must
+    # PG effect shards execute a real native operator CLI: all PG shards must
     # authenticate and install the independently compiled PG V3 binary, never
     # silently run with only the test executable or rebuild on the runner.
     pg_runner = runner_blocks["rust-pg-e2e"]
     assert pg_runner.count("name: rust-e2e-v3-${{ github.sha }}") == 1
     assert pg_runner.count('--kind v3 --source-sha "$GITHUB_SHA"') == 1
     # The reviewed PG-to-Acquisition composition also installs the same
-    # independently compiled Acquisition artifact for verify_d only.
+    # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
-    # on verify_d. Authenticate its bundle before any native owner test.
+    # on the effect shards. Authenticate its bundle before any native owner test.
     assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 8
     assert pg_runner.count('name: rust-e2e-legacy-${{ github.sha }}') == 1
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1

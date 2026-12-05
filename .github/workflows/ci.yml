@@ -1408,9 +1408,19 @@ jobs:
             if (!accepted.length) {
               throw new Error('No previously successful PR CI run for exact source SHA');
             }
+            // Use the partition owned by the exact checked-out study source.
+            const pgShards = JSON.parse(execFileSync('python3', ['-c',
+              "import sys,json; sys.path.insert(0,'automation'); from ci_impact import E2E_PG_SHARDS; print(json.dumps(E2E_PG_SHARDS))"
+            ], { encoding: 'utf8' }));
+            if (!Array.isArray(pgShards) || !pgShards.length ||
+                new Set(pgShards).size !== pgShards.length ||
+                pgShards.some(name => typeof name !== 'string' || !/^[a-z][a-z0-9_]*$/.test(name))) {
+              throw new Error('Invalid exact-source PG study shard inventory');
+            }
             const fullRunMarkers = [
               'CI', 'impact', 'verify', 'rust-e2e-temporal-harness',
-              'rust-temporal-legacy-e2e (temporal_manual)', 'rust-pg-e2e (verify_d)',
+              'rust-temporal-legacy-e2e (temporal_manual)',
+              ...pgShards.map(name => 'rust-pg-e2e (' + name + ')'),
               'rust-qdrant-temporal-legacy-e2e (temporal_qdrant)',
             ];
             let green = null;

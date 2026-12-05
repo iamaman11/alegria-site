@@ -1031,14 +1031,15 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             temporal = debug / "integration_temporal_e2e-ci-exact"
             pg = debug / "integration_pg_v3_e2e-ci-exact"
             # Critically the PG-only job installs no monolithic test binary.
-            # Both PG shards must pass before such an artifact even exists.
+            # Both PG paths must pass before such an artifact even exists.
             pg.write_bytes(b"exact-source verified artifact")
             pg.chmod(0o755)
-            actual: list[tuple[str, Path, str, int]] = []
+            actual: list[tuple[str, Path, str | tuple[str, ...], int]] = []
 
             def execute(name: str, _command: list[str], executable: Path,
                         *_args: object, **kwargs: object) -> dict:
-                actual.append((name, executable, kwargs.get("exact_test_filters", kwargs.get("test_filter")), kwargs["expected_tests"]))
+                actual.append((name, executable, kwargs.get("exact_test_filters", kwargs.get("test_filter")),
+                               kwargs["expected_tests"]))
                 return {"suite": name, "matched_tests": kwargs["expected_tests"]}
 
             with (
