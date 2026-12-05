@@ -1743,9 +1743,43 @@ E2E_ARCH_SHARDS = (
     "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition",
     "temporal_seo_steps", "temporal_truth", "temporal_semantic", "truth_certification",
 )
+# Exact libtest names, not broad prefixes. The source-inventory regression
+# compares this partition against every non-ignored pg_v3_ test.
+PG_EFFECT_SHARDS = {
+    "pg_effect_admission": (
+        "pg_v3_admission_expiry_and_revocation_serialize_with_effect_commit",
+        "pg_v3_hitl_concurrent_mutation_fenced",
+        "pg_v3_rejects_new_app_writer_and_schema_ddl_privileges",
+        "pg_v3_native_operator_cli_least_privilege_issue_revoke",
+    ),
+    "pg_effect_sources": (
+        "pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts",
+        "pg_v3_raw_source_concurrent_update_is_fenced",
+        "pg_v3_truth_source_observation_independent_policy_and_exact_bytes",
+        "pg_v3_knowledge_vector_native_owner_denies_unadmitted_start",
+    ),
+    "pg_effect_editorial": (
+        "pg_v3_cms_native_independent_review_and_selection",
+        "pg_v3_manual_editorial_task_native_login_and_immutable_identity",
+        "pg_v3_automatic_editorial_native_owner_denies_unadmitted_start",
+        "pg_v3_site_plan_native_commit_and_stale_snapshot",
+        "pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boundary",
+    ),
+    "pg_effect_tenant": (
+        "pg_v3_tenant_ingress_native_login_and_rls_provenance",
+        "pg_v3_tenant_context_rls_blocks_unprovisioned_cross_tenant_effect",
+        "pg_v3_v4_live_parent_child_operator_attestation_effect_receipt",
+        "pg_v3_v5_live_ordered_two_child_operator_attestations",
+    ),
+}
+PG_EFFECT_TEST_NAMES = frozenset(name for names in PG_EFFECT_SHARDS.values() for name in names)
+if (len(PG_EFFECT_TEST_NAMES) != 17
+        or sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES)):
+    raise ValueError("PG effect shard partition lost or duplicated a mandatory test")
+
 E2E_VERIFY_SHARDS = (
     "qdrant_knowledge", "pg_app_truth", "pg_app_cms", "pg_app_planning",
-    "pg_app_delivery", "temporal_draft", "temporal_pure", "verify_d", "outbox",
+    "pg_app_delivery", "temporal_draft", "temporal_pure", *PG_EFFECT_SHARDS, "outbox",
 )
 # The business-suite source owner (architecture/verify) is orthogonal to its
 # physical Cargo compiler and independent provider runner. Each shard belongs
@@ -1761,7 +1795,7 @@ E2E_QDRANT_TEMPORAL_LEGACY_SHARDS = ("temporal_qdrant",)
 E2E_PG_APP_SHARDS = ("pg_app_truth", "pg_app_cms", "pg_app_planning", "pg_app_delivery")
 E2E_TEMPORAL_LEGACY_SHARDS = ("temporal_manual", "temporal_blocked", "temporal_draft")
 E2E_TEMPORAL_V3_SHARDS = ("temporal_pure",)
-E2E_PG_SHARDS = ("pg_temporal", "verify_d")
+E2E_PG_SHARDS = ("pg_temporal", *PG_EFFECT_SHARDS)
 E2E_OUTBOX_SHARDS = ("outbox",)
 E2E_TRUTH_SHARDS = ("truth_certification",)
 E2E_RUNNER_PARTITIONS = {
@@ -1839,8 +1873,9 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("publishing_a17", "publishing_a17_postgres_outbox_http_faults_and_recovery", 1),
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
-    # All prior V3/V4/V5 tests plus V6 real native LOGIN/tenant ingress.
-    "verify_d": (("pg_effect_v3", "pg_v3_", 17),),
+    # Reuse the same verified PG harness on independent physical runners.
+    **{shard: tuple(("pg_effect_v3", name, 1) for name in names)
+       for shard, names in PG_EFFECT_SHARDS.items()},
 }
 
 
@@ -1900,6 +1935,12 @@ def e2e_shard_commands_for_report(
             }
             if set(filters) != expected or len(filters) != len(expected):
                 raise ValueError("historical Temporal restart tests have incomplete shard coverage")
+        elif name == "pg_effect_v3":
+            if set(filters) != PG_EFFECT_TEST_NAMES or len(filters) != len(PG_EFFECT_TEST_NAMES):
+                raise ValueError("PG effect tests have incomplete or duplicate shard coverage")
+            for shard, names in PG_EFFECT_SHARDS.items():
+                if E2E_SHARD_RUNS[shard] != tuple(("pg_effect_v3", test, 1) for test in names):
+                    raise ValueError(f"PG effect shard {shard} changed exact tests/counts")
         elif len(filters) != 1 or filters[0] != SUITE_OWNERS[name]["command"][7]:
             raise ValueError(f"suite {name} has missing, duplicate or rewritten E2E filter")
     actual = {

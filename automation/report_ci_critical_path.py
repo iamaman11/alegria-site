@@ -16,6 +16,8 @@ import re
 import urllib.error
 import urllib.request
 
+from ci_impact import PG_EFFECT_SHARDS
+
 
 # Every row is an existing source-attested runner and its actual predecessors.
 # No invented build/test durations and no change to the workflow's `needs`.
@@ -30,7 +32,8 @@ PG_COMPILERS = (
     "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
 )
 E2E_PATHS = {
-    "pg-verify-d": ("rust-pg-e2e (verify_d)", PG_COMPILERS),
+    **{shard.replace("_", "-"): (f"rust-pg-e2e ({shard})", PG_COMPILERS)
+       for shard in PG_EFFECT_SHARDS},
     "pg-temporal": ("rust-pg-e2e (pg_temporal)", PG_COMPILERS),
     "manual-temporal": (
         "rust-temporal-legacy-e2e (temporal_manual)",
@@ -78,7 +81,8 @@ COMPILER_STEPS = {
 # Temporal binary now share one Cargo feature resolution in the existing job.
 COMPILER_FINAL_STEPS = {}
 LIVE_E2E_STEPS = {
-    "pg-verify-d": "Execute exact selected PG V3 effect and pure-DAG shard",
+    **{shard.replace("_", "-"): "Execute exact selected PG V3 effect and pure-DAG shard"
+       for shard in PG_EFFECT_SHARDS},
     "pg-temporal": "Execute exact selected PG V3 architecture shard",
     "manual-temporal": "Execute exact selected temporal legacy real E2E shard",
     "native-qdrant": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",

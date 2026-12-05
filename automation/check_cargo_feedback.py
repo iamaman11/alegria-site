@@ -975,13 +975,51 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                     )
                 run.assert_not_called()
 
+    def test_pg_group_uses_one_exact_libtest_process_and_rejects_inventory_drift(self) -> None:
+        from ci_impact import PG_EFFECT_SHARDS, PG_EFFECT_TEST_NAMES
+        names = PG_EFFECT_SHARDS["pg_effect_admission"]
+        command = list(SUITE_OWNERS["pg_effect_v3"]["command"])
+        inventory = "\n".join(f"tests::{test}: test" for test in sorted(PG_EFFECT_TEST_NAMES))
+        binary = Path("/tmp/pg-ci-exact")
+        with (
+            patch("run_scoped_cargo_feedback.subprocess.check_output", return_value=inventory),
+            patch("run_scoped_cargo_feedback.subprocess.Popen", return_value=FakeProcess([
+                f"test result: ok. {len(names)} passed; 0 failed; finished\n",
+            ])) as process,
+        ):
+            result = run_precompiled_e2e_suite(
+                "pg_effect_v3", command, binary, {}, threading.Lock(),
+                exact_test_filters=names, expected_tests=len(names),
+            )
+        self.assertEqual(result["matched_tests"], len(names))
+        self.assertEqual(process.call_args.args[0], [
+            str(binary), "--exact", "--nocapture", *(f"tests::{test}" for test in names),
+        ])
+        with (
+            patch("run_scoped_cargo_feedback.subprocess.check_output", return_value=""),
+            patch("run_scoped_cargo_feedback.subprocess.Popen") as forbidden,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "inventory drift"):
+                run_precompiled_e2e_suite(
+                    "pg_effect_v3", command, binary, {}, threading.Lock(),
+                    exact_test_filters=names, expected_tests=len(names),
+                )
+            forbidden.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "complete registry-owned"):
+            run_precompiled_e2e_suite(
+                "pg_effect_v3", command, binary, {}, threading.Lock(),
+                exact_test_filters=names[:-1], expected_tests=len(names) - 1,
+            )
+
     def test_pg_v3_full_shards_execute_exact_owner_binary_without_monolith_fallback(self) -> None:
         report = self.report(["pg_effect_v3", "pure_dag_v3", "pg_temporal_v3"])
         pg_command = list(SUITE_OWNERS["pg_effect_v3"]["command"])
         pure_command = list(SUITE_OWNERS["pure_dag_v3"]["command"])
         temporal_command = list(SUITE_OWNERS["pg_temporal_v3"]["command"])
+        from ci_impact import PG_EFFECT_SHARDS
+        names = PG_EFFECT_SHARDS["pg_effect_admission"]
         shards = {
-            "verify_d": [("pg_effect_v3", pg_command, "pg_v3_", 10)],
+            "pg_effect_admission": [("pg_effect_v3", pg_command, name, 1) for name in names],
             "pg_temporal": [("pg_temporal_v3", temporal_command, "temporal_effect_v3_", 1)],
             "temporal_pure": [("pure_dag_v3", pure_command, "pure_v3_", 1)],
         }
@@ -1000,7 +1038,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
 
             def execute(name: str, _command: list[str], executable: Path,
                         *_args: object, **kwargs: object) -> dict:
-                actual.append((name, executable, kwargs["test_filter"], kwargs["expected_tests"]))
+                actual.append((name, executable, kwargs.get("exact_test_filters", kwargs.get("test_filter")), kwargs["expected_tests"]))
                 return {"suite": name, "matched_tests": kwargs["expected_tests"]}
 
             with (
@@ -1012,14 +1050,14 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ValueError, "verified integration_pg_v3_e2e"):
                     run_exact_precompiled_e2e_shard(
-                        report, "verify_d", suite_job="verify", prebuilt_executable=harness,
+                        report, "pg_effect_admission", suite_job="verify", prebuilt_executable=harness,
                     )
                 self.assertFalse(actual)
                 verify = run_exact_precompiled_e2e_shard(
-                    report, "verify_d", suite_job="verify", prebuilt_executable=harness,
+                    report, "pg_effect_admission", suite_job="verify", prebuilt_executable=harness,
                     prebuilt_pg_executable=pg,
                 )
-                self.assertEqual(sum(row["matched_tests"] for row in verify), 10)
+                self.assertEqual(sum(row["matched_tests"] for row in verify), len(names))
                 architecture = run_exact_precompiled_e2e_shard(
                     report, "pg_temporal", suite_job="architecture-and-rust",
                     prebuilt_executable=harness, prebuilt_pg_executable=pg,
@@ -1044,7 +1082,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                         report, suite_commands_by_ci_job(report)["verify"], suite_job="verify",
                     )
             self.assertEqual(actual, [
-                ("pg_effect_v3", pg, "pg_v3_", 10),
+                ("pg_effect_v3", pg, names, len(names)),
                 ("pg_temporal_v3", pg, "temporal_effect_v3_", 1),
                 ("pure_dag_v3", temporal, "pure_v3_", 1),
             ])

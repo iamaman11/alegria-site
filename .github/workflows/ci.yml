@@ -2163,22 +2163,22 @@ jobs:
           name: rust-e2e-legacy-qdrant-parent-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/legacy_qdrant_parent
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-acquisition-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/acquisition_pure
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-editorial-provider-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/editorial_provider
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-knowledge-vector-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/knowledge_vector
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-web-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/web_owner
@@ -2204,42 +2204,42 @@ jobs:
             --report automation/reports/ci_impact.json --suite-job architecture-and-rust \
             --execute-precompiled-e2e --e2e-shard '${{ matrix.shard }}'
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-legacy-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/legacy
       - name: Authenticate existing exact-source Publishing runtime executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind legacy --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/legacy"
       - name: Authenticate exact Acquisition executable for PG Truth composition
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind acquisition_pure --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/acquisition_pure"
       - name: Authenticate exact independent editorial provider executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind editorial_provider --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/editorial_provider"
       - name: Authenticate exact independent knowledge vector executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind knowledge_vector --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/knowledge_vector"
       - name: Authenticate exact independent Web executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind web_owner --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/web_owner"
       - name: Provision root-owned native DAG route directory for PG Truth
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         shell: bash
         run: |
           set -euo pipefail
@@ -2247,7 +2247,7 @@ jobs:
           test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
       - name: Execute exact selected PG V3 effect and pure-DAG shard
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json --suite-job verify \

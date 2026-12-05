@@ -14,6 +14,7 @@ from unittest.mock import patch
 from ci_impact import (
     E2E_ARCH_SHARDS, E2E_SHARD_RUNS, E2E_VERIFY_SHARDS,
     E2E_RUNNER_PARTITIONS, E2E_PG_SHARDS, E2E_OUTBOX_SHARDS, E2E_QDRANT_SHARDS,
+    PG_EFFECT_SHARDS, PG_EFFECT_TEST_NAMES,
     FULL_CI_PR_OWNERS, FULL_VERIFY_E2E_SUITES, SUITE_OWNERS, TRUTH_FIXTURE_PREFIX,
     WORKER_E2E_PREPARE, analyze, changed_paths,
     affected_crates_for_lock_change, declared_workspace_owners, parsed_lock_graph,
@@ -518,18 +519,23 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(SUITE_OWNERS["pg_effect_v3"]["paths"]) & {
             "app/rust/crates/integration_harness/src/lib.rs",
         }, set())
-        self.assertEqual(E2E_SHARD_RUNS["verify_d"][0], ("pg_effect_v3", "pg_v3_", 17))
+        planned = [name for shard in PG_EFFECT_SHARDS
+                   for suite, name, count in E2E_SHARD_RUNS[shard]
+                   if suite == "pg_effect_v3" and count == 1]
+        self.assertEqual(set(planned), {name for name in physical_test_names if name.startswith("pg_v3_")})
+        self.assertEqual(len(planned), len(set(planned)))
+        self.assertEqual(set(planned), PG_EFFECT_TEST_NAMES)
         self.assertIn("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql",
                       SUITE_OWNERS["pg_effect_v3"]["paths"])
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
         self.assertEqual(quarantine["scope"], "full")
         self.assertIn("pg_effect_v3", quarantine["selected_suites"])
-        self.assertEqual(len(E2E_SHARD_RUNS["verify_d"]), 1)
+        self.assertEqual(sorted(len(E2E_SHARD_RUNS[shard]) for shard in PG_EFFECT_SHARDS), [4, 4, 4, 5])
         self.assertIn(("pure_dag_v3", "pure_v3_", 1), E2E_SHARD_RUNS["temporal_pure"])
         self.assertEqual(E2E_SHARD_RUNS["pg_temporal"], (("pg_temporal_v3", "temporal_effect_v3_", 1),))
 
     def test_pg_runner_does_not_require_legacy_harness_or_drop_live_shards(self) -> None:
-        self.assertEqual(E2E_PG_SHARDS, ("pg_temporal", "verify_d"))
+        self.assertEqual(E2E_PG_SHARDS, ("pg_temporal", *PG_EFFECT_SHARDS))
         self.assertEqual(E2E_OUTBOX_SHARDS, ("outbox",))
         self.assertEqual(
             set().union(*(set(names) for names in E2E_RUNNER_PARTITIONS.values())),
@@ -803,10 +809,9 @@ class ImpactFixtures(unittest.TestCase):
         report = self.impact(".github/workflows/ci.yml", "app/rust/services/temporal/src/main.rs")
         self.assertEqual(report["scope"], "full")
         malformed = dict(E2E_SHARD_RUNS)
-        malformed["verify_d"] = tuple(spec for spec in malformed["verify_d"]
-                                      if spec[0] != "pg_effect_v3")
+        malformed["pg_effect_admission"] = malformed["pg_effect_admission"][1:]
         with patch.dict("ci_impact.E2E_SHARD_RUNS", malformed, clear=True):
-            with self.assertRaisesRegex(ValueError, "does not cover|lost a mandatory"):
+            with self.assertRaisesRegex(ValueError, "incomplete or duplicate shard coverage"):
                 e2e_shard_commands_for_report(report)
         duplicated = dict(E2E_SHARD_RUNS)
         duplicated["pg_app_delivery"] = (*duplicated["pg_app_delivery"], duplicated["pg_app_delivery"][0])

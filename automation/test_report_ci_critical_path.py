@@ -226,7 +226,9 @@ class CriticalPathEvidence(unittest.TestCase):
             job(owner, "2026-11-25T14:00:25Z", "2026-11-25T14:02:30Z",
                 step=COMPILER_STEPS[owner]) for owner in producers
         ]
-        for route, shard in (("pg-verify-d", "verify_d"), ("pg-temporal", "pg_temporal")):
+        from ci_impact import PG_EFFECT_SHARDS
+        for shard in ("pg_temporal", *PG_EFFECT_SHARDS):
+            route = shard.replace("_", "-")
             runner = job(f"rust-pg-e2e ({shard})", "2026-11-25T14:02:32Z",
                          "2026-11-25T14:04:36Z", step=LIVE_E2E_STEPS[route])
             report = analyze(RUN, jobs + [runner, JOBS[-1]], NOW)
