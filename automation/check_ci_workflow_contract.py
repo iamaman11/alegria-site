@@ -631,7 +631,7 @@ def check() -> None:
     assert "rust-e2e-legacy-binaries" not in qdrant_runner
     assert (
         '- uses: actions/setup-node@v7\n'
-        "        if: matrix.shard == 'temporal_acquisition'\n"
+        "        if: matrix.shard == 'temporal_grant_composition'\n"
         '        with:\n'
         '          node-version: "26"'
     ) in qdrant_runner
@@ -650,7 +650,7 @@ def check() -> None:
     # installing the exact source-bound binaries it actually executes.
     mandatory_shards = (
         "temporal_mixed_v6", "temporal_mixed_v7",
-        "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition",
+        "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition", "temporal_grant_composition",
         "temporal_seo_steps", "temporal_truth", "temporal_semantic",
     )
     assert E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-e2e"] == mandatory_shards
@@ -658,11 +658,11 @@ def check() -> None:
     download_gates = {
         "qdrant-effects": 'contains(fromJSON(\'["temporal_mixed_v6","temporal_mixed_v7","temporal_mixed_v2"]\'), matrix.shard)',
         "dataforseo-effects": "matrix.shard == 'temporal_dataforseo'",
-        "acquisition-pure": 'contains(fromJSON(\'["temporal_acquisition","temporal_semantic"]\'), matrix.shard)',
-        "one-step-request-issuer": "matrix.shard == 'temporal_acquisition'",
-        "seo-steps-pure": 'contains(fromJSON(\'["temporal_seo_steps","temporal_acquisition"]\'), matrix.shard)',
-        "truth-pure": 'contains(fromJSON(\'["temporal_truth","temporal_acquisition"]\'), matrix.shard)',
-        "semantic-pure": 'contains(fromJSON(\'["temporal_semantic","temporal_acquisition"]\'), matrix.shard)',
+        "acquisition-pure": 'contains(fromJSON(\'["temporal_acquisition","temporal_grant_composition","temporal_semantic"]\'), matrix.shard)',
+        "one-step-request-issuer": "matrix.shard == 'temporal_grant_composition'",
+        "seo-steps-pure": 'contains(fromJSON(\'["temporal_seo_steps","temporal_grant_composition"]\'), matrix.shard)',
+        "truth-pure": 'contains(fromJSON(\'["temporal_truth","temporal_grant_composition"]\'), matrix.shard)',
+        "semantic-pure": 'contains(fromJSON(\'["temporal_semantic","temporal_grant_composition"]\'), matrix.shard)',
     }
     assert (
         "- uses: actions/download-artifact@v7\n"
@@ -700,7 +700,8 @@ def check() -> None:
     expected_installs = (
         "temporal_mixed_v6|temporal_mixed_v7|temporal_mixed_v2) kinds=(qdrant_effects v3)",
         "temporal_dataforseo) kinds=(v3 dataforseo_effects)",
-        "temporal_acquisition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure)",
+        "temporal_acquisition) kinds=(v3 acquisition_pure)",
+        "temporal_grant_composition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure)",
         "temporal_seo_steps) kinds=(v3 seo_steps_pure)",
         "temporal_truth) kinds=(v3 truth_pure)",
         "temporal_semantic) kinds=(v3 acquisition_pure semantic_pure)",
@@ -753,7 +754,7 @@ def check() -> None:
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
-    assert len(E2E_ARCH_SHARDS) == 15 and len(E2E_VERIFY_SHARDS) == 13
+    assert len(E2E_ARCH_SHARDS) == 16 and len(E2E_VERIFY_SHARDS) == 13
     assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_tenant"}
     assert set(E2E_OUTBOX_SHARDS) == {"outbox"}
     assert set().union(*(set(shards) for shards in E2E_RUNNER_PARTITIONS.values())) == set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)

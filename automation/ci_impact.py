@@ -1163,9 +1163,9 @@ SUITE_OWNERS = {
             "--lib", "one_step_grant_native_v1_", "--locked", "--", "--nocapture",
         ),
     },
-    # Native mixed-owner composition reuses the same exact-source Temporal
-    # and independently compiled pure owner artifacts as the Acquisition
-    # one-step shard. No extra compiler or full runner job is required.
+    # Native mixed-owner composition shares exact-source Temporal and pure
+    # owner artifacts with the grant shard, independently of Acquisition.
+    # No extra compiler or test executable is required.
     "mixed_pure_composition_native_v1": {
         "paths": {
             "app/rust/crates/integration_qdrant_temporal_e2e/src/lib.rs",
@@ -1750,7 +1750,7 @@ FULL_VERIFY_E2E_SUITES = frozenset({
 E2E_ARCH_SHARDS = (
     "graph", "pg_temporal", "temporal_manual", "temporal_blocked",
     "vector", "temporal_qdrant", "temporal_mixed_v6", "temporal_mixed_v7",
-    "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition",
+    "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition", "temporal_grant_composition",
     "temporal_seo_steps", "temporal_truth", "temporal_semantic", "truth_certification",
 )
 # Exact libtest names, not broad prefixes. The source-inventory regression
@@ -1803,7 +1803,7 @@ E2E_GRAPH_SHARDS = ("graph",)
 E2E_QDRANT_SHARDS = ("vector", "qdrant_knowledge")
 E2E_QDRANT_TEMPORAL_SHARDS = (
     "temporal_mixed_v6", "temporal_mixed_v7",
-    "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition",
+    "temporal_mixed_v2", "temporal_dataforseo", "temporal_acquisition", "temporal_grant_composition",
     "temporal_seo_steps", "temporal_truth", "temporal_semantic",
 )
 E2E_QDRANT_TEMPORAL_LEGACY_SHARDS = ("temporal_qdrant",)
@@ -1860,8 +1860,8 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     "temporal_dataforseo": (
         ("dataforseo_native_v2", "dataforseo_native_v2_", 1),
     ),
-    "temporal_acquisition": (
-        ("acquisition_native_v2", "acquisition_native_v2_", 2),
+    "temporal_acquisition": (("acquisition_native_v2", "acquisition_native_v2_", 2),),
+    "temporal_grant_composition": (
         ("one_step_grant_native_v1", "one_step_grant_native_v1_", 1),
         ("mixed_pure_composition_native_v1", "mixed_pure_native_", 1),
     ),

@@ -1844,11 +1844,11 @@ jobs:
           name: rust-e2e-qdrant-temporal-harness-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/qdrant_temporal_harness
       - uses: actions/setup-node@v7
-        if: matrix.shard == 'temporal_acquisition'
+        if: matrix.shard == 'temporal_grant_composition'
         with:
           node-version: "26"
       - name: Install MCP loopback fixture dependencies
-        if: matrix.shard == 'temporal_acquisition'
+        if: matrix.shard == 'temporal_grant_composition'
         run: npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
       - uses: actions/download-artifact@v7
         if: contains(fromJSON('["temporal_mixed_v6","temporal_mixed_v7","temporal_mixed_v2"]'), matrix.shard)
@@ -1865,27 +1865,27 @@ jobs:
           name: rust-e2e-dataforseo-effects-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/dataforseo_effects
       - uses: actions/download-artifact@v7
-        if: contains(fromJSON('["temporal_acquisition","temporal_semantic"]'), matrix.shard)
+        if: contains(fromJSON('["temporal_acquisition","temporal_grant_composition","temporal_semantic"]'), matrix.shard)
         with:
           name: rust-e2e-acquisition-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/acquisition_pure
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'temporal_acquisition'
+        if: matrix.shard == 'temporal_grant_composition'
         with:
           name: rust-e2e-one-step-request-issuer-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/one_step_request_issuer
       - uses: actions/download-artifact@v7
-        if: contains(fromJSON('["temporal_seo_steps","temporal_acquisition"]'), matrix.shard)
+        if: contains(fromJSON('["temporal_seo_steps","temporal_grant_composition"]'), matrix.shard)
         with:
           name: rust-e2e-seo-steps-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/seo_steps_pure
       - uses: actions/download-artifact@v7
-        if: contains(fromJSON('["temporal_truth","temporal_acquisition"]'), matrix.shard)
+        if: contains(fromJSON('["temporal_truth","temporal_grant_composition"]'), matrix.shard)
         with:
           name: rust-e2e-truth-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/truth_pure
       - uses: actions/download-artifact@v7
-        if: contains(fromJSON('["temporal_semantic","temporal_acquisition"]'), matrix.shard)
+        if: contains(fromJSON('["temporal_semantic","temporal_grant_composition"]'), matrix.shard)
         with:
           name: rust-e2e-semantic-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/semantic_pure
@@ -1901,7 +1901,8 @@ jobs:
           case '${{ matrix.shard }}' in
             temporal_mixed_v6|temporal_mixed_v7|temporal_mixed_v2) kinds=(qdrant_effects v3) ;;
             temporal_dataforseo) kinds=(v3 dataforseo_effects) ;;
-            temporal_acquisition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure) ;;
+            temporal_acquisition) kinds=(v3 acquisition_pure) ;;
+            temporal_grant_composition) kinds=(v3 acquisition_pure one_step_request_issuer seo_steps_pure truth_pure semantic_pure) ;;
             temporal_seo_steps) kinds=(v3 seo_steps_pure) ;;
             temporal_truth) kinds=(v3 truth_pure) ;;
             temporal_semantic) kinds=(v3 acquisition_pure semantic_pure) ;;
