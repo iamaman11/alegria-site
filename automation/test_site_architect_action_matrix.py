@@ -76,6 +76,24 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertTrue(all("independent_runtime_admission_and_execution_receipt" in row["missing_evidence"]
                             for row in rows.values()))
 
+    def test_every_action_reports_individual_diagnostic_evidence_gaps(self) -> None:
+        report = coverage(self.original, set(self.original["declared_rust_contracts"]),
+                          set(self.original["declared_rust_contracts"]))
+        required = {
+            "owner_validate_only_positive_and_invalid_input",
+            "one_node_temporal_start_and_typed_output",
+            "typed_failure_wire_and_owner_error_code",
+            "independent_server_history_and_receipt_readback",
+            "history_replay",
+            "operation_specific_negative_and_effect_fence_checks",
+        }
+        self.assertEqual(55, len(report["operations"]))
+        for row in report["operations"]:
+            with self.subTest(operation=row["operation"]):
+                self.assertTrue(required.issubset(row["missing_evidence"]))
+                self.assertEqual("not_ready", row["readiness"])
+        self.assertEqual(0, report["summary"]["runtime_ready"])
+
     @staticmethod
     def structural_audit() -> dict:
         dto = {"schema_id": "acquisition.example_v1", "revision": 1, "format": "json_schema2020_12"}

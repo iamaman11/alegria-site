@@ -356,8 +356,16 @@ def coverage(manifest: dict, audited: set[str], catalog_routes: set[str] | None 
                     + ([] if operation in audited else ["v3_structural_catalog_audit"])
                     + ([] if operation in route_declarations else ["owner_route_declaration"])
                     + ["installed_owner_route_and_build_attestation"]
-                    + ["independent_runtime_admission_and_execution_receipt"]
-                    + ["authenticated_user_start_and_readback"]
+                    + [
+                        "independent_runtime_admission_and_execution_receipt",
+                        "owner_validate_only_positive_and_invalid_input",
+                        "one_node_temporal_start_and_typed_output",
+                        "typed_failure_wire_and_owner_error_code",
+                        "independent_server_history_and_receipt_readback",
+                        "history_replay",
+                        "operation_specific_negative_and_effect_fence_checks",
+                        "authenticated_user_start_and_readback",
+                    ]
                 ),
             }
             for operation in sorted(candidates)

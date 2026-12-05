@@ -25,7 +25,13 @@ NATIVE_QDRANT_COMPILERS = (
     "rust-e2e-qdrant-effects-binaries",
     "rust-e2e-v3-binaries",
 )
+PG_COMPILERS = (
+    "architecture-and-rust", "rust-e2e-pg-harness",
+    "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
+)
 E2E_PATHS = {
+    "pg-verify-d": ("rust-pg-e2e (verify_d)", PG_COMPILERS),
+    "pg-temporal": ("rust-pg-e2e (pg_temporal)", PG_COMPILERS),
     "manual-temporal": (
         "rust-temporal-legacy-e2e (temporal_manual)",
         ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
@@ -59,6 +65,7 @@ E2E_PATHS = {
 # Actual YAML step labels, deliberately not regex-based guesses about whether
 # Cargo ran. These are observable GitHub step durations, NOT per-rustc CPU time.
 COMPILER_STEPS = {
+    "rust-e2e-pg-harness": "Compile independent PostgreSQL V3 exact-source E2E test executable",
     "architecture-and-rust": "Compile independent DataForSEO and pure owner groups with source issuers",
     "rust-e2e-temporal-harness": "Compile real Temporal/full-infra owner E2E test executable",
     "rust-e2e-legacy-binaries": "Compile canonical Worker, Outbox and historical Temporal in one Cargo pass",
@@ -71,6 +78,8 @@ COMPILER_STEPS = {
 # Temporal binary now share one Cargo feature resolution in the existing job.
 COMPILER_FINAL_STEPS = {}
 LIVE_E2E_STEPS = {
+    "pg-verify-d": "Execute exact selected PG V3 effect and pure-DAG shard",
+    "pg-temporal": "Execute exact selected PG V3 architecture shard",
     "manual-temporal": "Execute exact selected temporal legacy real E2E shard",
     "native-qdrant": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
     "native-mixed-v6": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
