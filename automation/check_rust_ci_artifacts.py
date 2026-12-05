@@ -170,27 +170,25 @@ class RustArtifactTests(unittest.TestCase):
 
     def test_acquisition_worker_and_independent_source_issuer_are_exact_sha_tamper_evident(self) -> None:
         with patch.object(artifacts, "TARGET", self.target):
-            source = self.executable("temporal_acquisition_pure", b"native pure acquisition owner")
-            issuer = self.executable("acquisition_source_issuer", b"separately credentialed raw HTML issuer")
-            bundle = self.root / "acquisition_bundle"
-            manifest = artifacts.package("acquisition_pure", SHA, bundle)
-            self.assertEqual(set(manifest["files"]), {
-                "temporal_acquisition_pure", "acquisition_source_issuer",
-            })
-            for wrong in ("v3", "dataforseo_effects", "qdrant_effects"):
-                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "manifest"):
-                    artifacts.install(wrong, SHA, bundle, target=self.root / f"wrong_{wrong}")
+            sources = {
+                "acquisition_pure": ("temporal_acquisition_pure", b"native pure acquisition owner"),
+                "acquisition_source_issuer": ("acquisition_source_issuer", b"separately credentialed raw HTML issuer"),
+            }
             destination = self.root / "acquisition_install"
-            artifacts.install("acquisition_pure", SHA, bundle, target=destination)
-            self.assertEqual((destination / "temporal_acquisition_pure").read_bytes(), source.read_bytes())
-            self.assertEqual((destination / "acquisition_source_issuer").read_bytes(), issuer.read_bytes())
-            (bundle / "temporal_acquisition_pure").write_bytes(b"forged owner executable")
-            with self.assertRaisesRegex(ValueError, "digest"):
-                artifacts.install("acquisition_pure", SHA, bundle, target=self.root / "forged")
-            (bundle / "temporal_acquisition_pure").write_bytes(source.read_bytes())
-            (bundle / "acquisition_source_issuer").write_bytes(b"forged SQL issuer executable")
-            with self.assertRaisesRegex(ValueError, "digest"):
-                artifacts.install("acquisition_pure", SHA, bundle, target=self.root / "forged_issuer")
+            for kind, (name, data) in sources.items():
+                with self.subTest(kind=kind):
+                    source = self.executable(name, data)
+                    bundle = self.root / kind
+                    manifest = artifacts.package(kind, SHA, bundle)
+                    self.assertEqual(set(manifest["files"]), {name})
+                    for wrong in ("v3", "dataforseo_effects", *(k for k in sources if k != kind)):
+                        with self.assertRaisesRegex(ValueError, "manifest"):
+                            artifacts.install(wrong, SHA, bundle, target=self.root / f"wrong_{kind}_{wrong}")
+                    artifacts.install(kind, SHA, bundle, target=destination)
+                    self.assertEqual((destination / name).read_bytes(), source.read_bytes())
+                    (bundle / name).write_bytes(b"forged executable")
+                    with self.assertRaisesRegex(ValueError, "digest"):
+                        artifacts.install(kind, SHA, bundle, target=self.root / f"forged_{kind}")
 
     def test_grant_issuer_artifact_is_independent_exact_sha_and_tamper_evident(self) -> None:
         with patch.object(artifacts, "TARGET", self.target):

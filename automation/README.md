@@ -405,3 +405,20 @@ the MCP loopback dependencies and the additional grant/pure-owner artifacts.
 All original four tests and exact suite counts remain mandatory; no new
 compiler or runtime service. The full timing reporter automatically follows
 the canonical partition. Measure the next full run before claiming speedup.
+
+### Independent full native owner compiler graphs
+
+#175 accepted after full CI #1320. Full native E2E now uses two mandatory
+concurrent compiler jobs rather than building ten owner/issuer packages in
+architecture-and-rust. Four pure owner packages resolve Cargo features
+separately from four effect owners and two SQL issuer packages. The existing
+Acquisition artifact is split into distinct digest-checked owner and issuer
+bundles; only Acquisition and grant/composition download the SQL issuer.
+The architecture policy/scoped Cargo check remains mandatory, as do the
+new exact-source producer jobs on full impact. Both producers restore the
+read-only shared compiler cache, never write it. All existing E2E shards,
+filters, and test counts remain unchanged. The PG application matrix waits
+only for the effect producer; the modern Temporal and PG effect matrices
+still wait for both producers because GitHub needs applies to a whole job,
+not its matrix entries. Measure before further consumer partitioning.
+No claim of a three-minute CI until the exact full run is accepted.

@@ -246,9 +246,9 @@ class CriticalPathEvidence(unittest.TestCase):
         self.assertIn("not** an accepted ≤180s", to_summary(result))
         self.assertIn("Precise runner stages", to_summary(result))
 
-    def test_pg_shards_measure_all_four_actual_compiler_dependencies(self) -> None:
+    def test_pg_shards_measure_all_five_actual_compiler_dependencies(self) -> None:
         producers = (
-            "architecture-and-rust", "rust-e2e-pg-harness",
+            "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-pg-harness",
             "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
         )
         jobs = [JOBS[0]] + [
@@ -335,8 +335,10 @@ class CriticalPathEvidence(unittest.TestCase):
     def test_all_three_physical_runners_keep_every_compiler_and_real_step(self) -> None:
         complete = [
             *JOBS,
-            job("architecture-and-rust", "2026-11-25T14:00:24Z",
-                "2026-11-25T14:02:38Z", step=COMPILER_STEPS["architecture-and-rust"]),
+            job("rust-e2e-pure-owners", "2026-11-25T14:00:24Z",
+                "2026-11-25T14:02:38Z", step=COMPILER_STEPS["rust-e2e-pure-owners"]),
+            job("rust-e2e-effect-owners", "2026-11-25T14:00:24Z",
+                "2026-11-25T14:02:38Z", step=COMPILER_STEPS["rust-e2e-effect-owners"]),
             job("rust-e2e-qdrant-temporal-harness", "2026-11-25T14:00:22Z",
                 "2026-11-25T14:02:30Z", step=COMPILER_STEPS["rust-e2e-qdrant-temporal-harness"]),
             job("rust-e2e-qdrant-effects-binaries", "2026-11-25T14:00:23Z",
@@ -366,7 +368,7 @@ class CriticalPathEvidence(unittest.TestCase):
             job(owner, "2026-11-25T14:00:24Z", "2026-11-25T14:02:35Z",
                 step=COMPILER_STEPS[owner])
             for owner in (
-                "architecture-and-rust", "rust-e2e-qdrant-temporal-harness",
+                "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-qdrant-temporal-harness",
                 "rust-e2e-qdrant-effects-binaries", "rust-e2e-v3-binaries",
             )
         ] + [job("rust-qdrant-temporal-e2e (temporal_mixed_v7)",
@@ -375,7 +377,7 @@ class CriticalPathEvidence(unittest.TestCase):
         report = analyze(RUN, modern_jobs, NOW)
         route = next(path for path in report["measured_paths"]
                      if path["route"] == "native-mixed-v7")
-        self.assertEqual(len(route["compiler_steps"]), 4)
+        self.assertEqual(len(route["compiler_steps"]), 5)
         self.assertNotEqual(route["last_compiler"], "rust-e2e-legacy-binaries")
 
 

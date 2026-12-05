@@ -37,7 +37,7 @@ HARNESS_KIND_BY_PACKAGE = {
     "integration_pg_app_e2e": "pg_app_harness",
 }
 RUNTIME_KIND_ORDER = (
-    "v3", "acquisition_pure", "seo_steps_pure", "truth_pure",
+    "v3", "acquisition_pure", "acquisition_source_issuer", "seo_steps_pure", "truth_pure",
     "semantic_pure", "one_step_request_issuer", "qdrant_effects",
     "dataforseo_effects", "editorial_provider", "knowledge_vector", "web_owner", "legacy", "legacy_qdrant_parent",
 )
@@ -45,8 +45,13 @@ HARNESS_KIND_ORDER = tuple(HARNESS_KIND_BY_PACKAGE.values())
 RUNTIME_KIND_BY_BINARY = {
     binary: kind for kind in RUNTIME_KIND_ORDER for binary in KINDS[kind]
 }
+# Scoped native batches retain the existing reviewed featureless V3/PG
+# resolution; unlike full CI, this is not a pure-only compiler graph.
+# Each SQL issuer now has its own exact runtime kind and is selected only
+# when the source-owned suite declares that executable.
 PURE_KIND_PACKAGES = {
-    "acquisition_pure": ("temporal_acquisition_pure", "acquisition_source_issuer"),
+    "acquisition_pure": ("temporal_acquisition_pure",),
+    "acquisition_source_issuer": ("acquisition_source_issuer",),
     "seo_steps_pure": ("temporal_seo_steps_pure",),
     "truth_pure": ("temporal_truth_pure",),
     "semantic_pure": ("temporal_semantic_pure",),

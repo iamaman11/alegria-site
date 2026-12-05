@@ -22,13 +22,13 @@ from ci_impact import E2E_RUNNER_PARTITIONS
 # Every row is an existing source-attested runner and its actual predecessors.
 # No invented build/test durations and no change to the workflow's `needs`.
 NATIVE_QDRANT_COMPILERS = (
-    "architecture-and-rust",
+    "rust-e2e-pure-owners", "rust-e2e-effect-owners",
     "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-qdrant-effects-binaries",
     "rust-e2e-v3-binaries",
 )
 PG_COMPILERS = (
-    "architecture-and-rust", "rust-e2e-pg-harness",
+    "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-pg-harness",
     "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
 )
 # The canonical shard partition owns the set of measured paths.  This table
@@ -41,7 +41,7 @@ RUNNER_COMPILERS = {
         "rust-e2e-qdrant-temporal-harness",
         "rust-e2e-qdrant-effects-binaries", "rust-e2e-legacy-binaries",
     ),
-    "rust-pg-app-e2e": ("rust-e2e-pg-app-harness", "architecture-and-rust"),
+    "rust-pg-app-e2e": ("rust-e2e-pg-app-harness", "rust-e2e-effect-owners"),
     "rust-temporal-legacy-e2e": ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
     "rust-temporal-v3-e2e": ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
     "rust-pg-e2e": PG_COMPILERS,
@@ -78,7 +78,8 @@ COMPILER_STEPS = {
     "rust-e2e-pg-app-harness": "Compile real PostgreSQL application owner E2E test executable",
     "rust-e2e-truth-harness": "Compile optional full-Truth certification executable",
     "rust-e2e-pg-harness": "Compile independent PostgreSQL V3 exact-source E2E test executable",
-    "architecture-and-rust": "Compile independent DataForSEO and pure owner groups with source issuers",
+    "rust-e2e-pure-owners": "Compile independent pure Temporal owners",
+    "rust-e2e-effect-owners": "Compile independent effect owners and SQL issuers",
     "rust-e2e-temporal-harness": "Compile real Temporal/full-infra owner E2E test executable",
     "rust-e2e-legacy-binaries": "Compile canonical Worker, Outbox and historical Temporal in one Cargo pass",
     "rust-e2e-qdrant-temporal-harness": "Compile distinct live Temporal/PG/Qdrant E2E test executable",

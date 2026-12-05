@@ -1475,6 +1475,7 @@ def main_cache_prime_required(changed: list[str]) -> bool:
 # only this planner can mark an owner not applicable to an exact source diff.
 CI_PR_OWNERS = (
     "architecture-and-rust",
+    "rust-e2e-pure-owners", "rust-e2e-effect-owners",
     "rust-scoped-cargo-tests",
     "rust-scoped-runtime-compiler",
     "rust-scoped-harness-compiler",
