@@ -84,3 +84,66 @@ readback. Preserve its certification report alongside the run and revision
 before updating the release decision.
 
 Tracking: Issue #3 (hosting), #6 (E2E), #10 (master NO-GO), #19 (evidence).
+
+## Current independent Publishing acceptance (issues #94 / #150)
+
+The native Publishing owner separates `publishing.release.deliver@1`,
+`publishing.release.verify@1` and `publishing.release.rollback@1`. The old
+combined deployment CLI example above is not a substitute for these three
+independent Starts. The native owner invokes the canonical Python adapter in
+`--upload-only` mode; never invoke it directly to claim a native Start result.
+
+**Do not publish synthetic CI pages to the fixed staging Worker.** The offline
+native PG/immutable-file/loopback scenario and credential-free adapter
+preflight are prerequisite evidence, not live certification. Before a live
+trial obtain explicit authorization for the dedicated staging origin, two
+actual expert-approved revisions of the same page, and the complete canonical
+current release. Preserve the existing SQL ledger and release root; never
+reset a live site using a disposable test database or directory. An existing
+unresolved journal, mismatched origin or unverified predecessor blocks the
+trial. Do not overwrite another site's content. Use installed exact-source
+worker binaries and the root-owned catalog, and the existing separate
+business, governance, approval, grant issuer, Start and Publishing-owner
+identities; no broad credentials in recipes or MCP arguments.
+
+The live acceptance sequence is:
+
+1. For the first actual approved revision, separately Start Render, Materialize
+   and Check or read their existing exact durable typed outputs. Prepare the
+   exact one-node Deliver request with admission + artifact. A separate
+   independent approval and one-use grant must seal the payload hashes, plan,
+   command, context and tenant. Use the existing native local operator
+   `temporal_pg_effects --operator-start-granted-single-v1 /absolute/private/intent.json`
+   once; never submit the same intent again after an ambiguous acknowledgement.
+2. Read grant status through
+   `--operator-read-granted-single-v1 /absolute/private/request-locator.json`
+   and the exact native execution with
+   `--operator-read-dag-run-v2 /absolute/private/run-locator.json`. Read the
+   canonical delivery receipt and exact owner result independently in SQL.
+   Delivery success proves activation, not public verification or CMS publish.
+3. Prepare a distinct one-node Verify request from the authentic delivery
+   receipt and artifact, with its own grant and Start. Require exact HTTPS
+   bytes for every public file, SQL verification/finalization receipts,
+   matching CMS revision and outbox, and the independent owner result. Retain
+   the actual validated predecessor receipt and immutable release.
+4. Repeat for the second actual expert-approved revision on the same origin,
+   using a new grant/run for every operation. Require its successful independent
+   Deliver and Verify before considering Rollback.
+5. Obtain explicit authorization for one Rollback of the second release to the
+   recorded verified predecessor. Start a distinct one-node Rollback with the
+   second DeliveryReceiptV1 and first ReleaseVerificationV1. Require exact
+   restored HTTPS bytes and matching durable rollback receipt, canonical CMS
+   revision and outbox. No arbitrary historical release or implicit fallback.
+6. Export both actual Child Histories for each tested operation and replay
+   using the matching installed Publishing owner:
+   `temporal_worker --publishing-owner --replay-history publication_runtime /absolute/private/history.json`.
+   Compare the exact independent Child result with the Parent result and the
+   immutable SQL result bytes/hash. Record run IDs, source hashes, build SHA,
+   operation/revision, typed result, receipt hashes, readback and replay
+   results; do not export secrets. Only these real observations justify
+   positive live acceptance. Any missing or ambiguous external effect remains
+   unresolved; preserve its ledger and journal rather than retrying.
+
+No new runtime, public target, provider endpoint override or test-mode
+production transport is required. Actual release inputs, credentials and
+separate explicit staging publication authorization remain operator-provided.

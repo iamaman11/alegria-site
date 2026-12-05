@@ -190,6 +190,12 @@ def main(argv: list[str] | None = None) -> int:
             preflight(previous)
 
         if not args.deploy:
+            # Exercise the exact same public-only asset extraction and route
+            # set check as the real upload. Never start cf or need credentials.
+            with tempfile.TemporaryDirectory(prefix="alegria-cloudflare-preflight-") as directory:
+                prepare_public_assets(release, Path(directory) / "public")
+                if previous is not None:
+                    prepare_public_assets(previous, Path(directory) / "previous")
             print("SEO_CLOUDFLARE_DEPLOY: PREFLIGHT_ONLY; no public change made")
             return 0
 

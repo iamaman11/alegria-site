@@ -44,6 +44,7 @@ mod publication_http_fixture {
 
     pub(super) struct ControlledDelivery {
         pub(super) base_url: String,
+        expected_origin: reqwest::Url,
         http: Arc<PublicHttpState>,
         fault: Mutex<Option<Fault>>,
         pub(super) deployments: AtomicUsize,
@@ -143,7 +144,9 @@ mod publication_http_fixture {
         ) -> Result<(), ReleaseDeliveryError> {
             let parsed = reqwest::Url::parse(origin)
                 .map_err(|err| Self::error(ReleaseDeliveryStage::Readback, &err.to_string()))?;
-            if parsed.scheme() != "https" || parsed.host_str() != Some("staging.alegria.by") {
+            // URL parsing canonicalizes a bare HTTPS origin with a root slash.
+            // Compare the entire normalized URL, not a raw string or only the host.
+            if parsed.scheme() != "https" || parsed != self.expected_origin {
                 return Err(Self::error(
                     ReleaseDeliveryStage::Readback,
                     "unexpected public origin",
@@ -182,7 +185,7 @@ mod publication_http_fixture {
         }
     }
 
-    pub(super) async fn start() -> (ControlledDelivery, tokio::task::JoinHandle<()>) {
+    pub(super) async fn start(expected_origin: &str) -> (ControlledDelivery, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let http = Arc::new(PublicHttpState::default());
@@ -199,6 +202,7 @@ mod publication_http_fixture {
         });
         let delivery = ControlledDelivery {
             base_url: base_url.clone(),
+            expected_origin: reqwest::Url::parse(expected_origin).expect("valid fixture origin"),
             http,
             fault: Mutex::new(None),
             deployments: AtomicUsize::new(0),
@@ -363,7 +367,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
             "https://staging.alegria.by".to_string(),
         ),
     ]);
-    let (delivery, server) = publication_http_fixture::start().await;
+    let (delivery, server) = publication_http_fixture::start("https://staging.alegria.by").await;
     let base_url = delivery.base_url.clone();
 
     let marker = Uuid::new_v4().simple().to_string();
@@ -393,7 +397,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
         persist_finalize_publish_output_with_delivery(pool, &first, &planned, &delivery)
             .await
             .unwrap();
-    assert_eq!(published.verdict, "published");
+    assert_eq!(published.verdict, "published", "publication blocked: {:?}", published.blocking_reasons);
     assert_eq!(
         reqwest::get(&base_url).await.unwrap().text().await.unwrap(),
         "release-1"
@@ -443,7 +447,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
         persist_finalize_publish_output_with_delivery(pool, &second, &planned, &delivery)
             .await
             .unwrap();
-    assert_eq!(published.verdict, "published");
+    assert_eq!(published.verdict, "published", "publication blocked: {:?}", published.blocking_reasons);
     assert_eq!(
         reqwest::get(&base_url).await.unwrap().text().await.unwrap(),
         "release-2"
@@ -782,7 +786,9 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
     const TENANT: &str = "native-publishing-tenant";
     const CONTEXT: &str = "native-publishing-context";
     const PAGE: &str = "native-publishing-page";
-    const ORIGIN: &str = "https://staging.alegria.by";
+    // Same exact origin as the canonical Cloudflare adapter. HTTP readback
+    // is still provided by the isolated loopback fixture; no upload occurs.
+    const ORIGIN: &str = "https://alegria-seo-staging.alegria-site.workers.dev";
 
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
@@ -847,7 +853,19 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         ("SEO_STATIC_RELEASE_ROOT".into(), root.to_str().unwrap().into()),
         ("SEO_STATIC_BASE_URL".into(), ORIGIN.into()),
     ]);
-    let (delivery, server) = publication_http_fixture::start().await;
+    let (delivery, server) = publication_http_fixture::start(ORIGIN).await;
+    let deployment_script=std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../automation/deploy_seo_static_cloudflare.py").canonicalize().unwrap();
+    let cloudflare_preflight=|release:&std::path::Path|{
+        let output=std::process::Command::new("python3").arg(&deployment_script)
+            .arg(release).arg("--release-root").arg(root)
+            .env_remove("CLOUDFLARE_API_TOKEN").env_remove("CLOUDFLARE_ACCOUNT_ID")
+            .output().expect("native Cloudflare preflight process");
+        assert!(output.status.success(),"native release failed actual Cloudflare preflight: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("SEO_CLOUDFLARE_DEPLOY: PREFLIGHT_ONLY; no public change made"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("SEO_CLOUDFLARE_STAGE=upload"));
+    };
     let mut previous: Option<ReleaseVerificationV1> = None;
     let mut latest = None;
     for ordinal in 1..=2 {
@@ -937,6 +955,10 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         assert_eq!(receipt.admission, input.admission);
         assert_eq!(delivery.deployments.load(Ordering::SeqCst), ordinal as usize);
         assert_eq!(std::fs::read_link(root.join("public")).unwrap(), root.join(&receipt.release_key));
+        // Check the actual immutable release, not a separately synthesized
+        // deployment fixture. The real adapter must accept its manifest,
+        // marker, origin and exact public-only assets without credentials.
+        cloudflare_preflight(&root.join(&receipt.release_key));
         let stored: Value = sqlx::query_scalar(
             "SELECT result_payload FROM pipeline.publishing_delivery_receipts_v1 WHERE delivery_key=$1")
             .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
@@ -984,6 +1006,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
     assert_eq!(receipt.restored,previous.release);
     assert_eq!(receipt.superseded_delivery_key,rollback.delivery.delivery_key);
     assert_eq!(std::fs::read_link(root.join("public")).unwrap(),root.join(&receipt.restored.release_key));
+    cloudflare_preflight(&root.join(&receipt.restored.release_key));
     assert!(delivery.read_page("/review").await.contains("Native release number 1"));
     let stored: Value = sqlx::query_scalar(
         "SELECT result_payload FROM pipeline.publishing_rollback_receipts_v1 WHERE delivery_key=$1")
@@ -1007,6 +1030,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
     assert_eq!(outbox,3);
     assert!(!root.join(".alegria-pending-publication.json").exists());
     server.abort();
+    eprintln!("CI_GATE_A_OPERATION=publishing.release.deliver@1 evidence=native_immutable_release_cloudflare_preflight_only");
     for op in ["publishing.release.deliver@1","publishing.release.verify@1","publishing.release.rollback@1"] {
         eprintln!("CI_GATE_A_OPERATION={op} evidence=native_core_sql_files_loopback_http_no_temporal");
     }

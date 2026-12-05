@@ -655,13 +655,13 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
         ("SEO_STATIC_RELEASE_ROOT".into(), root.to_str().unwrap().into()),
         ("SEO_STATIC_BASE_URL".into(), origin.into()),
     ]);
-    let (transport, server) = publication_http_fixture::start().await;
+    let (transport, server) = publication_http_fixture::start(origin).await;
     let tenant = "native-cms-tenant";
     let context = "native-cms-context";
     let page = "native-cms-page";
     let document = editorial_core::cms_review_contracts::cms_document_id(page);
     let mut previous: Option<(ReleaseVerificationV1, String)> = None;
-    for ordinal in 1..=2 {
+    for ordinal in 1_i32..=2 {
         let draft_key = format!("native-cms-draft-{ordinal}");
         let revision_id = format!("native-cms-revision-{ordinal}");
         let markdown = format!("# Review\n\n## Coverage\n\nCurrent release {ordinal}\n");
