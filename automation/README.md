@@ -245,3 +245,14 @@ cargo test --locked -p integration_pg_v3_e2e --features e2e --lib \
 Success requires a genuine reranked expected candidate, exact SQL result
 bytes and usage, independent Child readback, both native History Replays.
 Do not start a second paid test after an uncertain result.
+
+### Publishing external-effect refusal (Gate A)
+
+The existing native CMS/Publishing PG V3 test exercises an authentic
+release admission and grant with the unconfigured production Cloudflare
+adapter, before changing the approved CMS revision. The independent delivery
+Start must produce `delivery_unavailable`, no delivery reservation, no public
+pointer or additional release files and no success receipt. Both actual native
+Children replay; refusal cases also replay their validation Child. This is
+negative integration evidence only, not a successful deployment or a claim of
+live Publishing acceptance. The production delivery binding is unchanged.

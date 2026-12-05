@@ -338,7 +338,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let mut admission:Option<ReleaseAdmissionV1>=None;
     // Each case has a fresh canonical business run and one exact owner
     // Child. Earlier outputs are simply caller-supplied typed data here.
-    for case in 0..16 {
+    // Exercise the real admitted delivery before deliberately changing the
+    // canonical CMS revision in case 9. No provider configuration is present.
+    for case in (0..9).chain(std::iter::once(16)).chain(9..16) {
         let granted = !matches!(case,7|11|13|15);
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
             0=>(RequestCmsReview::contract(),BTreeMap::from([
@@ -391,9 +393,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             // Exact typed payloads are necessary, not sufficient authority.
             // Each pair tests a granted Start with a forged durable receipt,
             // then the same operation without an independent grant.
-            10|11=>{
+            10|11|16=>{
                 let mut forged=admission.clone().unwrap();
-                forged.admission_key="1".repeat(64);
+                if case!=16 { forged.admission_key="1".repeat(64); }
                 (DeliverPublishingRelease::contract(),BTreeMap::from([
                     ("admission".into(),serde_json::to_vec(&forged).unwrap()),
                     ("artifact".into(),serde_json::to_vec(materialized.as_ref().unwrap()).unwrap()),
@@ -564,10 +566,20 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(scheduled_temporal_activities(&history),vec![if publishing {
             "execute_publishing_owner_v1".to_string()
         } else { "execute_cms_review_owner_v1".to_string() }]);
+        if case==16 {
+            // Valid immutable admission, authentic grant and unchanged CMS
+            // revision: the terminal failure must be the transport preflight,
+            // not a missing grant, stale candidate or synthetic network error.
+            let history_text=std::str::from_utf8(&history).unwrap();
+            assert!(history_text.contains("delivery_unavailable"),
+                "real admitted delivery must report the typed transport failure");
+        }
         let mut replay_histories=vec![history];
-        if case<6 {
+        if case<6 || publishing {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
             replay_histories.insert(0,validation_history);
+        }
+        if case<6 {
             let output:OperationDagReceiptV1=result.expect("native CMS operation").to_value(&PayloadConverter::serde_json());
             assert_eq!(output.order,vec!["one_step".into()]);
             let artifact=&output.artifacts[&"result".into()];
@@ -657,6 +669,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     .bind(run_id).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(attempts,if granted {1} else {0});
                 assert!(!files.release_root.join("public").exists());
+                if case==16 {
+                    // A missing backend must not materialize a release or
+                    // leave a pending publication journal before any upload.
+                    let names=fs::read_dir(&files.release_root).unwrap()
+                        .map(|entry|entry.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>();
+                    assert_eq!(names,vec![materialized.as_ref().unwrap().materialization_key.clone()]);
+                }
                 let counts:(i64,i64,i64)=sqlx::query_as(
                     "SELECT (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1),
                      (SELECT count(*) FROM pipeline.publishing_verification_receipts_v1),
@@ -680,11 +700,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             "CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"
         } else { "CI_TEMPORAL_PG_OWNER_REPLAY=PASS" }));
         }
-        if case<6 {
+        if case<6 || publishing {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
-            if publishing {
-                gate_a_pg_evidence(&contract.reference,"sql_receipt_readback_and_execution_replay");
-            }
+        }
+        if case<6 && publishing {
+            gate_a_pg_evidence(&contract.reference,"sql_receipt_readback_and_execution_replay");
+        }
+        if case==16 {
+            gate_a_pg_evidence(&contract.reference,"admitted_delivery_unavailable_no_external_attempt_both_replays");
         }
         gate_a_pg_evidence(&contract.reference, if case<6 {
             "execution_replay_after_typed_fixture_checks"
