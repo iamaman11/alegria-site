@@ -44,6 +44,7 @@ mod publication_http_fixture {
 
     pub(super) struct ControlledDelivery {
         pub(super) base_url: String,
+        expected_origin: String,
         http: Arc<PublicHttpState>,
         fault: Mutex<Option<Fault>>,
         pub(super) deployments: AtomicUsize,
@@ -143,7 +144,7 @@ mod publication_http_fixture {
         ) -> Result<(), ReleaseDeliveryError> {
             let parsed = reqwest::Url::parse(origin)
                 .map_err(|err| Self::error(ReleaseDeliveryStage::Readback, &err.to_string()))?;
-            if parsed.scheme() != "https" || parsed.host_str() != Some("staging.alegria.by") {
+            if parsed.scheme() != "https" || origin != self.expected_origin {
                 return Err(Self::error(
                     ReleaseDeliveryStage::Readback,
                     "unexpected public origin",
@@ -182,7 +183,7 @@ mod publication_http_fixture {
         }
     }
 
-    pub(super) async fn start() -> (ControlledDelivery, tokio::task::JoinHandle<()>) {
+    pub(super) async fn start(expected_origin: &str) -> (ControlledDelivery, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let http = Arc::new(PublicHttpState::default());
@@ -199,6 +200,7 @@ mod publication_http_fixture {
         });
         let delivery = ControlledDelivery {
             base_url: base_url.clone(),
+            expected_origin: expected_origin.to_owned(),
             http,
             fault: Mutex::new(None),
             deployments: AtomicUsize::new(0),
@@ -363,7 +365,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
             "https://staging.alegria.by".to_string(),
         ),
     ]);
-    let (delivery, server) = publication_http_fixture::start().await;
+    let (delivery, server) = publication_http_fixture::start("https://staging.alegria.by").await;
     let base_url = delivery.base_url.clone();
 
     let marker = Uuid::new_v4().simple().to_string();
@@ -849,7 +851,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         ("SEO_STATIC_RELEASE_ROOT".into(), root.to_str().unwrap().into()),
         ("SEO_STATIC_BASE_URL".into(), ORIGIN.into()),
     ]);
-    let (delivery, server) = publication_http_fixture::start().await;
+    let (delivery, server) = publication_http_fixture::start(ORIGIN).await;
     let deployment_script=std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../automation/deploy_seo_static_cloudflare.py").canonicalize().unwrap();
     let cloudflare_preflight=|release:&std::path::Path|{
