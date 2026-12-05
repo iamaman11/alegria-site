@@ -2200,6 +2200,17 @@ jobs:
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json --suite-job architecture-and-rust \
             --execute-precompiled-e2e --e2e-shard '${{ matrix.shard }}'
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 'verify_d'
+        with:
+          name: rust-e2e-legacy-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/legacy
+      - name: Authenticate existing exact-source Publishing runtime executable
+        if: matrix.shard == 'verify_d'
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind legacy --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/legacy"
       - name: Authenticate exact Acquisition executable for PG Truth composition
         if: matrix.shard == 'verify_d'
         run: |
