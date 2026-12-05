@@ -911,6 +911,9 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         let rendered = render_native_publishing_candidate_in_tx(
             &mut tx, TENANT, CONTEXT, ORIGIN, &approved).await.unwrap();
         tx.commit().await.unwrap();
+        // The native renderer canonicalizes non-root routes without a trailing slash.
+        assert_eq!(rendered.pages.len(), 1);
+        assert_eq!(rendered.pages[0].canonical_url_path, "/review");
         let artifact = materialize_publishing_candidate(root, &rendered).unwrap();
         let preview = PreviewAssessmentV1 {
             candidate_hash: artifact.candidate_hash.clone(),
@@ -946,7 +949,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
             pool, TENANT, CONTEXT, ORIGIN, root, Uuid::new_v4(), &input, &delivery).await.unwrap();
         assert_eq!(receipt,repeated);
         assert_eq!(delivery.deployments.load(Ordering::SeqCst), ordinal as usize);
-        assert!(delivery.read_page("/review/").await.contains(&body));
+        assert!(delivery.read_page("/review").await.contains(&body));
 
         // New independent verification input and run. Failed public HTTP
         // readback must not commit verification or canonical publication.
@@ -981,7 +984,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
     assert_eq!(receipt.restored,previous.release);
     assert_eq!(receipt.superseded_delivery_key,rollback.delivery.delivery_key);
     assert_eq!(std::fs::read_link(root.join("public")).unwrap(),root.join(&receipt.restored.release_key));
-    assert!(delivery.read_page("/review/").await.contains("Native release number 1"));
+    assert!(delivery.read_page("/review").await.contains("Native release number 1"));
     let stored: Value = sqlx::query_scalar(
         "SELECT result_payload FROM pipeline.publishing_rollback_receipts_v1 WHERE delivery_key=$1")
         .bind(&rollback.delivery.delivery_key).fetch_one(pool).await.unwrap();
