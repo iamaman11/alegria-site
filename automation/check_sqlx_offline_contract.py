@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,32 +22,41 @@ def must_contain(path: Path, needle: str) -> str | None:
 
 
 def cargo_step_failures(workflow: str) -> list[str]:
-    """Inspect step-local env, not a removed shell command or job-wide keyword."""
+    """Require offline SQLx at the exact compiler step of each physical owner."""
     failures: list[str] = []
     expected = (
         ("architecture-and-rust", "Changed Rust crates and dependent consumers",
-         "python3 automation/run_scoped_cargo_feedback.py"),
-        ("verify", "Full workspace Rust tests and both mandatory policy phases",
-         "cargo test --workspace --locked"),
+         "python3 automation/run_scoped_cargo_feedback.py", "scoped", False),
+        ("verify", "Workspace crate tests and both mandatory policy phases",
+         "python3 automation/run_workspace_tests.py --group crates", "full", False),
+        ("rust-workspace-services", "Run exact selected workspace service tests",
+         "python3 automation/run_workspace_tests.py --group services", "full", True),
     )
-    for owner, name, command in expected:
+    for owner, name, command, scope, job_scope in expected:
         owner_marker = f"  {owner}:\n"
-        if owner_marker not in workflow:
-            failures.append(f"missing Rust owner: {owner}")
+        if workflow.count(owner_marker) != 1:
+            failures.append(f"missing or duplicate Rust owner: {owner}")
             continue
-        next_owner = {"architecture-and-rust": "product-truth", "verify": "windows-operator-smoke"}[owner]
-        rust = workflow.split(owner_marker, 1)[1].split(f"\n  {next_owner}:\n", 1)[0]
+        rust = re.split(r"(?m)^  [a-z][a-z0-9_-]*:\s*$",
+                        workflow.split(owner_marker, 1)[1], maxsplit=1)[0]
         marker = f"      - name: {name}\n"
-        if marker not in rust:
-            failures.append(f"missing Rust owner step: {name}")
+        if rust.count(marker) != 1:
+            failures.append(f"missing or duplicate Rust owner step: {name}")
             continue
-        step = rust.split(marker, 1)[1].split("\n      - name:", 1)[0]
-        if 'SQLX_OFFLINE: "true"' not in step:
+        step = re.split(r"(?m)^      - ", rust.split(marker, 1)[1], maxsplit=1)[0]
+        if not re.search(r'(?m)^          SQLX_OFFLINE: "true"$', step):
             failures.append(f"SQLX_OFFLINE not enabled in Rust step: {name}")
         if command not in step:
             failures.append(f"missing Cargo command in Rust step: {name}")
-        if owner == "verify" and "if: needs.impact.outputs.cargo_scope == 'full'" not in step:
-            failures.append("full Rust workspace tests must not run for scoped changes")
+        condition = f"needs.impact.outputs.cargo_scope == '{scope}'"
+        if job_scope:
+            header = rust.split("    steps:\n", 1)[0]
+            guards = re.findall(r"(?m)^    if: (.+)$", header)
+            selected = f"contains(fromJSON(needs.impact.outputs.selected_ci_jobs), '{owner}')"
+            if (len(guards) != 1 or condition not in guards[0] or selected not in guards[0]):
+                failures.append(f"incorrect Cargo scope or selection for Rust owner: {owner}")
+        elif f"        if: {condition}\n" not in step:
+            failures.append(f"incorrect Cargo scope for Rust step: {name}")
     return failures
 
 

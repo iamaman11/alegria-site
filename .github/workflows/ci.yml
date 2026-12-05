@@ -2661,7 +2661,6 @@ jobs:
       SCCACHE_ERROR_LOG: /tmp/sccache-services-errors.log
       SCCACHE_LOG: sccache::server=debug
       RUSTC_WRAPPER: sccache
-      SQLX_OFFLINE: "true"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -2701,6 +2700,8 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Run exact selected workspace service tests
+        env:
+          SQLX_OFFLINE: "true"
         run: python3 automation/run_workspace_tests.py --group services
       - name: Report Rust cache hits and misses
         if: always()
