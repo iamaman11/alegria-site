@@ -1369,6 +1369,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
         include_str!("../../../../../db/migrations/20261204_0006_verified_support_read_scope.sql"),
         include_str!("../../../../../db/migrations/20261204_0009_native_verified_support_reader.sql"),
         include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
+        include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -2079,7 +2080,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     // The real restricted reader, not the caller, supplies the evidence.
     use editorial_core::admission::prepare_editorial_admission;
     use editorial_core::editorial_effect_contracts::{
-        EditorialEffectScopeV1, EditorialProviderV1, GenerateEditorialDraftInputV1,
+        EditorialEffectScopeV1, EditorialProviderV1, GenerateEditorialDraft, GenerateEditorialDraftInputV1,
     };
     use editorial_core::generation::{OpenAiEditorialTariffV1, PreparedEditorialGeneration};
     use editorial_core::operation_owner_schema_json::{
@@ -2182,6 +2183,139 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     changed.support[0].support.fragment_text="Forged evidence".into();
     assert!(admit(&changed).is_err());
 
+
+    // Exercise the real guarded issuance transaction, using the same
+    // immutable plan/hash and independent LOGINs as a real paid request.
+    // The test stops at reservation: no workflow Start, no send preclaim,
+    // no fabricated provider receipt and no network call.
+    let generation_contract=GenerateEditorialDraft::contract();
+    let mut generation_catalog=ContractCatalog::default();
+    generation_catalog.register_contract(generation_contract.clone()).unwrap();
+    let generation_plan=ExecutionPlan{
+        schema_revision:PLAN_SCHEMA_REVISION,scope:generation_scope.clone(),
+        allowed_effects:generation_contract.effects.clone(),
+        external_artifacts:BTreeMap::from([("source".into(),ExternalArtifact{
+            schema:generation_contract.inputs[&"input".into()].clone(),
+            scope:generation_scope.clone(),provenance:"ci:independent-editorial-evidence".into(),
+        })]),
+        pinned_contracts:Vec::new(),
+        nodes:vec![OperationNode{
+            instance:"one_step".into(),operation:generation_contract.reference.clone(),
+            inputs:BTreeMap::from([("input".into(),ArtifactBinding::External{artifact:"source".into()})]),
+            outputs:BTreeMap::from([("output".into(),"draft".into())]),
+            after:BTreeSet::new(),permitted_effects:generation_contract.effects.clone(),
+        }],hash:PlanHash(String::new()),
+    }.seal(&generation_catalog).unwrap();
+    let generation_run=Uuid::parse_str(&generation_scope.run_id).unwrap();
+    let generation_parent=operation_dag_parent_workflow_id_v2(&generation_scope.run_id);
+    let generation_grant=Uuid::new_v4();
+    let generation_authorization=Uuid::new_v4();
+    let generation_nonce=Uuid::new_v4();
+    let generation_principal="ci-editorial-requester";
+    let generation_policy="ci-editorial-single-request";
+    let generation_limits=serde_json::json!({
+        "max_admitted_source_bytes":65536,"max_effect_dispatches":1,
+        "max_provider_requests":1,"max_charge_minor_units":1,"currency_code":"USD",
+    }).to_string();
+    let generation_expected=serde_json::json!({
+        "schema_revision":1,"plan_hash":generation_plan.hash.as_str(),
+        "command_hashes":{"one_step":command_hash},
+        "source_payload_hashes":{"source":source_hash},
+    }).to_string();
+    for (table,role) in [
+        ("pipeline.operation_dag_one_step_principal_policies_v1",&approver),
+        ("pipeline.operation_dag_one_step_start_principals_v1",&starter),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}(role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
+             VALUES($1::name,$2,$3,$4,$5,$6::jsonb)")))
+            .bind(role).bind(commit_context).bind(tenant).bind(generation_principal)
+            .bind(generation_policy).bind(&generation_limits).execute(&pg.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+        (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+        VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '8 minutes')")
+        .bind(generation_run).bind(tenant).bind(commit_context).bind(generation_plan.hash.as_str())
+        .bind(&generation_parent).execute(&business_pool).await.unwrap();
+    for (table,pool,lifetime) in [
+        ("pipeline.operation_dag_one_step_request_approvals_v1",&approver_pool,300_i32),
+        ("pipeline.operation_dag_one_step_request_grants_v1",&issuer_pool,240_i32),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}(authorization_event_id,request_id,run_id,tenant_id,
+             principal_id,policy_id,context_key,operation_id,operation_revision,parent_workflow_id,
+             plan_hash,expected_start,limits,expires_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,'editorial.draft.generate',1,$8,$9,$10::jsonb,$11::jsonb,
+                 clock_timestamp()+make_interval(secs=>$12))")))
+            .bind(generation_authorization).bind(generation_grant).bind(generation_run).bind(tenant)
+            .bind(generation_principal).bind(generation_policy).bind(commit_context)
+            .bind(&generation_parent).bind(generation_plan.hash.as_str()).bind(&generation_expected)
+            .bind(&generation_limits).bind(f64::from(lifetime)).execute(pool).await.unwrap();
+    }
+    let reserve_generation=||sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(generation_grant).bind(generation_run).bind(tenant).bind(generation_principal)
+        .bind(generation_policy).bind(commit_context).bind(generation_plan.hash.as_str())
+        .bind(generation_nonce);
+    assert!(!reserve_generation().fetch_one(&starter_pool).await.unwrap(),
+        "a generic grant must not authorize ED-02 before the independent admission");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.read_editorial_generation_issuance_v1(uuid),
+          pipeline.issue_editorial_generation_admission_v1(uuid,bytea,bytea,text,text,text,jsonb,text,bigint,integer,bigint,bigint,bigint)
+         TO {commit_reader},{curator},{issuer}"
+    ))).execute(&pg.pool).await.unwrap();
+    let read_generation=||sqlx::query_as::<_,(Uuid,String,String,String,String,String,String)>(
+        "SELECT * FROM pipeline.read_editorial_generation_issuance_v1($1)").bind(generation_grant);
+    assert!(read_generation().fetch_one(&curator_pool).await.is_err());
+    assert!(read_generation().fetch_one(&issuer_pool).await.is_err());
+    assert!(read_generation().fetch_one(&pg.pool).await.is_err());
+    assert_eq!(read_generation().fetch_one(&commit_reader_pool).await.unwrap(),
+        (generation_run,tenant.clone(),commit_context.clone(),"one_step".into(),"source".into(),
+         source_hash.clone(),command_hash.clone()));
+    let quote=admission.request.quote();
+    let issue_generation=|hash:&str,observation:&str,cost:i64| {
+        sqlx::query_scalar::<_,Uuid>(
+            "SELECT pipeline.issue_editorial_generation_admission_v1(
+              $1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13)")
+            .bind(generation_grant).bind(&source).bind(admission.request.body())
+            .bind(&quote.prompt_hash).bind(hash.to_owned()).bind(&command_hash)
+            .bind(observation.to_owned()).bind(&quote.model)
+            .bind(i64::try_from(quote.max_billable_input_tokens).unwrap())
+            .bind(i32::try_from(quote.max_billable_output_tokens).unwrap())
+            .bind(i64::try_from(quote.input_usd_micros_per_million_tokens).unwrap())
+            .bind(i64::try_from(quote.output_usd_micros_per_million_tokens).unwrap()).bind(cost)
+    };
+    let forged_observation=serde_json::to_string(&changed).unwrap();
+    for (hash,observation,cost) in [
+        ("0".repeat(64),observed.clone(),4000_i64),
+        (source_hash.clone(),forged_observation,4000),
+        (source_hash.clone(),observed.clone(),4001),
+    ] {
+        assert!(issue_generation(&hash,&observation,cost).fetch_one(&commit_reader_pool).await.is_err());
+    }
+    assert!(issue_generation(&source_hash,&observed,4000).fetch_one(&curator_pool).await.is_err());
+    assert!(issue_generation(&source_hash,&observed,4000).fetch_one(&issuer_pool).await.is_err());
+    let absent:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.editorial_generation_admissions_v1 WHERE grant_id=$1")
+        .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(absent,0);
+    assert_eq!(issue_generation(&source_hash,&observed,4000).fetch_one(&commit_reader_pool).await.unwrap(),generation_grant);
+    let (stored_source,stored_body,stored_cost,stored_issuer):(Vec<u8>,Vec<u8>,i64,String)=sqlx::query_as(
+        "SELECT source_bytes,request_body,max_cost,issued_by::text FROM pipeline.editorial_generation_admissions_v1 WHERE grant_id=$1")
+        .bind(generation_grant).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(stored_source,source);
+    assert_eq!(stored_body,admission.request.body());
+    assert_eq!(stored_cost,4000);
+    assert_eq!(stored_issuer,commit_reader);
+    assert!(issue_generation(&source_hash,&observed,4000).fetch_one(&commit_reader_pool).await.is_err(),
+        "a second issuance must not replace an immutable admission");
+    assert!(reserve_generation().fetch_one(&starter_pool).await.unwrap());
+    assert!(!reserve_generation().fetch_one(&starter_pool).await.unwrap(),
+        "a second reservation must not create another Start permission");
+    let matches_generation_evidence=||sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.editorial_generation_evidence_matches_v1($1,$2,$3,$4::jsonb)")
+        .bind(tenant).bind(commit_context).bind(&source).bind(&observed);
+    assert!(matches_generation_evidence().fetch_one(&pg.pool).await.unwrap());
+
     // Independent one-node reads: the verified row is fixture data,
     // not a required predecessor in the read plan.
     let support_input=VerifiedSupportScopeV1 {
@@ -2201,6 +2335,14 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
             let current=decode_editorial_evidence_observation(current.as_bytes()).unwrap();
             assert!(current.support.is_empty());
             assert!(admit(&current).is_err(),"revoked Truth evidence must not authorize old request");
+            assert!(!matches_generation_evidence().fetch_one(&pg.pool).await.unwrap(),
+                "the same SQL evidence predicate used at first send must reject revoked evidence");
+            let (attempts,receipts):(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.editorial_generation_attempts_v1),
+                        (SELECT count(*) FROM pipeline.editorial_generation_receipts_v1)")
+                .fetch_one(&pg.pool).await.unwrap();
+            assert_eq!((attempts,receipts),(0,0));
+            eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_exact_admission_reservation_revoked_evidence_no_send");
             eprintln!("CI_GATE_A_OPERATION=editorial.draft.generate@1 evidence=pg_evidence_quote_response_fixture_no_provider");
         }
         let support_run_id=Uuid::new_v4();
