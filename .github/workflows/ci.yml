@@ -96,7 +96,8 @@ jobs:
 
       - name: Validate all 52 siteArchitect action decisions and legacy phase coverage
         run: |
-          python3 automation/check_site_architect_action_matrix.py
+          mkdir -p automation/reports
+          python3 automation/check_site_architect_action_matrix.py --coverage-json > automation/reports/site_architect_operation_coverage.json
           python3 automation/test_site_architect_action_matrix.py
 
       - name: Refuse unsafe DataForSEO owner SQL privileges and mutable receipts
@@ -205,7 +206,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ci-owner-impact
-          path: automation/reports/ci_impact.json
+          path: |
+            automation/reports/ci_impact.json
+            automation/reports/site_architect_operation_coverage.json
           if-no-files-found: ignore
 
   architecture-and-rust:
@@ -1405,9 +1408,19 @@ jobs:
             if (!accepted.length) {
               throw new Error('No previously successful PR CI run for exact source SHA');
             }
+            // Use the partition owned by the exact checked-out study source.
+            const pgShards = JSON.parse(execFileSync('python3', ['-c',
+              "import sys,json; sys.path.insert(0,'automation'); from ci_impact import E2E_PG_SHARDS; print(json.dumps(E2E_PG_SHARDS))"
+            ], { encoding: 'utf8' }));
+            if (!Array.isArray(pgShards) || !pgShards.length ||
+                new Set(pgShards).size !== pgShards.length ||
+                pgShards.some(name => typeof name !== 'string' || !/^[a-z][a-z0-9_]*$/.test(name))) {
+              throw new Error('Invalid exact-source PG study shard inventory');
+            }
             const fullRunMarkers = [
               'CI', 'impact', 'verify', 'rust-e2e-temporal-harness',
-              'rust-temporal-legacy-e2e (temporal_manual)', 'rust-pg-e2e (verify_d)',
+              'rust-temporal-legacy-e2e (temporal_manual)',
+              ...pgShards.map(name => 'rust-pg-e2e (' + name + ')'),
               'rust-qdrant-temporal-legacy-e2e (temporal_qdrant)',
             ];
             let green = null;
@@ -2160,22 +2173,22 @@ jobs:
           name: rust-e2e-legacy-qdrant-parent-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/legacy_qdrant_parent
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-acquisition-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/acquisition_pure
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-editorial-provider-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/editorial_provider
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-knowledge-vector-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/knowledge_vector
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-web-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/web_owner
@@ -2201,42 +2214,42 @@ jobs:
             --report automation/reports/ci_impact.json --suite-job architecture-and-rust \
             --execute-precompiled-e2e --e2e-shard '${{ matrix.shard }}'
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         with:
           name: rust-e2e-legacy-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/legacy
       - name: Authenticate existing exact-source Publishing runtime executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind legacy --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/legacy"
       - name: Authenticate exact Acquisition executable for PG Truth composition
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind acquisition_pure --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/acquisition_pure"
       - name: Authenticate exact independent editorial provider executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind editorial_provider --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/editorial_provider"
       - name: Authenticate exact independent knowledge vector executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind knowledge_vector --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/knowledge_vector"
       - name: Authenticate exact independent Web executable
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind web_owner --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/web_owner"
       - name: Provision root-owned native DAG route directory for PG Truth
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         shell: bash
         run: |
           set -euo pipefail
@@ -2244,7 +2257,7 @@ jobs:
           test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
       - name: Execute exact selected PG V3 effect and pure-DAG shard
-        if: matrix.shard == 'verify_d'
+        if: matrix.shard != 'pg_temporal'
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json --suite-job verify \

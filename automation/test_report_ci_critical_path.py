@@ -217,6 +217,32 @@ class CriticalPathEvidence(unittest.TestCase):
         self.assertIn("not** an accepted ≤180s", to_summary(result))
         self.assertIn("Precise runner stages", to_summary(result))
 
+    def test_pg_shards_measure_all_four_actual_compiler_dependencies(self) -> None:
+        producers = (
+            "architecture-and-rust", "rust-e2e-pg-harness",
+            "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
+        )
+        jobs = [JOBS[0]] + [
+            job(owner, "2026-11-25T14:00:25Z", "2026-11-25T14:02:30Z",
+                step=COMPILER_STEPS[owner]) for owner in producers
+        ]
+        from ci_impact import PG_EFFECT_SHARDS
+        for shard in ("pg_temporal", *PG_EFFECT_SHARDS):
+            route = shard.replace("_", "-")
+            runner = job(f"rust-pg-e2e ({shard})", "2026-11-25T14:02:32Z",
+                         "2026-11-25T14:04:36Z", step=LIVE_E2E_STEPS[route])
+            report = analyze(RUN, jobs + [runner, JOBS[-1]], NOW)
+            path = report["measured_paths"][0]
+            self.assertEqual(route, path["route"])
+            self.assertEqual(set(producers), {row["owner"] for row in path["compiler_steps"]})
+            self.assertEqual(124.0, path["real_e2e_step_seconds"])
+            self.assertFalse(report["event_to_green_180_confirmed"])
+            for producer in producers:
+                with self.subTest(route=route, missing=producer):
+                    with self.assertRaisesRegex(ValueError, "successful prerequisite"):
+                        analyze(RUN, [row for row in jobs if row["name"] != producer]
+                                + [runner, JOBS[-1]], NOW)
+
     def test_both_compilers_are_independently_required(self) -> None:
         missing = [row for row in JOBS if row["name"] != "rust-e2e-legacy-binaries"]
         with self.assertRaisesRegex(ValueError, "successful prerequisite"):

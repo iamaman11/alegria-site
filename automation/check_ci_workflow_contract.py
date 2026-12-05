@@ -469,6 +469,8 @@ def check() -> None:
     assert "actual !== expected" in optional_pg_ab
     assert "head_sha: expected, event: 'pull_request'" in optional_pg_ab
     assert "fullRunMarkers.every(name => completedJobs.has(name))" in optional_pg_ab
+    assert "from ci_impact import E2E_PG_SHARDS" in optional_pg_ab
+    assert "...pgShards.map(name => 'rust-pg-e2e (' + name + ')')" in optional_pg_ab
     assert "'rust-qdrant-temporal-legacy-e2e (temporal_qdrant)'" in optional_pg_ab
     assert "'CI', 'impact', 'verify'" in optional_pg_ab
     assert "result.total_count !== result.jobs.length" in optional_pg_ab
@@ -699,22 +701,22 @@ def check() -> None:
     assert "name: Prove live Temporal history and durable PostgreSQL/Qdrant receipt" in legacy_qdrant_runner
     assert 'name: rust-e2e-qdrant-effects-${{ github.sha }}' not in runner_blocks['rust-qdrant-e2e']
     assert "if: matrix.shard == 'pg_temporal'" in runner_blocks["rust-pg-e2e"]
-    assert "if: matrix.shard == 'verify_d'" in runner_blocks["rust-pg-e2e"]
-    # verify_d now executes a real native operator CLI: both PG shards must
+    assert "if: matrix.shard != 'pg_temporal'" in runner_blocks["rust-pg-e2e"]
+    # PG effect shards execute a real native operator CLI: all PG shards must
     # authenticate and install the independently compiled PG V3 binary, never
     # silently run with only the test executable or rebuild on the runner.
     pg_runner = runner_blocks["rust-pg-e2e"]
     assert pg_runner.count("name: rust-e2e-v3-${{ github.sha }}") == 1
     assert pg_runner.count('--kind v3 --source-sha "$GITHUB_SHA"') == 1
     # The reviewed PG-to-Acquisition composition also installs the same
-    # independently compiled Acquisition artifact for verify_d only.
+    # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
-    # on verify_d. Authenticate its bundle before any native owner test.
+    # on the effect shards. Authenticate its bundle before any native owner test.
     assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 8
     assert pg_runner.count('name: rust-e2e-legacy-${{ github.sha }}') == 1
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
-    assert "if: matrix.shard == 'verify_d'\n        with:\n          name: rust-e2e-legacy-" in pg_runner
-    assert "name: Authenticate existing exact-source Publishing runtime executable\n        if: matrix.shard == 'verify_d'" in pg_runner
+    assert "if: matrix.shard != 'pg_temporal'\n        with:\n          name: rust-e2e-legacy-" in pg_runner
+    assert "name: Authenticate existing exact-source Publishing runtime executable\n        if: matrix.shard != 'pg_temporal'" in pg_runner
     assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
@@ -727,14 +729,14 @@ def check() -> None:
     assert '--kind web_owner --source-sha "$GITHUB_SHA"' in architecture
     assert pg_runner.count('name: rust-e2e-acquisition-pure-${{ github.sha }}') == 1
     assert pg_runner.count('--kind acquisition_pure --source-sha "$GITHUB_SHA"') == 1
-    assert "if: matrix.shard == 'verify_d'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
-    assert "name: Authenticate exact Acquisition executable for PG Truth composition\n        if: matrix.shard == 'verify_d'" in pg_runner
+    assert "if: matrix.shard != 'pg_temporal'\n        with:\n          name: rust-e2e-acquisition-pure-" in pg_runner
+    assert "name: Authenticate exact Acquisition executable for PG Truth composition\n        if: matrix.shard != 'pg_temporal'" in pg_runner
     assert "if: matrix.shard == 'pg_temporal'\n        with:\n          name: rust-e2e-v3-" not in pg_runner
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
-    assert len(E2E_ARCH_SHARDS) == 15 and len(E2E_VERIFY_SHARDS) == 9
-    assert set(E2E_PG_SHARDS) == {"pg_temporal", "verify_d"}
+    assert len(E2E_ARCH_SHARDS) == 15 and len(E2E_VERIFY_SHARDS) == 12
+    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_tenant"}
     assert set(E2E_OUTBOX_SHARDS) == {"outbox"}
     assert set().union(*(set(shards) for shards in E2E_RUNNER_PARTITIONS.values())) == set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)
     assert "if any(not routes[owner] for owner in routes if owner != 'rust-truth-e2e')" in workflow

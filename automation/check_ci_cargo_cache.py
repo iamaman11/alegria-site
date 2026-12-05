@@ -248,10 +248,19 @@ class CargoCachePolicy(unittest.TestCase):
 
     def test_unbounded_target_regression_is_rejected(self) -> None:
         original = (ROOT / ".github/workflows/ci.yml").read_text()
-        changed = original.replace("            ~/.cargo/git\n", "            ~/.cargo/git\n            app/rust/target\n", 1)
+        # Mutate the Cargo cache step, not an earlier unrelated artifact path.
+        cache_start = original.index("uses: actions/cache@v4")
+        prefix, cache = original[:cache_start], original[cache_start:]
+        changed = prefix + cache.replace(
+            "            ~/.cargo/git\n", "            ~/.cargo/git\n            app/rust/target\n", 1,
+        )
+        self.assertNotEqual(original, changed, "negative fixture must actually mutate the cache")
         with self.assertRaisesRegex(ValueError, "unbounded target"):
             validate_cache_policy(changed)
-        single_path = original.replace("          path: |\n", "          path: app/rust/target\n", 1)
+        single_path = prefix + cache.replace(
+            "          path: |\n", "          path: app/rust/target\n", 1,
+        )
+        self.assertNotEqual(original, single_path, "negative fixture must actually mutate the cache")
         with self.assertRaisesRegex(ValueError, "unbounded target"):
             validate_cache_policy(single_path)
 

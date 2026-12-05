@@ -458,6 +458,12 @@ test("one-step observation rejects forged states, unverified phases and receipt 
   };
   const goodFailed: AdmissionService = { fetch: async () => Response.json({ ...verified, step_outcome: failed }) };
   assert.equal((await readOneStepStatus(goodFailed, subject, requestId, signingKeyHex)).status, "observed");
+  for (const failure_kind of ["validation_rejected", "invalid_result"]) {
+    const service: AdmissionService = { fetch: async () => Response.json({
+      ...verified, step_outcome: { ...failed, failure_kind },
+    }) };
+    assert.equal((await readOneStepStatus(service, subject, requestId, signingKeyHex)).status, "observed");
+  }
 
   const bad = [
     { ...safeNativeStatus, step_outcome: completed }, // No independently attested Temporal History.
@@ -472,6 +478,7 @@ test("one-step observation rejects forged states, unverified phases and receipt 
     { ...verified, step_outcome: { ...completed, provider_token: "untrusted" } },
     { ...verified, step_outcome: { ...completed, operation: { id: "unexpected\noperation", revision: 1 } } },
     { ...verified, step_outcome: { ...failed, failure_kind: "provider_failure" } },
+    { ...verified, step_outcome: { ...failed, state: "execution_failed", failure_kind: "validation_rejected" } },
     { ...verified, step_outcome: { ...failed, failure_kind: undefined } },
     { ...verified, step_outcome: { ...failed, observed_event_id: undefined } },
     { ...verified, step_outcome: { ...failed, observed_event_id: 0 } },

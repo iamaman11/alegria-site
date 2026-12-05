@@ -22,6 +22,7 @@ from typing import Mapping
 from cargo_feedback import run_cargo
 from ci_impact import (
     ROOT, SUITE_OWNERS, WORKSPACE, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_SHARD_RUNS,
+    PG_EFFECT_SHARDS, PG_EFFECT_TEST_NAMES,
     e2e_shard_commands_for_report,
     scoped_native_e2e_suites_for_report,
     suite_commands_by_ci_job, suite_environment_for_report,
@@ -291,6 +292,7 @@ def run_precompiled_e2e_suite(
     name: str, command: list[str], executable: Path,
     runtime_env: Mapping[str, str], output_lock: threading.Lock,
     *, test_filter: str | None = None, expected_tests: int | None = None,
+    exact_test_filters: tuple[str, ...] | None = None,
 ) -> dict:
     """Execute one already-selected test filter in its own process/env scope."""
     selected_filter = exact_verify_e2e_filter(command)
@@ -302,12 +304,33 @@ def run_precompiled_e2e_suite(
     if expected_tests is not None and (type(expected_tests) is not int or expected_tests <= 0):
         raise ValueError("shard must require a positive exact test count")
     executed = [str(executable), test_filter, "--nocapture"]
+    if exact_test_filters is not None:
+        if (name != "pg_effect_v3" or selected_filter != "pg_v3_"
+                or test_filter != selected_filter or exact_test_filters not in PG_EFFECT_SHARDS.values()
+                or expected_tests != len(exact_test_filters)):
+            raise ValueError("PG grouped execution must use one complete registry-owned exact test group")
+        executed = [str(executable), "--exact", "--nocapture",
+                    *(f"tests::{test}" for test in exact_test_filters)]
     environment = {**os.environ, **runtime_env}
     # Cargo usually appends target/debug/deps to the dynamic-loader path.
     # Reproduce that execution contract for the already compiled test binary.
     dependency_dir = str(executable.parent)
     previous = environment.get("LD_LIBRARY_PATH")
     environment["LD_LIBRARY_PATH"] = dependency_dir + (os.pathsep + previous if previous else "")
+    if exact_test_filters is not None:
+        # Prove the compiled harness has exactly the same complete inventory
+        # as the source-reviewed partition, before executing the selected group.
+        inventory = subprocess.check_output(
+            [str(executable), selected_filter, "--list"], cwd=WORKSPACE,
+            env=environment, text=True, timeout=30,
+        )
+        observed = {line.removesuffix(": test") for line in inventory.splitlines()
+                    if line.endswith(": test")}
+        required = {f"tests::{test}" for test in PG_EFFECT_TEST_NAMES}
+        if observed != required:
+            raise RuntimeError(f"PG compiled test inventory drift: missing={sorted(required - observed)} "
+                               f"extra={sorted(observed - required)}")
+        print(f"CI_PG_TEST_INVENTORY=PASS tests={len(required)}", flush=True)
     start = time.monotonic()
     matched_count = 0
     process = subprocess.Popen(
@@ -330,6 +353,7 @@ def run_precompiled_e2e_suite(
         "exit_code": exit_code,
         "matched_tests": matched_count,
         "required_exact_tests": expected_tests,
+        "exact_test_filters": list(exact_test_filters) if exact_test_filters is not None else None,
         "elapsed_seconds": round(time.monotonic() - start, 3),
         "compiler_seconds": None,
         "post_compiler_seconds": None,
@@ -403,7 +427,22 @@ def run_exact_precompiled_e2e_shard(
     print(f"CI_E2E_SHARD_SOURCE=PASS shard={shard} owner={suite_job} filters={len(selected)}", flush=True)
     results: list[dict] = []
     output_lock = threading.Lock()
-    for name, command, filter_, count in selected:
+    if shard in PG_EFFECT_SHARDS:
+        names = PG_EFFECT_SHARDS[shard]
+        command = list(SUITE_OWNERS["pg_effect_v3"]["command"])
+        if selected != [("pg_effect_v3", command, test, 1) for test in names]:
+            raise ValueError("PG shard does not match the reviewed exact test group")
+        require_clean_truth_filter_environment("pg_effect_v3")
+        runtime_env = suite_runtime_environment(report, "pg_effect_v3")
+        print(f"CI_PG_EXACT_GROUP={shard} tests={','.join(names)}", flush=True)
+        results.append(run_precompiled_e2e_suite(
+            "pg_effect_v3", command, exact_e2e_executable(PG_E2E_PACKAGE).resolve(),
+            runtime_env, output_lock, exact_test_filters=names, expected_tests=len(names),
+        ))
+        selected_for_serial = []
+    else:
+        selected_for_serial = selected
+    for name, command, filter_, count in selected_for_serial:
         require_clean_truth_filter_environment(name)
         runtime_env = suite_runtime_environment(report, name)
         print(f"CI_E2E_SHARD_FILTER={shard} suite={name} filter={filter_} expected_tests={count}", flush=True)
