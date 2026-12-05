@@ -81,6 +81,15 @@ enum SiteArchitectCommand {
         #[arg(long = "require")]
         required_operations: Vec<String>,
     },
+    /// Assemble the complete product catalog from exact native V3 exports offline.
+    CatalogAssemble {
+        /// Full GitHub source SHA shared by every native owner export.
+        #[arg(long)]
+        source_sha: String,
+        /// Native owner export JSON file; repeat for each export.
+        #[arg(long = "export-file", required = true)]
+        export_files: Vec<String>,
+    },
     /// Inspect one installed operation and optionally check its typed settings.
     Operation {
         /// Exact installed operation identifier, not a provider URL or route.

@@ -552,6 +552,31 @@ fn site_architect_tools_report(
     }))
 }
 
+/// Derive the public inventory from the bundled canonical product matrix.
+/// Internal owner operations remain executable but are not product actions.
+fn site_architect_release_operations() -> Result<Vec<OperationRef>> {
+    let matrix = seo_application::site_architect::matrix::operation_matrix(&[])?;
+    let mut expected: BTreeSet<_> = matrix
+        .actions
+        .into_iter()
+        .map(|action| action.operation)
+        .collect();
+    for id in [
+        "acquisition.prepare_entity_span_input",
+        "seo_steps.prepare_opportunity_input",
+        "pg.truth_source.observe",
+    ] {
+        anyhow::ensure!(
+            expected.insert(OperationRef {
+                id: id.into(),
+                revision: 1,
+            }),
+            "internal owner operation is already in the product matrix"
+        );
+    }
+    Ok(expected.into_iter().collect())
+}
+
 fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
     if let SiteArchitectCommand::Version = &action {
         site_architect_print(&json!(site_architect_product_identity()))?;
@@ -570,12 +595,49 @@ fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
         site_architect_print(&serde_json::to_value(report)?)?;
         return Ok(0);
     }
+    if let SiteArchitectCommand::CatalogAssemble {
+        source_sha,
+        export_files,
+    } = &action
+    {
+        let expected = site_architect_release_operations()?;
+        anyhow::ensure!(
+            !export_files.is_empty() && export_files.len() <= expected.len(),
+            "invalid native owner export count"
+        );
+        let paths: Vec<_> = export_files.iter().map(String::as_str).collect();
+        anyhow::ensure!(
+            !site_architect_reused_stdin(&paths),
+            "only one native export may read stdin"
+        );
+        let documents = export_files
+            .iter()
+            .map(|path| {
+                let input = site_architect_open_input(path)?;
+                Ok(site_architect_bounded_bytes(
+                    input,
+                    trusted_owner_catalog::MAX_CATALOG_BYTES,
+                )?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let bytes = trusted_owner_catalog::assemble_v3_owner_catalog(
+            &documents, &expected, source_sha,
+        )?;
+        // Emit only the candidate bytes, without reformatting or claiming
+        // installation. Trust-root installation is an operator boundary.
+        use std::io::Write;
+        std::io::stdout().lock().write_all(&bytes)?;
+        return Ok(0);
+    }
     let installed = site_architect_installed_catalog()?;
     let catalog = &installed;
 
     match action {
         SiteArchitectCommand::Version => unreachable!("handled without loading owners"),
         SiteArchitectCommand::CatalogAudit { .. } => unreachable!("audited before loading installed catalog"),
+        SiteArchitectCommand::CatalogAssemble { .. } => {
+            unreachable!("assembled before loading installed catalog")
+        }
         SiteArchitectCommand::Tools => {
             match site_architect_tools_report(catalog) {
                 Ok(report) => site_architect_print(&report)?,
@@ -767,10 +829,32 @@ mod site_architect_cli_tests {
     use super::*;
 
     #[test]
+    fn release_inventory_keeps_internal_routes_out_of_product_action_count() {
+        let matrix = seo_application::site_architect::matrix::operation_matrix(&[]).unwrap();
+        let expected = site_architect_release_operations().unwrap();
+        assert_eq!(matrix.actions.len(), 55);
+        assert_eq!(expected.len(), 58);
+        for action in matrix.actions {
+            assert!(expected.contains(&action.operation));
+        }
+    }
+
+    #[test]
     fn native_architect_commands_are_parseable_without_runtime_configuration() {
         for args in [
             vec!["cli_tools", "site-architect", "version"],
             vec!["cli_tools", "site-architect", "tools"],
+            vec![
+                "cli_tools",
+                "site-architect",
+                "catalog-assemble",
+                "--source-sha",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--export-file",
+                "owner-a.json",
+                "--export-file",
+                "owner-b.json",
+            ],
             vec![
                 "cli_tools",
                 "site-architect",
