@@ -17,7 +17,7 @@ import report_sccache_failures as sccache_reporter
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "a" * 40
 OWNERS = (
-    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-scoped-cargo-tests",
+    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services", "rust-scoped-cargo-tests",
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "verify",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness",
     "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness",
@@ -169,11 +169,15 @@ def validate_cache_policy(workflow: str) -> None:
         "Reuse trusted main Rust compiler objects for full workspace tests",
         "Authorize full-scope Rust cache reads",
         "Restore shared Cargo dependency sources without a second writer",
-        "Full workspace Rust tests and both mandatory policy phases",
+        "Workspace crate tests and both mandatory policy phases",
     ):
         step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
         if "        if: needs.impact.outputs.cargo_scope == 'full'" not in step:
             raise ValueError(f"verify Cargo step {step_name} must be full-only")
+    services = blocks["rust-workspace-services"]
+    if ("needs.impact.outputs.cargo_scope == 'full'" not in services
+            or "python3 automation/run_workspace_tests.py --group services" not in services):
+        raise ValueError("workspace service tests must be full-only")
     for block in blocks.values():
         # Reject target *cache payloads*, not valid references to a job-local
         # build directory in an unrelated environment variable or test step.
@@ -237,9 +241,9 @@ class CargoCachePolicy(unittest.TestCase):
     def test_verify_cargo_setup_cannot_run_for_scoped_or_non_rust_changes(self) -> None:
         original = (ROOT / ".github/workflows/ci.yml").read_text()
         changed = original.replace(
-            "      - name: Full workspace Rust tests and both mandatory policy phases\n"
+            "      - name: Workspace crate tests and both mandatory policy phases\n"
             "        if: needs.impact.outputs.cargo_scope == 'full'",
-            "      - name: Full workspace Rust tests and both mandatory policy phases\n"
+            "      - name: Workspace crate tests and both mandatory policy phases\n"
             "        if: needs.impact.outputs.cargo_scope != 'none'",
             1,
         )

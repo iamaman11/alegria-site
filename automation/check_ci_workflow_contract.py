@@ -15,11 +15,12 @@ from ci_impact import (
     SCHEMA_VERSION, main_cache_prime_required, worker_release_decision,
 )
 from report_sccache_failures import summarize
+from check_sqlx_offline_contract import cargo_step_failures
 from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNERS = (
-    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-scoped-cargo-tests",
+    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services", "rust-scoped-cargo-tests",
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "rust-scoped-native-e2e",
     "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
     "rust-e2e-qdrant-temporal-harness",
@@ -811,7 +812,40 @@ def check() -> None:
     assert "uses: actions/cache@v4" not in verify
     assert "uses: actions/cache/save" not in verify
     assert verify.count("uses: actions/cache/restore@v4") == 1
-    assert verify.count("cargo test --workspace --locked") == 1
+    assert "cargo test --workspace --locked" not in verify
+    assert verify.count("python3 automation/run_workspace_tests.py --group crates") == 1
+    services = scoped_job("rust-workspace-services")
+    assert "needs: impact" in services
+    assert "needs.impact.outputs.cargo_scope == 'full'" in services
+    assert services.count("python3 automation/run_workspace_tests.py --group services") == 1
+    assert "test \"$CI_PLAN_SHA\" = \"$GITHUB_SHA\"" in services
+    assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in services
+    assert "cargo-timings-workspace-services" in services
+    assert "cargo-timings-workspace-crates" in verify
+    assert cargo_step_failures(workflow) == []
+    # Negative fixtures must isolate the real Cargo step, never accept an
+    # unrelated SQLX_OFFLINE setting or a test job selected for narrow changes.
+    for owner, label in (
+        ("architecture-and-rust", "Changed Rust crates and dependent consumers"),
+        ("verify", "Workspace crate tests and both mandatory policy phases"),
+        ("rust-workspace-services", "Run exact selected workspace service tests"),
+    ):
+        marker = f"      - name: {label}\n"
+        before, tail = workflow.split(marker, 1)
+        step, separator, after = tail.partition("\n      - ")
+        assert '          SQLX_OFFLINE: "true"' in step
+        broken = before + marker + step.replace(
+            '          SQLX_OFFLINE: "true"', '          SQLX_OFFLINE: "false"', 1
+        ) + separator + after
+        assert f"SQLX_OFFLINE not enabled in Rust step: {label}" in cargo_step_failures(broken)
+        assert f"missing or duplicate Rust owner step: {label}" in cargo_step_failures(
+            workflow.replace(marker, marker.replace(label, "Wrong compiler step"), 1)
+        )
+    broken_scope = workflow.replace(services, services.replace(
+        "needs.impact.outputs.cargo_scope == 'full'",
+        "needs.impact.outputs.cargo_scope != 'full'", 1
+    ), 1)
+    assert "incorrect Cargo scope or selection for Rust owner: rust-workspace-services" in cargo_step_failures(broken_scope)
     assert "cargo test --workspace --locked" not in architecture
     assert verify.count("bash automation/install_ci_native_tools.sh ripgrep protoc") == 1
     assert "bash automation/install_ci_native_tools.sh protoc" not in verify
@@ -823,11 +857,11 @@ def check() -> None:
         "Reuse trusted main Rust compiler objects for full workspace tests",
         "Authorize full-scope Rust cache reads",
         "Restore shared Cargo dependency sources without a second writer",
-        "Full workspace Rust tests and both mandatory policy phases",
+        "Workspace crate tests and both mandatory policy phases",
     ):
         step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
         assert "        if: needs.impact.outputs.cargo_scope == 'full'" in step, step_name
-        if step_name == "Full workspace Rust tests and both mandatory policy phases":
+        if step_name == "Workspace crate tests and both mandatory policy phases":
             assert "          RUSTC_WRAPPER: sccache\n" in step
             assert "bash automation/measure_ci_phase.sh contracts bash automation/ci_fast_verify.sh contracts" in step
             assert "bash automation/measure_ci_phase.sh integration bash automation/ci_fast_verify.sh integration" in step

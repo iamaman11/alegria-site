@@ -188,6 +188,8 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/report_ci_critical_path.py",
     "automation/test_report_ci_critical_path.py",
     "automation/run_main_cache_prime.py",
+    "automation/run_workspace_tests.py",
+    "automation/check_sqlx_offline_contract.py",
     "automation/report_sccache_failures.py",
     "automation/report_ci_cargo_cache.py",
     "automation/ci_impact.py",
@@ -1475,7 +1477,7 @@ def main_cache_prime_required(changed: list[str]) -> bool:
 # only this planner can mark an owner not applicable to an exact source diff.
 CI_PR_OWNERS = (
     "architecture-and-rust",
-    "rust-e2e-pure-owners", "rust-e2e-effect-owners",
+    "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services",
     "rust-scoped-cargo-tests",
     "rust-scoped-runtime-compiler",
     "rust-scoped-harness-compiler",
