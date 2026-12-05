@@ -637,11 +637,12 @@ def check() -> None:
     ) in qdrant_runner
     legacy_qdrant_runner = runner_blocks["rust-qdrant-temporal-legacy-e2e"]
     assert (
-        "needs: [impact, architecture-and-rust, rust-e2e-qdrant-temporal-harness, "
+        "needs: [impact, rust-e2e-qdrant-temporal-harness, "
         "rust-e2e-qdrant-effects-binaries, rust-e2e-legacy-binaries]"
     ) in legacy_qdrant_runner
     assert "needs.rust-e2e-legacy-binaries.result == 'success'" in legacy_qdrant_runner
     assert "needs.rust-e2e-v3-binaries" not in legacy_qdrant_runner
+    assert "architecture-and-rust" not in legacy_qdrant_runner
     assert "needs.rust-e2e-qdrant-effects-binaries.result == 'success'" in legacy_qdrant_runner
     # A Qdrant/Temporal runner used to fetch all seven independent artifact
     # bundles even when one live shard uses only two. GitHub artifact download
@@ -752,8 +753,8 @@ def check() -> None:
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
-    assert len(E2E_ARCH_SHARDS) == 15 and len(E2E_VERIFY_SHARDS) == 12
-    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_tenant"}
+    assert len(E2E_ARCH_SHARDS) == 15 and len(E2E_VERIFY_SHARDS) == 13
+    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_tenant"}
     assert set(E2E_OUTBOX_SHARDS) == {"outbox"}
     assert set().union(*(set(shards) for shards in E2E_RUNNER_PARTITIONS.values())) == set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)
     assert "if any(not routes[owner] for owner in routes if owner != 'rust-truth-e2e')" in workflow

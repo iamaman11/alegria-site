@@ -1764,12 +1764,17 @@ PG_EFFECT_SHARDS = {
         "pg_v3_truth_source_observation_independent_policy_and_exact_bytes",
         "pg_v3_knowledge_vector_native_owner_denies_unadmitted_start",
     ),
+    # Full CI #1311: these five #[serial] tests took 104.34s on
+    # one runner. Split by measured runtime, not by test count; each
+    # retains its own real PostgreSQL and Temporal infrastructure.
     "pg_effect_editorial": (
-        "pg_v3_cms_native_independent_review_and_selection",
         "pg_v3_manual_editorial_task_native_login_and_immutable_identity",
         "pg_v3_automatic_editorial_native_owner_denies_unadmitted_start",
-        "pg_v3_site_plan_native_commit_and_stale_snapshot",
         "pg_v3_truth_review_admission_effect_idempotence_staleness_and_role_boundary",
+    ),
+    "pg_effect_cms_planning": (
+        "pg_v3_cms_native_independent_review_and_selection",
+        "pg_v3_site_plan_native_commit_and_stale_snapshot",
     ),
     "pg_effect_tenant": (
         "pg_v3_tenant_ingress_native_login_and_rls_provenance",
