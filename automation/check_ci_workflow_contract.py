@@ -164,7 +164,7 @@ def check() -> None:
     assert "    needs: gate\n" in release
     assert "!cancelled() && needs.gate.result == 'success'" in release
     assert "!cancelled() && needs.gate.result == 'success' && needs.select-image.result == 'success'" in release
-    assert "(github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' && github.ref == 'refs/heads/main')" in release
+    assert """(github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation) && github.ref == 'refs/heads/main')""" in release
     assert "python3 automation/ci_impact.py" in release
     assert "--head \"$SOURCE_SHA\"" in release
     assert "worker_release_decision(" in release
@@ -197,7 +197,8 @@ def check() -> None:
     # siteArchitect images are built only by Actions from accepted main;
     # the Windows operator can load attested images but cannot build them.
     site_architect = release.split("  package-site-architect:\n", 1)[1]
-    assert "    needs: gate\n" in site_architect
+    assert "    needs: [gate, package]\n" in site_architect
+    assert "needs.package.result == 'success'" in site_architect
     assert "needs.gate.result == 'success'" in site_architect
     assert "github.event_name == 'workflow_dispatch'" in site_architect
     assert "inputs.operation == 'site-architect-images'" in site_architect
@@ -206,6 +207,13 @@ def check() -> None:
     assert "docker buildx build --load --platform linux/amd64" in site_architect
     assert "uses: actions/attest@v4" in site_architect
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
+    assert """MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation) }}""" in release
+    assert "name: temporal-worker-image-${{ env.SOURCE_SHA }}" in site_architect
+    assert 'gh attestation verify "$worker/temporal-worker.tar.gz"' in site_architect
+    assert 'docker load --input "$worker/temporal-worker.tar.gz"' in site_architect
+    assert "automation/assemble_site_architect_release_catalog.py" in site_architect
+    assert "subject-path: ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json" in site_architect
+    assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
     assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider)" in site_architect

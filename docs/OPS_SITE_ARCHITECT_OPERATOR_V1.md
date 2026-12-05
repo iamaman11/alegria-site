@@ -599,3 +599,14 @@ The existing `catalog-audit` remains available for independent readback.
 Full native export collection and real complete-catalog size/coverage,
 immutable installation, owner activation and live acceptance are separate
 remaining checks. The old pure pilot catalog is not promoted to full.
+
+The existing accepted-main `site-architect-images` dispatch now also invokes
+its existing canonical Worker package job, then verifies and loads that
+same-run attested archive for Publishing and CLI catalog export. No second
+Publishing runtime or compiler build is introduced. The release runs the
+21 native export commands in network-disabled read-only containers, including
+all three Semantic modes and ten PG subcommands. The native CLI assembles and
+audits the real 58-route candidate before the release can be uploaded. It
+attests `trusted-owner-catalog.json` separately and preserves the audit report
+and exact byte count/hash. These are structural release evidence, not an
+installed or authorized runtime. The physical installation remains separate.

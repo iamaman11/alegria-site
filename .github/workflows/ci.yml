@@ -3523,7 +3523,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' && github.ref == 'refs/heads/main')) }}
+      (github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation) && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -3531,7 +3531,7 @@ jobs:
       cache_export_required: ${{ steps.select.outputs.cache_export_required }}
     env:
       SOURCE_SHA: ${{ github.sha }}
-      MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' }}
+      MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation) }}
     steps:
       - name: Checkout exact accepted main source and first parent
         uses: actions/checkout@v7
@@ -3608,7 +3608,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' && needs.select-image.result == 'success' &&
       needs.select-image.outputs.worker_required == 'true' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image')) }}
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
@@ -3808,9 +3808,9 @@ jobs:
           retention-days: 30
 
   package-site-architect:
-    needs: gate
+    needs: [gate, package]
     if: >-
-      ${{ !cancelled() && needs.gate.result == 'success' &&
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.package.result == 'success' &&
       github.event_name == 'workflow_dispatch' &&
       inputs.operation == 'site-architect-images' &&
       github.ref == 'refs/heads/main' }}
@@ -3888,6 +3888,37 @@ jobs:
               -ec "test -x /usr/local/bin/$binary"
           done
 
+      - name: Download canonical same-source Worker image for offline catalog export
+        uses: actions/download-artifact@v7
+        with:
+          name: temporal-worker-image-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/site-architect-catalog-worker
+
+      - name: Verify and load existing canonical Publishing and CLI image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          worker="$RUNNER_TEMP/site-architect-catalog-worker"
+          test "$(cat "$worker/source-sha.txt")" = "$SOURCE_SHA"
+          (cd "$worker" && sha256sum -c temporal-worker.tar.gz.sha256)
+          gh attestation verify "$worker/temporal-worker.tar.gz" \
+            -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+            --source-digest "$SOURCE_SHA" --source-ref refs/heads/main \
+            --deny-self-hosted-runners
+          docker load --input "$worker/temporal-worker.tar.gz"
+          test "$(docker image inspect --format '{{.Id}}' alegria-seo-temporal:ci)" = "$(cat "$worker/image-id.txt")"
+          test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' alegria-seo-temporal:ci)" = "$SOURCE_SHA"
+
+      - name: Assemble and audit actual native owner catalog before release
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/site-architect-image-artifact
+        run: |
+          python3 automation/assemble_site_architect_release_catalog.py \
+            --source-sha "$SOURCE_SHA" --destination "$ARTIFACT_DIR"
+
       - name: Create exact-SHA multi-image receipt and archive
         shell: bash
         env:
@@ -3949,6 +3980,11 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: ${{ runner.temp }}/site-architect-image-artifact/manifest.json
+
+      - name: Attest complete native owner catalog candidate
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json
 
       - name: Upload attested siteArchitect runtime images
         uses: actions/upload-artifact@v7
