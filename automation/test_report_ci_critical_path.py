@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import unittest
 
 from report_ci_critical_path import (
-    COMPILER_STEPS, LIVE_E2E_STEPS, SCOPED_COMPILER_STEPS, SCOPED_E2E_LIVE_STEP,
+    COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS, SCOPED_COMPILER_STEPS, SCOPED_E2E_LIVE_STEP,
     SCOPED_E2E_PREPARE_STEP, analyze, timestamp, to_summary,
 )
 
@@ -81,6 +81,35 @@ SCOPED_JOBS = [
 
 
 class CriticalPathEvidence(unittest.TestCase):
+    def test_every_canonical_full_runner_shard_has_exact_timing_evidence(self) -> None:
+        from ci_impact import E2E_RUNNER_PARTITIONS
+        expected = {f"{runner} ({shard})"
+                    for runner, shards in E2E_RUNNER_PARTITIONS.items()
+                    for shard in shards}
+        self.assertEqual(expected, {display for display, _ in E2E_PATHS.values()})
+        self.assertEqual(set(E2E_PATHS), set(LIVE_E2E_STEPS))
+        for route, (display, producers) in E2E_PATHS.items():
+            with self.subTest(route=route):
+                compilers = [
+                    job(owner, "2026-11-25T14:00:25Z", "2026-11-25T14:02:30Z",
+                        step=COMPILER_STEPS[owner]) for owner in producers
+                ]
+                runner = job(display, "2026-11-25T14:02:32Z",
+                             "2026-11-25T14:04:36Z", step=LIVE_E2E_STEPS[route])
+                report = analyze(RUN, [JOBS[0], *compilers, runner], NOW)
+                self.assertEqual(len(report["measured_paths"]), 1)
+                path = report["measured_paths"][0]
+                self.assertEqual(path["route"], route)
+                self.assertEqual({row["owner"] for row in path["compiler_steps"]},
+                                 set(producers))
+                self.assertEqual(path["real_e2e_step_seconds"], 124.0)
+                self.assertFalse(report["event_to_green_180_confirmed"])
+                skipped = analyze(RUN, [JOBS[0], *compilers,
+                                        dict(runner, conclusion="skipped")], NOW)
+                self.assertEqual(skipped["measured_paths"], [])
+                with self.assertRaisesRegex(ValueError, "successful prerequisite"):
+                    analyze(RUN, [JOBS[0], *compilers[1:], runner], NOW)
+
     def test_scoped_native_matrix_shards_are_independently_measured(self) -> None:
         report = analyze(
             RUN, SCOPED_JOBS, NOW,

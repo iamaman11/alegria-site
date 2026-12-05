@@ -16,7 +16,7 @@ import re
 import urllib.error
 import urllib.request
 
-from ci_impact import PG_EFFECT_SHARDS
+from ci_impact import E2E_RUNNER_PARTITIONS
 
 
 # Every row is an existing source-attested runner and its actual predecessors.
@@ -31,43 +31,52 @@ PG_COMPILERS = (
     "architecture-and-rust", "rust-e2e-pg-harness",
     "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
 )
-E2E_PATHS = {
-    **{shard.replace("_", "-"): (f"rust-pg-e2e ({shard})", PG_COMPILERS)
-       for shard in PG_EFFECT_SHARDS},
-    "pg-temporal": ("rust-pg-e2e (pg_temporal)", PG_COMPILERS),
-    "manual-temporal": (
-        "rust-temporal-legacy-e2e (temporal_manual)",
-        ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
+# The canonical shard partition owns the set of measured paths.  This table
+# describes actual physical prerequisites, not the business-suite owner.
+RUNNER_COMPILERS = {
+    "rust-graph-e2e": ("rust-e2e-graph-harness",),
+    "rust-qdrant-e2e": ("rust-e2e-qdrant-harness",),
+    "rust-qdrant-temporal-e2e": NATIVE_QDRANT_COMPILERS,
+    "rust-qdrant-temporal-legacy-e2e": (
+        "rust-e2e-qdrant-temporal-harness",
+        "rust-e2e-qdrant-effects-binaries", "rust-e2e-legacy-binaries",
     ),
-    "native-qdrant": (
-        "rust-qdrant-temporal-legacy-e2e (temporal_qdrant)",
-        ("rust-e2e-qdrant-temporal-harness",
-         "rust-e2e-qdrant-effects-binaries", "rust-e2e-legacy-binaries"),
-    ),
-    "native-mixed-v6": (
-        "rust-qdrant-temporal-e2e (temporal_mixed_v6)", NATIVE_QDRANT_COMPILERS,
-    ),
-    "native-mixed-v7": (
-        "rust-qdrant-temporal-e2e (temporal_mixed_v7)", NATIVE_QDRANT_COMPILERS,
-    ),
-    "native-mixed-v2": (
-        "rust-qdrant-temporal-e2e (temporal_mixed_v2)", NATIVE_QDRANT_COMPILERS,
-    ),
-    "native-dataforseo": (
-        "rust-qdrant-temporal-e2e (temporal_dataforseo)", NATIVE_QDRANT_COMPILERS,
-    ),
-    "native-semantic": (
-        "rust-qdrant-temporal-e2e (temporal_semantic)", NATIVE_QDRANT_COMPILERS,
-    ),
-    "outbox": (
-        "rust-outbox-e2e (outbox)",
-        ("rust-e2e-outbox-harness", "rust-e2e-legacy-binaries"),
-    ),
+    "rust-pg-app-e2e": ("rust-e2e-pg-app-harness", "architecture-and-rust"),
+    "rust-temporal-legacy-e2e": ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
+    "rust-temporal-v3-e2e": ("rust-e2e-temporal-harness", "rust-e2e-legacy-binaries"),
+    "rust-pg-e2e": PG_COMPILERS,
+    "rust-outbox-e2e": ("rust-e2e-outbox-harness", "rust-e2e-legacy-binaries"),
+    "rust-truth-e2e": ("rust-e2e-truth-harness", "rust-e2e-legacy-binaries"),
 }
+# Preserve existing diagnostic route IDs; new shards use their canonical ID.
+ROUTE_LABELS = {
+    "temporal_manual": "manual-temporal",
+    "temporal_qdrant": "native-qdrant",
+    "temporal_mixed_v6": "native-mixed-v6",
+    "temporal_mixed_v7": "native-mixed-v7",
+    "temporal_mixed_v2": "native-mixed-v2",
+    "temporal_dataforseo": "native-dataforseo",
+    "temporal_semantic": "native-semantic",
+}
+if RUNNER_COMPILERS.keys() != E2E_RUNNER_PARTITIONS.keys():
+    raise ValueError("critical-path runner prerequisites differ from canonical partition")
+E2E_PATHS = {
+    ROUTE_LABELS.get(shard, shard.replace("_", "-")): (
+        f"{runner} ({shard})", RUNNER_COMPILERS[runner],
+    )
+    for runner, shards in E2E_RUNNER_PARTITIONS.items()
+    for shard in shards
+}
+if len(E2E_PATHS) != sum(map(len, E2E_RUNNER_PARTITIONS.values())):
+    raise ValueError("critical-path route labels collide")
 
 # Actual YAML step labels, deliberately not regex-based guesses about whether
 # Cargo ran. These are observable GitHub step durations, NOT per-rustc CPU time.
 COMPILER_STEPS = {
+    "rust-e2e-graph-harness": "Compile real Graph/Neo4j owner E2E test executable",
+    "rust-e2e-qdrant-harness": "Compile real Qdrant/PG owner E2E test executable",
+    "rust-e2e-pg-app-harness": "Compile real PostgreSQL application owner E2E test executable",
+    "rust-e2e-truth-harness": "Compile optional full-Truth certification executable",
     "rust-e2e-pg-harness": "Compile independent PostgreSQL V3 exact-source E2E test executable",
     "architecture-and-rust": "Compile independent DataForSEO and pure owner groups with source issuers",
     "rust-e2e-temporal-harness": "Compile real Temporal/full-infra owner E2E test executable",
@@ -80,18 +89,24 @@ COMPILER_STEPS = {
 # No additional Cargo interval: the canonical Worker, Outbox and historical
 # Temporal binary now share one Cargo feature resolution in the existing job.
 COMPILER_FINAL_STEPS = {}
+RUNNER_LIVE_STEPS = {
+    "rust-graph-e2e": "Execute exact selected graph real E2E shard",
+    "rust-qdrant-e2e": "Execute exact selected qdrant real E2E shard",
+    "rust-qdrant-temporal-e2e": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
+    "rust-qdrant-temporal-legacy-e2e": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
+    "rust-pg-app-e2e": "Execute exact selected pg app real E2E shard",
+    "rust-temporal-legacy-e2e": "Execute exact selected temporal legacy real E2E shard",
+    "rust-temporal-v3-e2e": "Execute exact selected temporal v3 real E2E shard",
+    "rust-pg-e2e": "Execute exact selected PG V3 effect and pure-DAG shard",
+    "rust-outbox-e2e": "Execute nine exact A14 PostgreSQL/Worker E2E checks",
+    "rust-truth-e2e": "Execute one exact Truth PostgreSQL/Worker E2E checks",
+}
+if RUNNER_LIVE_STEPS.keys() != E2E_RUNNER_PARTITIONS.keys():
+    raise ValueError("critical-path live steps differ from canonical partition")
 LIVE_E2E_STEPS = {
-    **{shard.replace("_", "-"): "Execute exact selected PG V3 effect and pure-DAG shard"
-       for shard in PG_EFFECT_SHARDS},
-    "pg-temporal": "Execute exact selected PG V3 architecture shard",
-    "manual-temporal": "Execute exact selected temporal legacy real E2E shard",
-    "native-qdrant": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
-    "native-mixed-v6": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
-    "native-mixed-v7": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
-    "native-mixed-v2": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
-    "native-dataforseo": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
-    "native-semantic": "Prove live Temporal history and durable PostgreSQL/Qdrant receipt",
-    "outbox": "Execute nine exact A14 PostgreSQL/Worker E2E checks",
+    route: ("Execute exact selected PG V3 architecture shard" if route == "pg-temporal"
+            else RUNNER_LIVE_STEPS[display.partition(" (")[0]])
+    for route, (display, _) in E2E_PATHS.items()
 }
 
 # Scoped PR suites use one GitHub matrix job per independently selected
