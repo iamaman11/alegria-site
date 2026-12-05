@@ -797,7 +797,7 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
                 (SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_rolled_back')")
                 .bind(page).fetch_one(pool).await.unwrap();
             assert_eq!(counts,(2,1));
-            let html=reqwest::get(format!("{}/review/",transport.base_url)).await.unwrap().text().await.unwrap();
+            let html = transport.read_page("/review/").await;
             assert!(html.contains("Current release 1"));
             assert!(!html.contains("Current release 2"));
         } else {

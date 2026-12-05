@@ -54,6 +54,17 @@ mod publication_http_fixture {
             *self.fault.lock().unwrap() = Some(next);
         }
 
+        pub(super) async fn read_page(&self, route: &str) -> String {
+            reqwest::get(format!("{}{}", self.base_url, route))
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        }
+
         fn consume_fault(&self, expected: Fault) -> bool {
             let mut fault = self.fault.lock().unwrap();
             if *fault == Some(expected) {
