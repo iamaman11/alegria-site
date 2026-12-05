@@ -110,6 +110,9 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "sql_fixture_snapshot_receipt_idempotency_no_temporal",
     "forged_discovery_no_receipt_execution_replay",
     "stub_discovery_validate_only_denied_replay",
+    "validate_only_readback_and_replay",
+    "public_https_native_child_sql_receipt_both_replays",
+    "verified_archive_registration_sql_receipt_both_replays",
 })
 # The existing native test suites each run a distinct set of positive and
 # negative fixtures. Count the paired observations, not the number of Rust

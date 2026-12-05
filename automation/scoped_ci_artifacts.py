@@ -56,6 +56,16 @@ COMBINABLE_FEATURELESS_PACKAGES = frozenset({
     "temporal_pg_effects",
     *(package for packages in PURE_KIND_PACKAGES.values() for package in packages),
 })
+# These independent provider binaries are featureless Cargo packages. They
+# may share one Cargo resolution, but never join the generic parent or the
+# explicitly feature-enabled historical parent build.
+EFFECT_KIND_PACKAGES = {
+    "qdrant_effects": "temporal_qdrant_effects",
+    "dataforseo_effects": "temporal_dataforseo",
+    "editorial_provider": "temporal_editorial_provider",
+    "knowledge_vector": "temporal_knowledge_vector",
+    "web_owner": "temporal_web_fetch",
+}
 RUNTIME_COMMANDS = {
     "v3": (
         "cargo", "build", "--locked", "--no-default-features",
@@ -204,6 +214,36 @@ def provider_free_combined_command(pure_packages: list[str]) -> list[str]:
     return command
 
 
+def combined_effect_command(kinds: list[str]) -> list[str]:
+    """Compile selected external owner binaries once, not once per SDK."""
+    if (len(kinds) < 2 or len(set(kinds)) != len(kinds)
+            or not set(kinds) <= EFFECT_KIND_PACKAGES.keys()):
+        raise ValueError("combined provider build requires distinct reviewed effect kinds")
+    packages = [EFFECT_KIND_PACKAGES[kind] for kind in kinds]
+    command = ["cargo", "build", "--locked"]
+    for package in packages:
+        manifest = tomllib.loads(
+            (WORKSPACE / "services" / package / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        if (manifest.get("package", {}).get("name") != package
+                or manifest.get("features") not in (None, {})):
+            raise ValueError(f"provider package {package} gained unreviewed Cargo features")
+        command.extend(("-p", package))
+    for package in packages:
+        command.extend(("--bin", package))
+    return command
+
+
+def combined_historical_command() -> list[str]:
+    """Same feature-isolated historical build as the existing full CI job."""
+    return [
+        "cargo", "build", "--locked",
+        "-p", "temporal_worker", "-p", "outbox_worker", "-p", "temporal_orchestrator",
+        "--bin", "temporal_worker", "--bin", "outbox_worker", "--bin", "temporal_orchestrator",
+        "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
+    ]
+
+
 def scoped_harness_compile_command(package: str) -> list[str]:
     if package not in HARNESS_KIND_BY_PACKAGE:
         raise ValueError("unrecognized native E2E harness package")
@@ -234,12 +274,24 @@ def produce(role: str, report: dict, output: Path) -> dict:
             for kind in kinds:
                 if kind in PURE_KIND_PACKAGES:
                     package_ci_artifact(kind, source_sha, output / kind)
+        effects = [kind for kind in kinds if kind in EFFECT_KIND_PACKAGES]
+        combined_effects = len(effects) > 1
+        combined_historical = {"legacy", "legacy_qdrant_parent"} <= set(kinds)
         for kind in RUNTIME_KIND_ORDER:
             if (kind in kinds and kind in RUNTIME_COMMANDS
-                    and kind != "legacy_qdrant_parent" and not (combined and kind == "v3")):
+                    and kind != "legacy_qdrant_parent" and not (combined and kind == "v3")
+                    and not (combined_effects and kind in effects)
+                    and not (combined_historical and kind == "legacy")):
                 command = list(RUNTIME_COMMANDS[kind])
                 print("CI_SCOPED_RUNTIME_BUILD kind=" + kind + " COMMAND=" + " ".join(command), flush=True)
                 run_cargo(command, cwd=WORKSPACE)
+                package_ci_artifact(kind, source_sha, output / kind)
+        if combined_effects:
+            command = combined_effect_command(effects)
+            print("CI_SCOPED_RUNTIME_BUILD kinds=" + "+".join(effects) + " COMMAND="
+                  + " ".join(command), flush=True)
+            run_cargo(command, cwd=WORKSPACE)
+            for kind in effects:
                 package_ci_artifact(kind, source_sha, output / kind)
         if pure_packages and not combined:
             command = ["cargo", "build", "--locked"]
@@ -252,10 +304,14 @@ def produce(role: str, report: dict, output: Path) -> dict:
                 if kind in PURE_KIND_PACKAGES:
                     package_ci_artifact(kind, source_sha, output / kind)
         if "legacy_qdrant_parent" in kinds:
-            command = list(RUNTIME_COMMANDS["legacy_qdrant_parent"])
-            print("CI_SCOPED_RUNTIME_BUILD kind=legacy_qdrant_parent COMMAND="
+            command = (combined_historical_command() if combined_historical
+                       else list(RUNTIME_COMMANDS["legacy_qdrant_parent"]))
+            label = "legacy+legacy_qdrant_parent" if combined_historical else "legacy_qdrant_parent"
+            print("CI_SCOPED_RUNTIME_BUILD kinds=" + label + " COMMAND="
                   + " ".join(command), flush=True)
             run_cargo(command, cwd=WORKSPACE)
+            if combined_historical:
+                package_ci_artifact("legacy", source_sha, output / "legacy")
             package_ci_artifact("legacy_qdrant_parent", source_sha,
                                 output / "legacy_qdrant_parent")
     else:

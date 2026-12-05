@@ -118,6 +118,63 @@ mod tests {
         gate_a_pg_evidence(operation, "one_node_typed_result_child_readback");
     }
 
+    // Read the immutable validation request directly from the actual Child
+    // history, then verify the independently fetched accepted result.
+    async fn gate_a_validation_history(
+        client: &Client,
+        run: &operation_protocol::OperationDagRunV6,
+        parent_run: &str,
+        child_id: &str,
+    ) -> Vec<u8> {
+        use operation_protocol::{
+            owner_validation_child_workflow_id_v1, OwnerValidationRequestV1, OwnerValidationResultV1,
+        };
+        use temporalio_common::data_converters::PayloadConverter;
+
+        let child = client.get_workflow_handle::<UntypedWorkflow>(child_id.to_owned());
+        let history = child
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .to_json()
+            .await
+            .expect("independent ValidateOnly history");
+        let decoded: History = serde_json::from_slice(&history).unwrap();
+        let starts = decoded
+            .events
+            .iter()
+            .filter_map(|event| match &event.attributes {
+                Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) => Some(start),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts.len(), 1);
+        let payloads = &starts[0].input.as_ref().unwrap().payloads;
+        assert_eq!(payloads.len(), 1);
+        let request: OwnerValidationRequestV1 =
+            serde_json::from_slice(&payloads[0].data).unwrap();
+        request.verify_against_run(run).unwrap();
+        assert_eq!(request.parent.run_id, parent_run);
+        assert_eq!(
+            child_id,
+            owner_validation_child_workflow_id_v1(
+                &request.parent,
+                &request.plan_hash,
+                &request.instance,
+            )
+        );
+        assert!(request.produced_input_ports.is_empty());
+        assert!(scheduled_temporal_activities(&history).is_empty());
+        let completed = timeout(
+            Duration::from_secs(90),
+            child.get_result(WorkflowGetResultOptions::default()),
+        )
+        .await
+        .expect("independent ValidateOnly result timeout")
+        .expect("independent ValidateOnly result unavailable");
+        let result: OwnerValidationResultV1 = completed.to_value(&PayloadConverter::serde_json());
+        result.verify_success(&request).unwrap();
+        history
+    }
+
     fn gate_a_pg_evidence(operation: &operation_protocol::OperationRef, evidence: &str) {
         eprintln!(
             "CI_GATE_A_OPERATION={}@{} evidence={}",
