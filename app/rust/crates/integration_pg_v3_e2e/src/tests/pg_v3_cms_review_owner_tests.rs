@@ -65,7 +65,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         routes.register(contract,route).unwrap();
     }
     // Authenticate the separately built exact-source publication runtime.
-    let publishing_bin=workspace_root().join("target/debug/temporal_worker");
+    let publishing_bin=PathBuf::from(env::var_os("INTEGRATION_PUBLISHING_OWNER_BIN")
+        .expect("exact-source Publishing owner binary must be supplied by CI"));
     let publishing_export=Command::new(&publishing_bin)
         .args(["--publishing-owner","--export-trusted-catalog-v3"])
         .env("WORKER_BUILD_ID",&build).output().unwrap();

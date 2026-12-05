@@ -65,6 +65,16 @@ class ScopedArtifactPlanTests(unittest.TestCase):
                 for binary in binaries:
                     self.assertIn(RUNTIME_KIND_BY_BINARY[binary], plan["runtime"])
 
+    def test_pg_effect_scoped_artifact_includes_publishing_owner(self) -> None:
+        plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
+        self.assertIn("legacy", plan["runtime"])
+        self.assertIn("pg_harness", plan["harness"])
+        self.assertIn("temporal_worker", KINDS["legacy"])
+        self.assertEqual(
+            SUITE_OWNERS["pg_effect_v3"]["runtime_binaries"]["INTEGRATION_PUBLISHING_OWNER_BIN"],
+            "temporal_worker",
+        )
+
     def test_six_owner_canary_builds_one_harness_and_dedupes_pure_owners(self) -> None:
         plan = planned_artifacts_for_report(report_for(
             "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",

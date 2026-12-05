@@ -553,6 +553,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_ACQUISITION_PURE_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN=", output)
+        self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_PUBLISHING_OWNER_BIN=", output)
         self.assertNotIn("INTEGRATION_TEMPORAL_WORKER_BIN", output)
         self.assertNotIn("INTEGRATION_OUTBOX_WORKER_BIN", output)
 
@@ -590,6 +591,11 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 web = runtime / "temporal_web_fetch"
                 web.write_bytes(b"exact Web owner runtime")
                 web.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_worker"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                publishing = runtime / "temporal_worker"
+                publishing.write_bytes(b"exact publishing owner runtime")
+                publishing.chmod(0o755)
                 with patch("sys.stdout", new_callable=io.StringIO):
                     env = suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
                 self.assertEqual(env["INTEGRATION_PG_EFFECT_WORKER_BIN"], str(pg))
@@ -598,6 +604,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 self.assertEqual(env["INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN"], str(editorial))
                 self.assertEqual(env["INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN"], str(vector))
                 self.assertEqual(env["INTEGRATION_WEB_OWNER_BIN"], str(web))
+                self.assertEqual(env["INTEGRATION_PUBLISHING_OWNER_BIN"], str(publishing))
 
     def test_full_workspace_tests_delegated_only_to_parallel_verify_owner(self) -> None:
         suites = ["cms_review_revision", "knowledge_a13", "temporal_restart"]

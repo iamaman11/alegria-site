@@ -407,10 +407,10 @@ PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
     "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider", "-p", "temporal_web_fetch",
-    "-p", "temporal_knowledge_vector",
+    "-p", "temporal_knowledge_vector", "-p", "temporal_worker",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider", "--bin", "temporal_web_fetch",
-    "--bin", "temporal_knowledge_vector",
+    "--bin", "temporal_knowledge_vector", "--bin", "temporal_worker",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -522,6 +522,9 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
     "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
     "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
+    # Publishing runs its own task queue and exports its native catalog
+    # from the existing worker binary; the scoped runner must stage it too.
+    "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
 }
 
 # A13 reads only admissible, unscoped verified facts from disposable PostgreSQL
