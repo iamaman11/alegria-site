@@ -2272,18 +2272,18 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness) {
     assert_eq!(read_generation().fetch_one(&commit_reader_pool).await.unwrap(),
         (generation_run,tenant.clone(),commit_context.clone(),"one_step".into(),"source".into(),
          source_hash.clone(),command_hash.clone()));
-    let quote=admission.request.quote();
+    let billing_quote=admission.request.quote();
     let issue_generation=|hash:&str,observation:&str,cost:i64| {
         sqlx::query_scalar::<_,Uuid>(
             "SELECT pipeline.issue_editorial_generation_admission_v1(
               $1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13)")
             .bind(generation_grant).bind(&source).bind(admission.request.body())
-            .bind(&quote.prompt_hash).bind(hash.to_owned()).bind(&command_hash)
-            .bind(observation.to_owned()).bind(&quote.model)
-            .bind(i64::try_from(quote.max_billable_input_tokens).unwrap())
-            .bind(i32::try_from(quote.max_billable_output_tokens).unwrap())
-            .bind(i64::try_from(quote.input_usd_micros_per_million_tokens).unwrap())
-            .bind(i64::try_from(quote.output_usd_micros_per_million_tokens).unwrap()).bind(cost)
+            .bind(&billing_quote.prompt_hash).bind(hash.to_owned()).bind(&command_hash)
+            .bind(observation.to_owned()).bind(&billing_quote.model)
+            .bind(i64::try_from(billing_quote.max_billable_input_tokens).unwrap())
+            .bind(i32::try_from(billing_quote.max_billable_output_tokens).unwrap())
+            .bind(i64::try_from(billing_quote.input_usd_micros_per_million_tokens).unwrap())
+            .bind(i64::try_from(billing_quote.output_usd_micros_per_million_tokens).unwrap()).bind(cost)
     };
     let forged_observation=serde_json::to_string(&changed).unwrap();
     for (hash,observation,cost) in [
