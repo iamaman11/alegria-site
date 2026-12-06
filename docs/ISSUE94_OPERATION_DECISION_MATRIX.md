@@ -80,6 +80,24 @@ read-only план с исходным Rust/source-аудитом. Это **не
 становится доступной без настоящих DTO, owner и доказательств. Внешние
 подключения, установка и платные запросы не выполнялись.
 
+## Demand DEM-01 / DEM-02 · 06.12.2026
+
+Две новые декларации в существующем `dataforseo_contracts::demand`:
+`DiscoverKeywordIdeasV1` и `QueryKeywordMetricsV1`. Нативные Input/Output/Failure
+и V3 схемы через общий генератор DataForSEO; отдельные эффекты и AtMostOnce,
+один владелец, общий scope/language validator. Всего 57 SourceDeclared,
+19 Planned; это не InstalledContract и не допуск платного исполнения.
+Границы Google Ads Keywords Data Standard: до 20 seed terms / 1000 explicit
+keywords, до 80 символов в терме, до 20000 suggestions. Отсутствие данных
+отличается от нуля, paid competition не является organic difficulty.
+Точные ссылки: https://docs.dataforseo.com/v3/keywords_data/google_ads/keywords_for_keywords/task_post/
+и https://docs.dataforseo.com/v3/keywords_data/google_ads/search_volume/task_post/.
+Остаются реализация provider POST/GET в существующем клиенте, проверка
+тарифов и календарного периода по фактической дате, расширение существующего
+SQL admission/ledger и Temporal owner routing, хранение больших результатов
+через типизированные artifact refs, replay/receipt и тесты. Не выдавать
+новые декларации за работающие операции. Никаких paid calls.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

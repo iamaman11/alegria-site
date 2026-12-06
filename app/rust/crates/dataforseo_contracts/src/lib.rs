@@ -363,6 +363,25 @@ where
     .seal(&contract)
 }
 
+fn valid_request_scope(scope: &RunScope, expected: &RunScope) -> bool {
+    uuid::Uuid::parse_str(&scope.run_id).is_ok_and(|run| scope.run_id == run.to_string())
+        && scope == expected
+        && !scope.tenant_id.is_empty()
+        && scope.tenant_id.len() <= 256
+        && scope.tenant_id.trim() == scope.tenant_id
+        && !scope.tenant_id.chars().any(char::is_control)
+}
+
+fn valid_language_code(language: &str) -> bool {
+    (2..=8).contains(&language.len())
+        && !language.starts_with('-')
+        && !language.ends_with('-')
+        && language.bytes().filter(|byte| *byte == b'-').count() <= 1
+        && language
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+}
+
 /// Reusable pure DTO preflight for the future owner, not owner admission.
 /// Returns only a digest and explicit pending state, never query text.
 pub fn validate_parameters_only(
@@ -372,15 +391,7 @@ pub fn validate_parameters_only(
     if input.schema_revision != SCHEMA_REVISION {
         return Err(DataForSeoContractError::Revision);
     }
-    let run =
-        uuid::Uuid::parse_str(&input.scope.run_id).map_err(|_| DataForSeoContractError::Scope)?;
-    if &input.scope != expected_scope
-        || input.scope.run_id != run.to_string()
-        || input.scope.tenant_id.is_empty()
-        || input.scope.tenant_id.len() > 256
-        || input.scope.tenant_id.trim() != input.scope.tenant_id
-        || input.scope.tenant_id.chars().any(char::is_control)
-    {
+    if !valid_request_scope(&input.scope, expected_scope) {
         return Err(DataForSeoContractError::Scope);
     }
     // DataForSEO Google Organic task_post documents a 700-character maximum;
@@ -392,20 +403,7 @@ pub fn validate_parameters_only(
     {
         return Err(DataForSeoContractError::Keyword);
     }
-    if !(2..=8).contains(&input.language_code.len())
-        || input.language_code.starts_with('-')
-        || input.language_code.ends_with('-')
-        || input
-            .language_code
-            .bytes()
-            .filter(|byte| *byte == b'-')
-            .count()
-            > 1
-        || !input
-            .language_code
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
-    {
+    if !valid_language_code(&input.language_code) {
         return Err(DataForSeoContractError::Language);
     }
     if input.location_code <= 0 {

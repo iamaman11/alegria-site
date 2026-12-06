@@ -8,7 +8,9 @@ pub const MAX_IDEA_SEEDS: usize = 20;
 pub const MAX_METRIC_KEYWORDS: usize = 1000;
 pub const MAX_IDEA_RESULTS: usize = 20_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct DemandMonthV1 {
     pub year: u16,
@@ -152,35 +154,19 @@ fn validate_request(
     if revision != SCHEMA_REVISION {
         return Err(DemandFailureV1::Revision);
     }
-    let run = uuid::Uuid::parse_str(&target.scope.run_id).map_err(|_| DemandFailureV1::Scope)?;
-    if &target.scope != expected_scope
-        || target.scope.run_id != run.to_string()
-        || target.scope.tenant_id.is_empty()
-        || target.scope.tenant_id.len() > 256
-        || target.scope.tenant_id.trim() != target.scope.tenant_id
-        || target.scope.tenant_id.chars().any(char::is_control)
-    {
+    if !valid_request_scope(&target.scope, expected_scope) {
         return Err(DemandFailureV1::Scope);
     }
     let mut seen = BTreeSet::new();
     if terms.is_empty()
         || terms.len() > max_terms
-        || terms.iter().any(|term| {
-            !valid_keyword(term) || !seen.insert(term.to_lowercase())
-        })
+        || terms
+            .iter()
+            .any(|term| !valid_keyword(term) || !seen.insert(term.to_lowercase()))
     {
         return Err(DemandFailureV1::Keyword);
     }
-    let language = &target.language_code;
-    if target.location_code <= 0
-        || !(2..=8).contains(&language.len())
-        || language.starts_with('-')
-        || language.ends_with('-')
-        || language.bytes().filter(|byte| *byte == b'-').count() > 1
-        || !language
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
-    {
+    if target.location_code <= 0 || !valid_language_code(&target.language_code) {
         return Err(DemandFailureV1::Target);
     }
     let period = &target.period;
@@ -301,7 +287,11 @@ impl KeywordMetricsEvidenceV1 {
             .iter()
             .map(|row| row.keyword.to_lowercase())
             .collect();
-        let requested: BTreeSet<_> = input.keywords.iter().map(|term| term.to_lowercase()).collect();
+        let requested: BTreeSet<_> = input
+            .keywords
+            .iter()
+            .map(|term| term.to_lowercase())
+            .collect();
         if !observed.is_subset(&requested) {
             return Err(DemandFailureV1::Evidence);
         }
@@ -318,12 +308,7 @@ impl KeywordMetricsEvidenceV1 {
     }
 }
 
-fn contract(
-    id: &str,
-    input: &str,
-    output: &str,
-    effect: &str,
-) -> OperationContract {
+fn contract(id: &str, input: &str, output: &str, effect: &str) -> OperationContract {
     OperationContract {
         reference: OperationRef {
             id: OperationId::from(id),
@@ -387,11 +372,7 @@ impl Operation for QueryKeywordMetricsV1 {
 pub fn keyword_ideas_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    owner_schema_v3::<DiscoverKeywordIdeasV1>(
-        "input",
-        "output",
-        "dataforseo.keyword_ideas.failure",
-    )
+    owner_schema_v3::<DiscoverKeywordIdeasV1>("input", "output", "dataforseo.keyword_ideas.failure")
 }
 
 pub fn keyword_metrics_schema_v3(
@@ -418,8 +399,14 @@ mod tests {
             language_code: "en".into(),
             search_partners: false,
             period: DemandPeriodV1 {
-                from: DemandMonthV1 { year: 2025, month: 1 },
-                through: DemandMonthV1 { year: 2025, month: 12 },
+                from: DemandMonthV1 {
+                    year: 2025,
+                    month: 1,
+                },
+                through: DemandMonthV1 {
+                    year: 2025,
+                    month: 12,
+                },
             },
             max_cost_usd_micros: 100_000,
         }
