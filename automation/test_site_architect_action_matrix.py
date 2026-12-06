@@ -50,7 +50,7 @@ class ActionMatrixTests(unittest.TestCase):
 
     def test_canonical_52_by_source_and_22_legacy_phases(self) -> None:
         self.assertEqual([], self.check(self.original))
-        self.assertEqual(52, len(self.original["candidates"]))
+        self.assertEqual(73, len(self.original["candidates"]))
         self.assertEqual(22, len(self.original["legacy_phase_mapping"]))
 
     def test_coverage_distinguishes_rust_declaration_from_v3_evidence(self) -> None:
@@ -58,18 +58,20 @@ class ActionMatrixTests(unittest.TestCase):
         rows = {row["operation"]: row for row in report["operations"]}
         self.assertEqual(3, report["schema_revision"])
         self.assertEqual("planning_and_structural_evidence_only", report["status"])
-        self.assertEqual({"proposed_actions": 55, "rust_source_declared": len(self.original["declared_rust_contracts"]),
+        self.assertEqual({"proposed_actions": 76, "rust_source_declared": len(self.original["declared_rust_contracts"]),
                           "v3_reported_for_source_declared": 1,
                           "owner_route_declared_in_structural_audit": 0,
                           "runtime_ready": 0}, report["summary"])
-        self.assertEqual(55, len(rows))
+        self.assertEqual(76, len(rows))
         self.assertTrue(rows["acquisition.classify_source_page@1"]["v3_catalog_evidence"])
         self.assertFalse(rows["acquisition.classify_source_page@1"]["owner_route_declared"])
         self.assertEqual("v3_structural_report_only", rows["acquisition.classify_source_page@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["truth.judge_completeness@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["publishing.rebuild_impact.detect@1"]["evidence_stage"])
-        self.assertEqual(55, len(self.original["declared_rust_contracts"]))
-        self.assertEqual({}, self.original["proposed_ports"])
+        self.assertEqual(76, len(self.original["declared_rust_contracts"]) + len(self.original["proposed_ports"]))
+        for operation in self.original["proposed_ports"]:
+            self.assertEqual("proposed_port_only", rows[operation]["evidence_stage"])
+            self.assertFalse(rows[operation]["rust_declaration"])
         self.assertTrue(rows["truth.judge_completeness@1"]["rust_declaration"])
         self.assertFalse(rows["truth.judge_completeness@1"]["v3_catalog_evidence"])
         self.assertTrue(all(row["readiness"] == "not_ready" for row in rows.values()))
@@ -85,6 +87,9 @@ class ActionMatrixTests(unittest.TestCase):
         for row in report["operations"]:
             with self.subTest(operation=row["operation"]):
                 detail = row["source_contract"]
+                if not row["rust_declaration"]:
+                    self.assertIsNone(detail)
+                    continue
                 self.assertEqual(self.original["declared_rust_contracts"][row["operation"]],
                                  detail["path"])
                 self.assertRegex(detail["source_text_sha256"], r"^[0-9a-f]{64}$")
@@ -105,7 +110,7 @@ class ActionMatrixTests(unittest.TestCase):
             "history_replay",
             "operation_specific_negative_and_effect_fence_checks",
         }
-        self.assertEqual(55, len(report["operations"]))
+        self.assertEqual(76, len(report["operations"]))
         for row in report["operations"]:
             with self.subTest(operation=row["operation"]):
                 self.assertTrue(required.issubset(row["missing_evidence"]))
@@ -288,7 +293,16 @@ class ActionMatrixTests(unittest.TestCase):
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)
         manifest["candidates"][1]["id"] = manifest["candidates"][0]["id"]
-        self.assertIn("52 unique candidate IDs", " ".join(self.check(manifest)))
+        self.assertIn("73 unique candidate IDs", " ".join(self.check(manifest)))
+
+    def test_lifecycle_missing_port_and_duplicate_action_fail_closed(self) -> None:
+        manifest = copy.deepcopy(self.original)
+        operation = next(iter(manifest["proposed_ports"]))
+        manifest["proposed_ports"][operation]["outputs"]["output"]["revision"] = 0
+        self.assertIn("invalid proposed outputs schema", " ".join(self.check(manifest)))
+        manifest = copy.deepcopy(self.original)
+        manifest["candidates"][-1]["operations"] = manifest["candidates"][-2]["operations"]
+        self.assertIn("76 distinct public action references", " ".join(self.check(manifest)))
 
     def test_source_decision_drift_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)

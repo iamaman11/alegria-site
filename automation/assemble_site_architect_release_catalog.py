@@ -114,7 +114,13 @@ def assemble(source: str, destination: Path) -> None:
         audit = capture(cli + ["catalog-audit", "--catalog-file", f"/exports/{names[0]}"])
         report = json.loads(audit)
         rows = report["operations"]
-        if (report["status"] != "structurally_valid_only" or len(rows) != 58
+        matrix = json.loads((ROOT / "app/rust/crates/seo_application/src/site_architect/"
+                             "site_architect_action_matrix_v1.json").read_text(encoding="utf-8"))
+        product = len({op for row in matrix["candidates"] for op in row["operations"]})
+        # The native assembler already requires the exact canonical set,
+        # including its three internal operations; this check does not
+        # substitute a count for native identity/schema validation.
+        if (report["status"] != "structurally_valid_only" or len(rows) != product + 3
                 or any(row["build_id"] != source or row["route_declared"] is not True
                        for row in rows)):
             raise ValueError("complete native catalog audit has incorrect build or inventory")
@@ -122,7 +128,7 @@ def assemble(source: str, destination: Path) -> None:
         # validation passes, and the catalog is attested by this same workflow.
         (destination / names[0]).write_bytes(catalog)
         (destination / names[1]).write_bytes(audit)
-        print(f"NATIVE_OWNER_CATALOG=PASS product=55 internal=3 exports={len(export_commands(source))} "
+        print(f"NATIVE_OWNER_CATALOG=PASS product={product} internal=3 exports={len(export_commands(source))} "
               f"bytes={len(catalog)} sha256={hashlib.sha256(catalog).hexdigest()} "
               f"source_sha={source} readiness=NOT_CHECKED")
 

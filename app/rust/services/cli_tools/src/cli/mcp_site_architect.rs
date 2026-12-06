@@ -1672,11 +1672,11 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
-    fn mcp_inspects_all_55_known_actions_without_promoting_uninstalled_contracts() {
+    fn mcp_inspects_all_known_actions_without_promoting_uninstalled_contracts() {
         let tools = tool_call("site_architect_tools", json!({}));
         let actions = tools["result"]["structuredContent"]["matrix"]["actions"]
             .as_array().unwrap();
-        assert_eq!(actions.len(), 55);
+        assert_eq!(actions.len(), 76);
         let mut counts = [0_usize; 3];
         for action in actions {
             let selected = tool_call("site_architect_operation", json!({
@@ -1723,7 +1723,7 @@ mod site_architect_mcp_tests {
         )))
         .unwrap();
         let declared = manifest["declared_rust_contracts"].as_object().unwrap().len();
-        assert_eq!(counts, [55 - declared, declared - 5, 5]);
+        assert_eq!(counts, [actions.len() - declared, declared - 5, 5]);
 
         for id in [
             "web.public_page.fetch",

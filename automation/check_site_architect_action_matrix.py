@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check #94's accepted 52-row action plan against the source-derived ledger.
+"""Check #94's accepted action plan and lifecycle extension against the source ledger.
 
 This checks a *planning document*, never an installed operation registry. In
 particular, source declarations cannot confer Temporal admission or readiness.
@@ -20,7 +20,11 @@ import audit_operation_inventory as ledger
 ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
 ACTION_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z][a-z0-9_]*)+@[1-9][0-9]*$")
-DECISIONS = {"KEEP": 29, "SPLIT": 12, "INTERNAL": 11}
+# Historical source ledger stays immutable; the accepted lifecycle extension
+# lives in the same canonical manifest, not a second runtime registry.
+DECISIONS = {"KEEP": 50, "SPLIT": 12, "INTERNAL": 11}
+LIFECYCLE_GROUPS = {"DEM": 2, "DES": 1, "MED": 2, "QA": 3, "GOO": 7,
+                    "MON": 4, "STATE": 1, "KN": 1}
 MATRIX_FIELDS = {
     "revision", "authority", "source_matrix", "purpose", "candidate_readiness",
     "candidates", "declared_rust_contracts", "proposed_ports",
@@ -126,15 +130,16 @@ def validate(
     if not isinstance(rows, list):
         return errors + ["candidates must be an array"]
     ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
-    if len(rows) != 52 or len(set(ids)) != 52:
-        errors.append("expected 52 unique candidate IDs")
+    if len(rows) != 73 or len(set(ids)) != 73:
+        errors.append("expected 73 unique candidate IDs (52 historical + 21 lifecycle)")
     source_by_id = {row["id"]: row for row in source_rows}
-    if set(ids) != set(source_by_id):
-        errors.append(
-            f"candidate IDs differ from Rust-source ledger: "
-            f"missing={sorted(set(source_by_id)-set(ids))}, "
-            f"extra={sorted(str(i) for i in set(ids)-set(source_by_id))}"
-        )
+    missing = set(source_by_id) - set(ids)
+    if missing:
+        errors.append(f"missing historical Rust-source ledger candidates: {sorted(missing)}")
+    extension = [row for row in rows if isinstance(row, dict) and row.get("id") not in source_by_id]
+    groups = Counter(str(row.get("id")).split("-", 1)[0] for row in extension)
+    if groups != LIFECYCLE_GROUPS or any(row.get("decision") != "KEEP" for row in extension):
+        errors.append("accepted lifecycle extension group/count/decision drift")
     observed = Counter(row.get("decision") for row in rows if isinstance(row, dict))
     if observed != DECISIONS:
         errors.append(f"decision totals drift: {observed} != {DECISIONS}")
@@ -165,6 +170,13 @@ def validate(
                 errors.append(f"{cid}: non-versioned action ID: {op}")
             referenced[op].append(cid)
 
+    if len(referenced) != 76:
+        errors.append("expected 76 distinct public action references")
+    for row in extension:
+        for op in row.get("operations", []):
+            if isinstance(op, str) and len(referenced.get(op, [])) != 1:
+                errors.append(f"{op}: lifecycle action must be independently unique")
+
     shared = manifest.get("shared_operation_ids")
     if not isinstance(shared, dict):
         errors.append("shared_operation_ids must be a map")
@@ -190,6 +202,22 @@ def validate(
     proposed = manifest.get("proposed_ports")
     if not isinstance(proposed, dict) or set(proposed) != set(referenced) - set(declared):
         errors.append("each action awaiting its Rust contract needs its own proposed ports")
+    if isinstance(proposed, dict):
+        for operation, ports in proposed.items():
+            if not isinstance(ports, dict) or set(ports) != {"inputs", "outputs"}:
+                errors.append(f"{operation}: invalid proposed typed port map")
+                continue
+            for direction in ("inputs", "outputs"):
+                schemas = ports[direction]
+                if not isinstance(schemas, dict) or not schemas:
+                    errors.append(f"{operation}: missing proposed {direction}")
+                    continue
+                for port, schema in schemas.items():
+                    if (not isinstance(port, str) or not port
+                            or not isinstance(schema, dict) or set(schema) != {"id", "revision"}
+                            or not isinstance(schema["id"], str) or not schema["id"]
+                            or type(schema["revision"]) is not int or schema["revision"] < 1):
+                        errors.append(f"{operation}: invalid proposed {direction} schema")
     # Read each shared Rust declaration source at most once in this audit.
     source_cache: dict[Path, tuple[str, str]] = {}
     for operation_id, source in declared.items():
@@ -471,7 +499,7 @@ def main() -> int:
         return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
-        f"52 candidates: 29 KEEP + 12 SPLIT + 11 INTERNAL; "
+        f"73 candidates: 50 KEEP + 12 SPLIT + 11 INTERNAL; "
         f"{len(selected)} proposed unique actions, {len(declared)} source-declared "
         f"contracts, {len(selected - declared)} proposed-only, 22 legacy phases "
         f"({len(RESOLVED_LEGACY_PHASES)} source-reviewed dispositions, 0 unresolved legacy phases); 0 readiness claims"

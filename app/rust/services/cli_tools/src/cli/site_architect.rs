@@ -832,8 +832,8 @@ mod site_architect_cli_tests {
     fn release_inventory_keeps_internal_routes_out_of_product_action_count() {
         let matrix = seo_application::site_architect::matrix::operation_matrix(&[]).unwrap();
         let expected = site_architect_release_operations().unwrap();
-        assert_eq!(matrix.actions.len(), 55);
-        assert_eq!(expected.len(), 58);
+        assert_eq!(matrix.actions.len(), 76);
+        assert_eq!(expected.len(), 79);
         for action in matrix.actions {
             assert!(expected.contains(&action.operation));
         }
