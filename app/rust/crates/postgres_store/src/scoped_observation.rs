@@ -31,20 +31,19 @@ pub async fn read_site_state(
 ) -> Result<SiteStateSnapshotV1, Failure> {
     request.validate(&request.scope.tenant_id)?;
     let mut tx = read_transaction(pool).await?;
-    let result: Json<SiteStateSnapshotV1> = sqlx::query_scalar(
-        "SELECT pipeline.read_site_state_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)",
-    )
-    .bind(run.run_id)
-    .bind(run.instance)
-    .bind(&request.scope.tenant_id)
-    .bind(&request.scope.context_key)
-    .bind(run.parent_run)
-    .bind(run.plan_hash)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(read_error)?;
+    let result: Json<SiteStateSnapshotV1> =
+        sqlx::query_scalar("SELECT pipeline.read_site_state_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(run.run_id)
+            .bind(run.instance)
+            .bind(&request.scope.tenant_id)
+            .bind(&request.scope.context_key)
+            .bind(run.parent_run)
+            .bind(run.plan_hash)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(read_error)?;
     result.0.validate_for(request)?;
     tx.commit().await.map_err(read_error)?;
     Ok(result.0)

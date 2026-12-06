@@ -104,7 +104,10 @@ struct Catalog {
 }
 
 fn contracts() -> [OperationContract; 2] {
-    [ReadSiteState::contract(), QueryKnowledgeEvidence::contract()]
+    [
+        ReadSiteState::contract(),
+        QueryKnowledgeEvidence::contract(),
+    ]
 }
 
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
@@ -271,7 +274,10 @@ impl ObservationOwner {
         )
         .fetch_one(&pool)
         .await?;
-        ensure!(rights, "Observation reader requires exact function-only capability");
+        ensure!(
+            rights,
+            "Observation reader requires exact function-only capability"
+        );
         let build = std::env::var("WORKER_BUILD_ID")?;
         let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("Observation requires installed route catalog")?;
@@ -408,14 +414,12 @@ mod tests {
     fn exact_contract_schemas_and_scoped_decode() {
         let catalog = catalog_document(&"a".repeat(40)).unwrap();
         for contract in contracts() {
-            schema(&contract.reference).unwrap().validate(&contract).unwrap();
+            schema(&contract.reference)
+                .unwrap()
+                .validate(&contract)
+                .unwrap();
             assert!(catalog.contains(contract.reference.id.as_str()));
-            assert!(decode(
-                &contract.reference,
-                br#"{"scope":{},"scope":{}}"#,
-                "tenant"
-            )
-            .is_err());
+            assert!(decode(&contract.reference, br#"{"scope":{},"scope":{}}"#, "tenant").is_err());
             assert!(decode(
                 &contract.reference,
                 br#"{"scope":{"tenant_id":"foreign","context_key":"context"},"page":{"limit":0}}"#,

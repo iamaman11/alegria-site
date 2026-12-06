@@ -61,9 +61,8 @@ impl ObservationPageV1 {
         }
         self.valid()
             && count <= usize::from(self.limit)
-            && next_after.is_none_or(|next| {
-                count == usize::from(self.limit) && Some(next) == previous
-            })
+            && next_after
+                .is_none_or(|next| count == usize::from(self.limit) && Some(next) == previous)
     }
 }
 
