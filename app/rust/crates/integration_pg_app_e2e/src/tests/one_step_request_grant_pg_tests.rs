@@ -29,6 +29,7 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("latest exact paid query reservation", include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql")),
         ("native CMS transactions", include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql")),
         ("native CMS exact reservation", include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql")),
+        ("native Demand exact reservation", include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -493,10 +494,22 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
         ("cms.approved_revision.select", 1, multi_source_expected.clone(), nonzero_provider_limits.clone(), false),
         ("dataforseo.google_organic.search", 1, exact_query.clone(), paid_query_limits.clone(), true),
         ("dataforseo.google_organic.search", 1, source_expected.clone(), paid_query_limits.clone(), false),
-        ("dataforseo.google_organic.search", 1, empty_query, paid_query_limits.clone(), false),
+        ("dataforseo.google_organic.search", 1, empty_query.clone(), paid_query_limits.clone(), false),
         ("dataforseo.google_organic.search", 2, exact_query.clone(), paid_query_limits.clone(), false),
         ("dataforseo.google_organic.search", 1, exact_query.clone(), nonzero_effect_limits.clone(), false),
-        ("dataforseo.google_organic.search", 1, exact_query, excess_provider_limits, false),
+        ("dataforseo.google_organic.search", 1, exact_query.clone(), excess_provider_limits.clone(), false),
+        ("dataforseo.keyword_ideas.discover", 1, exact_query.clone(), paid_query_limits.clone(), true),
+        ("dataforseo.keyword_metrics.query", 1, exact_query.clone(), paid_query_limits.clone(), true),
+        ("dataforseo.keyword_ideas.discover", 1, source_expected.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.keyword_metrics.query", 1, source_expected.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.keyword_ideas.discover", 1, empty_query.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.keyword_metrics.query", 1, empty_query, paid_query_limits.clone(), false),
+        ("dataforseo.keyword_ideas.discover", 2, exact_query.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.keyword_metrics.query", 2, exact_query.clone(), paid_query_limits.clone(), false),
+        ("dataforseo.keyword_ideas.discover", 1, exact_query.clone(), nonzero_effect_limits.clone(), false),
+        ("dataforseo.keyword_metrics.query", 1, exact_query.clone(), nonzero_effect_limits.clone(), false),
+        ("dataforseo.keyword_ideas.discover", 1, exact_query.clone(), excess_provider_limits.clone(), false),
+        ("dataforseo.keyword_metrics.query", 1, exact_query, excess_provider_limits, false),
         (
             "acquisition.classify_source_page",
             1,

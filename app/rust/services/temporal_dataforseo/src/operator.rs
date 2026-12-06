@@ -8,11 +8,7 @@
 use std::{env, fs, path::Path};
 
 use anyhow::{bail, ensure, Context, Result};
-use dataforseo_contracts::{
-    validate_dataforseo_owner_request, verify_dataforseo_owner_invocation,
-    DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchV1,
-    DATAFORSEO_OPERATOR_SIGNAL_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT,
-};
+use dataforseo_contracts::{DATAFORSEO_OPERATOR_SIGNAL_V1, DATAFORSEO_OWNER_QUEUE_V1};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, ArtifactBinding, Operation, OperationDagRunV6,
@@ -29,6 +25,8 @@ use temporalio_client::{
 };
 use temporalio_common::protos::temporal::api::history::v1::{history_event::Attributes, History};
 use uuid::Uuid;
+
+use super::{is_demand_operation, validate_owner_request, CheckedRequest, OwnerMode};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +49,7 @@ struct PaidIssueRequest {
 
 struct VerifiedHistory {
     invocation: OwnerInvocationV1,
-    input: DataForSeoGoogleOrganicSearchInputV1,
+    input: CheckedRequest,
     parent_start_bytes: Vec<u8>,
     child_start_bytes: Vec<u8>,
     child_started_event_id: i64,
@@ -184,9 +182,9 @@ fn prove_effect_pair(
         "parent server History does not contain exact canonical V2 DAG"
     );
     let invocation: OwnerInvocationV1 = serde_json::from_slice(&child_bytes)?;
-    let input = verify_dataforseo_owner_invocation(&invocation)?;
+    let input = CheckedRequest::decode(&invocation)?;
     let dispatch = &invocation.checked_dispatch;
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
+    let contract = input.contract();
     let contract_hash = contract.fingerprint()?;
     ensure!(
         serde_json::to_vec(&invocation)? == child_bytes
@@ -199,7 +197,7 @@ fn prove_effect_pair(
             && dispatch.idempotency == contract.idempotency
             && dispatch.plan_hash == run.plan.hash
             && dispatch.scope == run.plan.scope
-            && input.scope == run.plan.scope,
+            && input.scope() == &run.plan.scope,
         "DataForSEO exact child command differs from parent scope/contract/identity"
     );
     let (initiated, started) = started_child(
@@ -253,7 +251,7 @@ fn prove_effect_pair(
         .context("effect node absent from immutable parent DAG")?;
     let bound = invocation
         .bound_inputs
-        .get(&PortId::from(INPUT_PORT))
+        .get(&PortId::from(input.input_port()))
         .context("DataForSEO typed external query missing")?;
     let ArtifactBinding::External { artifact } = &bound.source else {
         bail!("DataForSEO owner may consume only independent External query")
@@ -486,8 +484,11 @@ async fn prove_all_validations(
             "ValidateOnly own completion contains noncanonical typed result bytes"
         );
         accepted.verify_success(&typed)?;
-        if node.operation == DataForSeoGoogleOrganicSearchV1::contract().reference {
-            let independently_checked = validate_dataforseo_owner_request(&typed)?;
+        if node.operation
+            == dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract().reference
+            || is_demand_operation(&node.operation)
+        {
+            let independently_checked = validate_owner_request(&typed)?;
             ensure!(
                 independently_checked.request_hash == accepted.request_hash
                     && independently_checked.contract_hash == accepted.contract_hash
@@ -779,9 +780,14 @@ async fn write_admission(
     proof: &VerifiedHistory,
     grant_request_id: Option<Uuid>,
 ) -> Result<()> {
+    proof.input.ensure_mode(if grant_request_id.is_some() {
+        OwnerMode::Paid
+    } else {
+        OwnerMode::Stub
+    })?;
     ensure!(
-        proof.input.scope.tenant_id == tenant
-            && proof.input.scope.run_id == request.canonical_run_id.to_string(),
+        proof.input.scope().tenant_id == tenant
+            && proof.input.scope().run_id == request.canonical_run_id.to_string(),
         "DataForSEO immutable History scope differs from authenticated tenant"
     );
     let mut tx = pool.begin().await?;
@@ -847,7 +853,7 @@ async fn write_admission(
         "DataForSEO source admission requires independently governed parent History"
     );
     let dispatch = &proof.invocation.checked_dispatch;
-    let cost_cap = i64::try_from(proof.input.max_cost_usd_micros)?;
+    let cost_cap = i64::try_from(proof.input.cost_cap())?;
     let insert = if grant_request_id.is_some() {
         "INSERT INTO pipeline.dataforseo_paid_owner_admissions_v2
           (admission_id,run_id,tenant_id,context_key,operation_instance,
@@ -855,10 +861,10 @@ async fn write_admission(
            parent_workflow_run_id,child_workflow_id,child_workflow_run_id,
            child_started_event_id,parent_sha256,child_sha256,
            command_sha256,command_hash,input_hash,command_bytes,
-           max_cost_usd_micros,expires_at,grant_request_id)
+           max_cost_usd_micros,expires_at,grant_request_id,operation_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
                   encode(public.digest($15::bytea,'sha256'),'hex'),
-                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'),$20)"
+                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'),$20,$21)"
     } else {
         "INSERT INTO pipeline.dataforseo_owner_admissions_v1
           (admission_id,run_id,tenant_id,context_key,operation_instance,
@@ -892,7 +898,11 @@ async fn write_admission(
         .bind(cost_cap)
         .bind(i32::try_from(request.expires_in_seconds)?);
     let query = match grant_request_id {
-        Some(grant_id) => query.bind(grant_id),
+        Some(grant_id) => query.bind(grant_id).bind(format!(
+            "{}@{}",
+            dispatch.operation.id.as_str(),
+            dispatch.operation.revision
+        )),
         None => query,
     };
     let affected = query.execute(&mut *tx).await?.rows_affected();

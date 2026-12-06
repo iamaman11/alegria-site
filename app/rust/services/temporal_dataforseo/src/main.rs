@@ -7,6 +7,11 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
+use dataforseo_contracts::demand::{
+    DemandArchiveRefV1, DemandFailureV1, DemandPageRequestV1, DemandPeriodV1,
+    DiscoverKeywordIdeasV1, QueryKeywordMetricsV1,
+};
+use dataforseo_contracts::demand_wire::{validate_demand_owner_request, DemandTaskRequest};
 use dataforseo_contracts::{
     validate_dataforseo_owner_request, validate_discovery_shape_only,
     verify_dataforseo_owner_invocation, DataForSeoContractError,
@@ -40,7 +45,7 @@ mod paid_provider;
 mod paid_runtime;
 
 use paid_provider::{LiveCredentials, LiveDataForSeoHttp, StandardTariff};
-use paid_runtime::{PaidFailure, PaidRuntime};
+use paid_runtime::{DemandSettings, PaidFailure, PaidRuntime};
 
 const PAID_ACTIVITY_QUEUE: &str = "alegria-dataforseo-paid-activities-v2";
 
@@ -119,6 +124,82 @@ fn typed_failure_message(error: DataForSeoContractError) -> String {
     )
 }
 
+#[derive(Debug)]
+enum CheckedRequest {
+    Serp(DataForSeoGoogleOrganicSearchInputV1),
+    Demand(Box<DemandTaskRequest>),
+}
+
+impl CheckedRequest {
+    fn decode(invocation: &OwnerInvocationV1) -> Result<Self> {
+        if invocation.checked_dispatch.operation
+            == DataForSeoGoogleOrganicSearchV1::contract().reference
+        {
+            Ok(Self::Serp(verify_dataforseo_owner_invocation(invocation)?))
+        } else {
+            Ok(Self::Demand(Box::new(DemandTaskRequest::from_invocation(
+                invocation,
+            )?)))
+        }
+    }
+
+    fn is_demand(&self) -> bool {
+        matches!(self, Self::Demand(_))
+    }
+
+    fn scope(&self) -> &operation_protocol::RunScope {
+        match self {
+            Self::Serp(input) => &input.scope,
+            Self::Demand(request) => request.scope(),
+        }
+    }
+
+    fn cost_cap(&self) -> u64 {
+        match self {
+            Self::Serp(input) => input.max_cost_usd_micros,
+            Self::Demand(request) => request.max_cost_usd_micros(),
+        }
+    }
+
+    fn contract(&self) -> operation_protocol::OperationContract {
+        match self {
+            Self::Serp(_) => DataForSeoGoogleOrganicSearchV1::contract(),
+            Self::Demand(request) => request.contract(),
+        }
+    }
+
+    fn input_port(&self) -> &'static str {
+        match self {
+            Self::Serp(_) => INPUT_PORT,
+            Self::Demand(_) => "input",
+        }
+    }
+
+    fn ensure_mode(&self, mode: OwnerMode) -> Result<()> {
+        ensure!(
+            !self.is_demand() || mode == OwnerMode::Paid,
+            "DataForSEO Demand requires paid owner mode"
+        );
+        Ok(())
+    }
+}
+
+fn is_demand_operation(operation: &operation_protocol::OperationRef) -> bool {
+    operation == &DiscoverKeywordIdeasV1::contract().reference
+        || operation == &QueryKeywordMetricsV1::contract().reference
+}
+
+fn demand_validation_failure(error: DemandFailureV1) -> WorkflowTermination {
+    let message = format!(
+        "{} {}",
+        error,
+        serde_json::to_string(&error).expect("closed Demand failure DTO")
+    );
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+        std::io::Error::other(message),
+    ))
+}
+
 fn validation_failure(error: DataForSeoContractError) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
         std::io::Error::other(format!(
@@ -126,6 +207,14 @@ fn validation_failure(error: DataForSeoContractError) -> WorkflowTermination {
             typed_failure_message(error)
         )),
     ))
+}
+
+fn validate_owner_request(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1> {
+    if is_demand_operation(&request.operation) {
+        Ok(validate_demand_owner_request(request)?)
+    } else {
+        Ok(validate_dataforseo_owner_request(request)?)
+    }
 }
 
 fn probe_options() -> ActivityOptions {
@@ -149,6 +238,18 @@ fn stub_effect_options() -> ActivityOptions {
         start_to_close: Duration::from_secs(20),
     };
     options.task_queue = Some(DATAFORSEO_ACTIVITY_QUEUE_V1.to_owned());
+    options
+}
+
+fn demand_activity_options() -> ActivityOptions {
+    let mut options = paid_activity_options(true);
+    // Standard Keywords Data normally completes in 1–3 hours. Temporal owns
+    // retries of the existing task ID, not another paid POST or an in-process
+    // sleep. Preserve the existing SERP activity options for its Histories.
+    options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+        schedule_to_close: Duration::from_secs(6 * 60 * 60),
+        start_to_close: Duration::from_secs(120),
+    };
     options
 }
 
@@ -181,7 +282,11 @@ impl AlegriaOwnerValidateV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
-        validate_dataforseo_owner_request(&request).map_err(validation_failure)
+        if is_demand_operation(&request.operation) {
+            validate_demand_owner_request(&request).map_err(demand_validation_failure)
+        } else {
+            validate_dataforseo_owner_request(&request).map_err(validation_failure)
+        }
     }
 }
 
@@ -206,7 +311,12 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.immutable_invocation.clone());
-        verify_dataforseo_owner_invocation(&invocation).map_err(validation_failure)?;
+        let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        if demand {
+            DemandTaskRequest::from_invocation(&invocation).map_err(demand_validation_failure)?;
+        } else {
+            verify_dataforseo_owner_invocation(&invocation).map_err(validation_failure)?;
+        }
         // An arbitrary Signal is NEVER admission. It merely wakes the read-
         // only SQL probe, which must find a separately History-attested row.
         let mut observed = 0;
@@ -233,7 +343,11 @@ impl AlegriaOwnerOperationV1Workflow {
                         .start_activity(
                             DataForSeoActivities::materialize_admitted_paid_v2,
                             invocation,
-                            paid_activity_options(true),
+                            if demand {
+                                demand_activity_options()
+                            } else {
+                                paid_activity_options(true)
+                            },
                         )
                         .await?);
                 }
@@ -243,6 +357,9 @@ impl AlegriaOwnerOperationV1Workflow {
                 continue;
             }
             observed = stub_count;
+            if demand {
+                continue;
+            }
             let admitted: bool = ctx
                 .start_activity(
                     DataForSeoActivities::check_operator_admission_v1,
@@ -532,7 +649,7 @@ fn checked_activity_identity(
     invocation: &OwnerInvocationV1,
     mode: OwnerMode,
 ) -> Result<(String, String)> {
-    verify_dataforseo_owner_invocation(invocation)?;
+    CheckedRequest::decode(invocation)?.ensure_mode(mode)?;
     let info = ctx.info();
     let workflow_id = info
         .workflow_id
@@ -565,9 +682,10 @@ impl DataForSeoActivities {
     ) -> Result<Option<Uuid>> {
         let (child_id, child_run_id) = checked_activity_identity(ctx, invocation, mode)?;
         let dispatch = &invocation.checked_dispatch;
-        let input = verify_dataforseo_owner_invocation(invocation)?;
+        let input = CheckedRequest::decode(invocation)?;
+        input.ensure_mode(mode)?;
         let business_run = Uuid::parse_str(&dispatch.scope.run_id)?;
-        let cap = i64::try_from(input.max_cost_usd_micros)?;
+        let cap = i64::try_from(input.cost_cap())?;
         let hash = blake3::hash(&invocation.command_bytes).to_hex().to_string();
         let admission: Option<Uuid> = sqlx::query_scalar(mode.lookup_sql())
             .bind(&dispatch.scope.tenant_id)
@@ -622,8 +740,23 @@ impl DataForSeoActivities {
             .ok_or_else(|| {
                 non_retryable(typed_failure_message(PaidFailure::AdmissionDenied.into()))
             })?;
-        paid.execute(admission, &invocation).await.map_err(|error| {
-            let message = typed_failure_message(error.into());
+        let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        let result = if demand {
+            paid.execute_demand(admission, &invocation).await
+        } else {
+            paid.execute(admission, &invocation).await
+        };
+        result.map_err(|error| {
+            let message = if demand {
+                let failure = DemandFailureV1::Paid(error);
+                format!(
+                    "{} {}",
+                    failure,
+                    serde_json::to_string(&failure).expect("closed Demand failure DTO")
+                )
+            } else {
+                typed_failure_message(error.into())
+            };
             if error.retryable() {
                 ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
             } else {
@@ -931,6 +1064,60 @@ async fn connect_client(endpoint: &str, namespace: &str) -> Result<Client> {
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
+// Operator-owned available period and separate verified method tariffs.
+// Missing method tariff disables only new sends of that method, never a read.
+fn demand_settings() -> Result<Option<DemandSettings>> {
+    use dataforseo_contracts::demand_wire::{
+        LIVE_TASK_MIN_USD_MICROS, STANDARD_TASK_MIN_USD_MICROS,
+    };
+    use dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS;
+
+    fn quote(name: &str, minimum: u64) -> Result<Option<u64>> {
+        match std::env::var(name) {
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Ok(value) => {
+                let value = value.parse::<u64>()?;
+                ensure!(
+                    (minimum..=MAX_REQUEST_COST_USD_MICROS).contains(&value),
+                    "invalid operator-owned DataForSEO Demand tariff: {name}"
+                );
+                Ok(Some(value))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    let standard_quote = quote(
+        "DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS",
+        STANDARD_TASK_MIN_USD_MICROS,
+    )?;
+    let live_quote = quote(
+        "DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS",
+        LIVE_TASK_MIN_USD_MICROS,
+    )?;
+    match std::env::var("DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON") {
+        Err(std::env::VarError::NotPresent) if standard_quote.is_none() && live_quote.is_none() => {
+            Ok(None)
+        }
+        Ok(period) => {
+            let available: DemandPeriodV1 = serde_json::from_str(&period)?;
+            ensure!(
+                available.from.valid()
+                    && available.through.valid()
+                    && available.from <= available.through
+                    && (standard_quote.is_some() || live_quote.is_some()),
+                "invalid operator-owned DataForSEO Demand availability or missing tariffs"
+            );
+            Ok(Some(DemandSettings {
+                available,
+                standard_quote,
+                live_quote,
+            }))
+        }
+        _ => anyhow::bail!("DataForSEO Demand tariffs require confirmed availability"),
+    }
+}
+
 async fn run_worker() -> Result<()> {
     let mode = OwnerMode::from_flags(
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1").as_deref() == Ok("true"),
@@ -958,6 +1145,7 @@ async fn run_worker() -> Result<()> {
                 StandardTariff {
                     normal_page_ceiling_usd_micros: ceiling,
                 },
+                demand_settings()?,
             ))
         }
     };
@@ -1014,28 +1202,78 @@ fn export_catalog(build: &str) -> Result<String> {
             && build.bytes().any(|byte| byte != b'0'),
         "DataForSEO owner requires immutable build SHA"
     );
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
-    let owner_schema = dataforseo_contracts::dataforseo_owner_schema_v3()?;
-    let route = operation_protocol::PinnedOwnerRouteV1 {
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        contract_hash: contract.fingerprint()?,
-        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: DATAFORSEO_OWNER_QUEUE_V1.into(),
-        build_id: build.into(),
-    };
-    let parameters: Value = serde_json::from_slice(
-        &owner_schema.schema.inputs[&PortId::from(INPUT_PORT)].descriptor_bytes,
-    )?;
-    Ok(serde_json::to_string(&json!({
-        "schema_revision": 3,
-        "entries": [{
+    let mut entries = Vec::new();
+    for (contract, owner_schema, input_port) in [
+        (
+            DataForSeoGoogleOrganicSearchV1::contract(),
+            dataforseo_contracts::dataforseo_owner_schema_v3()?,
+            INPUT_PORT,
+        ),
+        (
+            DiscoverKeywordIdeasV1::contract(),
+            dataforseo_contracts::demand::keyword_ideas_schema_v3()?,
+            "input",
+        ),
+        (
+            QueryKeywordMetricsV1::contract(),
+            dataforseo_contracts::demand::keyword_metrics_schema_v3()?,
+            "input",
+        ),
+    ] {
+        let route = operation_protocol::PinnedOwnerRouteV1 {
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint()?,
+            workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue: DATAFORSEO_OWNER_QUEUE_V1.into(),
+            build_id: build.into(),
+        };
+        let parameters: Value = serde_json::from_slice(
+            &owner_schema.schema.inputs[&PortId::from(input_port)].descriptor_bytes,
+        )?;
+        entries.push(json!({
             "contract": contract,
             "route": route,
             "parameter_schema": parameters,
             "owner_schema": owner_schema,
-        }],
+        }));
+    }
+    Ok(serde_json::to_string(&json!({
+        "schema_revision": 3,
+        "entries": entries,
     }))?)
+}
+
+/// Operator-local typed result readback. The SQL function independently
+/// checks the authenticated tenant, exact command and dispatch; the reference
+/// alone is not authority. No provider credentials are read on this path.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DemandReadCommandV1 {
+    schema_revision: u16,
+    invocation: OwnerInvocationV1,
+    archive: DemandArchiveRefV1,
+    page: DemandPageRequestV1,
+}
+
+async fn read_demand_result(path: &Path) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= 2 * 1024 * 1024,
+        "bounded DataForSEO Demand read request required"
+    );
+    let command: DemandReadCommandV1 = serde_json::from_slice(&bytes)?;
+    ensure!(
+        command.schema_revision == SCHEMA_REVISION,
+        "unsupported DataForSEO Demand read revision"
+    );
+    DemandTaskRequest::from_invocation(&command.invocation)?;
+    let pool = PgPool::connect(&database_secret_file()?).await?;
+    let result =
+        paid_runtime::read_demand_page(&pool, &command.invocation, &command.archive, command.page)
+            .await?;
+    println!("{}", serde_json::to_string(&result)?);
+    Ok(())
 }
 
 #[tokio::main]
@@ -1053,14 +1291,17 @@ async fn main() -> Result<()> {
         ensure!(
             arg == "--replay-history"
                 || arg == "--issue-stub-admission"
-                || arg == "--issue-paid-admission",
+                || arg == "--issue-paid-admission"
+                || arg == "--read-demand-result",
             "unknown DataForSEO owner command"
         );
         let file = args
             .next()
             .context("DataForSEO command requires one file")?;
         ensure!(args.next().is_none(), "unexpected replay arguments");
-        if arg == "--issue-stub-admission" {
+        if arg == "--read-demand-result" {
+            read_demand_result(Path::new(&file)).await?;
+        } else if arg == "--issue-stub-admission" {
             operator::issue_from_file(Path::new(&file)).await?;
             println!("CI_TEMPORAL_DATAFORSEO_OPERATOR_ISSUED=PASS");
         } else if arg == "--issue-paid-admission" {
@@ -1380,6 +1621,10 @@ mod tests {
         assert_ne!(OwnerMode::Stub.lookup_sql(), OwnerMode::Paid.lookup_sql());
         assert_eq!(
             paid_activity_options(true).task_queue.as_deref(),
+            Some(PAID_ACTIVITY_QUEUE)
+        );
+        assert_eq!(
+            demand_activity_options().task_queue.as_deref(),
             Some(PAID_ACTIVITY_QUEUE)
         );
         assert_ne!(DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT);

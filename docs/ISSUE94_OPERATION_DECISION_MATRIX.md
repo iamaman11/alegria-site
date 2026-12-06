@@ -13,6 +13,268 @@ read-only план с исходным Rust/source-аудитом. Это **не
 не решение о допуске эффектов и не утверждение, что 55 действий исполняются.
 Нормативное решение — [Issue #94](https://github.com/iamaman11/alegria-site/issues/94).
 
+## Принято 06.12.2026 — расширение жизненного цикла сайта
+
+Пользователь подтвердил расширение по [аудиту #94](https://github.com/iamaman11/alegria-site/issues/94#issuecomment-7447491017).
+Единственная машиночитаемая матрица выше содержит 52 исторические строки
+и 21 новую строку KEEP: 76 уникальных публичных действий. Три внутренних
+маршрута в этот счёт не входят. Исторический source-ledger сохраняется
+как доказательство первоначальных решений, не как второй реестр.
+Новые строки пока Planned, только проектные порты; ни схемы DTO, ни
+маршруты, ни готовность не выдумываются. Все реальные контракты определяются
+только владельцами через существующий Operation<Input, Output, Failure>
+и структурную V3 проверку. Полный выпуск требует всей принятой матрицы;
+успешный #1342 остаётся доказательством прежней базы (55+3), не новым выпуском.
+Сначала независимая приёмка всех 76, затем произвольная композиция.
+Не добавлять отдельный runtime, дублирующий каталог, второй crawler/SERP
+или параллельный план. Служебные команды MCP и расписания не считаются
+предметными операциями.
+
+## Финальный функциональный контроль · 06.12.2026
+
+Пользователь подтвердил: 76 — согласованный рабочий объём, не искусственный
+предел и не KPI. Не вводить новые action ID без доказанного отдельного
+предметного результата/границы эффекта, не дублировать действующих владельцев.
+Проверка исходных контрактов PR #182 выявила следующие обязательства:
+
+- `planning_contracts::PlanningScopeV1`, `truth_domain::ValidatedSeoScope` и
+  `VerifiedSupportScopeV1` содержат визовые поля. Для универсального сайта
+  отделить общие site/tenant/locale identity от предметного профиля; сохранить
+  строгие профильные инварианты, не заменять их произвольным JSON.
+- `PlannedPageV1`, `PlannedBlueprintV1`, `SiteChangesV1` не содержат полного
+  дизайн-контракта. Проверяемая версия дизайна, типизированные компоненты,
+  адаптивность, языковые версии, canonical/hreflang, редиректы и retirement
+  должны сохраняться/читаться и использоваться существующим Planning/CMS/Publishing.
+- `RenderedReleaseFileV1.content: String` не является бинарным media manifest.
+  Расширить Publishing типизированными текстовыми/бинарными артефактами с hash,
+  MIME, размером, происхождением и revision; не передавать большие байты в History.
+- `RawSourceCaptureV1` требует capture dispatch и source URL; доказать штатный
+  импорт предоставленных пользователем файлов через существующий архив/регистрацию,
+  включая извлечение из PDF и поддерживаемых офисных форматов. Не добавлять второй архив.
+- `DataForSeoGoogleOrganicSearchInputV1` не имеет device; расширить существующий
+  SERP контракт, сохранять сопоставимые наблюдения/coverage и не дублировать поиск.
+- `VerifiedSupportResultV1` возвращает правила и поддержку в специализированном
+  scope; проверить полноценный авторизованный поиск источников, фактов, правил,
+  актуальности и lineage, а также reuse `site.state.read` / `knowledge.evidence.query`.
+  `VerifiedTruthCommitReceiptV1` уже содержит demoted_rule_count; не вводить
+  отдельный отзыв знаний без проверки этой существующей границы.
+- GA4 report не доказывает instrumentation; нужен типизированный consent-aware
+  профиль событий и измерения конверсий в существующем renderer. Браузерная
+  проверка должна наблюдать фактические формы/CTA без произвольного JS и без
+  неразрешённых внешних эффектов. Серверный приём заявок/commerce — только при
+  явном продуктовом требовании, не фиктивная форма в статическом HTML.
+- Generic MCP/CLI: импорт и чтение артефактов, Start/ValidateOnly, status/result,
+  диагностика, receipt, безопасная отмена, история, расписания и уведомления;
+  это пользовательское управление существующим Temporal, не новые предметные ID.
+
+Каталог 58 маршрутов (#1342): 918577 байт. Исторический 1 MiB — локальная
+защита чтения, не лимит Temporal/MCP. Единый агрегатный ресурсный бюджет
+увеличен до 4 MiB с тестами прежней и новой границы; это предварительный
+инженерный запас, не функциональное ограничение. Измерить реальный полный
+каталог при сборке, сохранять точные schema/route/build/hash проверки и
+индивидуальные DTO limits. Не дробить реестр и не урезать контракты.
+
+Порядок #150: реализация и функциональная проверка этих обязательств в тех же
+больших owner-срезах, затем полный комплект и индивидуальный Gate A для
+фактической согласованной матрицы, потом Gate B. Ни одна запись Planned не
+становится доступной без настоящих DTO, owner и доказательств. Внешние
+подключения, установка и платные запросы не выполнялись.
+
+## Demand DEM-01 / DEM-02 · 06.12.2026
+
+Две новые декларации в существующем `dataforseo_contracts::demand`:
+`DiscoverKeywordIdeasV1` и `QueryKeywordMetricsV1`. Нативные Input/Output/Failure
+и V3 схемы через общий генератор DataForSEO; отдельные эффекты и AtMostOnce,
+один владелец, общий scope/language validator. Всего 57 SourceDeclared,
+19 Planned; это не InstalledContract и не допуск платного исполнения.
+Границы Google Ads Keywords Data Standard: до 20 seed terms / 1000 explicit
+keywords, до 80 символов в терме, до 20000 suggestions. Отсутствие данных
+отличается от нуля, paid competition не является organic difficulty.
+Точные ссылки: https://docs.dataforseo.com/v3/keywords_data/google_ads/keywords_for_keywords/task_post/
+и https://docs.dataforseo.com/v3/keywords_data/google_ads/search_volume/task_post/.
+Остаются реализация provider POST/GET в существующем клиенте, проверка
+тарифов и календарного периода по фактической дате, расширение существующего
+SQL admission/ledger и Temporal owner routing, хранение больших результатов
+через типизированные artifact refs, replay/receipt и тесты. Не выдавать
+новые декларации за работающие операции. Никаких paid calls.
+
+## Demand provider wire · 06.12.2026
+
+Официальные Standard endpoints подтверждены по Google Ads Keywords Data.
+На странице тарифа поставщика указан $0.06 за задачу (не устаревшие $0.05
+из JSON-примеров), Live $0.09. Standard обычно занимает 1–3 часа,
+Live — секунды. Существующий SERP Activity ограничен 900 секундами;
+не переносить это ограничение на demand и не вводить artificial sleep.
+Выбор режима должен соответствовать интерактивной или пакетной работе;
+Live допускается только с тем же durable one-POST fence (unknown outcome
+не разрешает повторную оплату). Пока реализован чистый codec Standard.
+
+`dataforseo_contracts::demand_wire`: фиксированные endpoints, exact
+query/tag/path/UUID, полные календарные месяцы, проверка доступного периода
+и operator tariff перед новым POST, Pending/Completed, бесплатный GET,
+проверка количества строк, нормализация null/zero/spell/competition/CPC.
+Общий decimal USD conversion используется и действующим SERP owner.
+128 MiB — временный защитный предел сырого ответа, не допустимый размер
+Temporal History; 20k suggestions и 48 месяцев требуют сохранения больших
+результатов по ссылке. Измерить реальный максимальный ответ, не обрезать
+данные. Схемы DTO остаются owner-native, matrix 57 declared/19 Planned.
+
+Не подключать сеть, пока существующий paid SQL grant/ledger не расширен
+по точным action IDs и пока владелец не поддерживает хранение и выдачу
+артефактов. Codec не является authorization. Официальные источники:
+https://dataforseo.com/pricing/keywords-data/google-ads
+https://docs.dataforseo.com/v3/keywords_data/google_ads/keywords_for_keywords/task_get/
+https://docs.dataforseo.com/v3/keywords_data/google_ads/search_volume/task_get/
+
+## Demand immutable result transport · 06.12.2026
+
+Shared paid runtime executes the same committed claim / record POST / GET /
+confirm / reconstruct sequence for SERP and Demand. Both use the same fixed
+HTTPS client. Demand's compiled operation output is now a compact typed
+result with the immutable admission/dispatch locator, exact raw and normalized
+byte lengths and BLAKE3 hashes. Full result remains in the existing SQL
+receipt raw bytes and is reproducible with the checked codec. No raw bulk
+payload in History. Raw storage cap 128 MiB applies only to Demand;
+SERP remains at 4 MiB, small receipts at 512 KiB. No new table or privilege.
+The locator is not a read authorization; authorized paged readback still
+requires an exact owner entrypoint. Standard policy requires actual provider
+availability/verified tariff; the native operator, worker routing, live
+mode and release export are not yet enabled. No paid calls.
+
+## Demand Temporal wiring · 06.12.2026
+
+The existing native DataForSEO Workflow now distinguishes the two exact
+Demand contracts from SERP, dispatches through the existing paid Activity,
+and ignores stub wakeups for Demand. The independent operator verifies
+typed command/port and reciprocal Histories using the same decoded contract.
+Stub issue is denied for Demand. The Standard Activity uses a six-hour
+schedule-to-close / 120-second start-to-close budget (provider task duration
+normally 1–3 hours); Temporal retries only the durable GET after POST.
+SERP retains its existing History-compatible options.
+New POST requires both operator-owned
+`DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON` (typed from/through months) and
+`DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS`; no implicit quote.
+A missing configuration does not block reading previously posted evidence.
+The configuration is deployment-owned and must be verified before use.
+No Demand route is exported yet: authorized paged result readback, native
+positive/negative Start/History tests, real-provider codec compatibility and
+catalog export remain. No external paid effect or deployment was performed.
+
+## Demand typed readback · 06.12.2026
+
+The existing SQL evidence read function is shared by paid execution and
+read-only owner retrieval. The local `--read-demand-result` command requires
+exact checked invocation + archive locator + typed offset/limit (1–250 rows).
+SQL enforces authenticated tenant and exact immutable command/dispatch.
+The reader reconstructs the provider POST/GET result, verifies task, cost,
+stored output and receipt bytes, normalized/raw hashes, and emits a typed
+page in immutable provider order including missing requested terms. It
+does not create an effect claim, use provider credentials or call HTTP.
+This is owner-local readback, not a new product operation or a public MCP
+route. Native SQL positive/negative read tests and end-to-end catalog/
+MCP integration remain before acceptance. No deployment.
+
+## Demand catalog / exact Start tests · 06.12.2026
+
+Native DataForSEO export now contains SERP and both Demand contracts with
+their exact distinct schemas and one existing owner queue. The release
+assembler requires all source-declared operations (currently 57) plus 3
+internal routes; Planned operations (19) remain explicitly unavailable,
+not fabricated export entries. The canonical set check in native assembler
+remains mandatory. Catalog shape alone is not runtime readiness.
+The real PostgreSQL one-step reservation test now exercises both Demand
+IDs, exact external command hashes, missing/mismatched hashes, unsupported
+revision, nonpaid budget and excess request count. Native owner catalog
+E2E checks the two additional exact contracts and schema fingerprints.
+These are not full paid provider / single-node Temporal execution proofs.
+No deployed catalog or permission change; no live billing.
+
+## Demand native denial acceptance scenarios · 06.12.2026
+
+The existing physical Temporal/PostgreSQL DataForSEO E2E now contains two
+independent demand Starts with real compiled contracts, exact one-use
+grant, real ValidateOnly and effect Child histories, independently verified
+operator admission, then a typed budget denial before POST (missing trusted
+tariff/period). Both children are replayed from the server Histories.
+The ordinary E2E uses invalid credentials and explicitly removes all demand
+tariff/period configuration. The authorized live SERP case skips the two
+Demand cases and cannot expand the approved billing scope. Positive paid
+completion and paged readback still need dedicated proof; do not mark
+these denial scenarios as full Gate A. Existing SERP fixture uses the same
+single-node factory; no second test harness or provider fallback.
+
+## Demand positive offline receipt tests · 06.12.2026
+
+Both Demand actions have a positive disposable PostgreSQL lifecycle test
+using distinct approved exact one-use Start grants and the same isolated
+roles: wrong operation denied, single attempt, unknown never repeats POST,
+recorded task GET-only, final cost checked, immutable confirmation and
+same-tenant readback. A >4 MiB synthetic result proves the expanded
+Demand storage bound while SERP retains its original limit. This is SQL
+fixture data only, not a provider response or completed Temporal Start.
+The real paid executor's typed reconstruction and page reader have
+positive unit fixtures for both endpoints, zero/unavailable/missing rows,
+end of pagination, altered receipt/cost and partial evidence. Incomplete
+stored evidence is now Evidence rather than Pending. No fake production
+provider transport, no paid calls, no deployed routes.
+The opt-in physical test `live_paid_demand_standard_and_typed_readback`
+selects exactly one operation using `CI_DATAFORSEO_DEMAND_OPERATION` (the
+unversioned exact operation ID), requires `CI_DATAFORSEO_PAID_AUTHORIZED=true`
+and a private `CI_DATAFORSEO_PAID_CREDENTIALS_FILE`, operator-confirmed
+`CI_DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON` and
+`CI_DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS` (60,000..100,000).
+Its public fixture query is "kitchen remodeling"; it admits one Standard task,
+never the other Demand or SERP task. It checks actual Child/parent results,
+SQL task and receipt, both History replays, and installed typed paged readback
+from the actual Child invocation, including tamper denial. This ignored test
+must not run in ordinary CI or without explicit authorization. A timeout is
+not permission to resubmit. Positive actual provider/Temporal completion remains before full acceptance;
+test compilation is not evidence of a paid run.
+
+### Live and Standard execution
+
+Both Demand operations now bind their execution method into the typed
+request and exact approved command bytes. Standard is the default;
+`target.mode="live"` explicitly selects the official Live endpoint.
+The operator must configure the corresponding verified tariff
+(`DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS` or
+`DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS`) and available period.
+The published Standard/Live prices checked on 2026-12-06 are
+$0.06/$0.09 per task, not authorization or a guaranteed account quote
+(https://dataforseo.com/pricing/keywords-data/google-ads).
+Live POST stores the entire response in the existing immutable task
+ledger before finalizing the compact result. Recovery uses those exact
+bytes; no GET, repeat POST or automatic Standard fallback. The same
+128 MiB bounded raw evidence limit applies to Demand POST/result;
+SERP retains its 4 MiB SQL bound and Standard POST its 64 KiB wire bound.
+Live HTTP has a 90-second deadline inside the existing 120-second
+activity attempt; unconfirmed POST remains OutcomeUnknown. The account
+Live request rate limit is provider-owned (12/min), not a new local
+retry or wait mechanism. Unit and disposable SQL tests cover both
+methods, exact costs, raw equality and local restart reconstruction.
+The separate ignored `live_paid_demand_live_and_typed_readback` test
+requires the same explicit authorization and operation selection as
+Standard, but `CI_DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS`
+(90,000..100,000) instead. No real paid acceptance is asserted.
+
+### User-facing Demand page read
+
+The existing tenant-bound read-only Unix operator now accepts the exact
+`DemandRunPageRequestV1` (canonical_run_id, demand_page {offset, limit}) via
+the same protected socket/file bridge. The local MCP exposes
+`site_architect_read_demand`; no caller-supplied command, admission, tenant,
+provider endpoint or credentials. Only one completed independent DEM-01/02
+run is supported. It reconstructs the exact native parent and both Child
+Histories, binds the independently stored SQL receipt to the Child result,
+and uses the shared typed Demand verifier. Deployment must explicitly grant
+the existing isolated read-only operator SQL LOGIN EXECUTE on
+`pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text)` (no table or
+paid mutation privileges). No new SQL grant is made by this commit.
+The existing 64 KiB reply budget is retained; request fewer rows if needed.
+The separate status tool remains redacted and does not expose provider data.
+This path needs compiled and physical verification, including real provider
+completion, before claiming deployed readiness.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

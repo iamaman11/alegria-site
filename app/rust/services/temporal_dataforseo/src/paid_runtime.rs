@@ -5,6 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use dataforseo_contracts::demand::{
+    DemandArchiveRefV1, DemandFailureV1, DemandModeV1, DemandPageRequestV1, DemandPeriodV1,
+    DemandResultPageV1,
+};
+use dataforseo_contracts::demand_wire::{DemandRead, DemandStoredEvidence, DemandTaskRequest};
 use dataforseo_contracts::{
     verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchV1, OUTPUT_PORT,
@@ -67,6 +72,7 @@ impl Claim {
 }
 
 #[derive(sqlx::FromRow)]
+#[cfg_attr(test, derive(Clone))]
 struct StoredEvidence {
     task_id: String,
     post_raw: Vec<u8>,
@@ -119,13 +125,110 @@ fn result_from_provider(
     Ok((result, cost))
 }
 
-fn verify_evidence(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+enum PaidQuery<'a> {
+    Serp(&'a DataForSeoGoogleOrganicSearchInputV1),
+    Demand(&'a DemandTaskRequest),
+}
+
+enum PreparedQuery<'a> {
+    Serp(PreparedStandardPost<'a>),
+    Demand {
+        request: &'a DemandTaskRequest,
+        quote: u64,
+    },
+}
+
+impl<'a> PaidQuery<'a> {
+    fn cap(&self) -> u64 {
+        match self {
+            Self::Serp(input) => input.max_cost_usd_micros,
+            Self::Demand(request) => request.max_cost_usd_micros(),
+        }
+    }
+
+    fn prepare(
+        &self,
+        tariff: StandardTariff,
+        demand_quote: Option<(&DemandPeriodV1, u64)>,
+    ) -> Result<PreparedQuery<'a>, PaidFailure> {
+        match self {
+            Self::Serp(input) => PreparedStandardPost::prepare(input, tariff)
+                .map(PreparedQuery::Serp)
+                .map_err(|_| PaidFailure::BudgetDenied),
+            Self::Demand(request) => {
+                let (available, quote) = demand_quote.ok_or(PaidFailure::BudgetDenied)?;
+                request
+                    .authorize_quote(available, quote)
+                    .map_err(|_| PaidFailure::BudgetDenied)?;
+                Ok(PreparedQuery::Demand { request, quote })
+            }
+        }
+    }
+
+    fn parse_post(&self, raw: &[u8]) -> Result<PostedTask, PaidFailure> {
+        match self {
+            Self::Serp(input) => {
+                parse_post_receipt(raw, input).map_err(|_| PaidFailure::EvidenceInvalid)
+            }
+            Self::Demand(request) => {
+                let receipt = request
+                    .parse_post(raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                Ok(PostedTask {
+                    task_id: receipt.task_id().to_string(),
+                    raw_bytes: raw.to_vec(),
+                    reported_cost_usd_micros: receipt.cost_usd_micros(),
+                })
+            }
+        }
+    }
+
+    fn complete(
+        &self,
+        admission: Uuid,
+        dispatch: &str,
+        post: &PostedTask,
+        raw: &[u8],
+    ) -> Result<Option<(OwnerResultV1, i64)>, PaidFailure> {
+        match self {
+            Self::Serp(input) => match parse_get_response(raw, &post.task_id, input)
+                .map_err(|_| PaidFailure::EvidenceInvalid)?
+            {
+                TaskRead::Pending => Ok(None),
+                TaskRead::Completed(complete) => {
+                    result_from_provider(input, dispatch, post, &complete).map(Some)
+                }
+            },
+            Self::Demand(request) => {
+                let receipt = request
+                    .parse_post(&post.raw_bytes)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let result = request
+                    .parse_completion(&receipt, &post.raw_bytes, raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let DemandRead::Completed(output) = result else {
+                    return Ok(None);
+                };
+                let (payload, cost) = output
+                    .archive_payload(admission, dispatch, raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let result = request.owner_result(dispatch, payload);
+                Ok(Some((
+                    result,
+                    i64::try_from(cost).map_err(|_| PaidFailure::EvidenceInvalid)?,
+                )))
+            }
+        }
+    }
+}
+
+fn verify_paid_evidence(
+    query: &PaidQuery<'_>,
+    admission: Uuid,
     dispatch_key: &str,
     evidence: StoredEvidence,
 ) -> Result<VerifiedEvidence, PaidFailure> {
-    let post =
-        parse_post_receipt(&evidence.post_raw, input).map_err(|_| PaidFailure::EvidenceInvalid)?;
+    let post = query.parse_post(&evidence.post_raw)?;
     if post.task_id != evidence.task_id
         || i64::try_from(post.reported_cost_usd_micros).ok() != Some(evidence.post_cost)
     {
@@ -139,13 +242,9 @@ fn verify_evidence(
     ) {
         (None, None, None, None) => Ok(VerifiedEvidence::Posted(post)),
         (Some(raw), Some(output), Some(receipt), Some(cost)) => {
-            let TaskRead::Completed(complete) = parse_get_response(&raw, &post.task_id, input)
-                .map_err(|_| PaidFailure::EvidenceInvalid)?
-            else {
-                return Err(PaidFailure::EvidenceInvalid);
-            };
-            let (result, reconstructed_cost) =
-                result_from_provider(input, dispatch_key, &post, &complete)?;
+            let (result, reconstructed_cost) = query
+                .complete(admission, dispatch_key, &post, &raw)?
+                .ok_or(PaidFailure::EvidenceInvalid)?;
             if reconstructed_cost != cost
                 || result.receipt_bytes != output
                 || serde_json::to_vec(&result).map_err(|_| PaidFailure::EvidenceInvalid)? != receipt
@@ -158,18 +257,102 @@ fn verify_evidence(
     }
 }
 
+#[cfg(test)]
+fn verify_evidence(
+    input: &DataForSeoGoogleOrganicSearchInputV1,
+    dispatch_key: &str,
+    evidence: StoredEvidence,
+) -> Result<VerifiedEvidence, PaidFailure> {
+    verify_paid_evidence(&PaidQuery::Serp(input), Uuid::nil(), dispatch_key, evidence)
+}
+
+/// Read-only access through the existing function-only SQL evidence boundary.
+/// No provider, tariff, effect claim or mutable storage is reachable here.
+pub(super) async fn read_demand_page(
+    pool: &PgPool,
+    invocation: &OwnerInvocationV1,
+    archive: &DemandArchiveRefV1,
+    page: DemandPageRequestV1,
+) -> Result<DemandResultPageV1, DemandFailureV1> {
+    use dataforseo_contracts::demand::MAX_DEMAND_READ_PAGE_ROWS;
+
+    let request = DemandTaskRequest::from_invocation(invocation)?;
+    if archive.dispatch_execution_key != invocation.checked_dispatch.execution_key
+        || archive.admission_id.is_nil()
+    {
+        return Err(DemandFailureV1::Evidence);
+    }
+    if !(1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&page.limit) {
+        return Err(DemandFailureV1::Page);
+    }
+    let stored = read_stored_evidence(pool, archive.admission_id, invocation)
+        .await?
+        .ok_or(PaidFailure::Pending)?;
+    verify_demand_page(&request, archive, page, stored)
+}
+
+fn verify_demand_page(
+    request: &DemandTaskRequest,
+    archive: &DemandArchiveRefV1,
+    page: DemandPageRequestV1,
+    stored: StoredEvidence,
+) -> Result<DemandResultPageV1, DemandFailureV1> {
+    request.verify_stored_page(
+        archive,
+        page,
+        DemandStoredEvidence {
+            task_id: &stored.task_id,
+            post_raw: &stored.post_raw,
+            post_cost: stored.post_cost,
+            result_raw: stored.result_raw.as_deref(),
+            output_bytes: stored.output_bytes.as_deref(),
+            receipt_bytes: stored.receipt_bytes.as_deref(),
+            actual_cost: stored.actual_cost,
+        },
+    )
+}
+
+async fn read_stored_evidence(
+    pool: &PgPool,
+    admission: Uuid,
+    invocation: &OwnerInvocationV1,
+) -> Result<Option<StoredEvidence>, PaidFailure> {
+    sqlx::query_as::<_, StoredEvidence>(
+        "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)",
+    )
+    .bind(admission)
+    .bind(&invocation.command_bytes)
+    .bind(&invocation.checked_dispatch.execution_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(paid_failure_from_sql)
+}
+
+pub(super) struct DemandSettings {
+    pub available: DemandPeriodV1,
+    pub standard_quote: Option<u64>,
+    pub live_quote: Option<u64>,
+}
+
 pub(super) struct PaidRuntime {
     pool: PgPool,
     provider: LiveDataForSeoHttp,
     tariff: StandardTariff,
+    demand: Option<DemandSettings>,
 }
 
 impl PaidRuntime {
-    pub(super) fn new(pool: PgPool, provider: LiveDataForSeoHttp, tariff: StandardTariff) -> Self {
+    pub(super) fn new(
+        pool: PgPool,
+        provider: LiveDataForSeoHttp,
+        tariff: StandardTariff,
+        demand: Option<DemandSettings>,
+    ) -> Self {
         Self {
             pool,
             provider,
             tariff,
+            demand,
         }
     }
 
@@ -177,19 +360,18 @@ impl PaidRuntime {
         &self,
         admission: Uuid,
         invocation: &OwnerInvocationV1,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        query: &PaidQuery<'_>,
     ) -> Result<Option<VerifiedEvidence>, PaidFailure> {
-        let row = sqlx::query_as::<_, StoredEvidence>(
-            "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)",
-        )
-        .bind(admission)
-        .bind(&invocation.command_bytes)
-        .bind(&invocation.checked_dispatch.execution_key)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(paid_failure_from_sql)?;
-        row.map(|row| verify_evidence(input, &invocation.checked_dispatch.execution_key, row))
-            .transpose()
+        let row = read_stored_evidence(&self.pool, admission, invocation).await?;
+        row.map(|row| {
+            verify_paid_evidence(
+                query,
+                admission,
+                &invocation.checked_dispatch.execution_key,
+                row,
+            )
+        })
+        .transpose()
     }
 
     async fn begin(
@@ -221,33 +403,66 @@ impl PaidRuntime {
     ) -> Result<OwnerResultV1, PaidFailure> {
         let input = verify_dataforseo_owner_invocation(invocation)
             .map_err(|_| PaidFailure::AdmissionDenied)?;
+        self.execute_query(admission, invocation, PaidQuery::Serp(&input), None)
+            .await
+    }
+
+    // The operator and Temporal adapter must still verify the real History
+    // and exact independently issued admission. No demand route is exported yet.
+    pub(super) async fn execute_demand(
+        &self,
+        admission: Uuid,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, PaidFailure> {
+        let request = DemandTaskRequest::from_invocation(invocation)
+            .map_err(|_| PaidFailure::AdmissionDenied)?;
+        self.execute_query(
+            admission,
+            invocation,
+            PaidQuery::Demand(&request),
+            self.demand.as_ref().and_then(|settings| {
+                let quote = match request.mode() {
+                    DemandModeV1::Standard => settings.standard_quote,
+                    DemandModeV1::Live => settings.live_quote,
+                };
+                quote.map(|quote| (&settings.available, quote))
+            }),
+        )
+        .await
+    }
+
+    async fn execute_query(
+        &self,
+        admission: Uuid,
+        invocation: &OwnerInvocationV1,
+        query: PaidQuery<'_>,
+        demand_quote: Option<(&DemandPeriodV1, u64)>,
+    ) -> Result<OwnerResultV1, PaidFailure> {
         // Read old evidence before quoting a NEW POST. Changing a tariff
         // cannot invalidate an already confirmed result or require a resend.
-        if let Some(evidence) = self.evidence(admission, invocation, &input).await? {
-            return self.resume(admission, invocation, &input, evidence).await;
+        if let Some(evidence) = self.evidence(admission, invocation, &query).await? {
+            return self.resume(admission, invocation, &query, evidence).await;
         }
-        let prepared = PreparedStandardPost::prepare(&input, self.tariff)
-            .map_err(|_| PaidFailure::BudgetDenied)?;
-        match self
-            .begin(admission, invocation, input.max_cost_usd_micros)
-            .await?
-        {
+        let prepared = query.prepare(self.tariff, demand_quote)?;
+        match self.begin(admission, invocation, query.cap()).await? {
             Claim::Unknown => Err(PaidFailure::OutcomeUnknown),
             Claim::Posted | Claim::Confirmed => {
                 let evidence = self
-                    .evidence(admission, invocation, &input)
+                    .evidence(admission, invocation, &query)
                     .await?
                     .ok_or(PaidFailure::EvidenceInvalid)?;
-                self.resume(admission, invocation, &input, evidence).await
+                self.resume(admission, invocation, &query, evidence).await
             }
             Claim::Started => {
                 // Only this committed state grants one POST. No retry loop
                 // and no fixture substitution if the response is ambiguous.
-                let post = self
-                    .provider
-                    .post_once(&prepared)
-                    .await
-                    .map_err(|_| PaidFailure::OutcomeUnknown)?;
+                let post = match prepared {
+                    PreparedQuery::Serp(prepared) => self.provider.post_once(&prepared).await,
+                    PreparedQuery::Demand { request, quote } => {
+                        self.provider.post_demand_once(request, quote).await
+                    }
+                }
+                .map_err(|_| PaidFailure::OutcomeUnknown)?;
                 let recorded: bool = sqlx::query_scalar(
                     "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)",
                 )
@@ -269,7 +484,7 @@ impl PaidRuntime {
                 self.resume(
                     admission,
                     invocation,
-                    &input,
+                    &query,
                     VerifiedEvidence::Posted(post),
                 )
                 .await
@@ -281,7 +496,7 @@ impl PaidRuntime {
         &self,
         admission: Uuid,
         invocation: &OwnerInvocationV1,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        query: &PaidQuery<'_>,
         evidence: VerifiedEvidence,
     ) -> Result<OwnerResultV1, PaidFailure> {
         let post = match evidence {
@@ -290,17 +505,34 @@ impl PaidRuntime {
         };
         // GET is the documented non-billed continuation of an already
         // posted task. A pending result is explicit, never a fake receipt.
-        let complete = match self.provider.get_posted(&post.task_id, input).await {
-            Ok(TaskRead::Completed(complete)) => complete,
-            Ok(TaskRead::Pending) => return Err(PaidFailure::Pending),
+        let raw = match query {
+            PaidQuery::Serp(input) => match self.provider.get_posted(&post.task_id, input).await {
+                Ok(TaskRead::Completed(complete)) => Ok(complete.raw_bytes),
+                Ok(TaskRead::Pending) => return Err(PaidFailure::Pending),
+                Err(error) => Err(error),
+            },
+            PaidQuery::Demand(request) if request.mode() == DemandModeV1::Live => {
+                // A Live POST already contains the entire result. Never GET
+                // or resend; recover solely from the immutable saved bytes.
+                Ok(post.raw_bytes.clone())
+            }
+            PaidQuery::Demand(request) => self.provider.get_demand_posted(request, &post).await,
+        };
+        let raw = match raw {
+            Ok(raw) => raw,
             Err(error) if super::retryable_posted_get(&error) => {
-                return Err(PaidFailure::ReadUnavailable)
+                return Err(PaidFailure::ReadUnavailable);
             }
             Err(_) => return Err(PaidFailure::EvidenceInvalid),
         };
         let dispatch = &invocation.checked_dispatch.execution_key;
-        let (result, cost) = result_from_provider(input, dispatch, &post, &complete)?;
+        let (result, cost) = query
+            .complete(admission, dispatch, &post, &raw)?
+            .ok_or(PaidFailure::Pending)?;
         let encoded = serde_json::to_vec(&result).map_err(|_| PaidFailure::EvidenceInvalid)?;
+        if encoded.len() > MAX_LEDGER_RECEIPT_BYTES {
+            return Err(PaidFailure::EvidenceInvalid);
+        }
         let confirmed = sqlx::query_scalar::<_, bool>(
             "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)",
         )
@@ -308,7 +540,7 @@ impl PaidRuntime {
         .bind(&invocation.command_bytes)
         .bind(dispatch)
         .bind(&post.task_id)
-        .bind(&complete.raw_bytes)
+        .bind(&raw)
         .bind(&result.receipt_bytes)
         .bind(&encoded)
         .bind(cost)
@@ -320,7 +552,7 @@ impl PaidRuntime {
         // A lost response or competing GET may already have finalized the
         // receipt. Read and reconstruct it; do not make a new provider call.
         if let Some(VerifiedEvidence::Confirmed(saved)) =
-            self.evidence(admission, invocation, input).await?
+            self.evidence(admission, invocation, query).await?
         {
             return Ok(saved);
         }
@@ -361,6 +593,250 @@ mod tests {
             output_bytes: None,
             receipt_bytes: None,
             actual_cost: None,
+        }
+    }
+
+    fn demand_request(ideas: bool, mode: DemandModeV1) -> DemandTaskRequest {
+        use dataforseo_contracts::demand::{
+            DemandMonthV1, DemandTargetV1, KeywordIdeasRequestV1, KeywordMetricsRequestV1,
+        };
+
+        let scope = input().scope;
+        let target = DemandTargetV1 {
+            scope: scope.clone(),
+            location_code: 2840,
+            language_code: "en".into(),
+            search_partners: false,
+            period: DemandPeriodV1 {
+                from: DemandMonthV1 {
+                    year: 2025,
+                    month: 1,
+                },
+                through: DemandMonthV1 {
+                    year: 2025,
+                    month: 2,
+                },
+            },
+            max_cost_usd_micros: 100_000,
+            mode,
+        };
+        if ideas {
+            DemandTaskRequest::ideas(
+                KeywordIdeasRequestV1 {
+                    schema_revision: SCHEMA_REVISION,
+                    target,
+                    seed_keywords: vec!["seed".into()],
+                },
+                &scope,
+            )
+            .unwrap()
+        } else {
+            DemandTaskRequest::metrics(
+                KeywordMetricsRequestV1 {
+                    schema_revision: SCHEMA_REVISION,
+                    target,
+                    keywords: vec!["one".into(), "two".into(), "missing".into()],
+                },
+                &scope,
+            )
+            .unwrap()
+        }
+    }
+
+    // Explicit provider-shaped fixtures only. The production runtime has no
+    // injected endpoint, credential fallback or way to select this transport.
+    fn demand_response(request: &DemandTaskRequest, post: bool) -> Vec<u8> {
+        let body = request.post_body().unwrap();
+        let fields = std::str::from_utf8(&body)
+            .unwrap()
+            .strip_prefix("[{")
+            .unwrap()
+            .strip_suffix("}]")
+            .unwrap();
+        let function = request.post_path().split('/').rev().nth(1).unwrap();
+        let live = request.mode() == DemandModeV1::Live;
+        let standard_post = post && !live;
+        let template = r#"{"status_code":20000,"tasks":[{"id":"123e4567-e89b-42d3-a456-426614174001","status_code":STATUS,"cost":COST,"path":["v3","keywords_data","google_ads","FUNCTION","METHOD"SUFFIX],"data":{"api":"keywords_data","function":"FUNCTION","se":"google_ads",FIELDS},"result_count":COUNT,"result":ROWS}]}"#;
+        template
+            .replace("FUNCTION", function)
+            .replace("FIELDS", fields)
+            .replace(
+                "METHOD",
+                if live {
+                    "live"
+                } else if post {
+                    "task_post"
+                } else {
+                    "task_get"
+                },
+            )
+            .replace(
+                "SUFFIX",
+                if post || live {
+                    ""
+                } else {
+                    r#","123e4567-e89b-42d3-a456-426614174001""#
+                },
+            )
+            .replace("STATUS", if standard_post { "20100" } else { "20000" })
+            .replace(
+                "COST",
+                if live {
+                    "0.09"
+                } else if post {
+                    "0.06"
+                } else {
+                    "0"
+                },
+            )
+            .replace("COUNT", if standard_post { "0" } else { "2" })
+            .replace(
+                "ROWS",
+                if standard_post {
+                    "null"
+                } else {
+                    r#"[{"keyword":"one","search_partners":false,"search_volume":0},{"keyword":"two","search_partners":false,"search_volume":null}]"#
+                },
+            )
+            .into_bytes()
+    }
+
+    #[test]
+    fn demand_confirmed_receipt_and_paged_readback_share_exact_provider_bytes() {
+        let admission = Uuid::parse_str("123e4567-e89b-42d3-a456-426614174002").unwrap();
+        let dispatch = "a".repeat(64);
+        for (ideas, mode) in [
+            (true, DemandModeV1::Standard),
+            (false, DemandModeV1::Standard),
+            (true, DemandModeV1::Live),
+            (false, DemandModeV1::Live),
+        ] {
+            let request = demand_request(ideas, mode);
+            let query = PaidQuery::Demand(&request);
+            let post_raw = demand_response(&request, true);
+            let raw = demand_response(&request, false);
+            let post = query.parse_post(&post_raw).unwrap();
+            let (result, cost) = query
+                .complete(admission, &dispatch, &post, &raw)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                cost,
+                if mode == DemandModeV1::Live {
+                    90_000
+                } else {
+                    60_000
+                }
+            );
+            let parsed_post = request.parse_post(&post_raw).unwrap();
+            let DemandRead::Completed(output) = request
+                .parse_completion(&parsed_post, &post_raw, &raw)
+                .unwrap()
+            else {
+                panic!("expected Demand completion");
+            };
+            let archive = output
+                .archive_reference(admission, &dispatch, &raw)
+                .unwrap();
+            assert_eq!(
+                request
+                    .archive_from_owner_result(&dispatch, &result)
+                    .unwrap(),
+                archive
+            );
+            assert!(request
+                .archive_from_owner_result(&"b".repeat(64), &result)
+                .is_err());
+            let stored = StoredEvidence {
+                task_id: post.task_id,
+                post_raw,
+                post_cost: cost,
+                result_raw: Some(raw),
+                output_bytes: Some(result.receipt_bytes.clone()),
+                receipt_bytes: Some(serde_json::to_vec(&result).unwrap()),
+                actual_cost: Some(cost),
+            };
+            let VerifiedEvidence::Confirmed(replayed) =
+                verify_paid_evidence(&query, admission, &dispatch, stored.clone()).unwrap()
+            else {
+                panic!("expected confirmed Demand");
+            };
+            assert_eq!(replayed.receipt_bytes, result.receipt_bytes);
+            let read = |offset, limit, stored| {
+                verify_demand_page(
+                    &request,
+                    &archive,
+                    DemandPageRequestV1 { offset, limit },
+                    stored,
+                )
+            };
+            for offset in 0..=2 {
+                let page = match read(offset, 1, stored.clone()).unwrap() {
+                    DemandResultPageV1::Ideas {
+                        page,
+                        seed_keywords,
+                    } => {
+                        assert!(ideas);
+                        assert_eq!(seed_keywords, vec!["seed"]);
+                        page
+                    }
+                    DemandResultPageV1::Metrics {
+                        page,
+                        unreturned_keywords,
+                        ..
+                    } => {
+                        assert!(!ideas);
+                        assert_eq!(unreturned_keywords, vec!["missing"]);
+                        page
+                    }
+                };
+                assert_eq!(page.offset, offset);
+                assert_eq!(page.next_offset, (offset == 0).then_some(1));
+                if offset < 2 {
+                    assert_eq!(page.rows.len(), 1);
+                    assert_eq!(
+                        page.rows[0].estimated_monthly_searches,
+                        if offset == 0 { Some(0) } else { None }
+                    );
+                } else {
+                    assert!(page.rows.is_empty());
+                }
+            }
+            assert!(read(3, 1, stored.clone()).is_err());
+            assert!(read(0, 0, stored.clone()).is_err());
+            let mut forged = stored.clone();
+            forged.actual_cost = Some(cost - 1);
+            assert!(read(0, 1, forged).is_err());
+            let mut forged = stored.clone();
+            forged.receipt_bytes = Some(b"wrong receipt".to_vec());
+            assert!(read(0, 1, forged).is_err());
+            let mut partial = stored.clone();
+            partial.receipt_bytes = None;
+            assert_eq!(read(0, 1, partial), Err(DemandFailureV1::Evidence));
+            let mut posted = stored;
+            posted.result_raw = None;
+            posted.output_bytes = None;
+            posted.receipt_bytes = None;
+            posted.actual_cost = None;
+            assert_eq!(read(0, 1, posted.clone()), Err(PaidFailure::Pending.into()));
+            // The durable POST exists but the final receipt does not. A
+            // Live restart must be able to complete locally, byte-for-byte.
+            if mode == DemandModeV1::Live {
+                let VerifiedEvidence::Posted(saved) =
+                    verify_paid_evidence(&query, admission, &dispatch, posted).unwrap()
+                else {
+                    panic!("expected immutable Live POST evidence");
+                };
+                let (recovered, recovered_cost) = query
+                    .complete(admission, &dispatch, &saved, &saved.raw_bytes)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(recovered_cost, cost);
+                assert_eq!(recovered.receipt_bytes, result.receipt_bytes);
+                assert!(query
+                    .complete(admission, &dispatch, &saved, b"wrong Live response")
+                    .is_err());
+            }
         }
     }
 

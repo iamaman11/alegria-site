@@ -22,7 +22,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const TRUSTED_CATALOG_ROOT: &str = "/etc/alegria";
-pub const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
+// Aggregate deployment-file resource budget, not an operation count or a wire limit.
+// The 58-entry baseline used 918,577 bytes; the expanded inventory projects
+// about 1.2 MiB. Keep bounded decoding with headroom, and measure every release.
+// Individual V3 descriptor limits and all trust checks remain unchanged.
+pub const MAX_CATALOG_BYTES: u64 = 4 * 1024 * 1024;
 pub const TRUSTED_DECLARATION_SCHEMA_REVISION_V1: u16 = 1;
 
 #[cfg(unix)]
@@ -939,6 +943,20 @@ mod tests {
         assert!(matching
             .verify_compiled_owner_routes(&TrustedRouteCatalog::default(), &schemas)
             .is_err());
+    }
+
+    #[test]
+    fn catalog_accepts_growth_beyond_old_limit_and_bounds_decode() {
+        let mut bytes = manifest(2, Some(json!({"type":"object"})));
+        bytes.resize(1024 * 1024 + 1, b' ');
+        assert!(decode_trusted_catalog(&bytes).is_ok());
+        bytes.resize(MAX_CATALOG_BYTES as usize, b' ');
+        assert!(decode_trusted_catalog(&bytes).is_ok());
+        bytes.push(b' ');
+        let error = decode_trusted_catalog(&bytes).err().unwrap();
+        assert!(error
+            .to_string()
+            .contains("owner catalog exceeds the size limit"));
     }
 
     #[test]

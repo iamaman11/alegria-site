@@ -232,6 +232,14 @@ enum McpReadStatusOutput {
     Problem(McpSafeProblem),
 }
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+#[serde(untagged)]
+enum McpDemandPageOutput {
+    Verified(seo_application::site_architect::DemandRunPageV1),
+    Problem(McpSafeProblem),
+}
+
 fn mcp_object_schema(fields: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
@@ -445,6 +453,13 @@ fn mcp_site_architect_tools() -> Value {
             "description":"Read exact run UUID via tenant-bound Unix operator; optional progress and server History, not owner receipt proof.",
             "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
             "outputSchema":mcp_output_dto_schema::<McpReadStatusOutput>(),
+            "annotations":{"readOnlyHint":true,"openWorldHint":false}
+        },
+        {
+            "name":"site_architect_read_demand", "title":"Read a verified keyword demand result page",
+            "description":"Read an already completed independent Demand run using the canonical business UUID, offset and limit (1–250). Checks server History and the immutable paid SQL receipt; no new query, payment or retry. Reduce the limit if the bounded reply cannot fit.",
+            "inputSchema":mcp_input_dto_schema::<seo_application::site_architect::DemandRunPageRequestV1>(),
+            "outputSchema":mcp_output_dto_schema::<McpDemandPageOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
@@ -744,7 +759,7 @@ fn mcp_operator_read_result(
 }
 
 #[cfg(unix)]
-fn mcp_operator_socket_read(locator: &McpRunStatus) -> Option<Vec<u8>> {
+fn mcp_operator_socket_read<T: serde::Serialize>(locator: &T) -> Option<Vec<u8>> {
     use std::io::{Read, Write};
     use std::os::unix::{
         fs::{FileTypeExt, MetadataExt},
@@ -860,6 +875,52 @@ fn mcp_site_architect_run_status(args: Value, catalog: &SiteArchitectCatalog) ->
     (mcp_operator_read_unavailable(), true)
 }
 
+fn mcp_demand_read_result(
+    response: &[u8],
+    request: &seo_application::site_architect::DemandRunPageRequestV1,
+) -> Option<Value> {
+    if response.is_empty() || response.len() > SITE_ARCHITECT_MCP_OPERATOR_REPLY_MAX_BYTES as usize {
+        return None;
+    }
+    let page: seo_application::site_architect::DemandRunPageV1 =
+        serde_json::from_slice(response).ok()?;
+    page.matches_request(request).then(|| json!(page))
+}
+
+fn mcp_site_architect_read_demand(args: Value) -> (Value, bool) {
+    use seo_application::site_architect::DemandRunPageRequestV1;
+
+    if serde_json::to_vec(&args).map_or(true, |bytes| {
+        bytes.len() > SITE_ARCHITECT_MCP_OPERATOR_REQUEST_MAX_BYTES
+    }) {
+        return (mcp_bad_arguments("bounded Demand run locator required"), true);
+    }
+    let request: DemandRunPageRequestV1 = match serde_json::from_value(args.clone()) {
+        Ok(request) => request,
+        Err(_) => return (mcp_bad_arguments("canonical UUID and typed demand_page required"), true),
+    };
+    if !request.valid()
+        || args.get("canonical_run_id").and_then(Value::as_str)
+            != Some(request.canonical_run_id.to_string().as_str())
+    {
+        return (mcp_bad_arguments("canonical run UUID and page limit 1–250 required"), true);
+    }
+    #[cfg(unix)]
+    if let Some(response) = mcp_operator_socket_read(&request) {
+        if let Some(result) = mcp_demand_read_result(&response, &request) {
+            return (result, false);
+        }
+    }
+    (
+        site_architect_problem(
+            "demand_read_unavailable_or_untrusted",
+            "No independently verified Demand page could be read.",
+            "Check the completed run and configured read-only receipt capability; if the reply is too large, use a smaller page. Never start a new paid request to read an existing result.",
+        ),
+        true,
+    )
+}
+
 fn mcp_site_architect_call(
     name: &str,
     args: Value,
@@ -941,6 +1002,7 @@ fn mcp_site_architect_call(
             Err(error) => (mcp_bad_arguments(error), true),
         },
         "site_architect_run_status" => mcp_site_architect_run_status(args, catalog),
+        "site_architect_read_demand" => mcp_site_architect_read_demand(args),
         site_architect_docker::STATUS_TOOL => {
             let args = if args.is_null() { json!({}) } else { args };
             let report = match serde_json::from_value::<site_architect_docker::StatusInput>(args) {
@@ -1537,20 +1599,22 @@ mod site_architect_mcp_tests {
             replies[0]["result"]["capabilities"]["tools"]["listChanged"],
             false
         );
-        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 16);
         assert!(replies[1]["result"]["tools"].as_array().unwrap().iter().all(|tool| {
             tool["name"].as_str().is_some_and(|name| name.starts_with("site_architect_"))
         }));
         let catalog_bytes = replies[1]["result"].to_string().len();
         // Root fields are generated from Rust DTOs. The bounded per-step
         // state/failure enum is exposed in full, while deep receipts remain
-        // compact. Keep the complete tool catalog under 38 KiB.
-        assert!(catalog_bytes < 38 * 1024, "tools/list is {catalog_bytes} bytes");
+        // compact. With 16 tools the measured catalog is 40,040 bytes.
+        // Keep the 40 KiB catalog regression budget; transport caps stay unchanged.
+        assert!(catalog_bytes < 40 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [
             "site_architect_operation",
             "site_architect_one_step",
             "site_architect_prepare_step",
             "site_architect_run_status",
+            "site_architect_read_demand",
             "site_architect_connections",
             "site_architect_inspect",
             "site_architect_compare_results",
@@ -1672,11 +1736,11 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
-    fn mcp_inspects_all_55_known_actions_without_promoting_uninstalled_contracts() {
+    fn mcp_inspects_all_known_actions_without_promoting_uninstalled_contracts() {
         let tools = tool_call("site_architect_tools", json!({}));
         let actions = tools["result"]["structuredContent"]["matrix"]["actions"]
             .as_array().unwrap();
-        assert_eq!(actions.len(), 55);
+        assert_eq!(actions.len(), 76);
         let mut counts = [0_usize; 3];
         for action in actions {
             let selected = tool_call("site_architect_operation", json!({
@@ -1723,7 +1787,7 @@ mod site_architect_mcp_tests {
         )))
         .unwrap();
         let declared = manifest["declared_rust_contracts"].as_object().unwrap().len();
-        assert_eq!(counts, [55 - declared, declared - 5, 5]);
+        assert_eq!(counts, [actions.len() - declared, declared - 5, 5]);
 
         for id in [
             "web.public_page.fetch",
@@ -1960,6 +2024,27 @@ mod site_architect_mcp_tests {
             );
             assert!(!report.to_string().contains("/private/SENTINEL"));
         }
+    }
+
+    #[test]
+    fn mcp_demand_reader_rejects_authority_fields_and_invalid_pages() {
+        let id = uuid::Uuid::new_v4();
+        for invalid in [
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":0}}),
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":251}}),
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"tenant_id":"other"}),
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"command_bytes":[1]}),
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"socket_path":"/private/SENTINEL"}),
+        ] {
+            let report = tool_call("site_architect_read_demand", invalid);
+            assert_eq!(report["result"]["isError"], true);
+            assert_eq!(report["result"]["structuredContent"]["code"], "invalid_tool_arguments");
+            assert!(!report.to_string().contains("/private/SENTINEL"));
+        }
+        let request: seo_application::site_architect::DemandRunPageRequestV1 =
+            serde_json::from_value(json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1}})).unwrap();
+        assert!(mcp_demand_read_result(b"{}", &request).is_none());
+        assert!(mcp_demand_read_result(&vec![b'x'; SITE_ARCHITECT_MCP_OPERATOR_REPLY_MAX_BYTES as usize+1], &request).is_none());
     }
 
     #[test]

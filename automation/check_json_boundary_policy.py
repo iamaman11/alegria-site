@@ -342,6 +342,9 @@ SITE_ARCHITECT_TRUSTED_OWNER_E2E_JSON_BOUNDARIES = frozenset({
 # paid HTTP adapter, sibling domain module or future file inherits this grant.
 DATAFORSEO_NATIVE_OWNER_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    # Exact typed Google Ads wire decoder and its immutable receipt fixture.
+    # No arbitrary JSON domain processing or paid authority is granted here.
+    "app/rust/crates/dataforseo_contracts/src/demand_wire.rs",
     "app/rust/services/temporal_dataforseo/src/main.rs",
     "app/rust/services/temporal_dataforseo/src/operator.rs",
     # Paid-provider transport parses only bounded provider response bytes;

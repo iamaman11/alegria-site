@@ -26,6 +26,13 @@ pub enum Area {
     Editorial,
     CmsReview,
     Publishing,
+    Demand,
+    Design,
+    Media,
+    Quality,
+    Google,
+    Monitoring,
+    SiteState,
 }
 
 impl Area {
@@ -39,6 +46,13 @@ impl Area {
             "ED" => Some(Self::Editorial),
             "CMS" => Some(Self::CmsReview),
             "PUB" => Some(Self::Publishing),
+            "DEM" => Some(Self::Demand),
+            "DES" => Some(Self::Design),
+            "MED" => Some(Self::Media),
+            "QA" => Some(Self::Quality),
+            "GOO" => Some(Self::Google),
+            "MON" => Some(Self::Monitoring),
+            "STATE" => Some(Self::SiteState),
             _ => None,
         }
     }

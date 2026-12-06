@@ -17,6 +17,11 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context, Result};
+use dataforseo_contracts::demand::{
+    DemandPageRequestV1, DemandResultPageV1, DemandRunPageRequestV1, DemandRunPageStatusV1,
+    DemandRunPageV1, KEYWORD_IDEAS_ID, KEYWORD_METRICS_ID,
+};
+use dataforseo_contracts::demand_wire::{DemandStoredEvidence, DemandTaskRequest};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, ArtifactBinding, ExecutionPlan, ObservedStepOutcome,
@@ -24,10 +29,11 @@ use operation_protocol::{
     OperationDagReadEffectAttestationV2, OperationDagReadProgressStepV1,
     OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
     OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, OperationRef,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, TemporalExecutionIdentityV4,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES,
-    DAG_READ_PROGRESS_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V1,
-    DAG_READ_TRACE_SCHEMA_REVISION_V2, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+    TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
+    DAG_READ_MAX_REPLY_BYTES, DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
+    DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
     OWNER_VALIDATION_CHILD_TYPE_V1,
 };
@@ -59,6 +65,8 @@ struct RunLocator {
     canonical_run_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     include_progress: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    demand_page: Option<DemandPageRequestV1>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +94,9 @@ struct SafeRunInspection {
     owner_receipt_attestation: &'static str,
     source_authentication: &'static str,
     next_action: &'static str,
+    // Returned only by the explicit Demand read request, never in status.
+    #[serde(skip)]
+    demand_page: Option<DemandRunPageV1>,
 }
 
 const OPERATION: &str = "read_operation_dag_run_v2";
@@ -228,7 +239,11 @@ pub(super) async fn serve_socket() -> Result<()> {
                     match timeout(Duration::from_secs(30), read_verified_run_locator(locator)).await
                     {
                         Ok(Ok(inspection)) => {
-                            write_socket_diagnostic(&mut stream, &inspection).await;
+                            if let Some(page) = inspection.demand_page {
+                                write_socket_diagnostic(&mut stream, &page).await;
+                            } else {
+                                write_socket_diagnostic(&mut stream, &inspection).await;
+                            }
                         }
                         _ => write_socket_diagnostic(&mut stream, &refusal_diagnostic()).await,
                     }
@@ -301,6 +316,17 @@ fn decode_canonical_run_locator(bytes: &[u8]) -> Result<RunLocator> {
         !locator.canonical_run_id.is_nil() && serde_json::to_vec(&locator)?.as_slice() == bytes,
         "business run locator must be canonical JSON with a nonnil UUID"
     );
+    if let Some(demand_page) = locator.demand_page {
+        ensure!(
+            locator.include_progress.is_none()
+                && DemandRunPageRequestV1 {
+                    canonical_run_id: locator.canonical_run_id,
+                    demand_page,
+                }
+                .valid(),
+            "invalid independent Demand page locator"
+        );
+    }
     Ok(locator)
 }
 
@@ -309,7 +335,11 @@ fn decode_canonical_run_locator(bytes: &[u8]) -> Result<RunLocator> {
 pub(super) async fn read_from_file(path: &Path) -> Result<()> {
     match read_verified_run(path).await {
         Ok(report) => {
-            println!("{}", serde_json::to_string(&report)?);
+            if let Some(page) = report.demand_page {
+                println!("{}", serde_json::to_string(&page)?);
+            } else {
+                println!("{}", serde_json::to_string(&report)?);
+            }
             Ok(())
         }
         Err(_) => {
@@ -465,8 +495,44 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
             run_id: temporal_run_id.clone(),
         },
     };
+    if locator.demand_page.is_some() {
+        ensure!(
+            step_count == 1
+                && receipt_bytes.is_some()
+                && plan.nodes[0].operation.revision == 1
+                && matches!(
+                    plan.nodes[0].operation.id.as_str(),
+                    KEYWORD_IDEAS_ID | KEYWORD_METRICS_ID
+                ),
+            "Demand page requires an exact completed independent Demand operation"
+        );
+    }
+    let mut verified_demand_page = None;
     let (trace, trace_v2, progress) = if let Some(bytes) = receipt_bytes {
-        let (trace, trace_v2) = reader.attest_completed_dag(machine, &plan, bytes).await?;
+        let (trace, trace_v2, page) = reader
+            .attest_completed_dag(
+                machine,
+                &plan,
+                bytes,
+                locator.demand_page.map(|page| (page, &pool)),
+            )
+            .await?;
+        if let Some(page) = page {
+            let response = DemandRunPageV1 {
+                status: DemandRunPageStatusV1::VerifiedDemandPage,
+                canonical_run_id: locator.canonical_run_id,
+                parent_workflow_run_id: Uuid::parse_str(&temporal_run_id)?,
+                page,
+            };
+            ensure!(
+                response.matches_request(&DemandRunPageRequestV1 {
+                    canonical_run_id: locator.canonical_run_id,
+                    demand_page: locator.demand_page.context("unexpected Demand page")?,
+                }) && serde_json::to_vec(&response)?.len() < DAG_READ_MAX_REPLY_BYTES,
+                "Demand page exceeds the existing bounded response or identity differs; use a smaller page"
+            );
+            verified_demand_page = Some(response);
+        }
         ensure!(
             trace_v2.has_valid_shape(step_count),
             "invalid V2 observed per-step trace"
@@ -509,6 +575,7 @@ async fn read_verified_run_locator(locator: RunLocator) -> Result<SafeRunInspect
         owner_receipt_attestation: "not_independently_verified",
         source_authentication: "not_independently_attested",
         next_action,
+        demand_page: verified_demand_page,
     };
     // The V2 extension is best-effort *diagnostics*, never authorization.
     // Preserve the old verified V1 reply when both views together exceed the
@@ -543,6 +610,7 @@ pub(super) async fn observed_granted_one_step(
     let report = read_verified_run_locator(RunLocator {
         canonical_run_id,
         include_progress: Some(true),
+        demand_page: None,
     })
     .await?;
     let outcome = project_granted_one_step(&report, expected_plan_hash, expected_operation)?;
@@ -1128,7 +1196,12 @@ impl DagHistoryReader<'_> {
         mut machine: OperationDagMachine,
         plan: &ExecutionPlan,
         receipt_bytes: &[u8],
-    ) -> Result<(OperationDagReadTraceV1, OperationDagReadTraceV2)> {
+        demand_page: Option<(DemandPageRequestV1, &PgPool)>,
+    ) -> Result<(
+        OperationDagReadTraceV1,
+        OperationDagReadTraceV2,
+        Option<DemandResultPageV1>,
+    )> {
         let initiated_count = self
             .history
             .events
@@ -1179,6 +1252,7 @@ impl DagHistoryReader<'_> {
         let mut indices = BTreeMap::new();
         let mut steps = Vec::with_capacity(plan.nodes.len());
         let mut steps_v2 = Vec::with_capacity(plan.nodes.len());
+        let mut attested_demand = None;
         while machine.next_instance().is_some() {
             let wave = machine.next_independent_owner_invocations(self.parent.clone())?;
             ensure!(!wave.is_empty(), "V2 DAG has no ready Child");
@@ -1213,6 +1287,13 @@ impl DagHistoryReader<'_> {
                     .collect();
                 let receipt_blake3 = owner_content_hash(&child.result.receipt_bytes);
                 let observed_window = child.observed_window_millis;
+                if demand_page.is_some() {
+                    ensure!(
+                        attested_demand.is_none(),
+                        "Demand read requires exactly one owner result"
+                    );
+                    attested_demand = Some((invocation.clone(), child.result.clone()));
+                }
                 machine.advance_owner_result(child.result)?;
                 indices.insert(dispatch.instance.clone(), steps.len());
                 let step = OperationDagReadStepV1 {
@@ -1244,6 +1325,13 @@ impl DagHistoryReader<'_> {
             serde_json::to_vec(&machine.finish()?)?.as_slice() == receipt_bytes,
             "parent completion differs from the reconstructed DAG receipt"
         );
+        let page = if let Some((page, pool)) = demand_page {
+            let (invocation, result) =
+                attested_demand.context("independent Demand owner result absent")?;
+            Some(read_attested_demand_page(pool, &invocation, &result, page).await?)
+        } else {
+            None
+        };
         Ok((
             OperationDagReadTraceV1 {
                 schema_revision: DAG_READ_TRACE_SCHEMA_REVISION_V1,
@@ -1255,8 +1343,75 @@ impl DagHistoryReader<'_> {
                     OperationDagReadEffectAttestationV2::NotIndependentlyVerified,
                 steps: steps_v2,
             },
+            page,
         ))
     }
+}
+
+/// No paid worker secret or mutation privilege is needed here. The existing
+/// exact function-only evidence boundary checks tenant and immutable bytes;
+/// the separately authenticated reader has only its explicit EXECUTE grant.
+async fn read_attested_demand_page(
+    pool: &PgPool,
+    invocation: &OwnerInvocationV1,
+    child_result: &OwnerResultV1,
+    page: DemandPageRequestV1,
+) -> Result<DemandResultPageV1> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege(session_user,
+            'pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text)','EXECUTE')
+         AND NOT EXISTS (
+            SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='pipeline'
+              AND p.proname IN ('begin_dataforseo_paid_owner_v2',
+                  'record_dataforseo_paid_task_v2','confirm_dataforseo_paid_owner_v2',
+                  'begin_dataforseo_owner_v1','record_stub_dataforseo_task_v1',
+                  'confirm_dataforseo_owner_v1')
+              AND has_function_privilege(session_user,p.oid,'EXECUTE')
+         )",
+    )
+    .fetch_one(pool)
+    .await?;
+    ensure!(
+        allowed,
+        "Demand reader lacks isolated read-only evidence capability"
+    );
+    let request = DemandTaskRequest::from_invocation(invocation)?;
+    let dispatch = &invocation.checked_dispatch.execution_key;
+    let archive = request.archive_from_owner_result(dispatch, child_result)?;
+    type EvidenceRow = (
+        String,
+        Vec<u8>,
+        i64,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<i64>,
+    );
+    let (task, post, post_cost, raw, output, receipt, actual_cost): EvidenceRow =
+        sqlx::query_as("SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)")
+            .bind(archive.admission_id)
+            .bind(&invocation.command_bytes)
+            .bind(dispatch)
+            .fetch_one(pool)
+            .await?;
+    ensure!(
+        receipt.as_deref() == Some(serde_json::to_vec(child_result)?.as_slice()),
+        "Demand SQL receipt differs from exact server Child result"
+    );
+    Ok(request.verify_stored_page(
+        &archive,
+        page,
+        DemandStoredEvidence {
+            task_id: &task,
+            post_raw: &post,
+            post_cost,
+            result_raw: raw.as_deref(),
+            output_bytes: output.as_deref(),
+            receipt_bytes: receipt.as_deref(),
+            actual_cost,
+        },
+    )?)
 }
 
 async fn read_only_pool(expected_tenant: &str) -> Result<PgPool> {
@@ -1403,6 +1558,33 @@ mod tests {
     }
 
     #[test]
+    fn demand_read_accepts_only_canonical_run_and_bounded_page() {
+        let id = Uuid::new_v4();
+        let request = DemandRunPageRequestV1 {
+            canonical_run_id: id,
+            demand_page: DemandPageRequestV1 {
+                offset: 4,
+                limit: 1,
+            },
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let locator = decode_canonical_run_locator(&bytes).unwrap();
+        assert_eq!(locator.demand_page, Some(request.demand_page));
+        for invalid in [
+            format!(r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":0}}}}"#),
+            format!(r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":251}}}}"#),
+            format!(
+                r#"{{"canonical_run_id":"{id}","include_progress":true,"demand_page":{{"offset":0,"limit":1}}}}"#
+            ),
+            format!(
+                r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":1}},"admission_id":"forged"}}"#
+            ),
+        ] {
+            assert!(decode_canonical_run_locator(invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn safe_diagnostic_has_no_history_payload_or_provider_success() {
         let report = SafeRunInspection {
             operation: OPERATION,
@@ -1423,6 +1605,7 @@ mod tests {
             owner_receipt_attestation: "not_independently_verified",
             source_authentication: "not_independently_attested",
             next_action: "Get an independently verified owner receipt.",
+            demand_page: None,
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("temporal_completed_owner_unverified"));
@@ -1517,6 +1700,7 @@ mod tests {
             owner_receipt_attestation: "not_independently_verified",
             source_authentication: "not_independently_attested",
             next_action: "Inspect ValidateOnly History.",
+            demand_page: None,
         };
         let observed = project_granted_one_step(&report, &plan_hash, &operation)
             .unwrap()

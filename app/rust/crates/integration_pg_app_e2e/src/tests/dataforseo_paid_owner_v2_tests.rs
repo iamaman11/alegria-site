@@ -21,6 +21,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("DataForSEO paid V2", include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql")),
         ("SERP snapshot persistence", include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
         ("paid evidence readback", include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
+        ("shared demand ledger", include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -209,12 +210,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             context_key,operation_id,operation_revision,parent_workflow_id,
             plan_hash,expected_start,limits,expires_at)
          VALUES ($1,$2,$3,$4,'user-1','policy-paid',$5,
-             'dataforseo.google_organic.search',1,$6,$7,$8::jsonb,$9::jsonb,
+             $10,1,$6,$7,$8::jsonb,$9::jsonb,
              clock_timestamp()+interval '5 minutes')";
     sqlx::query(auth_sql)
         .bind(auth_id).bind(request_id).bind(run_id).bind(&tenant)
         .bind(&context).bind(&parent_workflow_id).bind(&plan_hash)
         .bind(expected.to_string()).bind(limits.to_string())
+        .bind("dataforseo.google_organic.search")
         .execute(&approver_pg).await.unwrap();
     let grant_sql=
         "INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
@@ -222,12 +224,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             context_key,operation_id,operation_revision,parent_workflow_id,
             plan_hash,expected_start,limits,expires_at)
          VALUES ($1,$2,$3,$4,'user-1','policy-paid',$5,
-             'dataforseo.google_organic.search',1,$6,$7,$8::jsonb,$9::jsonb,
+             $10,1,$6,$7,$8::jsonb,$9::jsonb,
              clock_timestamp()+interval '4 minutes')";
     sqlx::query(grant_sql)
         .bind(auth_id).bind(request_id).bind(run_id).bind(&tenant)
         .bind(&context).bind(&parent_workflow_id).bind(&plan_hash)
         .bind(expected.to_string()).bind(limits.to_string())
+        .bind("dataforseo.google_organic.search")
         .execute(&grant_pg).await.unwrap();
     let nonce=Uuid::new_v4();
     let reserved:bool=sqlx::query_scalar(
@@ -267,24 +270,40 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             parent_workflow_id,parent_workflow_run_id,child_workflow_id,
             child_workflow_run_id,child_started_event_id,parent_sha256,child_sha256,
             command_sha256,command_hash,input_hash,command_bytes,
-            max_cost_usd_micros,expires_at)
+            max_cost_usd_micros,expires_at,operation_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
              17,$13,$14,encode(public.digest($15,'sha256'),'hex'),$16,$17,$15,
-             $18,clock_timestamp()+interval '3 minutes')";
+             $18,clock_timestamp()+interval '3 minutes',$19)";
     assert!(sqlx::query(insert_paid)
         .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
         .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
         .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
         .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
         .bind(&command_hash).bind(&input_hash).bind(30000_i64)
+        .bind("dataforseo.google_organic.search@1")
         .execute(&issuer_pg).await.is_err(),
         "one-step two-cent budget rejects a three-cent paid effect");
+    // The SQL ledger now supports three actions but a SERP grant cannot be
+    // relabeled as either demand operation. Test before the valid insertion.
+    for operation in ["dataforseo.keyword_ideas.discover@1",
+                      "dataforseo.keyword_metrics.query@1",
+                      "dataforseo.google_organic.search@2"] {
+        assert!(sqlx::query(insert_paid)
+            .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
+            .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
+            .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
+            .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
+            .bind(&command_hash).bind(&input_hash).bind(20000_i64).bind(operation)
+            .execute(&issuer_pg).await.is_err(),
+            "a grant must bind the exact operation and revision");
+    }
     sqlx::query(insert_paid)
         .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
         .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
         .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
         .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
         .bind(&command_hash).bind(&input_hash).bind(20000_i64)
+        .bind("dataforseo.google_organic.search@1")
         .execute(&issuer_pg).await.expect("paid issuer requires exact user budget and History");
     let locate=||sqlx::query_scalar::<_,Option<Uuid>>(
         "SELECT pipeline.lookup_dataforseo_paid_owner_admission_v2(
@@ -325,6 +344,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     ).bind(admission_id).bind(&tenant).bind(b"forged-provider-response".as_slice())
      .execute(&worker_pg).await.is_err(),
      "accidental direct table INSERT cannot fabricate a paid provider task");
+    let oversized_post=vec![b'x';4*1024*1024+1];
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
+    ).bind(admission_id).bind(&command).bind(&dispatch_key)
+     .bind("paid_task_2").bind(&oversized_post).bind(10000_i64)
+     .fetch_one(&worker_pg).await.is_err(),
+     "Demand Live must not widen the original SERP POST bound");
     let post_raw=b"immutable-provider-http-response".to_vec();
     let posted:bool=sqlx::query_scalar(
         "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
@@ -381,6 +407,15 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
      .bind(&result_raw).bind(&typed).bind(&receipt).bind(cost);
     assert!(confirm(30000).fetch_one(&worker_pg).await.is_err(),
         "provider billing over admitted budget cannot be called confirmed");
+    assert!(confirm(9999).fetch_one(&worker_pg).await.is_err(),
+        "final charge cannot understate the immutable POST charge");
+    let oversized_serp=vec![b'x';4*1024*1024+1];
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)"
+    ).bind(admission_id).bind(&command).bind(&dispatch_key).bind("paid_task_2")
+     .bind(&oversized_serp).bind(&typed).bind(&receipt).bind(15000_i64)
+     .fetch_one(&worker_pg).await.is_err(),
+     "shared Demand storage must not widen SERP's original size limit");
     assert!(confirm(15000).fetch_one(&worker_pg).await.unwrap());
     assert!(confirm(15000).fetch_one(&worker_pg).await.unwrap(),
         "identical immutable owner receipt is idempotent");
@@ -513,4 +548,142 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         .execute(&pg.pool).await.is_err(),
         "immutable raw provider receipt cannot be rewritten");
     eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=sql_fixture_snapshot_receipt_idempotency_no_temporal");
+
+    // Positive Demand SQL-only lifecycle with the exact current reservation
+    // function. All rows are disposable test data, not a provider receipt or
+    // a completed Temporal execution. Reuse the same isolated logins.
+    for (name, migration) in [
+        ("editorial admission", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
+        ("vector admission", include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
+        ("exact Demand Start", include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql")),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await
+            .unwrap_or_else(|error| panic!("{name} migration failed: {error:?}"));
+    }
+    for (operation, field, live) in [
+        ("dataforseo.keyword_ideas.discover","seed_keywords",false),
+        ("dataforseo.keyword_metrics.query","keywords",false),
+        ("dataforseo.keyword_ideas.discover","seed_keywords",true),
+        ("dataforseo.keyword_metrics.query","keywords",true),
+    ] {
+        let run_id=Uuid::new_v4();
+        let request_id=Uuid::new_v4();
+        let auth_id=Uuid::new_v4();
+        let admission_id=Uuid::new_v4();
+        let parent_workflow_id=format!("alegria-operation-dag-v2-{run_id}");
+        let parent_run_id=format!("sql-fixture-parent-{run_id}");
+        let instance="demand_query";
+        let plan_hash=operation_protocol::owner_content_hash(run_id.as_bytes());
+        let dispatch_key=operation_protocol::owner_content_hash(admission_id.as_bytes());
+        let child_workflow_id=format!("alegria-owner-operation-v2-{dispatch_key}");
+        let child_run_id=format!("sql-fixture-child-{run_id}");
+        let mut dto=serde_json::json!({
+            "schema_revision":1,
+            "target":{
+                "scope":{"tenant_id":tenant,"run_id":run_id.to_string()},
+                "location_code":2840,"language_code":"en","search_partners":false,
+                "period":{"from":{"year":2025,"month":1},"through":{"year":2025,"month":2}},
+                "max_cost_usd_micros":100000
+            }
+        });
+        dto[field]=serde_json::json!(["sql fixture"]);
+        if live { dto["target"]["mode"]=serde_json::json!("live"); }
+        let cost=if live {90000_i64} else {60000_i64};
+        let command=serde_json::to_vec(&dto).unwrap();
+        let command_hash=operation_protocol::owner_content_hash(&command);
+        let expected=serde_json::json!({
+            "schema_revision":1,"plan_hash":plan_hash,
+            "command_hashes":{"demand_query":command_hash},
+            "source_payload_hashes":{"query":command_hash}
+        });
+        let limits=serde_json::json!({
+            "max_admitted_source_bytes":65536,
+            "max_effect_dispatches":1,"max_provider_requests":1,
+            "currency_code":"USD","max_charge_minor_units":10
+        });
+        sqlx::query(
+            "INSERT INTO pipeline.operation_dag_business_runs_v1
+             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+             VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '15 minutes')"
+        ).bind(run_id).bind(&tenant).bind(&context).bind(&plan_hash)
+         .bind(&parent_workflow_id).execute(&business_pg).await.unwrap();
+        sqlx::query(auth_sql)
+            .bind(auth_id).bind(request_id).bind(run_id).bind(&tenant)
+            .bind(&context).bind(&parent_workflow_id).bind(&plan_hash)
+            .bind(expected.to_string()).bind(limits.to_string()).bind(operation)
+            .execute(&approver_pg).await.unwrap();
+        sqlx::query(grant_sql)
+            .bind(auth_id).bind(request_id).bind(run_id).bind(&tenant)
+            .bind(&context).bind(&parent_workflow_id).bind(&plan_hash)
+            .bind(expected.to_string()).bind(limits.to_string()).bind(operation)
+            .execute(&grant_pg).await.unwrap();
+        let nonce=Uuid::new_v4();
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,$4,$5,$6,$7,$8)"
+        ).bind(request_id).bind(run_id).bind(&tenant).bind("user-1")
+         .bind("policy-paid").bind(&context).bind(&plan_hash).bind(nonce)
+         .fetch_one(&start_pg).await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)"
+        ).bind(request_id).bind(nonce).fetch_one(&start_pg).await.unwrap());
+        sqlx::query(
+            "INSERT INTO pipeline.operation_dag_run_governance_v2
+               (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,
+                parent_workflow_id,parent_workflow_type,parent_task_queue,
+                plan_hash,parent_start_sha256,expires_at)
+             VALUES ($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow',
+                 'alegria-operation-dag-v2',$6,$7,
+                 clock_timestamp()+interval '10 minutes')"
+        ).bind(&parent_run_id).bind(run_id).bind(&tenant).bind(&context)
+         .bind(&parent_workflow_id).bind(&plan_hash).bind(&parent_sha)
+         .execute(&governance_pg).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)"
+        ).bind(request_id).bind(nonce).bind(&parent_run_id).bind(&parent_sha)
+         .fetch_one(&start_pg).await.unwrap());
+        let operation_id=format!("{operation}@1");
+        let admit=|id:String|sqlx::query(insert_paid)
+            .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
+            .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
+            .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
+            .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
+            .bind(&command_hash).bind(&input_hash).bind(100000_i64).bind(id);
+        assert!(admit("dataforseo.google_organic.search@1".into())
+            .execute(&issuer_pg).await.is_err());
+        admit(operation_id.clone()).execute(&issuer_pg).await.unwrap();
+        let begin=||sqlx::query_scalar::<_,String>(
+            "SELECT pipeline.begin_dataforseo_paid_owner_v2($1,$2,$3,$4)"
+        ).bind(admission_id).bind(&command).bind(&dispatch_key).bind(100000_i64);
+        assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"started");
+        assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"uncertain");
+        let task_id=Uuid::new_v4().to_string();
+        let result_raw=vec![b'd';4*1024*1024+1];
+        let post_raw=if live { result_raw.clone() } else { b"disposable Demand POST fixture".to_vec() };
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
+        ).bind(admission_id).bind(&command).bind(&dispatch_key).bind(&task_id)
+         .bind(&post_raw).bind(cost).fetch_one(&worker_pg).await.unwrap());
+        assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"posted");
+        // Exercise the new storage bound beyond the old SERP 4 MiB limit.
+        // Typed provider bytes and page reconstruction are covered separately.
+        let output=b"disposable compact Demand output".to_vec();
+        let receipt=b"disposable Demand receipt".to_vec();
+        let confirm=|cost:i64|sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)"
+        ).bind(admission_id).bind(&command).bind(&dispatch_key).bind(&task_id)
+         .bind(&result_raw).bind(&output).bind(&receipt).bind(cost);
+        assert!(confirm(cost-1).fetch_one(&worker_pg).await.is_err());
+        assert!(confirm(100001).fetch_one(&worker_pg).await.is_err());
+        assert!(confirm(cost).fetch_one(&worker_pg).await.unwrap());
+        assert!(confirm(cost).fetch_one(&worker_pg).await.unwrap());
+        assert!(confirm(cost+1).fetch_one(&worker_pg).await.is_err());
+        assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"confirmed");
+        let read=||sqlx::query_as::<_,PaidEvidence>(
+            "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)"
+        ).bind(admission_id).bind(&command).bind(&dispatch_key);
+        assert!(read().fetch_one(&foreign_pg).await.is_err());
+        assert_eq!(read().fetch_one(&worker_pg).await.unwrap(),
+            (task_id,post_raw,cost,Some(result_raw),Some(output),Some(receipt),Some(cost)));
+        eprintln!("CI_PG_DEMAND_EXACT_RECEIPT_READBACK=PASS operation={operation_id} live={live}");
+    }
 }

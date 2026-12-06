@@ -9,6 +9,7 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
+use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
 use dataforseo_contracts::{
     validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchOutputV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
@@ -146,47 +147,7 @@ fn usd_micros(value: &Value) -> Result<u64> {
         Value::String(value) => value.clone(),
         _ => anyhow::bail!("DataForSEO reported a non-numeric cost"),
     };
-    ensure!(!raw.starts_with('-'), "negative provider cost");
-    let (mantissa, exponent) = match raw.find(|ch| ch == 'e' || ch == 'E') {
-        Some(index) => (&raw[..index], raw[index + 1..].parse::<i32>()?),
-        None => (raw.as_str(), 0),
-    };
-    // `i32::MIN.abs()` would panic; never apply abs() to untrusted JSON.
-    ensure!(
-        (-256..=15).contains(&exponent),
-        "unbounded provider cost exponent"
-    );
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    ensure!(
-        !whole.is_empty()
-            && whole.bytes().all(|byte| byte.is_ascii_digit())
-            && fraction.bytes().all(|byte| byte.is_ascii_digit()),
-        "malformed provider cost"
-    );
-    let decimal = format!("{whole}{fraction}");
-    let digits = decimal.parse::<u128>()?;
-    let decimal_shift = exponent + 6 - i32::try_from(fraction.len())?;
-    let micros = if decimal_shift >= 0 {
-        ensure!(decimal_shift <= 38, "DataForSEO cost overflow");
-        digits
-            .checked_mul(10_u128.pow(u32::try_from(decimal_shift)?))
-            .context("DataForSEO cost overflow")?
-    } else if -decimal_shift > 38 {
-        // Any positive value smaller than one USD micro-unit must still
-        // reserve one micro-unit, without exponentiation overflow.
-        if digits > 0 {
-            1
-        } else {
-            0
-        }
-    } else {
-        let divisor = 10_u128.pow(u32::try_from(-decimal_shift)?);
-        digits
-            .checked_add(divisor - 1)
-            .context("cost rounding overflow")?
-            / divisor
-    };
-    Ok(u64::try_from(micros)?)
+    dataforseo_contracts::money::usd_micros(&raw).context("invalid DataForSEO cost")
 }
 
 fn provider_task(bytes: &[u8], cap: usize) -> Result<Value> {
@@ -503,16 +464,10 @@ impl LiveDataForSeoHttp {
         &self,
         prepared: &PreparedStandardPost<'_>,
     ) -> Result<PostedTask> {
-        let url = self.origin.join(POST_PATH)?;
-        let response = self
-            .client
-            .post(url)
-            .basic_auth(&self.credentials.login, Some(&self.credentials.password))
-            .json(&[&prepared.wire])
-            .send()
-            .await?
-            .error_for_status()?;
-        let bytes = read_bounded(response, MAX_POST_BYTES).await?;
+        let body = serde_json::to_vec(&[&prepared.wire])?;
+        let bytes = self
+            .post_bytes(POST_PATH, body, MAX_POST_BYTES, Duration::from_secs(18))
+            .await?;
         let posted = parse_post_receipt(&bytes, prepared.input)?;
         ensure!(
             posted.reported_cost_usd_micros <= prepared.maximum_quoted_cost_usd_micros,
@@ -528,16 +483,86 @@ impl LiveDataForSeoHttp {
         input: &DataForSeoGoogleOrganicSearchInputV1,
     ) -> Result<TaskRead> {
         ensure!(valid_task_id(task_id), "invalid saved provider task ID");
-        let url = self.origin.join(&format!("{GET_PATH}{task_id}"))?;
+        let bytes = self
+            .get_bytes(&format!("{GET_PATH}{task_id}"), MAX_GET_BYTES)
+            .await?;
+        parse_get_response(&bytes, task_id, input)
+    }
+
+    // Only the shared runtime may call these after the committed paid claim.
+    pub(super) async fn post_demand_once(
+        &self,
+        request: &DemandTaskRequest,
+        quote: u64,
+    ) -> Result<PostedTask> {
+        let timeout = match request.mode() {
+            dataforseo_contracts::demand::DemandModeV1::Standard => Duration::from_secs(18),
+            dataforseo_contracts::demand::DemandModeV1::Live => Duration::from_secs(90),
+        };
+        let raw_bytes = self
+            .post_bytes(
+                request.post_path(),
+                request.post_body()?,
+                request.post_response_limit(),
+                timeout,
+            )
+            .await?;
+        let receipt = request.parse_post(&raw_bytes)?;
+        ensure!(
+            receipt.cost_usd_micros() <= quote,
+            "DataForSEO demand charge exceeds verified tariff quote"
+        );
+        Ok(PostedTask {
+            task_id: receipt.task_id().to_string(),
+            raw_bytes,
+            reported_cost_usd_micros: receipt.cost_usd_micros(),
+        })
+    }
+
+    pub(super) async fn get_demand_posted(
+        &self,
+        request: &DemandTaskRequest,
+        post: &PostedTask,
+    ) -> Result<Vec<u8>> {
+        let receipt = request.parse_post(&post.raw_bytes)?;
+        ensure!(
+            receipt.task_id().to_string() == post.task_id
+                && receipt.cost_usd_micros() == post.reported_cost_usd_micros,
+            "DataForSEO demand POST evidence mismatch"
+        );
+        let path = request.get_path(&receipt)?;
+        self.get_bytes(&path, MAX_DEMAND_RAW_BYTES).await
+    }
+
+    async fn post_bytes(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         let response = self
             .client
-            .get(url)
+            .post(self.origin.join(path)?)
+            .timeout(timeout)
+            .basic_auth(&self.credentials.login, Some(&self.credentials.password))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await?
+            .error_for_status()?;
+        read_bounded(response, cap).await
+    }
+
+    async fn get_bytes(&self, path: &str, cap: usize) -> Result<Vec<u8>> {
+        let response = self
+            .client
+            .get(self.origin.join(path)?)
             .basic_auth(&self.credentials.login, Some(&self.credentials.password))
             .send()
             .await?
             .error_for_status()?;
-        let bytes = read_bounded(response, MAX_GET_BYTES).await?;
-        parse_get_response(&bytes, task_id, input)
+        read_bounded(response, cap).await
     }
 }
 
