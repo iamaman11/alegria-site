@@ -256,9 +256,9 @@ BEGIN
        OR a.command_sha256<>encode(public.digest(p_command_bytes,'sha256'),'hex')
        OR p_actual_cost_micros IS NULL
        OR p_actual_cost_micros NOT BETWEEN 0 AND a.max_cost_usd_micros
-       OR octet_length(p_provider_result_raw_bytes) NOT BETWEEN 1 AND
-            CASE WHEN a.operation_id='dataforseo.google_organic.search@1'
-                 THEN 4194304 ELSE 134217728 END
+       OR octet_length(p_provider_result_raw_bytes) NOT BETWEEN 1 AND 134217728
+       OR (a.operation_id='dataforseo.google_organic.search@1'
+           AND octet_length(p_provider_result_raw_bytes)>4194304)
        OR octet_length(p_output_bytes) NOT BETWEEN 1 AND 524288
        OR octet_length(p_receipt_bytes) NOT BETWEEN 1 AND 524288
        OR NOT EXISTS (SELECT 1 FROM pipeline.dataforseo_paid_owner_attempts_v2 at

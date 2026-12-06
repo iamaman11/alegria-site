@@ -604,19 +604,20 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
     .execute(&pg.pool)
     .await
     .expect("DataForSEO isolated stub-only SQL admission migration");
-    for migration in [
-        include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql"),
-        include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
-        include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql"),
-        include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql"),
-        include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
-        include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql"),
-        include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
-        include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql"),
-        include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql"),
-        include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql"),
+    for (name, migration) in [
+        ("20261127_0002_operation_dag_external_source_attestation_v1", include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql")),
+        ("20261127_0003_operation_dag_one_step_request_grants_v1", include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
+        ("20261128_0001_dataforseo_paid_owner_v2", include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql")),
+        ("20261203_0006_editorial_generation_at_most_once", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
+        ("20261204_0010_knowledge_vector_at_most_once", include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
+        ("20261204_0011_dataforseo_paid_evidence_readback", include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
+        ("20261204_0012_dataforseo_exact_query_start", include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql")),
+        ("20261204_0007_native_serp_snapshot_persist", include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
+        ("20261206_0001_dataforseo_demand_shared_ledger", include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
+        ("20261206_0002_dataforseo_demand_exact_start", include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql")),
     ] {
-        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+        sqlx::raw_sql(migration).execute(&pg.pool).await
+            .unwrap_or_else(|error| panic!("DataForSEO migration {name} failed: {error:?}"));
     }
     let temporal = TemporalHarness::start()
         .await
