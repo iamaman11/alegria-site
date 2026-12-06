@@ -551,7 +551,9 @@ async fn measure_isolated_dom(session: &CDPSession) -> Result<SnapshotMeasuremen
         session
             .send("Page.getFrameTree", None)
             .await
-            .map_err(|error| diagnose("cdp_frame_tree", error, Failure::BrowserMeasurementFailed))?,
+            .map_err(|error| {
+                diagnose("cdp_frame_tree", error, Failure::BrowserMeasurementFailed)
+            })?,
     )?;
     if tree.frame_tree.frame.id.is_empty() {
         return Err(Failure::BrowserProtocolMismatch);
@@ -605,7 +607,10 @@ async fn measure_isolated_dom(session: &CDPSession) -> Result<SnapshotMeasuremen
     if evaluated.exception_details.is_some() {
         return Err(Failure::BrowserMeasurementFailed);
     }
-    evaluated.result.value.ok_or(Failure::BrowserMeasurementFailed)
+    evaluated
+        .result
+        .value
+        .ok_or(Failure::BrowserMeasurementFailed)
 }
 
 async fn render_snapshot(

@@ -817,6 +817,7 @@ def check() -> None:
     assert "--ignored --exact --nocapture" in redirect_test
     assert "native_cdp_render_replays_redirected_css_at_final_url" in redirect_test
     assert "CI_RUST_BROWSER_REDIRECT_RENDER=PASS" in redirect_test
+    assert "CI_RUST_BROWSER_ISOLATED_MEASUREMENT=PASS" in redirect_test
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "        if: matrix.shard == 'pg_effect_cms_planning'" in browser_provision

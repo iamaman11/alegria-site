@@ -2524,6 +2524,7 @@ jobs:
           "$executable" --ignored --exact --nocapture \
             adapters::playwright_rs_adapter::tests::native_cdp_render_replays_redirected_css_at_final_url 2>&1 | tee "$log"
           grep -Fx 'CI_RUST_BROWSER_REDIRECT_RENDER=PASS' "$log"
+          grep -Fx 'CI_RUST_BROWSER_ISOLATED_MEASUREMENT=PASS' "$log"
           grep -E '^test result: ok\. 1 passed; 0 failed;' "$log"
       - name: Execute exact selected PG V3 effect and pure-DAG shard
         env:
