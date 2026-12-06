@@ -5,7 +5,7 @@ pub use playwright_rs as playwright;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use playwright::protocol::FulfillOptions;
@@ -37,6 +37,44 @@ struct ResourceCounts {
     blocked: AtomicU32,
     redirected: AtomicU32,
     failed: AtomicU32,
+    first_failure: Mutex<Option<Failure>>,
+}
+
+impl ResourceCounts {
+    fn record_failure(&self, failure: Failure) {
+        self.failed.fetch_add(1, Ordering::Relaxed);
+        let mut first = self.first_failure.lock().expect("resource failure lock");
+        if first.is_none() {
+            *first = Some(failure);
+        }
+    }
+
+    fn first_failure(&self) -> Option<Failure> {
+        *self.first_failure.lock().expect("resource failure lock")
+    }
+}
+
+// A successful HTTP transfer alone is not a successful browser resource.
+// Require the MIME family expected by the requesting browser resource type.
+fn resource_mime_matches(resource_type: &str, content_type: &str) -> bool {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match resource_type {
+        "stylesheet" => mime == "text/css",
+        "image" => mime.starts_with("image/") && mime.len() > "image/".len(),
+        "font" => {
+            mime.starts_with("font/") && mime.len() > "font/".len()
+                || matches!(
+                    mime.as_str(),
+                    "application/font-woff" | "application/vnd.ms-fontobject"
+                )
+        }
+        _ => false,
+    }
 }
 
 struct BrowserDocument {
@@ -257,6 +295,7 @@ async fn render_snapshot(
                         counts.blocked.fetch_add(1, Ordering::Relaxed);
                         return route.abort(None).await;
                     }
+                    let resource_type = request.resource_type().to_owned();
                     let url = request.url().to_owned();
                     let fetch_url = url.clone();
                     let mut session = session.lock_owned().await;
@@ -274,11 +313,20 @@ async fn render_snapshot(
                                 counts.redirected.fetch_add(1, Ordering::Relaxed);
                                 return route.abort(None).await;
                             }
+                            if !resource_mime_matches(&resource_type, &proof.content_type) {
+                                counts.record_failure(Failure::BrowserResponseRejected);
+                                return route.abort(None).await;
+                            }
+                            let headers = HashMap::from([
+                                ("cache-control".into(), "no-store".into()),
+                                ("x-content-type-options".into(), "nosniff".into()),
+                            ]);
                             let response = route
                                 .fulfill(
                                     FulfillOptions::builder()
                                         .status(proof.status_code)
                                         .content_type(proof.content_type)
+                                        .headers(headers)
                                         .body(resource.body_bytes)
                                         .build(),
                                 )
@@ -286,7 +334,7 @@ async fn render_snapshot(
                             if response.is_ok() {
                                 counts.loaded.fetch_add(1, Ordering::Relaxed);
                             } else {
-                                counts.failed.fetch_add(1, Ordering::Relaxed);
+                                counts.record_failure(Failure::BrowserNavigationFailed);
                             }
                             response
                         }
@@ -295,13 +343,12 @@ async fn render_snapshot(
                             route.abort(None).await
                         }
                         Ok(Err(error)) => {
-                            network_failure(error);
-                            counts.failed.fetch_add(1, Ordering::Relaxed);
+                            counts.record_failure(network_failure(error));
                             route.abort(None).await
                         }
                         Err(_) => {
                             tracing::warn!("guarded browser resource task failed");
-                            counts.failed.fetch_add(1, Ordering::Relaxed);
+                            counts.record_failure(Failure::BrowserNetworkCaptureFailed);
                             route.abort(None).await
                         }
                     }
@@ -404,6 +451,12 @@ pub(super) async fn observe(
         .map_err(|_| Failure::BrowserCleanupFailed)?
         .map_err(|error| diagnose("shutdown_driver", error, Failure::BrowserCleanupFailed))?;
     let (mut document, measured) = result?;
+    // A real failed admitted transfer is not a successful live observation.
+    // Preserve the first typed failure in the native owner result rather than
+    // reporting a superficially valid geometry measurement from a broken page.
+    if let Some(failure) = document.counts.first_failure() {
+        return Err(failure);
+    }
     if measured.url != document.navigation_url
         || measured.viewport_width != input.viewport_width_css_px
         || measured.viewport_height != input.viewport_height_css_px
@@ -451,6 +504,35 @@ pub(super) async fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_resources_require_the_expected_media_type() {
+        assert!(resource_mime_matches(
+            "stylesheet",
+            "text/css; charset=utf-8"
+        ));
+        assert!(resource_mime_matches("image", "image/png"));
+        assert!(resource_mime_matches("font", "font/woff2"));
+        assert!(resource_mime_matches("font", "application/font-woff"));
+        assert!(!resource_mime_matches("stylesheet", "text/html"));
+        assert!(!resource_mime_matches("image", "application/javascript"));
+        assert!(!resource_mime_matches("font", "application/octet-stream"));
+        assert!(!resource_mime_matches("script", "application/javascript"));
+        assert!(!resource_mime_matches("image", "image/"));
+    }
+
+    #[test]
+    fn first_resource_failure_is_retained_without_masking() {
+        let counts = ResourceCounts::default();
+        assert_eq!(counts.first_failure(), None);
+        counts.record_failure(Failure::BrowserUnsafeDestination);
+        counts.record_failure(Failure::BrowserNetworkBudgetExceeded);
+        assert_eq!(
+            counts.first_failure(),
+            Some(Failure::BrowserUnsafeDestination)
+        );
+        assert_eq!(counts.failed.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn guarded_network_failures_retain_exact_safe_category() {
