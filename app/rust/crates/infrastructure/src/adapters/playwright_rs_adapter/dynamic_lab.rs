@@ -1,7 +1,7 @@
 //! Native, main-frame laboratory measurement, not field Core Web Vitals.
 //! Compiled only in the controlled acceptance fixture until dynamic execution
 //! has its independently verified deployment admission.
-use super::{decode_cdp_reply, FrameTreeReply, Failure};
+use super::{decode_cdp_reply, Failure, FrameTreeReply};
 use playwright_rs::protocol::CDPSession;
 use playwright_rs::{Browser, BrowserContextOptions, Viewport};
 use serde::Deserialize;
@@ -264,12 +264,9 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
     let collector = Collector::start(&session, tree.frame_tree.frame.id)
         .await
         .unwrap();
-    page.goto(
-        "data:text/html,%3Ch1%3EMeasured%20content%3C%2Fh1%3E",
-        None,
-    )
-    .await
-    .unwrap();
+    page.goto("data:text/html,%3Ch1%3EMeasured%20content%3C%2Fh1%3E", None)
+        .await
+        .unwrap();
     let target = format!("http://{}/denied.png", sentinel.local_addr().unwrap());
     // Trigger a real console error and failed image load, not synthetic CDP
     // notifications. The fixture promise resolves on the actual error event.
@@ -281,6 +278,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
                     const image = new Image();
                     image.onerror = resolve;
                     image.onload = () => resolve();
+                    image.style.position = 'absolute';
                     image.src = url;
                     document.body.append(image);
                 });
@@ -310,9 +308,44 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
     })
     .await
     .expect("native paint, console and request-failure events");
+    let before = collector.metrics.lock().unwrap().finish(origin_ms).unwrap();
+    assert!(before.largest_contentful_paint_ms.is_some());
+    assert_eq!(before.cumulative_layout_shift_millionths, 0);
+    // Initial paint is proven by the native event above. Move visible
+    // content without input, then require a real nonzero layout-shift event.
+    let moved = page
+        .evaluate::<(), u32>(
+            r#"() => {
+                const heading = document.querySelector('h1');
+                const before = heading.getBoundingClientRect().top;
+                const spacer = document.createElement('div');
+                spacer.style.height = '180px';
+                document.body.prepend(spacer);
+                return Math.round(heading.getBoundingClientRect().top - before);
+            }"#,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(moved >= 180);
+    tokio::time::timeout(super::BROWSER_DEADLINE, async {
+        loop {
+            let notified = collector.changed.notified();
+            {
+                let state = collector.metrics.lock().unwrap();
+                assert!(!state.protocol_failed);
+                if state.cls.maximum > 0.0 {
+                    break;
+                }
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("native nonzero layout-shift event");
     let sample = collector.metrics.lock().unwrap().finish(origin_ms).unwrap();
     assert!(sample.largest_contentful_paint_ms.is_some());
-    assert_eq!(sample.cumulative_layout_shift_millionths, 0);
+    assert!(sample.cumulative_layout_shift_millionths > 0);
     assert_eq!(sample.console_error_count, 1);
     assert!(sample.request_failure_count >= 1);
     context.close().await.unwrap();
