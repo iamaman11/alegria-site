@@ -37,21 +37,49 @@ fn profile_matches(label: &str, executable: &str) -> bool {
 }
 
 fn protected_executable(path: &Path) -> bool {
-    path.is_absolute()
-        && matches!(
+    if !path.is_absolute()
+        || !matches!(
             path.file_name().and_then(|name| name.to_str()),
             Some("chrome" | "chrome-headless-shell")
         )
-        && path.ancestors().all(|component| {
-            std::fs::symlink_metadata(component).is_ok_and(|metadata| {
-                metadata.uid() == 0
-                    && metadata.mode() & 0o022 == 0
-                    && !metadata.file_type().is_symlink()
-            })
-        })
+    {
+        eprintln!("CI_BROWSER_IDENTITY_REJECTED stage=executable_name");
+        return false;
+    }
+    for component in path.ancestors() {
+        let metadata = match std::fs::symlink_metadata(component) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                eprintln!(
+                    "CI_BROWSER_IDENTITY_REJECTED stage=path_metadata path={} kind={:?} errno={:?}",
+                    component.display(),
+                    error.kind(),
+                    error.raw_os_error()
+                );
+                return false;
+            }
+        };
+        if metadata.uid() != 0
+            || metadata.mode() & 0o022 != 0
+            || metadata.file_type().is_symlink()
+        {
+            eprintln!(
+                "CI_BROWSER_IDENTITY_REJECTED stage=path_permissions path={} uid={} mode={:o} symlink={}",
+                component.display(),
+                metadata.uid(),
+                metadata.mode(),
+                metadata.file_type().is_symlink()
+            );
+            return false;
+        }
+    }
+    true
 }
 
 fn identity_error(stage: &'static str) -> Failure {
+    // This module is compiled only for the CI fixture. Emit the stage
+    // directly: the native test executable has no tracing subscriber.
+    eprintln!("CI_BROWSER_IDENTITY_REJECTED stage={stage}");
     tracing::warn!(stage, "Chromium kernel identity readback refused");
     Failure::BrowserSandboxUnavailable
 }
@@ -63,8 +91,15 @@ fn verify_processes(list: ProcessList) -> Result<(), Failure> {
         return Err(identity_error("browser_pid"));
     }
     let proc_dir = PathBuf::from(format!("/proc/{}", browser.id));
-    let executable = std::fs::read_link(proc_dir.join("exe"))
-        .map_err(|_| identity_error("browser_executable"))?;
+    let executable = std::fs::read_link(proc_dir.join("exe")).map_err(|error| {
+        eprintln!(
+            "CI_BROWSER_IDENTITY_IO pid={} kind={:?} errno={:?}",
+            browser.id,
+            error.kind(),
+            error.raw_os_error()
+        );
+        identity_error("browser_executable")
+    })?;
     if !protected_executable(&executable) {
         return Err(identity_error("browser_executable_permissions"));
     }
@@ -77,7 +112,22 @@ fn verify_processes(list: ProcessList) -> Result<(), Failure> {
             return Err(identity_error("browser_process_identity"));
         }
         let label = std::fs::read_to_string(format!("/proc/{}/attr/current", process.id))
-            .map_err(|_| identity_error("browser_process_profile_read"))?;
+            .map_err(|error| {
+                eprintln!(
+                    "CI_BROWSER_IDENTITY_IO pid={} type={} kind={:?} errno={:?}",
+                    process.id,
+                    process.kind,
+                    error.kind(),
+                    error.raw_os_error()
+                );
+                identity_error("browser_process_profile_read")
+            })?;
+        eprintln!(
+            "CI_BROWSER_IDENTITY_PROFILE pid={} type={} label={:?}",
+            process.id,
+            process.kind,
+            label.trim()
+        );
         if !profile_matches(&label, expected) {
             tracing::warn!(
                 process_type = %process.kind,
@@ -95,7 +145,13 @@ pub(super) async fn verify_process_profiles(browser: &Browser) -> Result<(), Fai
         .await
         .map_err(|_| identity_error("browser_cdp_session"))?;
     let result = match session.send("SystemInfo.getProcessInfo", None).await {
-        Ok(response) => decode_cdp_reply(response).and_then(verify_processes),
+        Ok(response) => {
+            let list = decode_cdp_reply(response).map_err(|_| {
+                eprintln!("CI_BROWSER_IDENTITY_REJECTED stage=process_list_decode");
+                Failure::BrowserProtocolMismatch
+            });
+            list.and_then(verify_processes)
+        }
         Err(_) => Err(identity_error("browser_process_list")),
     };
     session
