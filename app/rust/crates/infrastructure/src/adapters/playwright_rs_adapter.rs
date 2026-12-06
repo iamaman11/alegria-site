@@ -492,6 +492,122 @@ struct SnapshotMeasurements {
     load_event_ms: Option<u64>,
 }
 
+// The SDK exposes the Playwright envelope around the actual CDP result.
+// Decode the known protocol boundary once; do not accept loose alternative
+// JSON shapes or page-provided execution-context identifiers.
+#[derive(serde::Deserialize)]
+struct CdpReply<T> {
+    result: T,
+}
+
+#[derive(serde::Deserialize)]
+struct FrameTreeReply {
+    #[serde(rename = "frameTree")]
+    frame_tree: FrameTree,
+}
+
+#[derive(serde::Deserialize)]
+struct FrameTree {
+    frame: FrameIdentity,
+}
+
+#[derive(serde::Deserialize)]
+struct FrameIdentity {
+    id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct IsolatedWorldReply {
+    #[serde(rename = "executionContextId")]
+    execution_context_id: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct MeasurementEvaluation {
+    result: MeasurementRemoteObject,
+    #[serde(rename = "exceptionDetails")]
+    exception_details: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+struct MeasurementRemoteObject {
+    value: Option<SnapshotMeasurements>,
+}
+
+fn decode_cdp_reply<T: serde::de::DeserializeOwned>(
+    response: serde_json::Value,
+) -> Result<T, Failure> {
+    serde_json::from_value::<CdpReply<T>>(response)
+        .map(|reply| reply.result)
+        .map_err(|_| Failure::BrowserProtocolMismatch)
+}
+
+// The owner reads the real main-frame DOM in a fresh isolated world.
+// Page scripts must not be able to replace measurement functions/prototypes
+// or inject their own result. No universal cross-origin access is granted.
+// This isolates JS globals, not the DOM (whose changes are measured).
+async fn measure_isolated_dom(session: &CDPSession) -> Result<SnapshotMeasurements, Failure> {
+    let tree: FrameTreeReply = decode_cdp_reply(
+        session
+            .send("Page.getFrameTree", None)
+            .await
+            .map_err(|error| diagnose("cdp_frame_tree", error, Failure::BrowserMeasurementFailed))?,
+    )?;
+    if tree.frame_tree.frame.id.is_empty() {
+        return Err(Failure::BrowserProtocolMismatch);
+    }
+    let world: IsolatedWorldReply = decode_cdp_reply(
+        session
+            .send(
+                "Page.createIsolatedWorld",
+                Some(json!({
+                    "frameId": tree.frame_tree.frame.id,
+                    "worldName": "alegria-owner-measurement",
+                    "grantUniveralAccess": false
+                })),
+            )
+            .await
+            .map_err(|error| {
+                diagnose(
+                    "cdp_isolated_world",
+                    error,
+                    Failure::BrowserMeasurementFailed,
+                )
+            })?,
+    )?;
+    let evaluated: MeasurementEvaluation = decode_cdp_reply(
+        session
+            .send(
+                "Runtime.evaluate",
+                Some(json!({
+                    "contextId": world.execution_context_id,
+                    "returnByValue": true,
+                    "expression": r#"(() => {
+                        const navigation = performance.getEntriesByType('navigation')[0];
+                        const elapsed = value => Number.isFinite(value) && value > 0
+                            ? Math.round(value) : null;
+                        return {
+                            url: location.href,
+                            viewport_width: window.innerWidth,
+                            viewport_height: window.innerHeight,
+                            scroll_width: document.documentElement.scrollWidth,
+                            client_width: document.documentElement.clientWidth,
+                            images_missing_alt: document.querySelectorAll('img:not([alt])').length,
+                            dom_content_loaded_ms: elapsed(navigation?.domContentLoadedEventStart),
+                            load_event_ms: elapsed(navigation?.loadEventStart)
+                        };
+                    })()"#
+                })),
+            )
+            .await
+            .map_err(|error| diagnose("measure_dom", error, Failure::BrowserMeasurementFailed))?,
+    )?;
+    if evaluated.exception_details.is_some() {
+        return Err(Failure::BrowserMeasurementFailed);
+    }
+    evaluated.result.value.ok_or(Failure::BrowserMeasurementFailed)
+}
+
 async fn render_snapshot(
     browser: &playwright::Browser,
     input: &BrowserObserveRequestV1,
@@ -577,27 +693,11 @@ async fn render_snapshot(
         if !requests.served || !requests.pending.is_empty() {
             return Err(Failure::BrowserRedirectRejected);
         }
-        // Fixed owner-authored measurement; page scripts are disabled.
-        page.evaluate::<(), SnapshotMeasurements>(
-            r#"() => {
-                const navigation = performance.getEntriesByType('navigation')[0];
-                const elapsed = value => Number.isFinite(value) && value > 0
-                    ? Math.round(value) : null;
-                return {
-                    url: location.href,
-                    viewport_width: window.innerWidth,
-                    viewport_height: window.innerHeight,
-                    scroll_width: document.documentElement.scrollWidth,
-                    client_width: document.documentElement.clientWidth,
-                    images_missing_alt: document.querySelectorAll('img:not([alt])').length,
-                    dom_content_loaded_ms: elapsed(navigation?.domContentLoadedEventStart),
-                    load_event_ms: elapsed(navigation?.loadEventStart)
-                };
-            }"#,
-            None,
-        )
-        .await
-        .map_err(|error| diagnose("measure_dom", error, Failure::BrowserMeasurementFailed))
+        let measured = measure_isolated_dom(&session).await?;
+        if overflow.load(Ordering::Acquire) {
+            return Err(Failure::BrowserProtocolMismatch);
+        }
+        Ok(measured)
     })
     .await
     .map_err(|_| Failure::BrowserTimedOut)
@@ -811,6 +911,40 @@ mod tests {
             .await
             .unwrap();
         let measured = render_snapshot(&browser, &input, &document).await;
+        // The controlled data document never needs network access. Prove that
+        // main-world page code cannot falsify the owner measurement even with
+        // JS enabled in this test-only context.
+        let probe_context = browser
+            .new_context_with_options(
+                BrowserContextOptions::builder()
+                    .viewport(Viewport {
+                        width: 360,
+                        height: 800,
+                    })
+                    .offline(true)
+                    .javascript_enabled(true)
+                    .service_workers("block".into())
+                    .accept_downloads(false)
+                    .build(),
+            )
+            .await
+            .unwrap();
+        let probe = probe_context.new_page().await.unwrap();
+        probe.goto("data:text/html,%3Cimg%3E", None).await.unwrap();
+        let forged = probe
+            .evaluate::<(), u32>(
+                "() => { document.querySelectorAll = () => ({length:999}); return document.querySelectorAll('img').length; }",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(forged, 999);
+        let probe_session = probe_context.new_cdp_session(&probe).await.unwrap();
+        let isolated = measure_isolated_dom(&probe_session).await.unwrap();
+        assert_eq!(isolated.images_missing_alt, 1);
+        assert_eq!(isolated.viewport_width, 360);
+        probe_context.close().await.unwrap();
+        eprintln!("CI_RUST_BROWSER_ISOLATED_MEASUREMENT=PASS");
         browser.close().await.unwrap();
         driver.shutdown().await.unwrap();
         let measured = measured.unwrap();
@@ -829,6 +963,21 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
         ));
         eprintln!("CI_RUST_BROWSER_REDIRECT_RENDER=PASS");
+    }
+
+    #[test]
+    fn cdp_measurement_requires_exact_protocol_envelope() {
+        let response = json!({"result":{"executionContextId":17}});
+        let decoded: IsolatedWorldReply = decode_cdp_reply(response).unwrap();
+        assert_eq!(decoded.execution_context_id, 17);
+        assert!(matches!(
+            decode_cdp_reply::<IsolatedWorldReply>(json!({"executionContextId":17})),
+            Err(Failure::BrowserProtocolMismatch)
+        ));
+        assert!(matches!(
+            decode_cdp_reply::<IsolatedWorldReply>(json!({"result":{"executionContextId":"17"}})),
+            Err(Failure::BrowserProtocolMismatch)
+        ));
     }
 
     #[test]
