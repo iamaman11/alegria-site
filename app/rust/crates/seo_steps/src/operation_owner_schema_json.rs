@@ -22,6 +22,7 @@ use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
     SubmitManualEditorialDraftInputV1,
 };
+use crate::design_spec::{DesignSpecFailureV1, ValidateDesignSiteSpec};
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
@@ -64,6 +65,9 @@ pub fn execute_seo_steps_pure(
 ) -> Result<Vec<u8>, SeoStepsPureWireError> {
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    if operation == &ValidateDesignSiteSpec::contract().reference {
+        return evaluate::<ValidateDesignSiteSpec>(payload);
     }
     if operation == &ExtractProceduralRules::contract().reference {
         return evaluate_infallible::<ExtractProceduralRules>(payload);
@@ -392,6 +396,13 @@ pub use planning_contracts::operation_owner_schema_json::decode_site_plan_change
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
+        owner_schema::<ValidateDesignSiteSpec>(descriptor::<DesignSpecFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("design.site_spec.failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
         owner_schema::<ExtractProceduralRules>(OwnerDtoDescriptorV3 {
             schema_id: ArtifactTypeId::from("seo_steps.infallible_failure"),
             revision: 1,
@@ -682,9 +693,10 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 16);
+        assert_eq!(schemas.len(), 17);
         for (operation, entry) in &schemas {
             let contract = [
+                ValidateDesignSiteSpec::contract(),
                 ExtractProceduralRules::contract(),
                 NormalizeSerpQueries::contract(),
                 BuildSeoOpportunities::contract(),

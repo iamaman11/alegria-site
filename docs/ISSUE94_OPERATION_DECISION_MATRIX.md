@@ -927,3 +927,14 @@ LOGIN DSN `PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE`; explicitly grant
 only the two new SQL read functions, no table/mutation capability.
 No new tables, services, dependencies or direct MCP SQL path. Migration
 and physical independent Start/read/History tests still require CI proof.
+
+## DES-01 — independent authored design-specification validation
+
+The existing pure SEO owner evaluates a versioned design specification with
+responsive breakpoint order and base coverage, typed opaque sRGB text styles,
+text contrast measurements, unique identities and exact template style references.
+It returns a structured assessment and per-style diagnostics, not rendered-page
+or full accessibility certification. No browser, filesystem, provider or database
+effect; input is independently supplied through the same one-node Temporal path.
+Media inspection and materialization remain proposed in this first linked source
+commit of the Design + Media slice; no manifest may pretend a write took place.
