@@ -116,6 +116,33 @@ pub struct KeywordMetricsEvidenceV1 {
     pub unreturned_keywords: Vec<String>,
 }
 
+/// Locator of the original immutable paid receipt, not a read authorization.
+/// The authenticated owner must reconstruct normalized evidence from the
+/// saved provider bytes and verify both hashes before exposing any rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandArchiveRefV1 {
+    pub admission_id: uuid::Uuid,
+    pub dispatch_execution_key: String,
+    pub raw_bytes: u64,
+    pub normalized_bytes: u64,
+    pub normalized_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordIdeasResultV1 {
+    pub evidence: DemandEvidenceV1,
+    pub archive: DemandArchiveRefV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordMetricsResultV1 {
+    pub evidence: DemandEvidenceV1,
+    pub archive: DemandArchiveRefV1,
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
 )]
@@ -360,7 +387,7 @@ pub struct DiscoverKeywordIdeasV1;
 
 impl Operation for DiscoverKeywordIdeasV1 {
     type Input = KeywordIdeasRequestV1;
-    type Output = KeywordIdeasEvidenceV1;
+    type Output = KeywordIdeasResultV1;
     type Failure = DemandFailureV1;
 
     fn contract() -> OperationContract {
@@ -377,7 +404,7 @@ pub struct QueryKeywordMetricsV1;
 
 impl Operation for QueryKeywordMetricsV1 {
     type Input = KeywordMetricsRequestV1;
-    type Output = KeywordMetricsEvidenceV1;
+    type Output = KeywordMetricsResultV1;
     type Failure = DemandFailureV1;
 
     fn contract() -> OperationContract {

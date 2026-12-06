@@ -10,6 +10,27 @@ ALTER TABLE pipeline.dataforseo_paid_owner_admissions_v2
         CHECK (operation_id IN ('dataforseo.google_organic.search@1',
              'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1'));
 
+-- Raw demand results may contain 20,000 rows and years of monthly history.
+-- The compact typed receipt stays bounded at 512 KiB. Preserve the original
+-- 4 MiB SERP function cap, and widen only the raw result storage constraint.
+-- Resolve the original generated CHECK name by exact single-column identity.
+DO $
+DECLARE v_check NAME;
+BEGIN
+    SELECT c.conname INTO STRICT v_check
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid=c.conrelid
+        AND c.conkey=ARRAY[a.attnum]::smallint[]
+     WHERE c.conrelid='pipeline.dataforseo_paid_owner_receipts_v2'::regclass
+       AND c.contype='c' AND a.attname='provider_result_raw_bytes';
+    EXECUTE format('ALTER TABLE pipeline.dataforseo_paid_owner_receipts_v2 DROP CONSTRAINT %I',
+                   v_check);
+END;
+$;
+ALTER TABLE pipeline.dataforseo_paid_owner_receipts_v2
+    ADD CONSTRAINT paid_provider_result_bytes_bound
+        CHECK (octet_length(provider_result_raw_bytes) BETWEEN 1 AND 134217728);
+
 CREATE OR REPLACE FUNCTION pipeline.guard_dataforseo_paid_owner_admission_v2()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
@@ -235,7 +256,9 @@ BEGIN
        OR a.command_sha256<>encode(public.digest(p_command_bytes,'sha256'),'hex')
        OR p_actual_cost_micros IS NULL
        OR p_actual_cost_micros NOT BETWEEN 0 AND a.max_cost_usd_micros
-       OR octet_length(p_provider_result_raw_bytes) NOT BETWEEN 1 AND 4194304
+       OR octet_length(p_provider_result_raw_bytes) NOT BETWEEN 1 AND
+            CASE WHEN a.operation_id='dataforseo.google_organic.search@1'
+                 THEN 4194304 ELSE 134217728 END
        OR octet_length(p_output_bytes) NOT BETWEEN 1 AND 524288
        OR octet_length(p_receipt_bytes) NOT BETWEEN 1 AND 524288
        OR NOT EXISTS (SELECT 1 FROM pipeline.dataforseo_paid_owner_attempts_v2 at

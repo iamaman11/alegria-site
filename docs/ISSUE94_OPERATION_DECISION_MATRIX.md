@@ -126,6 +126,21 @@ https://dataforseo.com/pricing/keywords-data/google-ads
 https://docs.dataforseo.com/v3/keywords_data/google_ads/keywords_for_keywords/task_get/
 https://docs.dataforseo.com/v3/keywords_data/google_ads/search_volume/task_get/
 
+## Demand immutable result transport · 06.12.2026
+
+Shared paid runtime executes the same committed claim / record POST / GET /
+confirm / reconstruct sequence for SERP and Demand. Both use the same fixed
+HTTPS client. Demand's compiled operation output is now a compact typed
+result with the immutable admission/dispatch locator, exact raw and normalized
+byte lengths and BLAKE3 hashes. Full result remains in the existing SQL
+receipt raw bytes and is reproducible with the checked codec. No raw bulk
+payload in History. Raw storage cap 128 MiB applies only to Demand;
+SERP remains at 4 MiB, small receipts at 512 KiB. No new table or privilege.
+The locator is not a read authorization; authorized paged readback still
+requires an exact owner entrypoint. Standard policy requires actual provider
+availability/verified tariff; the native operator, worker routing, live
+mode and release export are not yet enabled. No paid calls.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

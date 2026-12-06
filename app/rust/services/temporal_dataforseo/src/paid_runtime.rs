@@ -9,6 +9,8 @@ use dataforseo_contracts::{
     verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchV1, OUTPUT_PORT,
 };
+use dataforseo_contracts::demand::DemandPeriodV1;
+use dataforseo_contracts::demand_wire::{DemandRead, DemandTaskRequest};
 use operation_protocol::{AdmittedArtifactV1, Operation, OwnerInvocationV1, OwnerResultV1, PortId};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -119,13 +121,123 @@ fn result_from_provider(
     Ok((result, cost))
 }
 
-fn verify_evidence(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+enum PaidQuery<'a> {
+    Serp(&'a DataForSeoGoogleOrganicSearchInputV1),
+    Demand(&'a DemandTaskRequest),
+}
+
+enum PreparedQuery<'a> {
+    Serp(PreparedStandardPost<'a>),
+    Demand {
+        request: &'a DemandTaskRequest,
+        quote: u64,
+    },
+}
+
+impl<'a> PaidQuery<'a> {
+    fn cap(&self) -> u64 {
+        match self {
+            Self::Serp(input) => input.max_cost_usd_micros,
+            Self::Demand(request) => request.max_cost_usd_micros(),
+        }
+    }
+
+    fn prepare(
+        &self,
+        tariff: StandardTariff,
+        demand_quote: Option<(&DemandPeriodV1, u64)>,
+    ) -> Result<PreparedQuery<'a>, PaidFailure> {
+        match self {
+            Self::Serp(input) => PreparedStandardPost::prepare(input, tariff)
+                .map(PreparedQuery::Serp)
+                .map_err(|_| PaidFailure::BudgetDenied),
+            Self::Demand(request) => {
+                let (available, quote) = demand_quote.ok_or(PaidFailure::BudgetDenied)?;
+                request
+                    .authorize_quote(available, quote)
+                    .map_err(|_| PaidFailure::BudgetDenied)?;
+                Ok(PreparedQuery::Demand { request, quote })
+            }
+        }
+    }
+
+    fn parse_post(&self, raw: &[u8]) -> Result<PostedTask, PaidFailure> {
+        match self {
+            Self::Serp(input) => {
+                parse_post_receipt(raw, input).map_err(|_| PaidFailure::EvidenceInvalid)
+            }
+            Self::Demand(request) => {
+                let receipt = request
+                    .parse_post(raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                Ok(PostedTask {
+                    task_id: receipt.task_id().to_string(),
+                    raw_bytes: raw.to_vec(),
+                    reported_cost_usd_micros: receipt.cost_usd_micros(),
+                })
+            }
+        }
+    }
+
+    fn complete(
+        &self,
+        admission: Uuid,
+        dispatch: &str,
+        post: &PostedTask,
+        raw: &[u8],
+    ) -> Result<Option<(OwnerResultV1, i64)>, PaidFailure> {
+        match self {
+            Self::Serp(input) => match parse_get_response(raw, &post.task_id, input)
+                .map_err(|_| PaidFailure::EvidenceInvalid)?
+            {
+                TaskRead::Pending => Ok(None),
+                TaskRead::Completed(complete) => {
+                    result_from_provider(input, dispatch, post, &complete).map(Some)
+                }
+            },
+            Self::Demand(request) => {
+                let receipt = request
+                    .parse_post(&post.raw_bytes)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let result = request
+                    .parse_get(&receipt, raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let DemandRead::Completed(output) = result else {
+                    return Ok(None);
+                };
+                let (payload, cost) = output
+                    .archive_payload(admission, dispatch, raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let port = PortId::from("output");
+                let result = OwnerResultV1 {
+                    dispatch_execution_key: dispatch.to_owned(),
+                    outputs: BTreeMap::from([(
+                        port.clone(),
+                        AdmittedArtifactV1 {
+                            schema: request.contract().outputs[&port].clone(),
+                            scope: request.scope().clone(),
+                            provenance: format!("dataforseo:paid-demand:{dispatch}"),
+                            payload: payload.clone(),
+                        },
+                    )]),
+                    receipt_bytes: payload,
+                };
+                Ok(Some((
+                    result,
+                    i64::try_from(cost).map_err(|_| PaidFailure::EvidenceInvalid)?,
+                )))
+            }
+        }
+    }
+}
+
+fn verify_paid_evidence(
+    query: &PaidQuery<'_>,
+    admission: Uuid,
     dispatch_key: &str,
     evidence: StoredEvidence,
 ) -> Result<VerifiedEvidence, PaidFailure> {
-    let post =
-        parse_post_receipt(&evidence.post_raw, input).map_err(|_| PaidFailure::EvidenceInvalid)?;
+    let post = query.parse_post(&evidence.post_raw)?;
     if post.task_id != evidence.task_id
         || i64::try_from(post.reported_cost_usd_micros).ok() != Some(evidence.post_cost)
     {
@@ -139,13 +251,9 @@ fn verify_evidence(
     ) {
         (None, None, None, None) => Ok(VerifiedEvidence::Posted(post)),
         (Some(raw), Some(output), Some(receipt), Some(cost)) => {
-            let TaskRead::Completed(complete) = parse_get_response(&raw, &post.task_id, input)
-                .map_err(|_| PaidFailure::EvidenceInvalid)?
-            else {
-                return Err(PaidFailure::EvidenceInvalid);
-            };
-            let (result, reconstructed_cost) =
-                result_from_provider(input, dispatch_key, &post, &complete)?;
+            let (result, reconstructed_cost) = query
+                .complete(admission, dispatch_key, &post, &raw)?
+                .ok_or(PaidFailure::EvidenceInvalid)?;
             if reconstructed_cost != cost
                 || result.receipt_bytes != output
                 || serde_json::to_vec(&result).map_err(|_| PaidFailure::EvidenceInvalid)? != receipt
@@ -156,6 +264,15 @@ fn verify_evidence(
         }
         _ => Err(PaidFailure::EvidenceInvalid),
     }
+}
+
+#[cfg(test)]
+fn verify_evidence(
+    input: &DataForSeoGoogleOrganicSearchInputV1,
+    dispatch_key: &str,
+    evidence: StoredEvidence,
+) -> Result<VerifiedEvidence, PaidFailure> {
+    verify_paid_evidence(&PaidQuery::Serp(input), Uuid::nil(), dispatch_key, evidence)
 }
 
 pub(super) struct PaidRuntime {
@@ -177,7 +294,7 @@ impl PaidRuntime {
         &self,
         admission: Uuid,
         invocation: &OwnerInvocationV1,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        query: &PaidQuery<'_>,
     ) -> Result<Option<VerifiedEvidence>, PaidFailure> {
         let row = sqlx::query_as::<_, StoredEvidence>(
             "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)",
@@ -188,8 +305,10 @@ impl PaidRuntime {
         .fetch_optional(&self.pool)
         .await
         .map_err(paid_failure_from_sql)?;
-        row.map(|row| verify_evidence(input, &invocation.checked_dispatch.execution_key, row))
-            .transpose()
+        row.map(|row| {
+            verify_paid_evidence(query, admission, &invocation.checked_dispatch.execution_key, row)
+        })
+        .transpose()
     }
 
     async fn begin(
@@ -221,33 +340,62 @@ impl PaidRuntime {
     ) -> Result<OwnerResultV1, PaidFailure> {
         let input = verify_dataforseo_owner_invocation(invocation)
             .map_err(|_| PaidFailure::AdmissionDenied)?;
+        self.execute_query(admission, invocation, PaidQuery::Serp(&input), None)
+            .await
+    }
+
+    // The operator and Temporal adapter must still verify the real History
+    // and exact independently issued admission. No demand route is exported yet.
+    pub(super) async fn execute_demand(
+        &self,
+        admission: Uuid,
+        invocation: &OwnerInvocationV1,
+        available: &DemandPeriodV1,
+        quote: u64,
+    ) -> Result<OwnerResultV1, PaidFailure> {
+        let request = DemandTaskRequest::from_invocation(invocation)
+            .map_err(|_| PaidFailure::AdmissionDenied)?;
+        self.execute_query(
+            admission,
+            invocation,
+            PaidQuery::Demand(&request),
+            Some((available, quote)),
+        )
+        .await
+    }
+
+    async fn execute_query(
+        &self,
+        admission: Uuid,
+        invocation: &OwnerInvocationV1,
+        query: PaidQuery<'_>,
+        demand_quote: Option<(&DemandPeriodV1, u64)>,
+    ) -> Result<OwnerResultV1, PaidFailure> {
         // Read old evidence before quoting a NEW POST. Changing a tariff
         // cannot invalidate an already confirmed result or require a resend.
-        if let Some(evidence) = self.evidence(admission, invocation, &input).await? {
-            return self.resume(admission, invocation, &input, evidence).await;
+        if let Some(evidence) = self.evidence(admission, invocation, &query).await? {
+            return self.resume(admission, invocation, &query, evidence).await;
         }
-        let prepared = PreparedStandardPost::prepare(&input, self.tariff)
-            .map_err(|_| PaidFailure::BudgetDenied)?;
-        match self
-            .begin(admission, invocation, input.max_cost_usd_micros)
-            .await?
-        {
+        let prepared = query.prepare(self.tariff, demand_quote)?;
+        match self.begin(admission, invocation, query.cap()).await? {
             Claim::Unknown => Err(PaidFailure::OutcomeUnknown),
             Claim::Posted | Claim::Confirmed => {
                 let evidence = self
-                    .evidence(admission, invocation, &input)
+                    .evidence(admission, invocation, &query)
                     .await?
                     .ok_or(PaidFailure::EvidenceInvalid)?;
-                self.resume(admission, invocation, &input, evidence).await
+                self.resume(admission, invocation, &query, evidence).await
             }
             Claim::Started => {
                 // Only this committed state grants one POST. No retry loop
                 // and no fixture substitution if the response is ambiguous.
-                let post = self
-                    .provider
-                    .post_once(&prepared)
-                    .await
-                    .map_err(|_| PaidFailure::OutcomeUnknown)?;
+                let post = match prepared {
+                    PreparedQuery::Serp(prepared) => self.provider.post_once(&prepared).await,
+                    PreparedQuery::Demand { request, quote } => {
+                        self.provider.post_demand_once(request, quote).await
+                    }
+                }
+                .map_err(|_| PaidFailure::OutcomeUnknown)?;
                 let recorded: bool = sqlx::query_scalar(
                     "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)",
                 )
@@ -269,7 +417,7 @@ impl PaidRuntime {
                 self.resume(
                     admission,
                     invocation,
-                    &input,
+                    &query,
                     VerifiedEvidence::Posted(post),
                 )
                 .await
@@ -281,7 +429,7 @@ impl PaidRuntime {
         &self,
         admission: Uuid,
         invocation: &OwnerInvocationV1,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        query: &PaidQuery<'_>,
         evidence: VerifiedEvidence,
     ) -> Result<OwnerResultV1, PaidFailure> {
         let post = match evidence {
@@ -290,17 +438,29 @@ impl PaidRuntime {
         };
         // GET is the documented non-billed continuation of an already
         // posted task. A pending result is explicit, never a fake receipt.
-        let complete = match self.provider.get_posted(&post.task_id, input).await {
-            Ok(TaskRead::Completed(complete)) => complete,
-            Ok(TaskRead::Pending) => return Err(PaidFailure::Pending),
+        let raw = match query {
+            PaidQuery::Serp(input) => match self.provider.get_posted(&post.task_id, input).await {
+                Ok(TaskRead::Completed(complete)) => Ok(complete.raw_bytes),
+                Ok(TaskRead::Pending) => return Err(PaidFailure::Pending),
+                Err(error) => Err(error),
+            },
+            PaidQuery::Demand(request) => self.provider.get_demand_posted(request, &post).await,
+        };
+        let raw = match raw {
+            Ok(raw) => raw,
             Err(error) if super::retryable_posted_get(&error) => {
-                return Err(PaidFailure::ReadUnavailable)
+                return Err(PaidFailure::ReadUnavailable);
             }
             Err(_) => return Err(PaidFailure::EvidenceInvalid),
         };
         let dispatch = &invocation.checked_dispatch.execution_key;
-        let (result, cost) = result_from_provider(input, dispatch, &post, &complete)?;
+        let (result, cost) = query
+            .complete(admission, dispatch, &post, &raw)?
+            .ok_or(PaidFailure::Pending)?;
         let encoded = serde_json::to_vec(&result).map_err(|_| PaidFailure::EvidenceInvalid)?;
+        if encoded.len() > MAX_LEDGER_RECEIPT_BYTES {
+            return Err(PaidFailure::EvidenceInvalid);
+        }
         let confirmed = sqlx::query_scalar::<_, bool>(
             "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)",
         )
@@ -308,7 +468,7 @@ impl PaidRuntime {
         .bind(&invocation.command_bytes)
         .bind(dispatch)
         .bind(&post.task_id)
-        .bind(&complete.raw_bytes)
+        .bind(&raw)
         .bind(&result.receipt_bytes)
         .bind(&encoded)
         .bind(cost)
@@ -320,7 +480,7 @@ impl PaidRuntime {
         // A lost response or competing GET may already have finalized the
         // receipt. Read and reconstruct it; do not make a new provider call.
         if let Some(VerifiedEvidence::Confirmed(saved)) =
-            self.evidence(admission, invocation, input).await?
+            self.evidence(admission, invocation, query).await?
         {
             return Ok(saved);
         }

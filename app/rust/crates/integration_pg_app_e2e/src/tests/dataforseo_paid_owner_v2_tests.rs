@@ -268,27 +268,25 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             parent_workflow_id,parent_workflow_run_id,child_workflow_id,
             child_workflow_run_id,child_started_event_id,parent_sha256,child_sha256,
             command_sha256,command_hash,input_hash,command_bytes,
-            max_cost_usd_micros,expires_at)
+            max_cost_usd_micros,expires_at,operation_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
              17,$13,$14,encode(public.digest($15,'sha256'),'hex'),$16,$17,$15,
-             $18,clock_timestamp()+interval '3 minutes')";
+             $18,clock_timestamp()+interval '3 minutes',$19)";
     assert!(sqlx::query(insert_paid)
         .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
         .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
         .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
         .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
         .bind(&command_hash).bind(&input_hash).bind(30000_i64)
+        .bind("dataforseo.google_organic.search@1")
         .execute(&issuer_pg).await.is_err(),
         "one-step two-cent budget rejects a three-cent paid effect");
     // The SQL ledger now supports three actions but a SERP grant cannot be
     // relabeled as either demand operation. Test before the valid insertion.
-    let wrong_action=insert_paid.replace("max_cost_usd_micros,expires_at)",
-        "max_cost_usd_micros,expires_at,operation_id)")
-        .replace("interval '3 minutes')","interval '3 minutes',$19)");
     for operation in ["dataforseo.keyword_ideas.discover@1",
                       "dataforseo.keyword_metrics.query@1",
                       "dataforseo.google_organic.search@2"] {
-        assert!(sqlx::query(&wrong_action)
+        assert!(sqlx::query(insert_paid)
             .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
             .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
             .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
@@ -303,6 +301,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
         .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
         .bind(&command_hash).bind(&input_hash).bind(20000_i64)
+        .bind("dataforseo.google_organic.search@1")
         .execute(&issuer_pg).await.expect("paid issuer requires exact user budget and History");
     let locate=||sqlx::query_scalar::<_,Option<Uuid>>(
         "SELECT pipeline.lookup_dataforseo_paid_owner_admission_v2(

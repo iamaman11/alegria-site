@@ -14,6 +14,7 @@ use dataforseo_contracts::{
     DataForSeoGoogleOrganicSearchOutputV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
     SCHEMA_REVISION,
 };
+use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
 use reqwest::{Client, Url};
 use serde::Serialize;
 #[cfg(test)]
@@ -463,16 +464,8 @@ impl LiveDataForSeoHttp {
         &self,
         prepared: &PreparedStandardPost<'_>,
     ) -> Result<PostedTask> {
-        let url = self.origin.join(POST_PATH)?;
-        let response = self
-            .client
-            .post(url)
-            .basic_auth(&self.credentials.login, Some(&self.credentials.password))
-            .json(&[&prepared.wire])
-            .send()
-            .await?
-            .error_for_status()?;
-        let bytes = read_bounded(response, MAX_POST_BYTES).await?;
+        let body = serde_json::to_vec(&[&prepared.wire])?;
+        let bytes = self.post_bytes(POST_PATH, body).await?;
         let posted = parse_post_receipt(&bytes, prepared.input)?;
         ensure!(
             posted.reported_cost_usd_micros <= prepared.maximum_quoted_cost_usd_micros,
@@ -488,16 +481,70 @@ impl LiveDataForSeoHttp {
         input: &DataForSeoGoogleOrganicSearchInputV1,
     ) -> Result<TaskRead> {
         ensure!(valid_task_id(task_id), "invalid saved provider task ID");
-        let url = self.origin.join(&format!("{GET_PATH}{task_id}"))?;
+        let bytes = self
+            .get_bytes(&format!("{GET_PATH}{task_id}"), MAX_GET_BYTES)
+            .await?;
+        parse_get_response(&bytes, task_id, input)
+    }
+
+    // Only the shared runtime may call these after the committed paid claim.
+    pub(super) async fn post_demand_once(
+        &self,
+        request: &DemandTaskRequest,
+        quote: u64,
+    ) -> Result<PostedTask> {
+        let raw_bytes = self
+            .post_bytes(request.post_path(), request.post_body()?)
+            .await?;
+        let receipt = request.parse_post(&raw_bytes)?;
+        ensure!(
+            receipt.cost_usd_micros() <= quote,
+            "DataForSEO demand charge exceeds verified tariff quote"
+        );
+        Ok(PostedTask {
+            task_id: receipt.task_id().to_string(),
+            raw_bytes,
+            reported_cost_usd_micros: receipt.cost_usd_micros(),
+        })
+    }
+
+    pub(super) async fn get_demand_posted(
+        &self,
+        request: &DemandTaskRequest,
+        post: &PostedTask,
+    ) -> Result<Vec<u8>> {
+        let receipt = request.parse_post(&post.raw_bytes)?;
+        ensure!(
+            receipt.task_id().to_string() == post.task_id
+                && receipt.cost_usd_micros() == post.reported_cost_usd_micros,
+            "DataForSEO demand POST evidence mismatch"
+        );
+        let path = request.get_path(&receipt)?;
+        self.get_bytes(&path, MAX_DEMAND_RAW_BYTES).await
+    }
+
+    async fn post_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
         let response = self
             .client
-            .get(url)
+            .post(self.origin.join(path)?)
+            .basic_auth(&self.credentials.login, Some(&self.credentials.password))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await?
+            .error_for_status()?;
+        read_bounded(response, MAX_POST_BYTES).await
+    }
+
+    async fn get_bytes(&self, path: &str, cap: usize) -> Result<Vec<u8>> {
+        let response = self
+            .client
+            .get(self.origin.join(path)?)
             .basic_auth(&self.credentials.login, Some(&self.credentials.password))
             .send()
             .await?
             .error_for_status()?;
-        let bytes = read_bounded(response, MAX_GET_BYTES).await?;
-        parse_get_response(&bytes, task_id, input)
+        read_bounded(response, cap).await
     }
 }
 

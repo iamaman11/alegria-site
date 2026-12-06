@@ -265,7 +265,70 @@ pub fn validate_demand_owner_request(
     OwnerValidationResultV1::accepted(request).map_err(|_| DemandFailureV1::InvalidOwnerValidation)
 }
 
+impl DemandOutput {
+    /// Build the compact result only from fully checked provider evidence.
+    /// Full normalized rows are reproducible from the immutable raw receipt;
+    /// they never need to be copied into a Temporal payload.
+    pub fn archive_payload(
+        &self,
+        admission_id: Uuid,
+        dispatch_key: &str,
+        raw: &[u8],
+    ) -> Result<(Vec<u8>, u64), DemandFailureV1> {
+        let (evidence, normalized) = match self {
+            Self::Ideas(output) => (&output.evidence, serde_json::to_vec(output)),
+            Self::Metrics(output) => (&output.evidence, serde_json::to_vec(output)),
+        };
+        let normalized = normalized.map_err(|_| DemandFailureV1::Encoding)?;
+        if admission_id.is_nil()
+            || dispatch_key.len() != 64
+            || !dispatch_key
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || raw.is_empty()
+            || raw.len() > MAX_DEMAND_RAW_BYTES
+            || evidence.provider_response_hash != blake3::hash(raw).to_hex().to_string()
+        {
+            return Err(DemandFailureV1::Evidence);
+        }
+        let archive = DemandArchiveRefV1 {
+            admission_id,
+            dispatch_execution_key: dispatch_key.to_owned(),
+            raw_bytes: raw.len() as u64,
+            normalized_bytes: normalized.len() as u64,
+            normalized_hash: blake3::hash(&normalized).to_hex().to_string(),
+        };
+        let payload = match self {
+            Self::Ideas(_) => serde_json::to_vec(&KeywordIdeasResultV1 {
+                evidence: evidence.clone(),
+                archive,
+            }),
+            Self::Metrics(_) => serde_json::to_vec(&KeywordMetricsResultV1 {
+                evidence: evidence.clone(),
+                archive,
+            }),
+        }
+        .map_err(|_| DemandFailureV1::Encoding)?;
+        Ok((payload, evidence.provider_reported_cost_usd_micros))
+    }
+}
+
 impl DemandTaskRequest {
+    pub fn max_cost_usd_micros(&self) -> u64 {
+        self.request.target().max_cost_usd_micros
+    }
+
+    pub fn scope(&self) -> &RunScope {
+        &self.request.target().scope
+    }
+
+    pub fn contract(&self) -> crate::OperationContract {
+        match &self.request {
+            Request::Ideas(_) => DiscoverKeywordIdeasV1::contract(),
+            Request::Metrics(_) => QueryKeywordMetricsV1::contract(),
+        }
+    }
+
     /// Decode from checked, externally bound command bytes. The Activity
     /// still must establish SQL/History admission before it may send a POST.
     pub fn from_invocation(invocation: &OwnerInvocationV1) -> Result<Self, DemandFailureV1> {
@@ -627,6 +690,25 @@ mod tests {
         else {
             panic!("expected completion");
         };
+        let raw = bytes(&complete);
+        let admission = Uuid::parse_str(TASK).unwrap();
+        let (payload, cost) = output
+            .archive_payload(admission, &"a".repeat(64), &raw)
+            .unwrap();
+        let reference: KeywordMetricsResultV1 = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(cost, 60_000);
+        assert_eq!(reference.archive.admission_id, admission);
+        assert_eq!(reference.archive.raw_bytes, raw.len() as u64);
+        assert!(output
+            .archive_payload(admission, &"a".repeat(64), b"forged")
+            .is_err());
+        assert_eq!(
+            output
+                .archive_payload(admission, &"a".repeat(64), &raw)
+                .unwrap()
+                .0,
+            payload
+        );
         let DemandOutput::Metrics(output) = *output else {
             panic!("expected metrics");
         };
