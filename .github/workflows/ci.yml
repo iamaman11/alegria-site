@@ -2463,10 +2463,21 @@ jobs:
                 sentinel.listen(0, '127.0.0.1', resolve);
               });
               try {
+                const target = 'http://127.0.0.1:' + sentinel.address().port + '/probe';
+                // Positive control proves the local sentinel is reachable
+                // independently of Chromium. Top-level navigation is not
+                // subject to cross-origin fetch restrictions.
+                const control = await fetch(target, {headers:{connection:'close'}});
+                assert.equal(control.status, 200);
+                assert.equal(await control.text(), 'unexpected browser egress');
+                assert.equal(connections, 1);
+                connections = 0;
                 const dynamic = await browser.newPage({offline:false, javaScriptEnabled:true});
                 try {
+                  await assert.rejects(dynamic.goto(target, {timeout:5000}), /net::ERR_/);
+                  assert.equal(connections, 0);
+                  await dynamic.goto('about:blank');
                   await dynamic.setContent('<main id="state">initial</main>');
-                  const target = 'http://127.0.0.1:' + sentinel.address().port + '/probe';
                   const result = await dynamic.evaluate(async url => {
                     document.querySelector('#state').textContent = 'executed';
                     try {
