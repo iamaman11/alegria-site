@@ -48,6 +48,18 @@ struct ConsoleEvent {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ExceptionEvent {
+    exception_details: ExceptionIdentity,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExceptionIdentity {
+    exception_id: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FailedRequest {
     request_id: String,
 }
@@ -151,9 +163,6 @@ impl Metrics {
 pub(super) struct LabMeasurement {
     pub(super) largest_contentful_paint_ms: Option<u64>,
     pub(super) cumulative_layout_shift_millionths: u64,
-    // Production scripts remain disabled. Only the controlled fixture
-    // currently uses the script console count.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) console_error_count: u32,
     pub(super) request_failure_count: u32,
 }
@@ -217,6 +226,25 @@ impl Collector {
                             .checked_add(1)
                             .ok_or(Failure::BrowserProtocolMismatch)?;
                     }
+                    Ok(())
+                });
+                Ok(())
+            }
+        });
+        let exception = collector.clone();
+        session.on("Runtime.exceptionThrown", move |params| {
+            let exception = exception.clone();
+            async move {
+                exception.apply(|metrics| {
+                    let event: ExceptionEvent = serde_json::from_value(params)
+                        .map_err(|_| Failure::BrowserProtocolMismatch)?;
+                    if event.exception_details.exception_id == 0 {
+                        return Err(Failure::BrowserProtocolMismatch);
+                    }
+                    metrics.console_errors = metrics
+                        .console_errors
+                        .checked_add(1)
+                        .ok_or(Failure::BrowserProtocolMismatch)?;
                     Ok(())
                 });
                 Ok(())

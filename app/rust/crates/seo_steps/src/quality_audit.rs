@@ -363,6 +363,7 @@ pub enum BrowserIssueV1 {
     NetworkUnmeasured,
     RequestFailures,
     StaticResourcesIncomplete,
+    DynamicResourcesIncomplete,
     ImageAltUnmeasured,
     ImagesMissingAlt,
 }
@@ -430,6 +431,39 @@ impl OwnerPureOperation for AuditBrowserQuality {
                 return Err(QualityFailureV1::InvalidObservation);
             }
         }
+        let dynamic_hash = match &observation.source {
+            BrowserObservationSourceV1::OfflineDynamicSnapshot { content_hash } => {
+                if observation.http_status.is_some() {
+                    return Err(QualityFailureV1::InvalidObservation);
+                }
+                Some(content_hash)
+            }
+            BrowserObservationSourceV1::LiveDynamicPage {
+                content_hash,
+                requested_url,
+                ..
+            } => {
+                web_url(requested_url)?;
+                if observation.http_status.is_none() {
+                    return Err(QualityFailureV1::InvalidObservation);
+                }
+                Some(content_hash)
+            }
+            _ => None,
+        };
+        if let Some(hash) = dynamic_hash {
+            if hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || observation.console_error_count.is_none()
+                || observation.request_failure_count.is_none()
+                || (observation.cumulative_layout_shift_millionths.is_some()
+                    && observation.largest_contentful_paint_ms.is_none())
+            {
+                return Err(QualityFailureV1::InvalidObservation);
+            }
+        }
         if observation.viewport_width_css_px == 0
             || observation.viewport_height_css_px == 0
             || observation.document_client_width_css_px == Some(0)
@@ -443,6 +477,8 @@ impl OwnerPureOperation for AuditBrowserQuality {
             &observation.source,
             BrowserObservationSourceV1::OfflineSnapshot { .. }
                 | BrowserObservationSourceV1::LiveStaticPage { .. }
+                | BrowserObservationSourceV1::OfflineDynamicSnapshot { .. }
+                | BrowserObservationSourceV1::LiveDynamicPage { .. }
         ) {
             issues.push(Issue::MediatedRenderOnly);
         }
@@ -458,6 +494,20 @@ impl OwnerPureOperation for AuditBrowserQuality {
                 || *failed_resources > 0
             {
                 issues.push(Issue::StaticResourcesIncomplete);
+            }
+        }
+        if let BrowserObservationSourceV1::LiveDynamicPage {
+            blocked_resources,
+            redirected_resources_not_rendered,
+            failed_resources,
+            ..
+        } = &observation.source
+        {
+            if *blocked_resources > 0
+                || *redirected_resources_not_rendered > 0
+                || *failed_resources > 0
+            {
+                issues.push(Issue::DynamicResourcesIncomplete);
             }
         }
         match observation.http_status {
@@ -619,6 +669,38 @@ mod tests {
             .issues
             .contains(&BrowserIssueV1::LargestContentfulPaintUnmeasured));
         input.observation.console_error_count = Some(0);
+        assert_eq!(
+            AuditBrowserQuality::evaluate(&input),
+            Err(QualityFailureV1::InvalidObservation)
+        );
+    }
+
+    #[test]
+    fn dynamic_audit_requires_real_error_observation_and_keeps_mediated_scope() {
+        let mut input = BrowserAuditInputV1 {
+            observation: BrowserObservationV1 {
+                source: BrowserObservationSourceV1::OfflineDynamicSnapshot {
+                    content_hash: "a".repeat(64),
+                },
+                url: "https://example.test/".into(),
+                viewport_width_css_px: 360,
+                viewport_height_css_px: 800,
+                document_scroll_width_css_px: Some(360),
+                document_client_width_css_px: Some(360),
+                http_status: None,
+                dom_content_loaded_ms: Some(12),
+                load_event_ms: Some(24),
+                largest_contentful_paint_ms: None,
+                cumulative_layout_shift_millionths: None,
+                console_error_count: Some(1),
+                request_failure_count: Some(0),
+                images_missing_alt: Some(0),
+            },
+        };
+        let report = AuditBrowserQuality::evaluate(&input).unwrap();
+        assert!(report.issues.contains(&BrowserIssueV1::MediatedRenderOnly));
+        assert!(report.issues.contains(&BrowserIssueV1::ConsoleErrors));
+        input.observation.console_error_count = None;
         assert_eq!(
             AuditBrowserQuality::evaluate(&input),
             Err(QualityFailureV1::InvalidObservation)

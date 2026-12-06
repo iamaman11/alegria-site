@@ -15,9 +15,24 @@ pub enum BrowserObservationSourceV1 {
     OfflineSnapshot {
         content_hash: String,
     },
+    /// Exact supplied HTML rendered with scripts, no external resources.
+    OfflineDynamicSnapshot {
+        content_hash: String,
+    },
     /// A current, independently fetched document rendered in an offline,
     /// script-disabled browser with mediated GETs for static resources.
     LiveStaticPage {
+        requested_url: String,
+        content_hash: String,
+        validated_redirects: u8,
+        loaded_resources: u32,
+        blocked_resources: u32,
+        redirected_resources_not_rendered: u32,
+        failed_resources: u32,
+    },
+    /// Bounded script-enabled render with mediated GETs only. Not a normal
+    /// online session, field CWV, or proof of arbitrary application behavior.
+    LiveDynamicPage {
         requested_url: String,
         content_hash: String,
         validated_redirects: u8,
@@ -40,8 +55,8 @@ pub struct BrowserObservationV1 {
     pub document_scroll_width_css_px: Option<u32>,
     pub document_client_width_css_px: Option<u32>,
     pub http_status: Option<u16>,
-    /// Navigation timing to DOMContentLoaded start. For OfflineSnapshot and
-    /// LiveStaticPage this is the mediated render, not live navigation latency.
+    /// Navigation timing to DOMContentLoaded start. Owner-mediated modes
+    /// measure the bounded render, not end-to-end live navigation latency.
     pub dom_content_loaded_ms: Option<u64>,
     /// Navigation timing to load event start, with the same source semantics.
     pub load_event_ms: Option<u64>,
@@ -51,7 +66,8 @@ pub struct BrowserObservationV1 {
     /// Maximum main-frame session window observed by sampling time. Mediated
     /// modes report it only after an observed paint, not as a fabricated zero.
     pub cumulative_layout_shift_millionths: Option<u64>,
-    /// Script console errors. None when site scripts were not executed.
+    /// Console error calls and uncaught script exceptions observed in the
+    /// sampled main target. None when site scripts were not enabled.
     pub console_error_count: Option<u32>,
     /// Observed failed browser requests, including deliberately denied
     /// resources, in the bounded render; not origin server availability.
@@ -72,6 +88,24 @@ pub enum BrowserObserveSourceV1 {
     LiveStaticPage {
         request: WebFetchRequestV1,
     },
+    OfflineDynamicSnapshot {
+        url: String,
+        html: String,
+        content_hash: String,
+    },
+    LiveDynamicPage {
+        request: WebFetchRequestV1,
+    },
+}
+
+impl BrowserObserveSourceV1 {
+    /// Requested mode only; this never grants execution or egress authority.
+    pub fn requests_scripts(&self) -> bool {
+        matches!(
+            self,
+            Self::OfflineDynamicSnapshot { .. } | Self::LiveDynamicPage { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -127,6 +161,11 @@ impl BrowserObserveRequestV1 {
                 url,
                 html,
                 content_hash,
+            }
+            | BrowserObserveSourceV1::OfflineDynamicSnapshot {
+                url,
+                html,
+                content_hash,
             } => {
                 let url = Url::parse(url).map_err(|_| Failure::InvalidInput)?;
                 if !matches!(url.scheme(), "http" | "https")
@@ -141,7 +180,8 @@ impl BrowserObserveRequestV1 {
                     return Err(Failure::ContentMismatch);
                 }
             }
-            BrowserObserveSourceV1::LiveStaticPage { request } => {
+            BrowserObserveSourceV1::LiveStaticPage { request }
+            | BrowserObserveSourceV1::LiveDynamicPage { request } => {
                 web_fetch_contracts::validate_static_web_fetch_request_v1(request)
                     .map_err(|_| Failure::InvalidInput)?;
             }
@@ -216,6 +256,13 @@ mod tests {
             viewport_height_css_px: 800,
         };
         input.validate().unwrap();
+        let mut dynamic = input.clone();
+        dynamic.source = BrowserObserveSourceV1::LiveDynamicPage {
+            request: request.clone(),
+        };
+        assert!(dynamic.source.requests_scripts());
+        dynamic.validate().unwrap();
+        assert!(!input.source.requests_scripts());
         let authority = BrowserEgressAuthorityV1 {
             allowed_hosts: request.allowed_hosts.clone(),
             max_response_bytes: 4096,

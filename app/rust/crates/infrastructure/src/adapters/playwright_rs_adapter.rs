@@ -1,6 +1,6 @@
-//! Native Playwright render of supplied or freshly acquired static HTML.
-//! All browser network requests are blocked or fulfilled by the admitted GET transport.
-//! Script execution and direct browser egress are not enabled.
+//! Native Playwright render of supplied or freshly acquired HTML.
+//! Browser requests are blocked or fulfilled by the admitted GET transport.
+//! Scripts require independently verified native isolation; no direct egress.
 pub use playwright_rs as playwright;
 
 use std::collections::{HashMap, VecDeque};
@@ -33,12 +33,12 @@ const CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inli
 const LIVE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
 const BROWSER_DEADLINE: Duration = Duration::from_secs(30);
 
-// Script admission is deliberately independent of caller HTML and URLs.
-// Until a deployed OS isolation proof exists, the only script-enabled mode
-// is a compile-time fixture, using captured test resources rather than HTTPS.
+// A requested script mode is not permission. The native owner establishes
+// the kernel admission before acquiring content or constructing Dynamic.
 #[derive(Clone, Copy)]
 enum RenderMode {
     Static,
+    Dynamic,
     #[cfg(test)]
     ScriptFixture,
 }
@@ -47,15 +47,19 @@ impl RenderMode {
     fn scripts_enabled(self) -> bool {
         match self {
             Self::Static => false,
+            Self::Dynamic => true,
             #[cfg(test)]
             Self::ScriptFixture => true,
         }
     }
 
     fn content_security_policy(self, has_resources: bool) -> &'static str {
-        #[cfg(test)]
-        if matches!(self, Self::ScriptFixture) {
-            return "default-src 'none'; script-src https:; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+        if self.scripts_enabled() {
+            return if has_resources {
+                "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
+            } else {
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
+            };
         }
         if has_resources {
             LIVE_CSP
@@ -160,19 +164,31 @@ async fn prepare_document(
             url,
             html,
             content_hash,
+        }
+        | BrowserObserveSourceV1::OfflineDynamicSnapshot {
+            url,
+            html,
+            content_hash,
         } => Ok(BrowserDocument {
             navigation_url: SNAPSHOT_URL.into(),
             observed_url: url.clone(),
             body: html.as_bytes().to_vec(),
             mime: "text/html; charset=utf-8".into(),
             status: 200,
-            source: BrowserObservationSourceV1::OfflineSnapshot {
-                content_hash: content_hash.clone(),
+            source: if input.source.requests_scripts() {
+                BrowserObservationSourceV1::OfflineDynamicSnapshot {
+                    content_hash: content_hash.clone(),
+                }
+            } else {
+                BrowserObservationSourceV1::OfflineSnapshot {
+                    content_hash: content_hash.clone(),
+                }
             },
             resources: None,
             counts,
         }),
-        BrowserObserveSourceV1::LiveStaticPage { request } => {
+        BrowserObserveSourceV1::LiveStaticPage { request }
+        | BrowserObserveSourceV1::LiveDynamicPage { request } => {
             let operator = operator.ok_or(Failure::BrowserNetworkNotAdmitted)?;
             let requested_url = request.source_url.clone();
             let request = request.clone();
@@ -194,14 +210,26 @@ async fn prepare_document(
                 body: capture.body_bytes,
                 mime: proof.content_type,
                 status: proof.status_code,
-                source: BrowserObservationSourceV1::LiveStaticPage {
-                    requested_url,
-                    content_hash: proof.content_hash,
-                    validated_redirects: proof.validated_redirects,
-                    loaded_resources: 0,
-                    blocked_resources: 0,
-                    redirected_resources_not_rendered: 0,
-                    failed_resources: 0,
+                source: if input.source.requests_scripts() {
+                    BrowserObservationSourceV1::LiveDynamicPage {
+                        requested_url,
+                        content_hash: proof.content_hash,
+                        validated_redirects: proof.validated_redirects,
+                        loaded_resources: 0,
+                        blocked_resources: 0,
+                        redirected_resources_not_rendered: 0,
+                        failed_resources: 0,
+                    }
+                } else {
+                    BrowserObservationSourceV1::LiveStaticPage {
+                        requested_url,
+                        content_hash: proof.content_hash,
+                        validated_redirects: proof.validated_redirects,
+                        loaded_resources: 0,
+                        blocked_resources: 0,
+                        redirected_resources_not_rendered: 0,
+                        failed_resources: 0,
+                    }
                 },
                 resources: Some(BrowserResources::Native(Arc::new(tokio::sync::Mutex::new(
                     session,
@@ -662,7 +690,8 @@ async fn render_snapshot(
     mode: RenderMode,
 ) -> Result<(SnapshotMeasurements, dynamic_lab::LabMeasurement), Failure> {
     #[cfg(test)]
-    if mode.scripts_enabled() && !matches!(&document.resources, Some(BrowserResources::Captured(_)))
+    if matches!(mode, RenderMode::ScriptFixture)
+        && !matches!(&document.resources, Some(BrowserResources::Captured(_)))
     {
         return Err(Failure::BrowserNetworkNotAdmitted);
     }
@@ -686,7 +715,7 @@ async fn render_snapshot(
             .new_page()
             .await
             .map_err(|error| diagnose("new_page", error, Failure::BrowserUnavailable))?;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if mode.scripts_enabled() {
             isolation::verify_process_profiles(browser).await?;
         }
@@ -781,9 +810,10 @@ async fn render_snapshot(
             return Err(Failure::BrowserRedirectRejected);
         }
         let lab = collector.snapshot(measured.time_origin_ms)?;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if mode.scripts_enabled() {
             isolation::verify_process_profiles(browser).await?;
+            #[cfg(test)]
             eprintln!("CI_RUST_BROWSER_PROCESS_PROFILES=PASS");
         }
         Ok((measured, lab))
@@ -804,9 +834,16 @@ pub(super) async fn observe(
     authority: Option<&BrowserEgressAuthorityV1>,
 ) -> Result<BrowserObservationV1, Failure> {
     input.validate()?;
+    let scripts_requested = input.source.requests_scripts();
+    #[cfg(not(target_os = "linux"))]
+    if scripts_requested {
+        return Err(Failure::BrowserSandboxUnavailable);
+    }
     let operator = match &input.source {
-        BrowserObserveSourceV1::OfflineSnapshot { .. } => None,
-        BrowserObserveSourceV1::LiveStaticPage { request } => Some(
+        BrowserObserveSourceV1::OfflineSnapshot { .. }
+        | BrowserObserveSourceV1::OfflineDynamicSnapshot { .. } => None,
+        BrowserObserveSourceV1::LiveStaticPage { request }
+        | BrowserObserveSourceV1::LiveDynamicPage { request } => Some(
             authority
                 .ok_or(Failure::BrowserNetworkNotAdmitted)?
                 .authorize(tenant, request)?,
@@ -829,12 +866,19 @@ pub(super) async fn observe(
         .await;
     let result = match browser {
         Ok(browser) => {
-            let measured = match prepare_document(input, operator).await {
-                Ok(document) => render_snapshot(&browser, input, &document, RenderMode::Static)
-                    .await
-                    .map(|measured| (document, measured)),
-                Err(error) => Err(error),
-            };
+            let measured = async {
+                let mode = if scripts_requested {
+                    #[cfg(target_os = "linux")]
+                    isolation::admit(&browser).await?;
+                    RenderMode::Dynamic
+                } else {
+                    RenderMode::Static
+                };
+                let document = prepare_document(input, operator).await?;
+                let measured = render_snapshot(&browser, input, &document, mode).await?;
+                Ok((document, measured))
+            }
+            .await;
             let closed = tokio::time::timeout(BROWSER_DEADLINE, browser.close()).await;
             match closed {
                 Ok(Ok(())) => measured,
@@ -875,21 +919,28 @@ pub(super) async fn observe(
     {
         return Err(Failure::BrowserMeasurementFailed);
     }
-    let http_status = if let BrowserObservationSourceV1::LiveStaticPage {
-        loaded_resources,
-        blocked_resources,
-        redirected_resources_not_rendered,
-        failed_resources,
-        ..
-    } = &mut document.source
-    {
-        *loaded_resources = document.counts.loaded.load(Ordering::Relaxed);
-        *blocked_resources = document.counts.blocked.load(Ordering::Relaxed);
-        *redirected_resources_not_rendered = 0;
-        *failed_resources = document.counts.failed.load(Ordering::Relaxed);
-        Some(document.status)
-    } else {
-        None
+    let http_status = match &mut document.source {
+        BrowserObservationSourceV1::LiveStaticPage {
+            loaded_resources,
+            blocked_resources,
+            redirected_resources_not_rendered,
+            failed_resources,
+            ..
+        }
+        | BrowserObservationSourceV1::LiveDynamicPage {
+            loaded_resources,
+            blocked_resources,
+            redirected_resources_not_rendered,
+            failed_resources,
+            ..
+        } => {
+            *loaded_resources = document.counts.loaded.load(Ordering::Relaxed);
+            *blocked_resources = document.counts.blocked.load(Ordering::Relaxed);
+            *redirected_resources_not_rendered = 0;
+            *failed_resources = document.counts.failed.load(Ordering::Relaxed);
+            Some(document.status)
+        }
+        _ => None,
     };
     Ok(BrowserObservationV1 {
         source: document.source,
@@ -898,10 +949,8 @@ pub(super) async fn observe(
         viewport_height_css_px: measured.viewport_height,
         document_scroll_width_css_px: Some(measured.scroll_width),
         document_client_width_css_px: Some(measured.client_width),
-        // Only live static mode has an actual HTTPS status. Navigation
-        // timings measure this mediated browser render, not end-to-end live
-        // navigation. Paint/shift/request metrics describe only the bounded
-        // script-disabled render. Script console errors remain unmeasured.
+        // Only live modes have actual HTTPS status. Timings and error
+        // counts are bounded mediated-render observations, not field data.
         http_status,
         dom_content_loaded_ms: measured.dom_content_loaded_ms,
         load_event_ms: measured.load_event_ms,
@@ -909,7 +958,7 @@ pub(super) async fn observe(
         cumulative_layout_shift_millionths: lab
             .largest_contentful_paint_ms
             .map(|_| lab.cumulative_layout_shift_millionths),
-        console_error_count: None,
+        console_error_count: scripts_requested.then_some(lab.console_error_count),
         request_failure_count: Some(lab.request_failure_count),
         images_missing_alt: Some(measured.images_missing_alt),
     })
@@ -918,10 +967,12 @@ pub(super) async fn observe(
 // One collector for mediated renders and controlled dynamic acceptance.
 mod dynamic_lab;
 
-// Native Linux identity readback is exercised before and after the
-// script fixture. It is not yet a deployed network admission.
-#[cfg(all(test, target_os = "linux"))]
+// Linux is the currently supported dynamic platform. The existing worker
+// executable also owns the short kernel socket self-test, before DB startup.
+#[cfg(target_os = "linux")]
 mod isolation;
+#[cfg(target_os = "linux")]
+pub use isolation::probe_ip_socket_denial;
 
 #[cfg(test)]
 mod tests {
