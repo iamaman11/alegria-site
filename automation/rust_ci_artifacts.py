@@ -61,6 +61,9 @@ KINDS = {
     "semantic_pure": ("temporal_semantic_pure",),
     "one_step_request_issuer": ("one_step_request_issuer", "editorial_generation_issuer"),
 }
+# Full CI's existing Chromium-provisioned PG shard consumes this test-only
+# executable. It is not a deployable runtime or a selectable scoped suite.
+FULL_ONLY_TEST_KINDS = frozenset({"browser_adapter_test"})
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 TARGET = WORKSPACE / "target" / "debug"
 
