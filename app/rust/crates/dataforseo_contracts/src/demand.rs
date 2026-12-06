@@ -214,7 +214,9 @@ impl DemandRunPageV1 {
     /// operator's exact History/SQL proof. Not a substitute for that proof.
     pub fn matches_request(&self, request: &DemandRunPageRequestV1) -> bool {
         let rows = match &self.page {
-            DemandResultPageV1::Ideas { page, .. } | DemandResultPageV1::Metrics { page, .. } => page,
+            DemandResultPageV1::Ideas { page, .. } | DemandResultPageV1::Metrics { page, .. } => {
+                page
+            }
         };
         let total = rows.evidence.provider_result_count;
         let offset = request.demand_page.offset;

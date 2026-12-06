@@ -693,7 +693,9 @@ mod tests {
                 .archive_reference(admission, &dispatch, &raw)
                 .unwrap();
             assert_eq!(
-                request.archive_from_owner_result(&dispatch, &result).unwrap(),
+                request
+                    .archive_from_owner_result(&dispatch, &result)
+                    .unwrap(),
                 archive
             );
             assert!(request

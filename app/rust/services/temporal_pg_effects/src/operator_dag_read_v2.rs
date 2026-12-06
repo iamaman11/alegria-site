@@ -30,10 +30,10 @@ use operation_protocol::{
     OperationDagReadProgressV1, OperationDagReadStepV1, OperationDagReadStepV2,
     OperationDagReadTraceV1, OperationDagReadTraceV2, OperationDagRunV6, OperationRef,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    TemporalExecutionIdentityV4,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, DAG_READ_MAX_REPLY_BYTES,
-    DAG_READ_PROGRESS_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V1,
-    DAG_READ_TRACE_SCHEMA_REVISION_V2, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    TemporalExecutionIdentityV4, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
+    DAG_READ_MAX_REPLY_BYTES, DAG_READ_PROGRESS_SCHEMA_REVISION_V1,
+    DAG_READ_TRACE_SCHEMA_REVISION_V1, DAG_READ_TRACE_SCHEMA_REVISION_V2,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
     OWNER_VALIDATION_CHILD_TYPE_V1,
 };
@@ -1573,8 +1573,12 @@ mod tests {
         for invalid in [
             format!(r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":0}}}}"#),
             format!(r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":251}}}}"#),
-            format!(r#"{{"canonical_run_id":"{id}","include_progress":true,"demand_page":{{"offset":0,"limit":1}}}}"#),
-            format!(r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":1}},"admission_id":"forged"}}"#),
+            format!(
+                r#"{{"canonical_run_id":"{id}","include_progress":true,"demand_page":{{"offset":0,"limit":1}}}}"#
+            ),
+            format!(
+                r#"{{"canonical_run_id":"{id}","demand_page":{{"offset":0,"limit":1}},"admission_id":"forged"}}"#
+            ),
         ] {
             assert!(decode_canonical_run_locator(invalid.as_bytes()).is_err());
         }

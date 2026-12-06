@@ -795,6 +795,36 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     let roles = dataforseo_native_roles(&pg, tenant, false).await;
     let paid_roles = dataforseo_native_roles(&pg, tenant, true).await;
     let locators = MixedV2PrivateLocatorFiles::new();
+    // The operator owns only the existing read-only root/History role and
+    // this function-only capability, never the paid worker credentials.
+    for dsn in [&roots.read_only_url, &roots.foreign_read_only_url] {
+        let pool=sqlx::PgPool::connect(dsn).await.unwrap();
+        let role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&pool).await.unwrap();
+        assert!(role.starts_with("v2_") && role.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'_'));
+        pool.close().await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT EXECUTE ON FUNCTION pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text) TO {role};"
+        ))).execute(&pg.pool).await.unwrap();
+    }
+    let demand_reader=locators.request("demand-reader-dsn",&roots.read_only_url);
+    let foreign_demand_reader=locators.request("demand-foreign-reader-dsn",&roots.foreign_read_only_url);
+    let read_demand_run=|run_id:Uuid, catalog_file:&std::path::Path, offset:u32, limit:u32, foreign:bool| {
+        let request=dataforseo_contracts::demand::DemandRunPageRequestV1 {
+            canonical_run_id:run_id,
+            demand_page:dataforseo_contracts::demand::DemandPageRequestV1 {offset,limit},
+        };
+        let file=locators.request("demand-user-page",&serde_json::to_string(&request).unwrap());
+        Command::new(&pg_bin).arg("--operator-read-dag-run-v2").arg(file)
+            .env("ALEGRIA_ENABLE_OPERATION_DAG_READ_V2","true")
+            .env("OPERATION_DAG_READ_V2_DATABASE_URL_FILE",if foreign {&foreign_demand_reader} else {&demand_reader})
+            .env("OPERATION_DAG_READ_V2_TENANT_ID",if foreign {"ci-unrelated-read-only-tenant"} else {tenant})
+            .env("OPERATION_DAG_READ_V2_TEMPORAL_URL",&temporal.temporal_url)
+            .env("OPERATION_DAG_READ_V2_TEMPORAL_NAMESPACE",&temporal.namespace)
+            .env("OPERATION_DAG_READ_V2_TRUSTED_CATALOG_FILE",catalog_file)
+            .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
+            .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
+            .env_remove("DATABASE_URL").output().unwrap()
+    };
     let serp_role = format!("ci_serp_writer_{}", Uuid::new_v4().simple());
     const SERP_PASSWORD: &str = "disposable_serp_writer_password";
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -1366,7 +1396,14 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     assert!(read.status.success(),"Demand readback: {}",String::from_utf8_lossy(&read.stderr));
                     let observed:DemandResultPageV1=serde_json::from_slice(&read.stdout).unwrap();
                     assert_eq!(observed,output.page(&archive,page,&row.4).unwrap());
+                    let operator_read=read_demand_run(business_id,issuer_catalog,offset,1,false);
+                    assert!(operator_read.status.success(),"verified user Demand read: {}",String::from_utf8_lossy(&operator_read.stderr));
+                    let verified:dataforseo_contracts::demand::DemandRunPageV1=serde_json::from_slice(&operator_read.stdout).unwrap();
+                    assert_eq!(verified.canonical_run_id,business_id);
+                    assert_eq!(verified.parent_workflow_run_id.to_string(),parent_run_id);
+                    assert_eq!(verified.page,output.page(&archive,DemandPageRequestV1 {offset,limit:1},&row.4).unwrap());
                 }
+                assert!(!read_demand_run(business_id,issuer_catalog,0,1,true).status.success());
                 let mut forged=archive.clone();
                 forged.normalized_hash="0".repeat(64);
                 assert!(!read_page(&forged,DemandPageRequestV1 {offset:0,limit:1}).status.success());
@@ -1508,6 +1545,15 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(stub.count("POST ", "independent paid query"), 0);
             grant.starter.close().await;
             if demand {
+                // Failed/foreign runs cannot become readable Demand receipts.
+                for foreign in [false,true] {
+                    let refused=read_demand_run(business_id,issuer_catalog,0,1,foreign);
+                    assert!(!refused.status.success(),"failed/foreign Demand run must not expose rows");
+                    let report:serde_json::Value=serde_json::from_slice(&refused.stdout).unwrap();
+                    assert_eq!(report["code"],"run_unavailable_or_untrusted");
+                    assert!(report.get("page").is_none());
+                }
+                eprintln!("CI_DATAFORSEO_DEMAND_USER_READ_DENIAL=PASS");
                 // Both actual Children must replay from server Histories with
                 // no database, provider credentials or reachable server.
                 let events = parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())

@@ -7,12 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use dataforseo_contracts::demand::{DemandRunPageRequestV1, DemandRunPageV1};
 use operation_protocol::{
     owner_content_hash, ArtifactBinding, ArtifactId, ArtifactSchema, ContractCatalog, EffectId,
     ExternalArtifact, IdempotencyPolicy, OperationInstanceId, OperationNode, PlanError, PlanHash,
     PortId, PLAN_SCHEMA_REVISION,
 };
-pub use dataforseo_contracts::demand::{DemandRunPageRequestV1, DemandRunPageV1};
 pub use operation_protocol::{
     ExecutionPlan, ObservedStepOutcome, OperationDagReadProgressV1, OperationDagReadTraceV1,
     OperationDagReadTraceV2, OperationDagReceiptV1, OperationRef, RunScope, DAG_MAX_NODES,
