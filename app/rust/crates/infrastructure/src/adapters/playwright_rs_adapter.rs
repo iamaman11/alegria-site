@@ -828,6 +828,12 @@ pub(super) async fn observe(
     })
 }
 
+// The native metric collector is exercised with a controlled script fixture
+// before it can become an available observation mode. It is not a caller
+// permission, a browser launch alternative, or an OS isolation attestation.
+#[cfg(test)]
+mod dynamic_lab;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,6 +956,7 @@ mod tests {
         assert_eq!(isolated.viewport_width, 360);
         probe_context.close().await.unwrap();
         eprintln!("CI_RUST_BROWSER_ISOLATED_MEASUREMENT=PASS");
+        dynamic_lab::prove_native_metrics(&browser).await;
         browser.close().await.unwrap();
         driver.shutdown().await.unwrap();
         let measured = measured.unwrap();
