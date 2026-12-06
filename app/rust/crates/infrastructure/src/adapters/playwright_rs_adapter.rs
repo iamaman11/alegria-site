@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use playwright::{BrowserContextOptions, LaunchOptions, Playwright, Viewport};
 use playwright::protocol::FulfillOptions;
+use playwright::{BrowserContextOptions, LaunchOptions, Playwright, Viewport};
 use seo_steps::publishing_operations::browser_quality::{
     BrowserObservationSourceV1, BrowserObservationV1, BrowserObserveRequestV1,
 };
