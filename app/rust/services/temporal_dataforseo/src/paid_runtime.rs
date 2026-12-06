@@ -420,15 +420,13 @@ impl PaidRuntime {
             admission,
             invocation,
             PaidQuery::Demand(&request),
-            self.demand
-                .as_ref()
-                .and_then(|settings| {
-                    let quote = match request.mode() {
-                        DemandModeV1::Standard => settings.standard_quote,
-                        DemandModeV1::Live => settings.live_quote,
-                    };
-                    quote.map(|quote| (&settings.available, quote))
-                }),
+            self.demand.as_ref().and_then(|settings| {
+                let quote = match request.mode() {
+                    DemandModeV1::Standard => settings.standard_quote,
+                    DemandModeV1::Live => settings.live_quote,
+                };
+                quote.map(|quote| (&settings.available, quote))
+            }),
         )
         .await
     }

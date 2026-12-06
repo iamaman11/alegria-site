@@ -592,8 +592,7 @@ impl DemandTaskRequest {
             DemandModeV1::Standard => STANDARD_TASK_MIN_USD_MICROS,
             DemandModeV1::Live => LIVE_TASK_MIN_USD_MICROS,
         };
-        if tariff_usd_micros < minimum || tariff_usd_micros > target.max_cost_usd_micros
-        {
+        if tariff_usd_micros < minimum || tariff_usd_micros > target.max_cost_usd_micros {
             return Err(DemandFailureV1::Budget);
         }
         Ok(())
