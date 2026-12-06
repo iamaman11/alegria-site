@@ -662,8 +662,7 @@ async fn render_snapshot(
     mode: RenderMode,
 ) -> Result<(SnapshotMeasurements, dynamic_lab::LabMeasurement), Failure> {
     #[cfg(test)]
-    if mode.scripts_enabled()
-        && !matches!(&document.resources, Some(BrowserResources::Captured(_)))
+    if mode.scripts_enabled() && !matches!(&document.resources, Some(BrowserResources::Captured(_)))
     {
         return Err(Failure::BrowserNetworkNotAdmitted);
     }
@@ -1103,9 +1102,10 @@ mod tests {
             viewport_width_css_px: 360,
             viewport_height_css_px: 800,
         };
-        let (measured, lab) = render_snapshot(browser, &input, &document, RenderMode::ScriptFixture)
-            .await
-            .unwrap();
+        let (measured, lab) =
+            render_snapshot(browser, &input, &document, RenderMode::ScriptFixture)
+                .await
+                .unwrap();
         assert_eq!(measured.url, SNAPSHOT_URL);
         assert!(measured.scroll_width >= 731);
         assert_eq!(measured.images_missing_alt, 1);
@@ -1192,12 +1192,35 @@ mod tests {
         assert!(!ResourceType::Script.admitted(RenderMode::Static));
         assert!(ResourceType::Script.admitted(RenderMode::ScriptFixture));
         assert!(resource_mime_matches("script", "application/javascript"));
-        assert!(resource_mime_matches("script", "text/javascript; charset=utf-8"));
+        assert!(resource_mime_matches(
+            "script",
+            "text/javascript; charset=utf-8"
+        ));
         assert!(!resource_mime_matches("script", "text/html"));
         assert!(!resource_mime_matches("script", "application/json"));
         assert!(!resource_mime_matches("script", "application/octet-stream"));
         assert!(!ResourceType::Other.admitted(RenderMode::ScriptFixture));
         assert!(!resource_mime_matches("image", "image/"));
+    }
+
+    #[test]
+    fn executable_reply_cannot_relabel_html_or_forge_redirect_origin() {
+        let initial = "https://preview.invalid/entry.js";
+        let target = "https://preview.invalid/main.js";
+        let html = captured_resource(initial, target, "text/html", b"<h1>HTML</h1>");
+        assert!(matches!(
+            ResourceReply::checked(initial, ResourceType::Script, html),
+            Err(Failure::BrowserResponseRejected)
+        ));
+        let script = captured_resource(initial, target, "text/javascript", b"void 0");
+        assert!(matches!(
+            ResourceReply::checked(
+                "https://preview.invalid/other.js",
+                ResourceType::Script,
+                script
+            ),
+            Err(Failure::BrowserRedirectRejected)
+        ));
     }
 
     #[test]
