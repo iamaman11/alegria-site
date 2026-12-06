@@ -59,9 +59,7 @@ fn protected_executable(path: &Path) -> bool {
                 return false;
             }
         };
-        if metadata.uid() != 0
-            || metadata.mode() & 0o022 != 0
-            || metadata.file_type().is_symlink()
+        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || metadata.file_type().is_symlink()
         {
             eprintln!(
                 "CI_BROWSER_IDENTITY_REJECTED stage=path_permissions path={} uid={} mode={:o} symlink={}",
@@ -111,8 +109,8 @@ fn verify_processes(list: ProcessList) -> Result<(), Failure> {
         if process.id == 0 || !ids.insert(process.id) {
             return Err(identity_error("browser_process_identity"));
         }
-        let label = std::fs::read_to_string(format!("/proc/{}/attr/current", process.id))
-            .map_err(|error| {
+        let label = std::fs::read_to_string(format!("/proc/{}/attr/current", process.id)).map_err(
+            |error| {
                 eprintln!(
                     "CI_BROWSER_IDENTITY_IO pid={} type={} kind={:?} errno={:?}",
                     process.id,
@@ -121,7 +119,8 @@ fn verify_processes(list: ProcessList) -> Result<(), Failure> {
                     error.raw_os_error()
                 );
                 identity_error("browser_process_profile_read")
-            })?;
+            },
+        )?;
         eprintln!(
             "CI_BROWSER_IDENTITY_PROFILE pid={} type={} label={:?}",
             process.id,
