@@ -45,9 +45,16 @@ pub struct BrowserObservationV1 {
     pub dom_content_loaded_ms: Option<u64>,
     /// Navigation timing to load event start, with the same source semantics.
     pub load_event_ms: Option<u64>,
+    /// Main-frame paint observed by the end of the bounded render. In
+    /// mediated modes this is not field LCP or full page lifecycle evidence.
     pub largest_contentful_paint_ms: Option<u64>,
+    /// Maximum main-frame session window observed by sampling time. Mediated
+    /// modes report it only after an observed paint, not as a fabricated zero.
     pub cumulative_layout_shift_millionths: Option<u64>,
+    /// Script console errors. None when site scripts were not executed.
     pub console_error_count: Option<u32>,
+    /// Observed failed browser requests, including deliberately denied
+    /// resources, in the bounded render; not origin server availability.
     pub request_failure_count: Option<u32>,
     pub images_missing_alt: Option<u32>,
 }

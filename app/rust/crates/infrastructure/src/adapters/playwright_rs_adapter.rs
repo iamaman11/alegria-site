@@ -490,6 +490,7 @@ struct SnapshotMeasurements {
     images_missing_alt: u32,
     dom_content_loaded_ms: Option<u64>,
     load_event_ms: Option<u64>,
+    time_origin_ms: f64,
 }
 
 // The SDK exposes the Playwright envelope around the actual CDP result.
@@ -596,7 +597,8 @@ async fn measure_isolated_dom(session: &CDPSession) -> Result<SnapshotMeasuremen
                             client_width: document.documentElement.clientWidth,
                             images_missing_alt: document.querySelectorAll('img:not([alt])').length,
                             dom_content_loaded_ms: elapsed(navigation?.domContentLoadedEventStart),
-                            load_event_ms: elapsed(navigation?.loadEventStart)
+                            load_event_ms: elapsed(navigation?.loadEventStart),
+                            time_origin_ms: performance.timeOrigin
                         };
                     })()"#
                 })),
@@ -617,7 +619,7 @@ async fn render_snapshot(
     browser: &playwright::Browser,
     input: &BrowserObserveRequestV1,
     document: &BrowserDocument,
-) -> Result<SnapshotMeasurements, Failure> {
+) -> Result<(SnapshotMeasurements, dynamic_lab::LabMeasurement), Failure> {
     let context = browser
         .new_context_with_options(
             BrowserContextOptions::builder()
@@ -642,6 +644,9 @@ async fn render_snapshot(
             .new_cdp_session(&page)
             .await
             .map_err(|error| diagnose("new_cdp_session", error, Failure::BrowserProtocolMismatch))?;
+        // Subscribe before navigation so the same native collector observes
+        // the production mediated render and the controlled dynamic fixture.
+        let collector = dynamic_lab::Collector::start(&session).await?;
         let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
         let overflow = Arc::new(AtomicBool::new(false));
         let event_overflow = Arc::clone(&overflow);
@@ -702,7 +707,8 @@ async fn render_snapshot(
         if overflow.load(Ordering::Acquire) {
             return Err(Failure::BrowserProtocolMismatch);
         }
-        Ok(measured)
+        let lab = collector.snapshot(measured.time_origin_ms)?;
+        Ok((measured, lab))
     })
     .await
     .map_err(|_| Failure::BrowserTimedOut)
@@ -772,7 +778,7 @@ pub(super) async fn observe(
         .await
         .map_err(|_| Failure::BrowserCleanupFailed)?
         .map_err(|error| diagnose("shutdown_driver", error, Failure::BrowserCleanupFailed))?;
-    let (mut document, measured) = result?;
+    let (mut document, (measured, lab)) = result?;
     // A real failed admitted transfer is not a successful live observation.
     // Preserve the first typed failure in the native owner result rather than
     // reporting a superficially valid geometry measurement from a broken page.
@@ -816,22 +822,22 @@ pub(super) async fn observe(
         document_client_width_css_px: Some(measured.client_width),
         // Only live static mode has an actual HTTPS status. Navigation
         // timings measure this mediated browser render, not end-to-end live
-        // navigation. Dynamic CWV, console and network remain unmeasured.
+        // navigation. Paint/shift/request metrics describe only the bounded
+        // script-disabled render. Script console errors remain unmeasured.
         http_status,
         dom_content_loaded_ms: measured.dom_content_loaded_ms,
         load_event_ms: measured.load_event_ms,
-        largest_contentful_paint_ms: None,
-        cumulative_layout_shift_millionths: None,
+        largest_contentful_paint_ms: lab.largest_contentful_paint_ms,
+        cumulative_layout_shift_millionths: lab
+            .largest_contentful_paint_ms
+            .map(|_| lab.cumulative_layout_shift_millionths),
         console_error_count: None,
-        request_failure_count: None,
+        request_failure_count: Some(lab.request_failure_count),
         images_missing_alt: Some(measured.images_missing_alt),
     })
 }
 
-// The native metric collector is exercised with a controlled script fixture
-// before it can become an available observation mode. It is not a caller
-// permission, a browser launch alternative, or an OS isolation attestation.
-#[cfg(test)]
+// One collector for mediated renders and controlled dynamic acceptance.
 mod dynamic_lab;
 
 #[cfg(test)]
@@ -959,7 +965,8 @@ mod tests {
         dynamic_lab::prove_native_metrics(&browser).await;
         browser.close().await.unwrap();
         driver.shutdown().await.unwrap();
-        let measured = measured.unwrap();
+        let (measured, lab) = measured.unwrap();
+        assert!(lab.request_failure_count >= 1);
         assert_eq!(measured.url, SNAPSHOT_URL);
         assert!(measured.scroll_width >= 617);
         assert_eq!(measured.viewport_width, 360);

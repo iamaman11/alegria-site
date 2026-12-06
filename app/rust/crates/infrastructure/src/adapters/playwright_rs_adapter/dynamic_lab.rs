@@ -1,12 +1,14 @@
 //! Native, main-frame laboratory measurement, not field Core Web Vitals.
-//! Compiled only in the controlled acceptance fixture until dynamic execution
-//! has its independently verified deployment admission.
+//! Shared by the script-disabled production render and controlled dynamic
+//! acceptance. Enabling collection does not enable page scripts.
 use super::{decode_cdp_reply, Failure, FrameTreeReply};
 use playwright_rs::protocol::CDPSession;
+#[cfg(test)]
 use playwright_rs::{Browser, BrowserContextOptions, Viewport};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use tokio::sync::Notify;
 
 #[derive(Debug, Deserialize)]
@@ -146,16 +148,20 @@ impl Metrics {
 }
 
 #[derive(Debug)]
-struct LabMeasurement {
-    largest_contentful_paint_ms: Option<u64>,
-    cumulative_layout_shift_millionths: u64,
-    console_error_count: u32,
-    request_failure_count: u32,
+pub(super) struct LabMeasurement {
+    pub(super) largest_contentful_paint_ms: Option<u64>,
+    pub(super) cumulative_layout_shift_millionths: u64,
+    // Production scripts remain disabled. Only the controlled fixture
+    // currently uses the script console count.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) console_error_count: u32,
+    pub(super) request_failure_count: u32,
 }
 
 #[derive(Clone, Default)]
-struct Collector {
+pub(super) struct Collector {
     metrics: Arc<Mutex<Metrics>>,
+    #[cfg(test)]
     changed: Arc<Notify>,
 }
 
@@ -165,10 +171,25 @@ impl Collector {
         if update(&mut metrics).is_err() {
             metrics.protocol_failed = true;
         }
+        #[cfg(test)]
         self.changed.notify_one();
     }
 
-    async fn start(session: &CDPSession, frame: String) -> Result<Self, Failure> {
+    pub(super) fn snapshot(&self, origin_ms: f64) -> Result<LabMeasurement, Failure> {
+        self.metrics.lock().expect("metric lock").finish(origin_ms)
+    }
+
+    pub(super) async fn start(session: &CDPSession) -> Result<Self, Failure> {
+        let tree: FrameTreeReply = decode_cdp_reply(
+            session
+                .send("Page.getFrameTree", None)
+                .await
+                .map_err(|_| Failure::BrowserProtocolMismatch)?,
+        )?;
+        let frame = tree.frame_tree.frame.id;
+        if frame.is_empty() {
+            return Err(Failure::BrowserProtocolMismatch);
+        }
         let collector = Self::default();
         let paint = collector.clone();
         session.on("PerformanceTimeline.timelineEventAdded", move |params| {
@@ -237,6 +258,7 @@ impl Collector {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn prove_native_metrics(browser: &Browser) {
     // All content is fixture-owned. The attempted request is to a local
     // sentinel, and the browser remains offline with sandbox enabled.
@@ -259,11 +281,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
         .unwrap();
     let page = context.new_page().await.unwrap();
     let session = context.new_cdp_session(&page).await.unwrap();
-    let tree: FrameTreeReply =
-        decode_cdp_reply(session.send("Page.getFrameTree", None).await.unwrap()).unwrap();
-    let collector = Collector::start(&session, tree.frame_tree.frame.id)
-        .await
-        .unwrap();
+    let collector = Collector::start(&session).await.unwrap();
     page.goto("data:text/html,%3Ch1%3EMeasured%20content%3C%2Fh1%3E", None)
         .await
         .unwrap();
@@ -313,7 +331,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
             collector.metrics.lock().unwrap()
         )
     });
-    let before = collector.metrics.lock().unwrap().finish(origin_ms).unwrap();
+    let before = collector.snapshot(origin_ms).unwrap();
     assert!(before.largest_contentful_paint_ms.is_some());
     assert_eq!(before.cumulative_layout_shift_millionths, 0);
     // Initial paint is proven by the native event above. Move visible
@@ -353,7 +371,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
             collector.metrics.lock().unwrap()
         )
     });
-    let sample = collector.metrics.lock().unwrap().finish(origin_ms).unwrap();
+    let sample = collector.snapshot(origin_ms).unwrap();
     assert!(sample.largest_contentful_paint_ms.is_some());
     assert!(sample.cumulative_layout_shift_millionths > 0);
     assert_eq!(sample.console_error_count, 1);

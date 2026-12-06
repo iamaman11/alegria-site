@@ -404,10 +404,9 @@ impl OwnerPureOperation for AuditBrowserQuality {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || observation.http_status.is_some()
-                || observation.largest_contentful_paint_ms.is_some()
-                || observation.cumulative_layout_shift_millionths.is_some()
                 || observation.console_error_count.is_some()
-                || observation.request_failure_count.is_some()
+                || (observation.cumulative_layout_shift_millionths.is_some()
+                    && observation.largest_contentful_paint_ms.is_none())
             {
                 return Err(QualityFailureV1::InvalidObservation);
             }
@@ -424,10 +423,9 @@ impl OwnerPureOperation for AuditBrowserQuality {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || observation.http_status.is_none()
-                || observation.largest_contentful_paint_ms.is_some()
-                || observation.cumulative_layout_shift_millionths.is_some()
                 || observation.console_error_count.is_some()
-                || observation.request_failure_count.is_some()
+                || (observation.cumulative_layout_shift_millionths.is_some()
+                    && observation.largest_contentful_paint_ms.is_none())
             {
                 return Err(QualityFailureV1::InvalidObservation);
             }
@@ -611,6 +609,16 @@ mod tests {
         );
         input.observation.load_event_ms = Some(24);
         input.observation.largest_contentful_paint_ms = Some(10);
+        input.observation.cumulative_layout_shift_millionths = Some(0);
+        input.observation.request_failure_count = Some(2);
+        let report = AuditBrowserQuality::evaluate(&input).unwrap();
+        assert!(report.issues.contains(&BrowserIssueV1::MediatedRenderOnly));
+        assert!(report.issues.contains(&BrowserIssueV1::ConsoleUnmeasured));
+        assert!(report.issues.contains(&BrowserIssueV1::RequestFailures));
+        assert!(!report
+            .issues
+            .contains(&BrowserIssueV1::LargestContentfulPaintUnmeasured));
+        input.observation.console_error_count = Some(0);
         assert_eq!(
             AuditBrowserQuality::evaluate(&input),
             Err(QualityFailureV1::InvalidObservation)

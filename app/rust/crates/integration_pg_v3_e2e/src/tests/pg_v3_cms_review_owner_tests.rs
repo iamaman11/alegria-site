@@ -760,7 +760,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert!(value.http_status.is_none());
                     assert!(matches!((value.dom_content_loaded_ms,value.load_event_ms),
                         (Some(dom),Some(load)) if dom<=load));
-                    assert!(value.largest_contentful_paint_ms.is_none() && value.cumulative_layout_shift_millionths.is_none());
+                    assert_eq!(value.largest_contentful_paint_ms.is_some(),value.cumulative_layout_shift_millionths.is_some());
+                    assert!(value.console_error_count.is_none());
+                    assert!(value.request_failure_count.is_some());
+                    eprintln!("CI_TEMPORAL_BROWSER_MEDIATED_METRICS=PASS");
                     eprintln!("CI_TEMPORAL_BROWSER_MEDIATED_TIMING=PASS");
                     assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock),
                         "offline browser must not connect even to an actual listening private endpoint");
@@ -782,7 +785,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                         (Some(scroll),Some(client)) if client>0 && scroll>=client));
                     assert!(matches!((value.dom_content_loaded_ms,value.load_event_ms),
                         (Some(dom),Some(load)) if dom<=load));
-                    assert!(value.largest_contentful_paint_ms.is_none() && value.console_error_count.is_none());
+                    assert_eq!(value.largest_contentful_paint_ms.is_some(),value.cumulative_layout_shift_millionths.is_some());
+                    assert!(value.console_error_count.is_none() && value.request_failure_count.is_some());
                     assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
                 },
                 _=>unreachable!(),
