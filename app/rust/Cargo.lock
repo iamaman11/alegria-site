@@ -1714,6 +1714,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "google_contracts"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "operation_protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "graph_neo4j"
 version = "0.1.0"
 dependencies = [

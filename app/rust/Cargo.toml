@@ -22,6 +22,7 @@ members = [
   "crates/projection_contracts",
   "crates/qdrant_contracts",
   "crates/dataforseo_contracts",
+  "crates/google_contracts",
   "crates/web_capture_archive",
   "crates/web_fetch_contracts",
   "crates/web_https_transport",
