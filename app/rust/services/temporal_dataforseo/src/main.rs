@@ -1064,28 +1064,57 @@ async fn connect_client(endpoint: &str, namespace: &str) -> Result<Client> {
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-// Operator-owned available month range and verified Standard task ceiling.
-// Missing configuration disables NEW Demand POSTs, never an existing read.
+// Operator-owned available period and separate verified method tariffs.
+// Missing method tariff disables only new sends of that method, never a read.
 fn demand_settings() -> Result<Option<DemandSettings>> {
-    let period = std::env::var("DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON");
-    let quote = std::env::var("DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS");
-    match (period, quote) {
-        (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
-        (Ok(period), Ok(quote)) => {
+    use dataforseo_contracts::demand_wire::{
+        LIVE_TASK_MIN_USD_MICROS, STANDARD_TASK_MIN_USD_MICROS,
+    };
+    use dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS;
+
+    fn quote(name: &str, minimum: u64) -> Result<Option<u64>> {
+        match std::env::var(name) {
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Ok(value) => {
+                let value = value.parse::<u64>()?;
+                ensure!(
+                    (minimum..=MAX_REQUEST_COST_USD_MICROS).contains(&value),
+                    "invalid operator-owned DataForSEO Demand tariff: {name}"
+                );
+                Ok(Some(value))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    let standard_quote = quote(
+        "DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS",
+        STANDARD_TASK_MIN_USD_MICROS,
+    )?;
+    let live_quote = quote(
+        "DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS",
+        LIVE_TASK_MIN_USD_MICROS,
+    )?;
+    match std::env::var("DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON") {
+        Err(std::env::VarError::NotPresent) if standard_quote.is_none() && live_quote.is_none() => {
+            Ok(None)
+        }
+        Ok(period) => {
             let available: DemandPeriodV1 = serde_json::from_str(&period)?;
-            let quote: u64 = quote.parse()?;
             ensure!(
                 available.from.valid()
                     && available.through.valid()
                     && available.from <= available.through
-                    && (dataforseo_contracts::demand_wire::STANDARD_TASK_MIN_USD_MICROS
-                        ..=dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS)
-                        .contains(&quote),
-                "invalid operator-owned DataForSEO Demand availability or tariff"
+                    && (standard_quote.is_some() || live_quote.is_some()),
+                "invalid operator-owned DataForSEO Demand availability or missing tariffs"
             );
-            Ok(Some(DemandSettings { available, quote }))
+            Ok(Some(DemandSettings {
+                available,
+                standard_quote,
+                live_quote,
+            }))
         }
-        _ => anyhow::bail!("DataForSEO Demand requires both availability and tariff"),
+        _ => anyhow::bail!("DataForSEO Demand tariffs require confirmed availability"),
     }
 }
 

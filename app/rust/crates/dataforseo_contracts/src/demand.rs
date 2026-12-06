@@ -30,6 +30,24 @@ pub struct DemandPeriodV1 {
     pub through: DemandMonthV1,
 }
 
+/// An execution method is part of the approved typed input, never a
+/// worker-side fallback or a second operation. Standard is the default.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DemandModeV1 {
+    #[default]
+    Standard,
+    Live,
+}
+
+impl DemandModeV1 {
+    pub fn is_standard(&self) -> bool {
+        *self == Self::Standard
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DemandTargetV1 {
@@ -39,6 +57,8 @@ pub struct DemandTargetV1 {
     pub search_partners: bool,
     pub period: DemandPeriodV1,
     pub max_cost_usd_micros: u64,
+    #[serde(default, skip_serializing_if = "DemandModeV1::is_standard")]
+    pub mode: DemandModeV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -553,6 +573,7 @@ mod tests {
                 },
             },
             max_cost_usd_micros: 100_000,
+            mode: DemandModeV1::Standard,
         }
     }
 

@@ -31,6 +31,69 @@ ALTER TABLE pipeline.dataforseo_paid_owner_receipts_v2
     ADD CONSTRAINT paid_provider_result_bytes_bound
         CHECK (octet_length(provider_result_raw_bytes) BETWEEN 1 AND 134217728);
 
+-- Live returns the entire result in its single paid POST. The existing
+-- immutable task ledger must preserve that response before completion.
+DO $migration$
+DECLARE v_check NAME;
+BEGIN
+    SELECT c.conname INTO STRICT v_check
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid=c.conrelid
+        AND c.conkey=ARRAY[a.attnum]::smallint[]
+     WHERE c.conrelid='pipeline.dataforseo_paid_owner_posted_tasks_v2'::regclass
+       AND c.contype='c' AND a.attname='provider_post_response_bytes';
+    EXECUTE format('ALTER TABLE pipeline.dataforseo_paid_owner_posted_tasks_v2 DROP CONSTRAINT %I',
+                   v_check);
+END;
+$migration$;
+ALTER TABLE pipeline.dataforseo_paid_owner_posted_tasks_v2
+    ADD CONSTRAINT paid_provider_post_bytes_bound
+        CHECK (octet_length(provider_post_response_bytes) BETWEEN 1 AND 134217728);
+
+CREATE OR REPLACE FUNCTION pipeline.record_dataforseo_paid_task_v2(
+    p_admission_id UUID,p_command_bytes BYTEA,p_dispatch_key TEXT,
+    p_provider_task_id TEXT,p_post_raw_bytes BYTEA,p_post_reported_cost_micros BIGINT
+) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE a RECORD;v_posted RECORD;
+BEGIN
+    SELECT * INTO a FROM pipeline.dataforseo_paid_owner_admissions_v2
+        WHERE admission_id=p_admission_id FOR UPDATE;
+    IF NOT FOUND OR a.tenant_id IS DISTINCT FROM pipeline.current_session_tenant_v1()
+       OR a.issued_by=session_user OR a.provider_mode<>'paid'
+       OR a.command_bytes IS DISTINCT FROM p_command_bytes
+       OR a.dispatch_execution_key IS DISTINCT FROM p_dispatch_key
+       OR a.command_sha256<>encode(public.digest(p_command_bytes,'sha256'),'hex')
+       OR p_provider_task_id !~ '^[A-Za-z0-9_-]{1,128}$'
+       OR octet_length(p_post_raw_bytes) NOT BETWEEN 1 AND 134217728
+       OR (a.operation_id='dataforseo.google_organic.search@1'
+           AND octet_length(p_post_raw_bytes)>4194304)
+       OR p_post_reported_cost_micros IS NULL
+       OR p_post_reported_cost_micros NOT BETWEEN 0 AND 900000000000000000
+       OR NOT EXISTS (SELECT 1 FROM pipeline.dataforseo_paid_owner_attempts_v2 at
+           WHERE at.admission_id=a.admission_id AND at.tenant_id=a.tenant_id) THEN
+        RAISE EXCEPTION 'paid DataForSEO POST task evidence denied' USING ERRCODE='AV001';
+    END IF;
+    SELECT * INTO v_posted FROM pipeline.dataforseo_paid_owner_posted_tasks_v2
+        WHERE admission_id=a.admission_id;
+    IF FOUND THEN
+        IF v_posted.tenant_id IS DISTINCT FROM a.tenant_id
+           OR v_posted.provider_task_id IS DISTINCT FROM p_provider_task_id
+           OR v_posted.provider_post_response_bytes IS DISTINCT FROM p_post_raw_bytes
+           OR v_posted.post_reported_cost_usd_micros IS DISTINCT FROM p_post_reported_cost_micros THEN
+            RAISE EXCEPTION 'paid DataForSEO immutable POST evidence conflict'
+                USING ERRCODE='AV001';
+        END IF;
+        RETURN TRUE;
+    END IF;
+    INSERT INTO pipeline.dataforseo_paid_owner_posted_tasks_v2 (
+        admission_id,tenant_id,provider_task_id,provider_post_response_bytes,
+        provider_post_sha256,post_reported_cost_usd_micros)
+    VALUES (a.admission_id,a.tenant_id,p_provider_task_id,p_post_raw_bytes,
+        encode(public.digest(p_post_raw_bytes,'sha256'),'hex'),p_post_reported_cost_micros);
+    RETURN TRUE;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION pipeline.guard_dataforseo_paid_owner_admission_v2()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE

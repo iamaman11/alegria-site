@@ -765,6 +765,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 through: dataforseo_contracts::demand::DemandMonthV1 { year: 2025, month: 12 },
             }),
         max_cost_usd_micros: 100_000,
+        mode: dataforseo_contracts::demand::DemandModeV1::Standard,
     };
     let demand_keyword = if live.as_ref().is_some_and(|a| a.demand.is_some()) {
         "kitchen remodeling"
@@ -1114,6 +1115,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     .env("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS", ceiling)
                     .env_remove("DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON")
                     .env_remove("DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS")
+                    .env_remove("DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS")
                     .env("TEMPORAL_URL", &temporal.temporal_url)
                     .env("TEMPORAL_NAMESPACE", &temporal.namespace)
                     .env_remove("DATABASE_URL");

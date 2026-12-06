@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use dataforseo_contracts::demand::{
-    DemandArchiveRefV1, DemandFailureV1, DemandPageRequestV1, DemandPeriodV1, DemandResultPageV1,
+    DemandArchiveRefV1, DemandFailureV1, DemandModeV1, DemandPageRequestV1, DemandPeriodV1,
+    DemandResultPageV1,
 };
 use dataforseo_contracts::demand_wire::{DemandRead, DemandStoredEvidence, DemandTaskRequest};
 use dataforseo_contracts::{
@@ -203,7 +204,7 @@ impl<'a> PaidQuery<'a> {
                     .parse_post(&post.raw_bytes)
                     .map_err(|_| PaidFailure::EvidenceInvalid)?;
                 let result = request
-                    .parse_get(&receipt, raw)
+                    .parse_completion(&receipt, &post.raw_bytes, raw)
                     .map_err(|_| PaidFailure::EvidenceInvalid)?;
                 let DemandRead::Completed(output) = result else {
                     return Ok(None);
@@ -329,7 +330,8 @@ async fn read_stored_evidence(
 
 pub(super) struct DemandSettings {
     pub available: DemandPeriodV1,
-    pub quote: u64,
+    pub standard_quote: Option<u64>,
+    pub live_quote: Option<u64>,
 }
 
 pub(super) struct PaidRuntime {
@@ -420,7 +422,13 @@ impl PaidRuntime {
             PaidQuery::Demand(&request),
             self.demand
                 .as_ref()
-                .map(|settings| (&settings.available, settings.quote)),
+                .and_then(|settings| {
+                    let quote = match request.mode() {
+                        DemandModeV1::Standard => settings.standard_quote,
+                        DemandModeV1::Live => settings.live_quote,
+                    };
+                    quote.map(|quote| (&settings.available, quote))
+                }),
         )
         .await
     }
@@ -505,6 +513,11 @@ impl PaidRuntime {
                 Ok(TaskRead::Pending) => return Err(PaidFailure::Pending),
                 Err(error) => Err(error),
             },
+            PaidQuery::Demand(request) if request.mode() == DemandModeV1::Live => {
+                // A Live POST already contains the entire result. Never GET
+                // or resend; recover solely from the immutable saved bytes.
+                Ok(post.raw_bytes.clone())
+            }
             PaidQuery::Demand(request) => self.provider.get_demand_posted(request, &post).await,
         };
         let raw = match raw {
@@ -607,6 +620,7 @@ mod tests {
                 },
             },
             max_cost_usd_micros: 100_000,
+            mode: DemandModeV1::Standard,
         };
         if ideas {
             DemandTaskRequest::ideas(

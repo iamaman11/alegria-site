@@ -14,10 +14,28 @@ use uuid::Uuid;
 /// Public Standard price checked 2026-12-06. Installed tariff must be
 /// independently verified and may be higher; GET is not billed.
 pub const STANDARD_TASK_MIN_USD_MICROS: u64 = 60_000;
+pub const LIVE_TASK_MIN_USD_MICROS: u64 = 90_000;
 // Raw transport resource guard, not a Temporal payload budget. Results must
 // be durably stored and read by reference before a live route is admitted.
 pub const MAX_DEMAND_RAW_BYTES: usize = 128 * 1024 * 1024;
 const MAX_POST_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderStage {
+    StandardPost,
+    StandardGet,
+    Live,
+}
+
+impl ProviderStage {
+    fn path(self) -> &'static str {
+        match self {
+            Self::StandardPost => "task_post",
+            Self::StandardGet => "task_get",
+            Self::Live => "live",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 enum Request {
@@ -469,7 +487,8 @@ impl DemandTaskRequest {
             (None, None, None, None) => return Err(DataForSeoPaidFailureV1::Pending.into()),
             _ => return Err(DemandFailureV1::Evidence),
         };
-        let DemandRead::Completed(output) = self.parse_get(&post, raw)? else {
+        let DemandRead::Completed(output) = self.parse_completion(&post, stored.post_raw, raw)?
+        else {
             return Err(DemandFailureV1::Evidence);
         };
         let (expected, actual_cost) =
@@ -482,6 +501,17 @@ impl DemandTaskRequest {
             return Err(DemandFailureV1::Evidence);
         }
         output.page(archive, page, raw)
+    }
+
+    pub fn mode(&self) -> DemandModeV1 {
+        self.request.target().mode
+    }
+
+    pub fn post_response_limit(&self) -> usize {
+        match self.mode() {
+            DemandModeV1::Standard => MAX_POST_BYTES,
+            DemandModeV1::Live => MAX_DEMAND_RAW_BYTES,
+        }
     }
 
     pub fn max_cost_usd_micros(&self) -> u64 {
@@ -558,8 +588,11 @@ impl DemandTaskRequest {
         if target.period.from < available.from || target.period.through > available.through {
             return Err(DemandFailureV1::Period);
         }
-        if tariff_usd_micros < STANDARD_TASK_MIN_USD_MICROS
-            || tariff_usd_micros > target.max_cost_usd_micros
+        let minimum = match target.mode {
+            DemandModeV1::Standard => STANDARD_TASK_MIN_USD_MICROS,
+            DemandModeV1::Live => LIVE_TASK_MIN_USD_MICROS,
+        };
+        if tariff_usd_micros < minimum || tariff_usd_micros > target.max_cost_usd_micros
         {
             return Err(DemandFailureV1::Budget);
         }
@@ -567,14 +600,27 @@ impl DemandTaskRequest {
     }
 
     pub fn post_path(&self) -> &'static str {
-        match &self.request {
-            Request::Ideas(_) => "v3/keywords_data/google_ads/keywords_for_keywords/task_post",
-            Request::Metrics(_) => "v3/keywords_data/google_ads/search_volume/task_post",
+        match (&self.request, self.mode()) {
+            (Request::Ideas(_), DemandModeV1::Standard) => {
+                "v3/keywords_data/google_ads/keywords_for_keywords/task_post"
+            }
+            (Request::Metrics(_), DemandModeV1::Standard) => {
+                "v3/keywords_data/google_ads/search_volume/task_post"
+            }
+            (Request::Ideas(_), DemandModeV1::Live) => {
+                "v3/keywords_data/google_ads/keywords_for_keywords/live"
+            }
+            (Request::Metrics(_), DemandModeV1::Live) => {
+                "v3/keywords_data/google_ads/search_volume/live"
+            }
         }
     }
 
     pub fn get_path(&self, receipt: &DemandPostReceipt) -> Result<String, DemandFailureV1> {
         self.verify_receipt(receipt)?;
+        if self.mode() != DemandModeV1::Standard {
+            return Err(DemandFailureV1::Evidence);
+        }
         Ok(format!(
             "v3/keywords_data/google_ads/{}/task_get/{}",
             self.request.function(),
@@ -586,8 +632,8 @@ impl DemandTaskRequest {
         serde_json::to_vec(&[&self.wire]).map_err(|_| DemandFailureV1::Evidence)
     }
 
-    fn task(&self, raw: &[u8], post: bool) -> Result<ProviderTask, DemandFailureV1> {
-        let cap = if post {
+    fn task(&self, raw: &[u8], stage: ProviderStage) -> Result<ProviderTask, DemandFailureV1> {
+        let cap = if stage == ProviderStage::StandardPost {
             MAX_POST_BYTES
         } else {
             MAX_DEMAND_RAW_BYTES
@@ -606,9 +652,9 @@ impl DemandTaskRequest {
             "keywords_data".to_owned(),
             "google_ads".to_owned(),
             self.request.function().to_owned(),
-            if post { "task_post" } else { "task_get" }.to_owned(),
+            stage.path().to_owned(),
         ];
-        if !post {
+        if stage == ProviderStage::StandardGet {
             path.push(task.id.to_string());
         }
         if task.id.is_nil()
@@ -624,13 +670,20 @@ impl DemandTaskRequest {
     }
 
     pub fn parse_post(&self, raw: &[u8]) -> Result<DemandPostReceipt, DemandFailureV1> {
-        let task = self.task(raw, true)?;
+        let stage = match self.mode() {
+            DemandModeV1::Standard => ProviderStage::StandardPost,
+            DemandModeV1::Live => ProviderStage::Live,
+        };
+        let task = self.task(raw, stage)?;
         let cost = task.cost.micros()?;
-        if task.status_code != 20100
-            || task.result_count != 0
-            || task.result.is_some()
-            || cost > self.request.target().max_cost_usd_micros
-        {
+        let valid = match stage {
+            ProviderStage::StandardPost => {
+                task.status_code == 20100 && task.result_count == 0 && task.result.is_none()
+            }
+            ProviderStage::Live => task.status_code == 20000,
+            ProviderStage::StandardGet => false,
+        };
+        if !valid || cost > self.request.target().max_cost_usd_micros {
             return Err(DemandFailureV1::Evidence);
         }
         Ok(DemandPostReceipt {
@@ -656,7 +709,10 @@ impl DemandTaskRequest {
         raw: &[u8],
     ) -> Result<DemandRead, DemandFailureV1> {
         self.verify_receipt(receipt)?;
-        let task = self.task(raw, false)?;
+        if self.mode() != DemandModeV1::Standard {
+            return Err(DemandFailureV1::Evidence);
+        }
+        let task = self.task(raw, ProviderStage::StandardGet)?;
         if task.id != receipt.task_id || task.cost.micros()? != 0 {
             return Err(DemandFailureV1::Evidence);
         }
@@ -667,6 +723,40 @@ impl DemandTaskRequest {
                 Err(DemandFailureV1::Evidence)
             };
         }
+        self.normalize_completed(task, receipt, raw)
+    }
+
+    /// The Live POST is itself the result. A recorded response can be
+    /// normalized after a restart without another provider request.
+    /// Standard still requires its independently recorded GET result.
+    pub fn parse_completion(
+        &self,
+        receipt: &DemandPostReceipt,
+        post_raw: &[u8],
+        raw: &[u8],
+    ) -> Result<DemandRead, DemandFailureV1> {
+        match self.mode() {
+            DemandModeV1::Standard => self.parse_get(receipt, raw),
+            DemandModeV1::Live => {
+                self.verify_receipt(receipt)?;
+                if raw != post_raw {
+                    return Err(DemandFailureV1::Evidence);
+                }
+                let task = self.task(raw, ProviderStage::Live)?;
+                if task.id != receipt.task_id || task.cost.micros()? != receipt.cost_usd_micros {
+                    return Err(DemandFailureV1::Evidence);
+                }
+                self.normalize_completed(task, receipt, raw)
+            }
+        }
+    }
+
+    fn normalize_completed(
+        &self,
+        task: ProviderTask,
+        receipt: &DemandPostReceipt,
+        raw: &[u8],
+    ) -> Result<DemandRead, DemandFailureV1> {
         if task.status_code != 20000 {
             return Err(DemandFailureV1::Evidence);
         }
@@ -755,6 +845,7 @@ mod tests {
                 },
             },
             max_cost_usd_micros: 100_000,
+            mode: DemandModeV1::Standard,
         }
     }
 
@@ -808,6 +899,59 @@ mod tests {
 
     fn bytes(value: &serde_json::Value) -> Vec<u8> {
         serde_json::to_vec(value).unwrap()
+    }
+
+    #[test]
+    fn live_exact_method_charge_and_result_never_use_standard_get() {
+        for ideas in [true, false] {
+            let mut live_target = target();
+            live_target.mode = DemandModeV1::Live;
+            let scope = live_target.scope.clone();
+            let task = if ideas {
+                DemandTaskRequest::ideas(
+                    KeywordIdeasRequestV1 {
+                        schema_revision: 1,
+                        target: live_target,
+                        seed_keywords: vec!["kitchen".into()],
+                    },
+                    &scope,
+                )
+                .unwrap()
+            } else {
+                DemandTaskRequest::metrics(
+                    KeywordMetricsRequestV1 {
+                        schema_revision: 1,
+                        target: live_target,
+                        keywords: vec!["kitchen".into()],
+                    },
+                    &scope,
+                )
+                .unwrap()
+            };
+            assert!(task.post_path().ends_with("/live"));
+            assert!(task.authorize_quote(&target().period, 89_999).is_err());
+            assert!(task.authorize_quote(&target().period, 90_000).is_ok());
+            let mut value = response(
+                &task,
+                true,
+                20000,
+                json!([{"keyword":"kitchen","search_partners":false,"search_volume":0}]),
+            );
+            value["tasks"][0]["path"][4] = json!("live");
+            value["tasks"][0]["cost"] = json!(0.09);
+            let raw = bytes(&value);
+            let receipt = task.parse_post(&raw).unwrap();
+            assert_eq!(receipt.cost_usd_micros(), 90_000);
+            assert!(task.get_path(&receipt).is_err());
+            assert!(task.parse_get(&receipt, &raw).is_err());
+            assert!(matches!(
+                task.parse_completion(&receipt, &raw, &raw).unwrap(),
+                DemandRead::Completed(_)
+            ));
+            assert!(task.parse_completion(&receipt, &raw, b"forged").is_err());
+            value["tasks"][0]["path"][4] = json!("task_post");
+            assert!(task.parse_post(&bytes(&value)).is_err());
+        }
     }
 
     #[test]

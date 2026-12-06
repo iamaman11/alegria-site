@@ -465,7 +465,9 @@ impl LiveDataForSeoHttp {
         prepared: &PreparedStandardPost<'_>,
     ) -> Result<PostedTask> {
         let body = serde_json::to_vec(&[&prepared.wire])?;
-        let bytes = self.post_bytes(POST_PATH, body).await?;
+        let bytes = self
+            .post_bytes(POST_PATH, body, MAX_POST_BYTES, Duration::from_secs(18))
+            .await?;
         let posted = parse_post_receipt(&bytes, prepared.input)?;
         ensure!(
             posted.reported_cost_usd_micros <= prepared.maximum_quoted_cost_usd_micros,
@@ -493,8 +495,17 @@ impl LiveDataForSeoHttp {
         request: &DemandTaskRequest,
         quote: u64,
     ) -> Result<PostedTask> {
+        let timeout = match request.mode() {
+            dataforseo_contracts::demand::DemandModeV1::Standard => Duration::from_secs(18),
+            dataforseo_contracts::demand::DemandModeV1::Live => Duration::from_secs(90),
+        };
         let raw_bytes = self
-            .post_bytes(request.post_path(), request.post_body()?)
+            .post_bytes(
+                request.post_path(),
+                request.post_body()?,
+                request.post_response_limit(),
+                timeout,
+            )
             .await?;
         let receipt = request.parse_post(&raw_bytes)?;
         ensure!(
@@ -523,17 +534,24 @@ impl LiveDataForSeoHttp {
         self.get_bytes(&path, MAX_DEMAND_RAW_BYTES).await
     }
 
-    async fn post_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+    async fn post_bytes(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         let response = self
             .client
             .post(self.origin.join(path)?)
+            .timeout(timeout)
             .basic_auth(&self.credentials.login, Some(&self.credentials.password))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
             .send()
             .await?
             .error_for_status()?;
-        read_bounded(response, MAX_POST_BYTES).await
+        read_bounded(response, cap).await
     }
 
     async fn get_bytes(&self, path: &str, cap: usize) -> Result<Vec<u8>> {
