@@ -726,7 +726,9 @@ mod tests {
             else {
                 panic!("expected Demand completion");
             };
-            let archive = output.archive_reference(admission, &dispatch, &raw).unwrap();
+            let archive = output
+                .archive_reference(admission, &dispatch, &raw)
+                .unwrap();
             let stored = StoredEvidence {
                 task_id: post.task_id,
                 post_raw,
