@@ -46,7 +46,7 @@ fn all_uninstalled_matrix_actions_are_explicitly_not_ready_and_cannot_accept_par
         crate::site_architect::matrix::operation_matrix(&describe_tools(&catalog).unwrap())
             .unwrap()
             .actions;
-    assert_eq!(actions.len(), 55);
+    let action_count = actions.len();
     let mut planned = 0;
     let mut source_declared = 0;
     let mut installed = 0;
@@ -89,9 +89,11 @@ fn all_uninstalled_matrix_actions_are_explicitly_not_ready_and_cannot_accept_par
         .as_object()
         .unwrap()
         .len();
+    let proposed = manifest["proposed_ports"].as_object().unwrap().len();
+    assert_eq!(action_count, declared + proposed);
     assert_eq!(
         (planned, source_declared, installed),
-        (55 - declared, declared - 5, 5)
+        (proposed, declared - 5, 5)
     );
 }
 
