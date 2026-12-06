@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use playwright::protocol::CDPSession;
-use serde_json::json;
 use playwright::{BrowserContextOptions, LaunchOptions, Playwright, Viewport};
 use seo_steps::publishing_operations::browser_quality::{
     BrowserEgressAuthorityV1, BrowserObservationSourceV1, BrowserObservationV1,
     BrowserObserveRequestV1, BrowserObserveSourceV1,
 };
 use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
+use serde_json::json;
 use web_fetch_contracts::runtime_policy::{
     OperatorFetchPolicyV1, RuntimeWebFetchError, WebFetchRedirectHopV1, WebResponseKindV1,
 };
@@ -331,7 +331,13 @@ async fn fulfill_cdp_request(
             })),
         )
         .await
-        .map_err(|error| diagnose("cdp_fulfill_request", error, Failure::BrowserNavigationFailed))?;
+        .map_err(|error| {
+            diagnose(
+                "cdp_fulfill_request",
+                error,
+                Failure::BrowserNavigationFailed,
+            )
+        })?;
     Ok(())
 }
 
@@ -342,11 +348,7 @@ struct BrowserRequests<'a> {
 }
 
 impl BrowserRequests<'_> {
-    async fn handle(
-        &mut self,
-        session: &CDPSession,
-        event: PausedRequest,
-    ) -> Result<(), Failure> {
+    async fn handle(&mut self, session: &CDPSession, event: PausedRequest) -> Result<(), Failure> {
         let id = event.request_id.as_str();
         let counts = &self.document.counts;
         if let Some(parent) = &event.redirected_request_id {
@@ -498,13 +500,13 @@ async fn render_snapshot(
             .new_cdp_session(&page)
             .await
             .map_err(|error| diagnose("new_cdp_session", error, Failure::BrowserProtocolMismatch))?;
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
         session.on("Fetch.requestPaused", move |params| {
             let sender = sender.clone();
             async move {
                 // The session callback only delivers events; the owner loop
                 // serializes all native captures and CDP acknowledgements.
-                let _ = sender.send(params);
+                let _ = sender.send(params).await;
                 Ok(())
             }
         });
