@@ -18,7 +18,7 @@ pub struct DemandMonthV1 {
 }
 
 impl DemandMonthV1 {
-    fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         self.year >= 2000 && (1..=12).contains(&self.month)
     }
 }

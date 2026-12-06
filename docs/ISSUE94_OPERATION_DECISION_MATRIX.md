@@ -141,6 +141,25 @@ requires an exact owner entrypoint. Standard policy requires actual provider
 availability/verified tariff; the native operator, worker routing, live
 mode and release export are not yet enabled. No paid calls.
 
+## Demand Temporal wiring · 06.12.2026
+
+The existing native DataForSEO Workflow now distinguishes the two exact
+Demand contracts from SERP, dispatches through the existing paid Activity,
+and ignores stub wakeups for Demand. The independent operator verifies
+typed command/port and reciprocal Histories using the same decoded contract.
+Stub issue is denied for Demand. The Standard Activity uses a six-hour
+schedule-to-close / 120-second start-to-close budget (provider task duration
+normally 1–3 hours); Temporal retries only the durable GET after POST.
+SERP retains its existing History-compatible options.
+New POST requires both operator-owned
+`DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON` (typed from/through months) and
+`DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS`; no implicit quote.
+A missing configuration does not block reading previously posted evidence.
+The configuration is deployment-owned and must be verified before use.
+No Demand route is exported yet: authorized paged result readback, native
+positive/negative Start/History tests, real-provider codec compatibility and
+catalog export remain. No external paid effect or deployment was performed.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

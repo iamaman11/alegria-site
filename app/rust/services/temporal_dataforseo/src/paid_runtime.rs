@@ -275,18 +275,30 @@ fn verify_evidence(
     verify_paid_evidence(&PaidQuery::Serp(input), Uuid::nil(), dispatch_key, evidence)
 }
 
+pub(super) struct DemandSettings {
+    pub available: DemandPeriodV1,
+    pub quote: u64,
+}
+
 pub(super) struct PaidRuntime {
     pool: PgPool,
     provider: LiveDataForSeoHttp,
     tariff: StandardTariff,
+    demand: Option<DemandSettings>,
 }
 
 impl PaidRuntime {
-    pub(super) fn new(pool: PgPool, provider: LiveDataForSeoHttp, tariff: StandardTariff) -> Self {
+    pub(super) fn new(
+        pool: PgPool,
+        provider: LiveDataForSeoHttp,
+        tariff: StandardTariff,
+        demand: Option<DemandSettings>,
+    ) -> Self {
         Self {
             pool,
             provider,
             tariff,
+            demand,
         }
     }
 
@@ -355,8 +367,6 @@ impl PaidRuntime {
         &self,
         admission: Uuid,
         invocation: &OwnerInvocationV1,
-        available: &DemandPeriodV1,
-        quote: u64,
     ) -> Result<OwnerResultV1, PaidFailure> {
         let request = DemandTaskRequest::from_invocation(invocation)
             .map_err(|_| PaidFailure::AdmissionDenied)?;
@@ -364,7 +374,9 @@ impl PaidRuntime {
             admission,
             invocation,
             PaidQuery::Demand(&request),
-            Some((available, quote)),
+            self.demand
+                .as_ref()
+                .map(|settings| (&settings.available, settings.quote)),
         )
         .await
     }
