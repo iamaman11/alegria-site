@@ -3,12 +3,14 @@
 //! Script execution and direct browser egress are not enabled.
 pub use playwright_rs as playwright;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use playwright::protocol::FulfillOptions;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use playwright::protocol::CDPSession;
+use serde_json::json;
 use playwright::{BrowserContextOptions, LaunchOptions, Playwright, Viewport};
 use seo_steps::publishing_operations::browser_quality::{
     BrowserEgressAuthorityV1, BrowserObservationSourceV1, BrowserObservationV1,
@@ -16,9 +18,9 @@ use seo_steps::publishing_operations::browser_quality::{
 };
 use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
 use web_fetch_contracts::runtime_policy::{
-    OperatorFetchPolicyV1, RuntimeWebFetchError, WebResponseKindV1,
+    OperatorFetchPolicyV1, RuntimeWebFetchError, WebFetchRedirectHopV1, WebResponseKindV1,
 };
-use web_https_transport::NativeBrowserResourceSessionV1;
+use web_https_transport::{NativeBrowserResourceCaptureV1, NativeBrowserResourceSessionV1};
 
 pub fn adapter_name() -> &'static str {
     "playwright_rs_adapter"
@@ -35,7 +37,6 @@ const BROWSER_DEADLINE: Duration = Duration::from_secs(30);
 struct ResourceCounts {
     loaded: AtomicU32,
     blocked: AtomicU32,
-    redirected: AtomicU32,
     failed: AtomicU32,
     first_failure: Mutex<Option<Failure>>,
 }
@@ -211,6 +212,250 @@ fn diagnose(stage: &'static str, error: playwright::Error, default: Failure) -> 
     failure
 }
 
+// CDP Fetch is page-scoped; the context remains offline, script-disabled,
+// service-worker-disabled and sandboxed. We never issue continueRequest.
+// An already verified redirect chain is served once, by exact CDP request
+// identity, without any new native fetch or URL rewriting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+enum ResourceType {
+    Document,
+    Stylesheet,
+    Image,
+    Font,
+    #[serde(other)]
+    Other,
+}
+
+impl ResourceType {
+    fn mime_family(self) -> Option<&'static str> {
+        match self {
+            Self::Stylesheet => Some("stylesheet"),
+            Self::Image => Some("image"),
+            Self::Font => Some("font"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CdpRequest {
+    url: String,
+    method: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PausedRequest {
+    request_id: String,
+    redirected_request_id: Option<String>,
+    request: CdpRequest,
+    resource_type: ResourceType,
+}
+
+struct ResourceReply {
+    kind: ResourceType,
+    url: String,
+    status: u16,
+    mime: String,
+    body: Vec<u8>,
+    hops: VecDeque<WebFetchRedirectHopV1>,
+}
+
+impl ResourceReply {
+    fn checked(
+        initial_url: &str,
+        kind: ResourceType,
+        capture: NativeBrowserResourceCaptureV1,
+    ) -> Result<Self, Failure> {
+        let proof = capture.checked_transport;
+        if !proof.has_consistent_redirect_trace()
+            || proof.visited_urls.first().map(String::as_str) != Some(initial_url)
+        {
+            return Err(Failure::BrowserRedirectRejected);
+        }
+        if !kind
+            .mime_family()
+            .is_some_and(|family| resource_mime_matches(family, &proof.content_type))
+        {
+            return Err(Failure::BrowserResponseRejected);
+        }
+        Ok(Self {
+            kind,
+            url: proof.final_url,
+            status: proof.status_code,
+            mime: proof.content_type,
+            body: capture.body_bytes,
+            hops: proof.redirect_hops.into(),
+        })
+    }
+
+    fn next_url(&self) -> &str {
+        self.hops
+            .front()
+            .map_or(self.url.as_str(), |hop| hop.source_url.as_str())
+    }
+
+    fn matches(&self, event: &PausedRequest) -> bool {
+        event.request.method == "GET"
+            && event.resource_type == self.kind
+            && event.request.url == self.next_url()
+    }
+}
+
+async fn fail_cdp_request(session: &CDPSession, id: &str) -> Result<(), Failure> {
+    session
+        .send(
+            "Fetch.failRequest",
+            Some(json!({"requestId":id,"errorReason":"BlockedByClient"})),
+        )
+        .await
+        .map_err(|error| diagnose("cdp_fail_request", error, Failure::BrowserNavigationFailed))?;
+    Ok(())
+}
+
+async fn fulfill_cdp_request(
+    session: &CDPSession,
+    id: &str,
+    status: u16,
+    headers: serde_json::Value,
+    body: &[u8],
+) -> Result<(), Failure> {
+    session
+        .send(
+            "Fetch.fulfillRequest",
+            Some(json!({
+                "requestId": id,
+                "responseCode": status,
+                "responseHeaders": headers,
+                "body": STANDARD.encode(body)
+            })),
+        )
+        .await
+        .map_err(|error| diagnose("cdp_fulfill_request", error, Failure::BrowserNavigationFailed))?;
+    Ok(())
+}
+
+struct BrowserRequests<'a> {
+    document: &'a BrowserDocument,
+    served: bool,
+    pending: HashMap<String, ResourceReply>,
+}
+
+impl BrowserRequests<'_> {
+    async fn handle(
+        &mut self,
+        session: &CDPSession,
+        event: PausedRequest,
+    ) -> Result<(), Failure> {
+        let id = event.request_id.as_str();
+        let counts = &self.document.counts;
+        if let Some(parent) = &event.redirected_request_id {
+            let Some(reply) = self.pending.remove(parent) else {
+                fail_cdp_request(session, id).await?;
+                return Err(Failure::BrowserRedirectRejected);
+            };
+            return self.serve_resource(session, event, reply).await;
+        }
+        if !self.served
+            && event.resource_type == ResourceType::Document
+            && event.request.method == "GET"
+            && event.request.url == self.document.navigation_url
+        {
+            self.served = true;
+            let policy = if self.document.resources.is_some() {
+                LIVE_CSP
+            } else {
+                CSP
+            };
+            return fulfill_cdp_request(
+                session,
+                id,
+                self.document.status,
+                json!([
+                    {"name":"content-type","value":self.document.mime},
+                    {"name":"content-security-policy","value":policy},
+                    {"name":"cache-control","value":"no-store"},
+                    {"name":"x-content-type-options","value":"nosniff"}
+                ]),
+                &self.document.body,
+            )
+            .await;
+        }
+
+        let Some(resources) = &self.document.resources else {
+            return fail_cdp_request(session, id).await;
+        };
+        if event.request.method != "GET" || event.resource_type.mime_family().is_none() {
+            counts.blocked.fetch_add(1, Ordering::Relaxed);
+            return fail_cdp_request(session, id).await;
+        }
+
+        let fetch_url = event.request.url.clone();
+        let mut resource_session = Arc::clone(resources).lock_owned().await;
+        let capture = tokio::task::spawn_blocking(move || {
+            resource_session.capture_browser_resource(&fetch_url)
+        })
+        .await;
+        let reply = match capture {
+            Ok(Ok(Some(resource))) => {
+                ResourceReply::checked(&event.request.url, event.resource_type, resource)
+            }
+            Ok(Ok(None)) => {
+                counts.blocked.fetch_add(1, Ordering::Relaxed);
+                return fail_cdp_request(session, id).await;
+            }
+            Ok(Err(error)) => Err(network_failure(error)),
+            Err(_) => Err(Failure::BrowserNetworkCaptureFailed),
+        };
+        match reply {
+            Ok(reply) => self.serve_resource(session, event, reply).await,
+            Err(failure) => {
+                counts.record_failure(failure);
+                fail_cdp_request(session, id).await?;
+                Err(failure)
+            }
+        }
+    }
+
+    async fn serve_resource(
+        &mut self,
+        session: &CDPSession,
+        event: PausedRequest,
+        mut reply: ResourceReply,
+    ) -> Result<(), Failure> {
+        let id = event.request_id.as_str();
+        if !reply.matches(&event) {
+            fail_cdp_request(session, id).await?;
+            return Err(Failure::BrowserRedirectRejected);
+        }
+        if let Some(hop) = reply.hops.pop_front() {
+            let headers = json!([
+                {"name":"location","value":hop.destination_url},
+                {"name":"cache-control","value":"no-store"}
+            ]);
+            if self.pending.insert(id.to_owned(), reply).is_some() {
+                return Err(Failure::BrowserRedirectRejected);
+            }
+            fulfill_cdp_request(session, id, hop.status_code, headers, &[]).await
+        } else {
+            fulfill_cdp_request(
+                session,
+                id,
+                reply.status,
+                json!([
+                    {"name":"content-type","value":reply.mime},
+                    {"name":"cache-control","value":"no-store"},
+                    {"name":"x-content-type-options","value":"nosniff"}
+                ]),
+                &reply.body,
+            )
+            .await?;
+            self.document.counts.loaded.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SnapshotMeasurements {
@@ -245,129 +490,57 @@ async fn render_snapshot(
         .await
         .map_err(|error| diagnose("new_context", error, Failure::BrowserUnavailable))?;
     let result = tokio::time::timeout(BROWSER_DEADLINE, async {
-        let body = Arc::new(document.body.clone());
-        let target = Arc::new(document.navigation_url.clone());
-        let mime = Arc::new(document.mime.clone());
-        let status = document.status;
-        let resources = document.resources.clone();
-        let counts = Arc::clone(&document.counts);
-        let policy = if resources.is_some() { LIVE_CSP } else { CSP };
-        let served = Arc::new(AtomicBool::new(false));
-        let served_in_route = Arc::clone(&served);
-        context
-            .route("**/*", move |route| {
-                let body = Arc::clone(&body);
-                let target = Arc::clone(&target);
-                let mime = Arc::clone(&mime);
-                let served = Arc::clone(&served_in_route);
-                let resources = resources.clone();
-                let counts = Arc::clone(&counts);
-                async move {
-                    let request = route.request();
-                    if request.url() == target.as_str()
-                        && request.method() == "GET"
-                        && request.is_navigation_request()
-                        && !served.swap(true, Ordering::SeqCst)
-                    {
-                        let headers = HashMap::from([
-                            ("content-security-policy".into(), policy.into()),
-                            ("cache-control".into(), "no-store".into()),
-                            ("x-content-type-options".into(), "nosniff".into()),
-                        ]);
-                        return route
-                            .fulfill(
-                                FulfillOptions::builder()
-                                    .status(status)
-                                    .content_type(mime.as_str())
-                                    .headers(headers)
-                                    .body(body.as_ref().clone())
-                                    .build(),
-                            )
-                            .await;
-                    }
-                    // No native browser request is continued. Only GET
-                    // stylesheet/image/font bytes acquired by the trusted
-                    // transport may be supplied to the offline browser.
-                    let Some(session) = resources else {
-                        return route.abort(None).await;
-                    };
-                    if request.method() != "GET"
-                        || !matches!(request.resource_type(), "stylesheet" | "image" | "font")
-                    {
-                        counts.blocked.fetch_add(1, Ordering::Relaxed);
-                        return route.abort(None).await;
-                    }
-                    let resource_type = request.resource_type().to_owned();
-                    let url = request.url().to_owned();
-                    let fetch_url = url.clone();
-                    let mut session = session.lock_owned().await;
-                    let capture = tokio::task::spawn_blocking(move || {
-                        session.capture_browser_resource(&fetch_url)
-                    })
-                    .await;
-                    match capture {
-                        Ok(Ok(Some(resource))) => {
-                            let proof = resource.checked_transport;
-                            // Do not pretend final redirect bytes were served
-                            // at the original URL (relative CSS and origin
-                            // semantics could differ). Report this explicitly.
-                            if proof.final_url != url {
-                                counts.redirected.fetch_add(1, Ordering::Relaxed);
-                                return route.abort(None).await;
-                            }
-                            if !resource_mime_matches(&resource_type, &proof.content_type) {
-                                counts.record_failure(Failure::BrowserResponseRejected);
-                                return route.abort(None).await;
-                            }
-                            let headers = HashMap::from([
-                                ("cache-control".into(), "no-store".into()),
-                                ("x-content-type-options".into(), "nosniff".into()),
-                            ]);
-                            let response = route
-                                .fulfill(
-                                    FulfillOptions::builder()
-                                        .status(proof.status_code)
-                                        .content_type(proof.content_type)
-                                        .headers(headers)
-                                        .body(resource.body_bytes)
-                                        .build(),
-                                )
-                                .await;
-                            if response.is_ok() {
-                                counts.loaded.fetch_add(1, Ordering::Relaxed);
-                            } else {
-                                counts.record_failure(Failure::BrowserNavigationFailed);
-                            }
-                            response
-                        }
-                        Ok(Ok(None)) => {
-                            counts.blocked.fetch_add(1, Ordering::Relaxed);
-                            route.abort(None).await
-                        }
-                        Ok(Err(error)) => {
-                            counts.record_failure(network_failure(error));
-                            route.abort(None).await
-                        }
-                        Err(_) => {
-                            tracing::warn!("guarded browser resource task failed");
-                            counts.record_failure(Failure::BrowserNetworkCaptureFailed);
-                            route.abort(None).await
-                        }
-                    }
-                }
-            })
-            .await
-            .map_err(|error| diagnose("install_route", error, Failure::BrowserNavigationFailed))?;
         let page = context
             .new_page()
             .await
             .map_err(|error| diagnose("new_page", error, Failure::BrowserUnavailable))?;
-        page.goto(&document.navigation_url, None)
+        let session = context
+            .new_cdp_session(&page)
             .await
-            .map_err(|error| diagnose("goto_snapshot", error, Failure::BrowserNavigationFailed))?
-            .ok_or(Failure::BrowserNavigationFailed)?;
-        if !served.load(Ordering::SeqCst) {
-            return Err(Failure::BrowserNavigationFailed);
+            .map_err(|error| diagnose("new_cdp_session", error, Failure::BrowserProtocolMismatch))?;
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        session.on("Fetch.requestPaused", move |params| {
+            let sender = sender.clone();
+            async move {
+                // The session callback only delivers events; the owner loop
+                // serializes all native captures and CDP acknowledgements.
+                let _ = sender.send(params);
+                Ok(())
+            }
+        });
+        session
+            .send(
+                "Fetch.enable",
+                Some(json!({"patterns":[{"urlPattern":"*","requestStage":"Request"}]})),
+            )
+            .await
+            .map_err(|error| diagnose("enable_cdp_fetch", error, Failure::BrowserProtocolMismatch))?;
+        let mut requests = BrowserRequests {
+            document,
+            served: false,
+            pending: HashMap::new(),
+        };
+        let navigation = page.goto(&document.navigation_url, None);
+        tokio::pin!(navigation);
+        loop {
+            tokio::select! {
+                biased;
+                message = receiver.recv() => {
+                    let event: PausedRequest = serde_json::from_value(
+                        message.ok_or(Failure::BrowserProtocolMismatch)?
+                    ).map_err(|_| Failure::BrowserProtocolMismatch)?;
+                    requests.handle(&session, event).await?;
+                }
+                result = &mut navigation => {
+                    result
+                        .map_err(|error| diagnose("goto_snapshot", error, Failure::BrowserNavigationFailed))?
+                        .ok_or(Failure::BrowserNavigationFailed)?;
+                    break;
+                }
+            }
+        }
+        if !requests.served || !requests.pending.is_empty() {
+            return Err(Failure::BrowserRedirectRejected);
         }
         // Fixed owner-authored measurement; page scripts are disabled.
         page.evaluate::<(), SnapshotMeasurements>(
@@ -488,7 +661,7 @@ pub(super) async fn observe(
     {
         *loaded_resources = document.counts.loaded.load(Ordering::Relaxed);
         *blocked_resources = document.counts.blocked.load(Ordering::Relaxed);
-        *redirected_resources_not_rendered = document.counts.redirected.load(Ordering::Relaxed);
+        *redirected_resources_not_rendered = 0;
         *failed_resources = document.counts.failed.load(Ordering::Relaxed);
         Some(document.status)
     } else {
@@ -518,6 +691,43 @@ pub(super) async fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirected_reply_requires_exact_next_url_method_and_resource_type() {
+        let mut reply = ResourceReply {
+            kind: ResourceType::Stylesheet,
+            url: "https://example.org/styles/site.css".into(),
+            status: 200,
+            mime: "text/css".into(),
+            body: b"main {width:617px}".to_vec(),
+            hops: VecDeque::from([WebFetchRedirectHopV1 {
+                source_url: "https://example.org/entry.css".into(),
+                status_code: 302,
+                destination_url: "https://example.org/styles/site.css".into(),
+            }]),
+        };
+        let mut event = PausedRequest {
+            request_id: "one".into(),
+            redirected_request_id: None,
+            request: CdpRequest {
+                url: "https://example.org/entry.css".into(),
+                method: "GET".into(),
+            },
+            resource_type: ResourceType::Stylesheet,
+        };
+        assert!(reply.matches(&event));
+        let hop = reply.hops.pop_front().unwrap();
+        assert_eq!(hop.status_code, 302);
+        assert!(!reply.matches(&event));
+        event.request.url = hop.destination_url;
+        event.redirected_request_id = Some("one".into());
+        assert!(reply.matches(&event));
+        event.resource_type = ResourceType::Image;
+        assert!(!reply.matches(&event));
+        event.resource_type = ResourceType::Stylesheet;
+        event.request.method = "POST".into();
+        assert!(!reply.matches(&event));
+    }
 
     #[test]
     fn static_resources_require_the_expected_media_type() {

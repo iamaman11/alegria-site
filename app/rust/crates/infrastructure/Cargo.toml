@@ -24,6 +24,7 @@ tokio-postgres = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
+base64 = "0.22.1"
 telemetry = { path = "../telemetry" }
 serde = { workspace = true }
 serde_json = { workspace = true }
