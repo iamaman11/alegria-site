@@ -1277,9 +1277,10 @@ pub fn publishing_effect_owner_schemas(
             port::<RollbackPublishingRelease, DeliveryReceiptV1>("delivery")?,
             port::<RollbackPublishingRelease, ReleaseVerificationV1>("previous")?,
         ]))?,
-        schema::<InspectMediaAsset>(BTreeMap::from([port::<InspectMediaAsset, MediaInspectRequestV1>(
-            "input",
-        )?]))?,
+        schema::<InspectMediaAsset>(BTreeMap::from([port::<
+            InspectMediaAsset,
+            MediaInspectRequestV1,
+        >("input")?]))?,
         schema::<MaterializeMediaAsset>(BTreeMap::from([port::<
             MaterializeMediaAsset,
             MediaMaterializeRequestV1,

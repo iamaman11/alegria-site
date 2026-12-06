@@ -190,7 +190,9 @@ impl PublishingOwnerAdapter {
                 let manifest: MediaManifestV1 =
                     serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
                 let request: MediaMaterializeRequestV1 = serde_json::from_slice(
-                    sources.get(&PortId::from("input")).ok_or(F::ContentMismatch)?,
+                    sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?,
                 )
                 .map_err(|_| F::ContentMismatch)?;
                 if manifest.inspection.content_hash != request.source.content_hash
@@ -202,7 +204,10 @@ impl PublishingOwnerAdapter {
                 let tenant = checked.scope.tenant_id.clone();
                 tokio::task::spawn_blocking(move || {
                     super::media_asset_adapter::verify_manifest(
-                        &root, &tenant, &readback_context, &manifest,
+                        &root,
+                        &tenant,
+                        &readback_context,
+                        &manifest,
                     )
                 })
                 .await

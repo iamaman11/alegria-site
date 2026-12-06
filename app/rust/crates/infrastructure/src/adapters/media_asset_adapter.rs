@@ -198,9 +198,7 @@ fn webp_dimensions(prefix: &[u8], length: u64) -> Result<MediaDimensionsV1, Fail
             }
             dimensions((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
         }
-        b"VP8 "
-            if prefix.len() >= 30 && chunk_size >= 10 && prefix[23..26] == [0x9d, 1, 0x2a] =>
-        {
+        b"VP8 " if prefix.len() >= 30 && chunk_size >= 10 && prefix[23..26] == [0x9d, 1, 0x2a] => {
             dimensions(
                 u32::from(u16::from_le_bytes([prefix[26], prefix[27]]) & 0x3fff),
                 u32::from(u16::from_le_bytes([prefix[28], prefix[29]]) & 0x3fff),
@@ -358,8 +356,8 @@ pub(super) fn materialize(
         .open(&stage)
         .map_err(storage_error)?;
     let result = (|| {
-        let written =
-            io::copy(&mut reader.take(source.byte_length + 1), &mut staged).map_err(storage_error)?;
+        let written = io::copy(&mut reader.take(source.byte_length + 1), &mut staged)
+            .map_err(storage_error)?;
         if written != source.byte_length {
             return Err(Failure::ContentMismatch);
         }
@@ -398,7 +396,11 @@ mod tests {
     use super::*;
 
     // Actual 1x1 PNG (metadata check does not claim pixel decoding).
-    const PNG: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,96,96,96,0,0,0,4,0,1,246,23,56,85,0,0,0,0,73,69,78,68,174,66,96,130];
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96, 0, 0, 0,
+        4, 0, 1, 246, 23, 56, 85, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
 
     fn inline(bytes: &[u8]) -> MediaSourceV1 {
         MediaSourceV1 {
@@ -458,7 +460,10 @@ mod tests {
         drop(file);
         let manifest = materialize(&root, "tenant", "context", &source).unwrap();
         assert_eq!(manifest.inspection.byte_length, bytes.len() as u64);
-        assert_eq!(manifest.inspection.level, MediaInspectionLevelV1::Unrecognized);
+        assert_eq!(
+            manifest.inspection.level,
+            MediaInspectionLevelV1::Unrecognized
+        );
         assert_eq!(fs::read(root.join(manifest.storage_key)).unwrap(), bytes);
         assert!(inspect(&root, "foreign", "context", &source).is_err());
         fs::remove_dir_all(root).unwrap();
