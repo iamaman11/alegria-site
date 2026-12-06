@@ -852,6 +852,141 @@ mod tests {
         )
     }
 
+fn property() -> SearchPropertyV1 {
+        SearchPropertyV1::Domain {
+            domain: "example.org".into(),
+        }
+    }
+
+    fn dates() -> DateRangeV1 {
+        DateRangeV1 {
+            start_date: "2026-10-01".into(),
+            end_date: "2026-10-28".into(),
+        }
+    }
+
+    #[test]
+    fn search_performance_rows_preserve_dimensions_and_reject_bad_counts() {
+        let command = GoogleCommand::SearchPerformance(SearchPerformanceRequestV1 {
+            property: property(),
+            dates: dates(),
+            search_type: SearchTypeV1::Web,
+            dimensions: vec![SearchDimensionV1::Query],
+            filters: vec![],
+            aggregation: SearchAggregationV1::ByProperty,
+            data_state: SearchDataStateV1::Final,
+            start_row: 0,
+            row_limit: 10,
+        });
+        let raw = br#"{"responseAggregationType":"byProperty","rows":[{"keys":["example"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.5}]}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::SearchPerformance(value) = result else {
+            panic!("wrong result");
+        };
+        assert_eq!(value.rows[0].keys, vec!["example".to_owned()]);
+        assert_eq!(value.rows[0].position, 3.5);
+        assert_eq!(value.evidence.source, ProviderSourceV1::FixtureOnly);
+        let invalid = br#"{"responseAggregationType":"byProperty","rows":[{"keys":["example"],"clicks":11,"impressions":10,"ctr":1,"position":1}]}"#;
+        assert!(matches!(
+            decode_fixture(command, 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn url_inspection_preserves_missing_subreports_and_rejects_empty_result() {
+        let command = GoogleCommand::InspectUrl(InspectUrlRequestV1 {
+            property: property(),
+            inspection_url: "https://example.org/page".into(),
+            language_code: None,
+        });
+        let raw = br#"{"inspectionResult":{"indexStatusResult":{"verdict":"PASS","coverageState":"Submitted and indexed","googleCanonical":"https://example.org/page"}}}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::InspectUrl(value) = result else {
+            panic!("wrong result");
+        };
+        assert_eq!(value.index_status.unwrap().verdict.as_deref(), Some("PASS"));
+        assert!(value.mobile_usability.is_none());
+        assert!(value.rich_results.is_none());
+        assert!(matches!(
+            decode_fixture(command, 200, br#"{"inspectionResult":{}}"#),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn sitemap_list_preserves_provider_counts_and_rejects_invalid_count() {
+        let command = GoogleCommand::ListSitemaps(ListSitemapsRequestV1 {
+            property: property(),
+            sitemap_index: None,
+        });
+        let raw = br#"{"sitemap":[{"path":"https://example.org/sitemap.xml","isPending":false,"isSitemapsIndex":false,"errors":"0","warnings":"2","contents":[{"type":"web","submitted":"9007199254740993"}]}]}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::ListSitemaps(value) = result else {
+            panic!("wrong result");
+        };
+        assert_eq!(value.sitemaps[0].warnings, 2);
+        assert_eq!(
+            value.sitemaps[0].contents[0].submitted,
+            Some(9_007_199_254_740_993)
+        );
+        assert_eq!(value.sitemaps[0].contents[0].indexed, None);
+        let invalid = br#"{"sitemap":[{"path":"https://example.org/sitemap.xml","isPending":false,"isSitemapsIndex":false,"errors":"-1","warnings":"0"}]}"#;
+        assert!(matches!(
+            decode_fixture(command, 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn analytics_preserves_decimal_precision_and_requires_matching_headers() {
+        let command = GoogleCommand::AnalyticsReport(AnalyticsReportRequestV1 {
+            property_id: "123".into(),
+            dates: dates(),
+            dimensions: vec![AnalyticsDimensionV1("date".into())],
+            metrics: vec![AnalyticsMetricV1("totalRevenue".into())],
+            offset: 0,
+            limit: 10,
+        });
+        let raw = br#"{"dimensionHeaders":[{"name":"date"}],"metricHeaders":[{"name":"totalRevenue","type":"TYPE_CURRENCY"}],"rows":[{"dimensionValues":[{"value":"20261001"}],"metricValues":[{"value":"123.4500"}]}],"rowCount":1,"metadata":{"subjectToThresholding":true,"samplingMetadatas":[{"samplesReadCount":"10","samplingSpaceSize":"20"}]}}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::AnalyticsReport(value) = result else {
+            panic!("wrong result");
+        };
+        assert_eq!(value.rows[0].metrics, vec!["123.4500".to_owned()]);
+        assert_eq!(value.subject_to_thresholding, Some(true));
+        assert_eq!(value.sampled, Some(true));
+        let invalid = br#"{"dimensionHeaders":[{"name":"country"}],"metricHeaders":[{"name":"totalRevenue","type":"TYPE_CURRENCY"}],"rowCount":0}"#;
+        assert!(matches!(
+            decode_fixture(command, 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn pagespeed_preserves_unmeasured_score_and_rejects_wrong_request_identity() {
+        let command = GoogleCommand::PageSpeed(PageSpeedRequestV1 {
+            url: "https://example.org/".into(),
+            strategy: PageSpeedStrategyV1::Mobile,
+            categories: BTreeSet::from([LighthouseCategoryV1::Performance]),
+            locale: None,
+        });
+        let raw = br#"{"lighthouseResult":{"requestedUrl":"https://example.org/","finalUrl":"https://example.org/","lighthouseVersion":"13.0.0","fetchTime":"2026-12-07T00:00:00Z","categories":{"performance":{"score":0.85}},"audits":{"test":{"id":"test","title":"Test","description":"No measurement","score":null,"scoreDisplayMode":"notApplicable"}}}}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::PageSpeed(value) = result else {
+            panic!("wrong result");
+        };
+        assert_eq!(value.categories[0].score, Some(0.85));
+        assert_eq!(value.audits[0].score, None);
+        assert_eq!(value.audits[0].numeric_value, None);
+        let invalid = br#"{"lighthouseResult":{"requestedUrl":"https://other.example/","finalUrl":"https://example.org/","lighthouseVersion":"13.0.0","fetchTime":"2026-12-07T00:00:00Z","categories":{"performance":{"score":0.85}},"audits":{}}}"#;
+        assert!(matches!(
+            decode_fixture(command, 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+
     #[test]
     fn empty_successful_sitemap_put_is_not_an_indexing_observation() {
         let command = GoogleCommand::SubmitSitemap(SubmitSitemapRequestV1 {
