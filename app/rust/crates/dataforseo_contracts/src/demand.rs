@@ -135,6 +135,12 @@ pub enum DemandFailureV1 {
     Budget,
     #[error("dataforseo.demand.invalid_evidence")]
     Evidence,
+    #[error("dataforseo.demand.invalid_owner_invocation")]
+    InvalidOwnerInvocation,
+    #[error("dataforseo.demand.invalid_owner_validation")]
+    InvalidOwnerValidation,
+    #[error("dataforseo.demand.encoding")]
+    Encoding,
     #[error(transparent)]
     Paid(#[from] DataForSeoPaidFailureV1),
 }
@@ -202,7 +208,11 @@ impl KeywordMetricsRequestV1 {
             MAX_METRIC_KEYWORDS,
             scope,
         )?;
-        if self.keywords.iter().any(|term| term.split_whitespace().count() > 10) {
+        if self
+            .keywords
+            .iter()
+            .any(|term| term.split_whitespace().count() > 10)
+        {
             return Err(DemandFailureV1::Keyword);
         }
         Ok(())

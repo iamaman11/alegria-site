@@ -171,8 +171,9 @@ pub struct DataForSeoGoogleOrganicSearchV1;
 
 /// Local type check only. The placeholder build-id is intentionally NOT an
 /// operator deployment credential, and cannot authorize an HTTP request.
-fn typecheck_route() -> Result<(OperationContract, PinnedOwnerRouteV1), DataForSeoContractError> {
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
+fn typecheck_route<O: Operation>(
+) -> Result<(OperationContract, PinnedOwnerRouteV1), DataForSeoContractError> {
+    let contract = O::contract();
     let fingerprint = contract
         .fingerprint()
         .map_err(|_| DataForSeoContractError::InvalidOwnerInvocation)?;
@@ -187,13 +188,13 @@ fn typecheck_route() -> Result<(OperationContract, PinnedOwnerRouteV1), DataForS
     Ok((contract, route))
 }
 
-/// Independently parse actual immutable external bytes at the typed owner.
-/// A parent/child History check and SQL admission are STILL required before
-/// any Activity; syntactically consistent bytes alone carry no authority.
-pub fn verify_dataforseo_owner_invocation(
+/// Common provider-local typed decode, not authorization. The effect owner
+/// must independently check the actual server History and durable grant.
+fn decode_owner_invocation<O: Operation>(
     invocation: &OwnerInvocationV1,
-) -> Result<DataForSeoGoogleOrganicSearchInputV1, DataForSeoContractError> {
-    let (contract, route) = typecheck_route()?;
+    input_port: &str,
+) -> Result<O::Input, DataForSeoContractError> {
+    let (contract, route) = typecheck_route::<O>()?;
     let mut catalog = TrustedRouteCatalog::default();
     catalog
         .register(contract, route)
@@ -203,7 +204,7 @@ pub fn verify_dataforseo_owner_invocation(
         .map_err(|_| DataForSeoContractError::InvalidOwnerInvocation)?;
     let bound = invocation
         .bound_inputs
-        .get(&PortId(INPUT_PORT.to_owned()))
+        .get(&PortId::from(input_port))
         .ok_or(DataForSeoContractError::InvalidOwnerInvocation)?;
     if !matches!(&bound.source, ArtifactBinding::External { .. })
         || bound.produced_evidence.is_some()
@@ -211,24 +212,20 @@ pub fn verify_dataforseo_owner_invocation(
     {
         return Err(DataForSeoContractError::InvalidOwnerInvocation);
     }
-    let query: DataForSeoGoogleOrganicSearchInputV1 =
-        serde_json::from_slice(&invocation.command_bytes)
-            .map_err(|_| DataForSeoContractError::Encoding)?;
-    validate_parameters_only(&query, &invocation.checked_dispatch.scope)?;
-    Ok(query)
+    serde_json::from_slice(&invocation.command_bytes).map_err(|_| DataForSeoContractError::Encoding)
 }
 
-/// Provider-local ValidateOnly logic for the *real* typed Temporal child.
-/// This result only lets the parent schedule effect children; operator SQL
-/// admission remains independent and MUST verify real Temporal Histories.
-pub fn validate_dataforseo_owner_request(
+/// Provider-local ValidateOnly decodes the exact approved external bytes,
+/// with the same contract/owner/port checks for all DataForSEO actions.
+fn decode_owner_validation<O: Operation>(
     request: &OwnerValidationRequestV1,
-) -> Result<OwnerValidationResultV1, DataForSeoContractError> {
+    input_port: &str,
+) -> Result<O::Input, DataForSeoContractError> {
     request
         .validate_shape()
         .map_err(|_| DataForSeoContractError::InvalidOwnerValidation)?;
-    let (contract, route) = typecheck_route()?;
-    let port = PortId(INPUT_PORT.to_owned());
+    let (contract, route) = typecheck_route::<O>()?;
+    let port = PortId::from(input_port);
     if request.operation != contract.reference
         || request.owner != contract.owner
         || request.contract_hash != route.contract_hash
@@ -245,9 +242,21 @@ pub fn validate_dataforseo_owner_request(
     if expected.payload != request.command_bytes {
         return Err(DataForSeoContractError::InvalidOwnerValidation);
     }
-    let query: DataForSeoGoogleOrganicSearchInputV1 =
-        serde_json::from_slice(&request.command_bytes)
-            .map_err(|_| DataForSeoContractError::Encoding)?;
+    serde_json::from_slice(&request.command_bytes).map_err(|_| DataForSeoContractError::Encoding)
+}
+
+pub fn verify_dataforseo_owner_invocation(
+    invocation: &OwnerInvocationV1,
+) -> Result<DataForSeoGoogleOrganicSearchInputV1, DataForSeoContractError> {
+    let query = decode_owner_invocation::<DataForSeoGoogleOrganicSearchV1>(invocation, INPUT_PORT)?;
+    validate_parameters_only(&query, &invocation.checked_dispatch.scope)?;
+    Ok(query)
+}
+
+pub fn validate_dataforseo_owner_request(
+    request: &OwnerValidationRequestV1,
+) -> Result<OwnerValidationResultV1, DataForSeoContractError> {
+    let query = decode_owner_validation::<DataForSeoGoogleOrganicSearchV1>(request, INPUT_PORT)?;
     validate_parameters_only(&query, &request.scope)?;
     OwnerValidationResultV1::accepted(request)
         .map_err(|_| DataForSeoContractError::InvalidOwnerValidation)
@@ -665,10 +674,18 @@ mod tests {
     }
 
     fn owner_invocation() -> OwnerInvocationV1 {
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
         let input = valid_input();
-        let bytes = serde_json::to_vec(&input).unwrap();
-        let port = PortId(INPUT_PORT.to_owned());
+        owner_invocation_for::<DataForSeoGoogleOrganicSearchV1>(&input, &input.scope, INPUT_PORT)
+    }
+
+    fn owner_invocation_for<O: Operation>(
+        input: &O::Input,
+        scope: &RunScope,
+        input_port: &str,
+    ) -> OwnerInvocationV1 {
+        let contract = O::contract();
+        let bytes = serde_json::to_vec(input).unwrap();
+        let port = PortId::from(input_port);
         let artifact_id = ArtifactId::from("fixture-query");
         let bindings = BTreeMap::from([(
             port.clone(),
@@ -679,7 +696,7 @@ mod tests {
                 },
                 artifact: AdmittedArtifactV1 {
                     schema: contract.inputs[&port].clone(),
-                    scope: input.scope.clone(),
+                    scope: scope.clone(),
                     provenance: "fixture-external-not-history-attested".to_owned(),
                     payload: bytes.clone(),
                 },
@@ -688,7 +705,7 @@ mod tests {
         )]);
         let mut dispatch = CheckedDispatch {
             plan_hash: PlanHash("a".repeat(64)),
-            scope: input.scope.clone(),
+            scope: scope.clone(),
             instance: OperationInstanceId::from("paid-serp-search"),
             operation: contract.reference,
             owner: contract.owner,
@@ -706,7 +723,7 @@ mod tests {
         OwnerInvocationV1 {
             schema_revision: OWNER_INVOCATION_SCHEMA_REVISION,
             parent: TemporalExecutionIdentityV4 {
-                workflow_id: operation_dag_parent_workflow_id_v2(&input.scope.run_id),
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
                 run_id: "123e4567-e89b-42d3-a456-426614174001".into(),
             },
             checked_dispatch: dispatch,
@@ -748,6 +765,68 @@ mod tests {
         let mut forged = request;
         forged.command_bytes.push(0);
         assert!(validate_dataforseo_owner_request(&forged).is_err());
+    }
+
+    #[test]
+    fn demand_owner_validation_uses_same_checked_external_binding() {
+        use crate::demand::*;
+        use crate::demand_wire::{validate_demand_owner_request, DemandTaskRequest};
+
+        let scope = valid_input().scope;
+        let input = KeywordIdeasRequestV1 {
+            schema_revision: SCHEMA_REVISION,
+            target: DemandTargetV1 {
+                scope: scope.clone(),
+                location_code: 2840,
+                language_code: "en".into(),
+                search_partners: false,
+                period: DemandPeriodV1 {
+                    from: DemandMonthV1 {
+                        year: 2025,
+                        month: 1,
+                    },
+                    through: DemandMonthV1 {
+                        year: 2025,
+                        month: 12,
+                    },
+                },
+                max_cost_usd_micros: 100_000,
+            },
+            seed_keywords: vec!["kitchen".into()],
+        };
+        let invocation =
+            owner_invocation_for::<DiscoverKeywordIdeasV1>(&input, &scope, "input");
+        assert!(DemandTaskRequest::from_invocation(&invocation).is_ok());
+        assert!(verify_dataforseo_owner_invocation(&invocation).is_err());
+        let contract = DiscoverKeywordIdeasV1::contract();
+        let hash = contract.fingerprint().unwrap();
+        let request = OwnerValidationRequestV1 {
+            schema_revision: 1,
+            parent: invocation.parent.clone(),
+            plan_hash: invocation.checked_dispatch.plan_hash.clone(),
+            scope: scope.clone(),
+            instance: invocation.checked_dispatch.instance.clone(),
+            operation: contract.reference,
+            owner: contract.owner,
+            contract_hash: hash,
+            command_bytes: invocation.command_bytes.clone(),
+            input_schemas: contract.inputs,
+            external_inputs: BTreeMap::from([(
+                PortId::from("input"),
+                invocation.bound_inputs[&PortId::from("input")].artifact.clone(),
+            )]),
+            produced_input_ports: BTreeSet::new(),
+        };
+        validate_demand_owner_request(&request)
+            .unwrap()
+            .verify_success(&request)
+            .unwrap();
+        let mut foreign = request;
+        foreign.operation = QueryKeywordMetricsV1::contract().reference;
+        assert!(validate_demand_owner_request(&foreign).is_err());
+        let mut forged = invocation;
+        forged.command_bytes.push(0);
+        assert!(DemandTaskRequest::from_invocation(&forged).is_err());
     }
 
     #[test]

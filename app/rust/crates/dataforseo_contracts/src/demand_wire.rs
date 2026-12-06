@@ -1,7 +1,11 @@
 //! Typed wire codec for the existing DataForSEO paid owner. Pure: neither
 //! constructing a request nor decoding evidence supplies an effect permit.
 use crate::demand::*;
-use crate::{money::usd_micros, RunScope, SCHEMA_REVISION};
+use crate::{
+    decode_owner_invocation, decode_owner_validation, money::usd_micros, DataForSeoContractError,
+    Operation, OwnerInvocationV1, OwnerValidationRequestV1, OwnerValidationResultV1, RunScope,
+    SCHEMA_REVISION,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -152,7 +156,9 @@ struct ProviderRow {
 
 impl ProviderRow {
     fn normalize(self, target: &DemandTargetV1) -> Result<KeywordDemandRowV1, DemandFailureV1> {
-        if self.location_code.is_some_and(|code| code != target.location_code)
+        if self
+            .location_code
+            .is_some_and(|code| code != target.location_code)
             || self
                 .language_code
                 .as_ref()
@@ -226,7 +232,58 @@ pub enum DemandRead {
     Completed(Box<DemandOutput>),
 }
 
+fn invocation_error(error: DataForSeoContractError) -> DemandFailureV1 {
+    match error {
+        DataForSeoContractError::Encoding => DemandFailureV1::Encoding,
+        _ => DemandFailureV1::InvalidOwnerInvocation,
+    }
+}
+
+fn validation_error(error: DataForSeoContractError) -> DemandFailureV1 {
+    match error {
+        DataForSeoContractError::Encoding => DemandFailureV1::Encoding,
+        _ => DemandFailureV1::InvalidOwnerValidation,
+    }
+}
+
+/// Native validation of the two exact demand contracts. No network effect or
+/// paid admission is inferred from this result.
+pub fn validate_demand_owner_request(
+    request: &OwnerValidationRequestV1,
+) -> Result<OwnerValidationResultV1, DemandFailureV1> {
+    if request.operation == DiscoverKeywordIdeasV1::contract().reference {
+        let input = decode_owner_validation::<DiscoverKeywordIdeasV1>(request, "input")
+            .map_err(validation_error)?;
+        input.validate(&request.scope)?;
+    } else if request.operation == QueryKeywordMetricsV1::contract().reference {
+        let input = decode_owner_validation::<QueryKeywordMetricsV1>(request, "input")
+            .map_err(validation_error)?;
+        input.validate(&request.scope)?;
+    } else {
+        return Err(DemandFailureV1::InvalidOwnerValidation);
+    }
+    OwnerValidationResultV1::accepted(request)
+        .map_err(|_| DemandFailureV1::InvalidOwnerValidation)
+}
+
 impl DemandTaskRequest {
+    /// Decode from checked, externally bound command bytes. The Activity
+    /// still must establish SQL/History admission before it may send a POST.
+    pub fn from_invocation(invocation: &OwnerInvocationV1) -> Result<Self, DemandFailureV1> {
+        let dispatch = &invocation.checked_dispatch;
+        if dispatch.operation == DiscoverKeywordIdeasV1::contract().reference {
+            let input = decode_owner_invocation::<DiscoverKeywordIdeasV1>(invocation, "input")
+                .map_err(invocation_error)?;
+            Self::ideas(input, &dispatch.scope)
+        } else if dispatch.operation == QueryKeywordMetricsV1::contract().reference {
+            let input = decode_owner_invocation::<QueryKeywordMetricsV1>(invocation, "input")
+                .map_err(invocation_error)?;
+            Self::metrics(input, &dispatch.scope)
+        } else {
+            Err(DemandFailureV1::InvalidOwnerInvocation)
+        }
+    }
+
     pub fn ideas(input: KeywordIdeasRequestV1, scope: &RunScope) -> Result<Self, DemandFailureV1> {
         input.validate(scope)?;
         Self::new(Request::Ideas(input))
@@ -243,7 +300,11 @@ impl DemandTaskRequest {
     fn new(request: Request) -> Result<Self, DemandFailureV1> {
         let target = request.target();
         let wire = Query {
-            keywords: request.terms().iter().map(|term| term.to_lowercase()).collect(),
+            keywords: request
+                .terms()
+                .iter()
+                .map(|term| term.to_lowercase())
+                .collect(),
             location_code: target.location_code,
             language_code: target.language_code.clone(),
             search_partners: target.search_partners,
@@ -294,7 +355,11 @@ impl DemandTaskRequest {
     }
 
     fn task(&self, raw: &[u8], post: bool) -> Result<ProviderTask, DemandFailureV1> {
-        let cap = if post { MAX_POST_BYTES } else { MAX_DEMAND_RAW_BYTES };
+        let cap = if post {
+            MAX_POST_BYTES
+        } else {
+            MAX_DEMAND_RAW_BYTES
+        };
         if raw.len() > cap {
             return Err(DemandFailureV1::Evidence);
         }
