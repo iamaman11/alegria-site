@@ -60,6 +60,13 @@ fn contains_token(value: &str, token: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(token))
 }
 
+/// The assessment verifies the provided bytes/measurements, not their source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityEvidenceBasisV1 {
+    CallerSupplied,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TechnicalAuditInputV1 {
@@ -100,6 +107,7 @@ pub enum TechnicalIssueV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TechnicalAssessmentV1 {
+    pub evidence_basis: QualityEvidenceBasisV1,
     pub url: String,
     pub content_hash: String,
     pub http_status: Option<u16>,
@@ -151,8 +159,11 @@ impl OwnerPureOperation for AuditTechnicalQuality {
         }
         match &input.x_robots_tag {
             None => issues.push(Issue::RobotsHeadersUnverified),
-            Some(values) if values.iter().any(|value| contains_token(value, "noindex")
-                || contains_token(value, "none")) => {
+            Some(values)
+                if values.iter().any(|value| {
+                    contains_token(value, "noindex") || contains_token(value, "none")
+                }) =>
+            {
                 // Reports a directive present, not crawler-specific precedence.
                 issues.push(Issue::HeaderNoindexDirective);
             }
@@ -278,12 +289,18 @@ impl OwnerPureOperation for AuditTechnicalQuality {
             }
             // Non-HTTP link schemes are not interpreted as broken web links.
             let absolute = Url::parse(href).ok();
-            if absolute.as_ref().is_some_and(|url| !matches!(url.scheme(), "http" | "https")) {
+            if absolute
+                .as_ref()
+                .is_some_and(|url| !matches!(url.scheme(), "http" | "https"))
+            {
                 continue;
             }
             if web_url(href).is_err()
-                && base.as_ref().and_then(|base| base.join(href).ok())
-                    .and_then(|url| web_url(url.as_str()).ok()).is_none()
+                && base
+                    .as_ref()
+                    .and_then(|base| base.join(href).ok())
+                    .and_then(|url| web_url(url.as_str()).ok())
+                    .is_none()
             {
                 invalid = true;
             }
@@ -307,6 +324,7 @@ impl OwnerPureOperation for AuditTechnicalQuality {
             issues.push(Issue::MissingImageAltAttribute);
         }
         Ok(TechnicalAssessmentV1 {
+            evidence_basis: QualityEvidenceBasisV1::CallerSupplied,
             url: page_url.to_string(),
             content_hash: input.content_hash.clone(),
             http_status: input.http_status,
@@ -370,6 +388,7 @@ pub enum BrowserIssueV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserAssessmentV1 {
+    pub evidence_basis: QualityEvidenceBasisV1,
     pub observation: BrowserObservationV1,
     pub horizontal_overflow_css_px: Option<u32>,
     pub issues: Vec<BrowserIssueV1>,
@@ -443,9 +462,21 @@ impl OwnerPureOperation for AuditBrowserQuality {
             issues.push(Issue::CumulativeLayoutShiftUnmeasured);
         }
         for (metric, missing, observed) in [
-            (observation.console_error_count, Issue::ConsoleUnmeasured, Issue::ConsoleErrors),
-            (observation.request_failure_count, Issue::NetworkUnmeasured, Issue::RequestFailures),
-            (observation.images_missing_alt, Issue::ImageAltUnmeasured, Issue::ImagesMissingAlt),
+            (
+                observation.console_error_count,
+                Issue::ConsoleUnmeasured,
+                Issue::ConsoleErrors,
+            ),
+            (
+                observation.request_failure_count,
+                Issue::NetworkUnmeasured,
+                Issue::RequestFailures,
+            ),
+            (
+                observation.images_missing_alt,
+                Issue::ImageAltUnmeasured,
+                Issue::ImagesMissingAlt,
+            ),
         ] {
             match metric {
                 None => issues.push(missing),
@@ -454,6 +485,7 @@ impl OwnerPureOperation for AuditBrowserQuality {
             }
         }
         Ok(BrowserAssessmentV1 {
+            evidence_basis: QualityEvidenceBasisV1::CallerSupplied,
             observation: observation.clone(),
             horizontal_overflow_css_px: overflow,
             issues,
@@ -476,9 +508,14 @@ mod tests {
             x_robots_tag: None,
         };
         let result = AuditTechnicalQuality::evaluate(&input).unwrap();
-        assert_eq!(result.canonical_url.as_deref(), Some("https://example.test/guide"));
+        assert_eq!(
+            result.canonical_url.as_deref(),
+            Some("https://example.test/guide")
+        );
         assert_eq!(result.images_missing_alt, 1);
-        assert!(result.issues.contains(&TechnicalIssueV1::HttpStatusUnverified));
+        assert!(result
+            .issues
+            .contains(&TechnicalIssueV1::HttpStatusUnverified));
         assert!(result.issues.contains(&TechnicalIssueV1::MetaNoindex));
         assert!(!result.issues.contains(&TechnicalIssueV1::MissingTitle));
         let mut forged = input;

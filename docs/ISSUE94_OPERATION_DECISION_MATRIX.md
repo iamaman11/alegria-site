@@ -950,3 +950,16 @@ paths, new service or new grant mechanism. Unknown formats remain private binary
 assets, explicitly unrecognized; no browser/pixel correctness is claimed.
 The existing PG/Temporal suite adds independent inspect/write/refused Start,
 SQL receipt and both Child replay checks. Exact-head CI is still required.
+
+## QA-01 / QA-03 — independent quality assessments
+
+Both are native pure SEO owner operations. Technical audit parses the provided
+HTML with the existing scraper and URL libraries and verifies the exact content
+hash. Optional HTTP status and X-Robots-Tag observations remain unknown when
+absent; the assessment does not perform link availability, robots.txt, crawler
+precedence, or indexing checks. Browser audit independently evaluates the supplied
+viewport and document geometry, timing, console, request failure and image-alt
+measurements. Missing signals are not treated as zeros. Both reports explicitly
+identify caller-supplied evidence; neither certifies live indexing, full WCAG,
+or Google field metrics. QA-02 (native browser observation) remains proposed;
+its real network and browser execution must be admitted and tested separately.
