@@ -8,6 +8,7 @@ pub mod evidence;
 pub mod fact_verifier;
 pub mod hitl_decision;
 pub mod operation_owner_schema_json;
+pub mod observation_contract;
 pub mod operations;
 pub mod persisted_candidates;
 pub mod procedural_candidates;

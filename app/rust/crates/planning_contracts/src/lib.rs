@@ -6,6 +6,7 @@ pub mod link_wire;
 pub mod operation_owner_schema_json;
 pub mod reconcile;
 pub mod scope;
+pub mod site_state;
 
 use std::collections::{BTreeMap, BTreeSet};
 

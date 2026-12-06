@@ -1,0 +1,94 @@
+//! Shared restricted native observation transaction. No arbitrary SQL input.
+use planning_contracts::site_state::{SiteStateRequestV1, SiteStateSnapshotV1};
+use sqlx::{types::Json, PgPool, Postgres, Transaction};
+use truth_domain::observation_contract::{
+    KnowledgeEvidencePageV1, KnowledgeEvidenceQueryV1, ObservationFailureV1 as Failure,
+};
+use uuid::Uuid;
+
+pub struct ObservationRun<'a> {
+    pub run_id: Uuid,
+    pub instance: &'a str,
+    pub parent_run: &'a str,
+    pub plan_hash: &'a str,
+    pub parent_start: &'a [u8],
+    pub input_bytes: &'a [u8],
+}
+
+async fn read_transaction(pool: &PgPool) -> Result<Transaction<'_, Postgres>, Failure> {
+    let mut tx = pool.begin().await.map_err(read_error)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(read_error)?;
+    Ok(tx)
+}
+
+pub async fn read_site_state(
+    pool: &PgPool,
+    request: &SiteStateRequestV1,
+    run: ObservationRun<'_>,
+) -> Result<SiteStateSnapshotV1, Failure> {
+    request.validate(&request.scope.tenant_id)?;
+    let mut tx = read_transaction(pool).await?;
+    let result: Json<SiteStateSnapshotV1> = sqlx::query_scalar(
+        "SELECT pipeline.read_site_state_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(run.run_id)
+    .bind(run.instance)
+    .bind(&request.scope.tenant_id)
+    .bind(&request.scope.context_key)
+    .bind(run.parent_run)
+    .bind(run.plan_hash)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(read_error)?;
+    result.0.validate_for(request)?;
+    tx.commit().await.map_err(read_error)?;
+    Ok(result.0)
+}
+
+pub async fn query_knowledge_evidence(
+    pool: &PgPool,
+    request: &KnowledgeEvidenceQueryV1,
+    run: ObservationRun<'_>,
+) -> Result<KnowledgeEvidencePageV1, Failure> {
+    request.validate(&request.scope.tenant_id)?;
+    let mut tx = read_transaction(pool).await?;
+    let result: Json<KnowledgeEvidencePageV1> = sqlx::query_scalar(
+        "SELECT pipeline.read_knowledge_evidence_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(run.run_id)
+    .bind(run.instance)
+    .bind(&request.scope.tenant_id)
+    .bind(&request.scope.context_key)
+    .bind(run.parent_run)
+    .bind(run.plan_hash)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(read_error)?;
+    result.0.validate_for(request)?;
+    tx.commit().await.map_err(read_error)?;
+    Ok(result.0)
+}
+
+fn read_error(error: sqlx::Error) -> Failure {
+    if let Some(db) = error.as_database_error() {
+        return match db.code().as_deref() {
+            Some("AV001" | "42501") => Failure::ReadDenied,
+            Some("P0002") => Failure::GovernancePending,
+            Some("AV002") => Failure::NotFound,
+            Some("AV003") => Failure::EvidenceInvalid,
+            Some("AV004") => Failure::ResultTooLarge,
+            _ => Failure::DatabaseUnavailable,
+        };
+    }
+    match error {
+        sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => Failure::EvidenceInvalid,
+        _ => Failure::DatabaseUnavailable,
+    }
+}
