@@ -1203,6 +1203,7 @@ pub fn prepare_publishing_materialization(
 /// descriptors are not installed routes and do not authorize any effect.
 pub fn publishing_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
     use crate::cms_review_contracts::CmsApprovedRevisionV1;
     use crate::media_asset::{
         InspectMediaAsset, MaterializeMediaAsset, MediaInspectRequestV1, MediaMaterializeRequestV1,
@@ -1285,6 +1286,10 @@ pub fn publishing_effect_owner_schemas(
             MaterializeMediaAsset,
             MediaMaterializeRequestV1,
         >("input")?]))?,
+        schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
+            ObserveBrowserQuality,
+            BrowserObserveRequestV1,
+        >("input")?]))?,
     ];
     Ok(entries
         .into_iter()
@@ -1304,12 +1309,14 @@ pub enum PreparedPublishingEffectV1 {
     Rollback(Box<crate::publishing_contracts::ReleaseRollbackInputV1>),
     InspectMedia(Box<crate::media_asset::MediaInspectRequestV1>),
     MaterializeMedia(Box<crate::media_asset::MediaMaterializeRequestV1>),
+    ObserveBrowser(Box<crate::browser_quality::BrowserObserveRequestV1>),
 }
 
 pub fn prepare_publishing_effect(
     operation: &OperationRef,
     inputs: &BTreeMap<PortId, &[u8]>,
 ) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
+    use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
     use crate::media_asset::{
         InspectMediaAsset, MaterializeMediaAsset, MediaInspectRequestV1, MediaMaterializeRequestV1,
     };
@@ -1331,6 +1338,11 @@ pub fn prepare_publishing_effect(
         .ok_or(F::InputTooLarge)?;
     if size > DAG_MAX_INPUT_BYTES {
         return Err(F::InputTooLarge);
+    }
+    if operation == &ObserveBrowserQuality::contract().reference && inputs.len() == 1 {
+        let input: BrowserObserveRequestV1 = decode(inputs, "input")?;
+        input.validate()?;
+        return Ok(Prepared::ObserveBrowser(Box::new(input)));
     }
     if operation == &InspectMediaAsset::contract().reference && inputs.len() == 1 {
         let input: MediaInspectRequestV1 = decode(inputs, "input")?;
@@ -1389,7 +1401,8 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 8] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 9] {
+    use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset};
     use crate::publishing_contracts::*;
     [
@@ -1401,6 +1414,7 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         RollbackPublishingRelease::contract(),
         InspectMediaAsset::contract(),
         MaterializeMediaAsset::contract(),
+        ObserveBrowserQuality::contract(),
     ]
 }
 
@@ -1491,6 +1505,8 @@ pub struct PublishingStartAuthorityV1 {
     pub operation_id: String,
     pub source_payload_hashes: BTreeMap<String, String>,
     pub command_hash: String,
+    #[serde(default)]
+    pub browser_egress: Option<crate::browser_quality::BrowserEgressAuthorityV1>,
 }
 
 impl PublishingStartAuthorityV1 {
@@ -1515,6 +1531,7 @@ impl PublishingStartAuthorityV1 {
             || self.parent_run_id != invocation.parent.run_id
             || self.operation_id != checked.operation.id.as_str()
             || self.context_key.trim().is_empty()
+            || (self.browser_egress.is_some() && self.operation_id != "quality.browser.observe")
             || actual.len() != invocation.bound_inputs.len()
             || self.source_payload_hashes != actual
             || self.command_hash
@@ -1551,6 +1568,7 @@ pub enum PublishingEffectOutputV1 {
     Rollback(Box<crate::publishing_contracts::RollbackReceiptV1>),
     MediaInspection(Box<crate::media_asset::MediaInspectionV1>),
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
+    BrowserObservation(Box<crate::browser_quality::BrowserObservationV1>),
 }
 
 impl PublishingEffectOutputV1 {
@@ -1558,10 +1576,16 @@ impl PublishingEffectOutputV1 {
         &self,
         operation: &OperationRef,
     ) -> Result<(PortId, Vec<u8>), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::browser_quality::ObserveBrowserQuality;
         use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset};
         use crate::publishing_contracts::*;
         use PublishingFailureV1 as F;
         let (expected, port, bytes) = match self {
+            Self::BrowserObservation(value) => (
+                ObserveBrowserQuality::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
             Self::MediaInspection(value) => (
                 InspectMediaAsset::contract(),
                 "output",
@@ -1664,7 +1688,7 @@ mod publishing_effect_tests {
             Err(PublishingFailureV1::IdentityMismatch)
         );
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 8);
+        assert_eq!(contracts.len(), 9);
         assert_eq!(
             contracts
                 .iter()
@@ -1677,7 +1701,7 @@ mod publishing_effect_tests {
     #[test]
     fn exact_effect_schemas_and_verification_to_rollback_port() {
         let schemas = publishing_effect_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 8);
+        assert_eq!(schemas.len(), 9);
         let verification = VerifyPublishingRelease::contract();
         let rollback = RollbackPublishingRelease::contract();
         assert_eq!(

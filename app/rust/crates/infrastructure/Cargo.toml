@@ -17,11 +17,14 @@ policies = { path = "../policies" }
 postgres_store = { path = "../postgres_store" }
 operation_protocol = { path = "../operation_protocol" }
 voyage_api = { path = "../voyage_api" }
+web_fetch_contracts = { path = "../web_fetch_contracts" }
+web_https_transport = { path = "../web_https_transport" }
 sqlx = { workspace = true }
 tokio-postgres = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
+base64 = "0.22.1"
 telemetry = { path = "../telemetry" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,7 +32,9 @@ async-trait = "0.1"
 uuid = { workspace = true }
 chrono = { workspace = true }
 reqwest = { workspace = true, features = ["json", "rustls"] }
-hyper = { workspace = true }
+# This adapter owns the HTTP/1 server API; do not rely on feature unification
+# with unrelated runtime packages to make an independent build compile.
+hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
@@ -40,6 +45,11 @@ playwright-rs = { workspace = true }
 # graph_neo4j/vector_qdrant, joined only by runtime_composition.
 tokio = { workspace = true }
 prost = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Existing locked native socket API, used only for the kernel admission probe.
+socket2 = "0.6.5"
+tokio = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 hyper = { workspace = true, features = ["client", "http1"] }

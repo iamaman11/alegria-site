@@ -200,7 +200,10 @@ class SiteArchitectNewOwnerSdkBoundaryTests(unittest.TestCase):
             "sqlx", "temporalio-client", "temporalio-common", "temporalio-macros", "temporalio-sdk",
         })
         self.assertEqual(MANIFEST_DEP_EXCEPTIONS[WEB_FETCH_OWNER_MANIFEST],
-                         WEB_FETCH_OWNER_RUNTIME_SDKS | {"reqwest"})
+                         WEB_FETCH_OWNER_RUNTIME_SDKS)
+        self.assertEqual(MANIFEST_DEP_EXCEPTIONS[
+            (WEB_FETCH_OWNER_MANIFEST.parents[2] / "crates" / "web_https_transport" / "Cargo.toml").resolve()
+        ], {"reqwest"})
         for sdk in WEB_FETCH_OWNER_RUNTIME_SDKS:
             pattern = re.compile(rf"\b{sdk.replace('-', '_')}::")
             self.assertTrue(new_site_architect_owner_sdk_allowed(WEB_FETCH_OWNER_RUNTIME_SOURCE, pattern))

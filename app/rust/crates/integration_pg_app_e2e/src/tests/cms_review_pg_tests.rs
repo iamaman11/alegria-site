@@ -299,7 +299,7 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         let run = Uuid::new_v4();
         let rendered_result = sqlx_seo_cms_adapter::execute_native_publication_runtime(
             pool, "native-cms-tenant", "native-cms-context", "https://staging.alegria.by",
-            &root, run, P::Render(Box::new(approved.clone())), &transport,
+            &root, run, P::Render(Box::new(approved.clone())), None, &transport,
         ).await.unwrap();
         let O::Candidate(candidate) = rendered_result else { panic!("wrong render output"); };
         assert_eq!(*candidate,rendered);
@@ -308,15 +308,15 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
         forged.files[0].content_hash = operation_protocol::owner_content_hash(forged.files[0].content.as_bytes());
         assert!(sqlx_seo_cms_adapter::execute_native_publication_runtime(
             pool, "native-cms-tenant", "native-cms-context", "https://staging.alegria.by",
-            &root, run, P::Materialize(Box::new(forged)), &transport,
+            &root, run, P::Materialize(Box::new(forged)), None, &transport,
         ).await.is_err());
         assert!(sqlx_seo_cms_adapter::execute_native_publication_runtime(
             pool, "other-tenant", "native-cms-context", "https://staging.alegria.by",
-            &root, run, P::Materialize(Box::new(rendered.clone())), &transport,
+            &root, run, P::Materialize(Box::new(rendered.clone())), None, &transport,
         ).await.is_err());
         let result = sqlx_seo_cms_adapter::execute_native_publication_runtime(
             pool, "native-cms-tenant", "native-cms-context", "https://staging.alegria.by",
-            &root, run, P::Materialize(candidate), &transport,
+            &root, run, P::Materialize(candidate), None, &transport,
         ).await.unwrap();
         let O::Artifact(artifact) = result else { panic!("wrong materialization output"); };
         eprintln!("CI_PG_PUBLISHING_TYPED_RUNTIME_RENDER_AND_MATERIALIZE=PASS");

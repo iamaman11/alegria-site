@@ -588,8 +588,16 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 13] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 15] {
         [
+            (
+                seo_steps::quality_audit::AuditTechnicalQuality::contract().reference,
+                br#"{"url":"https://example.test/","html":"","content_hash":"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262","http_status":null,"x_robots_tag":null}"#,
+            ),
+            (
+                seo_steps::quality_audit::AuditBrowserQuality::contract().reference,
+                br#"{"observation":{"source":{"kind":"caller_supplied"},"url":"https://example.test/","viewport_width_css_px":360,"viewport_height_css_px":800,"document_scroll_width_css_px":400,"document_client_width_css_px":360,"http_status":200,"dom_content_loaded_ms":100,"load_event_ms":200,"largest_contentful_paint_ms":null,"cumulative_layout_shift_millionths":null,"console_error_count":0,"request_failure_count":2,"images_missing_alt":null}}"#,
+            ),
             (
                 seo_steps::design_spec::ValidateDesignSiteSpec::contract().reference,
                 br#"{"site_key":"site","revision":"design-1","breakpoints":[{"key":"base","min_width_px":0,"columns":1}],"text_styles":[{"key":"body","font_family":"system-ui","font_size_px":16,"font_weight":400,"foreground":{"red":0,"green":0,"blue":0},"background":{"red":255,"green":255,"blue":255}}],"templates":[{"key":"article","text_style_keys":["body"]}]}"#,

@@ -23,6 +23,7 @@ SERVICE_ALLOWED = {
 ADAPTER_ALLOWED = {
     "graph_neo4j": {"anyhow", "neo4rs", "tokio"},
     "http_client": {"anyhow", "reqwest"},
+    "web_https_transport": {"blake3", "reqwest", "url", "web_capture_archive", "web_fetch_contracts"},
     "vector_qdrant": {"anyhow", "qdrant-client", "reqwest", "serde_json"},
 }
 CAPABILITY_FORBIDDEN_DIRECT = {

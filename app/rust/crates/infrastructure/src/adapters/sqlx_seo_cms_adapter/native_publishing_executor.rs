@@ -51,6 +51,7 @@ pub async fn execute_native_publication_runtime(
     root: &ReleasePath,
     canonical_run: uuid::Uuid,
     prepared: seo_steps::publishing_operations::PreparedPublishingEffectV1,
+    browser_egress: Option<&seo_steps::publishing_operations::browser_quality::BrowserEgressAuthorityV1>,
     delivery: &dyn PublicReleaseDelivery,
 ) -> Result<seo_steps::publishing_operations::PublishingEffectOutputV1,
              seo_steps::publishing_operations::PublishingFailureV1> {
@@ -59,6 +60,10 @@ pub async fn execute_native_publication_runtime(
     };
     publication_origin(origin).map_err(|_| F::InvalidInput)?;
     match prepared {
+        P::ObserveBrowser(input) => {
+            let observed = crate::adapters::playwright_rs_adapter::observe(&input, tenant, browser_egress).await?;
+            Ok(O::BrowserObservation(Box::new(observed)))
+        }
         P::InspectMedia(input) => {
             let root = root.to_path_buf();
             let tenant = tenant.to_owned();

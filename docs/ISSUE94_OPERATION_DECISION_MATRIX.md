@@ -950,3 +950,77 @@ paths, new service or new grant mechanism. Unknown formats remain private binary
 assets, explicitly unrecognized; no browser/pixel correctness is claimed.
 The existing PG/Temporal suite adds independent inspect/write/refused Start,
 SQL receipt and both Child replay checks. Exact-head CI is still required.
+
+## QA-01 / QA-03 — independent quality assessments
+
+Both are native pure SEO owner operations. Technical audit parses the provided
+HTML with the existing scraper and URL libraries and verifies the exact content
+hash. Optional HTTP status and X-Robots-Tag observations remain unknown when
+absent; the assessment does not perform link availability, robots.txt, crawler
+precedence, or indexing checks. Browser audit independently evaluates the supplied
+viewport and document geometry, timing, console, request failure and image-alt
+measurements. Missing signals are not treated as zeros. Both reports explicitly
+identify caller-supplied evidence; neither certifies live indexing, full WCAG,
+or Google field metrics. QA-02 (native browser observation) remains proposed;
+its real network and browser execution must be admitted and tested separately.
+
+## QA-02 — native offline snapshot browser observation
+
+The first implemented mode is an independent, hash-checked HTML snapshot rendered
+in a real headless Playwright Chromium, using the existing publication runtime
+and exact Start/History/SQL durable result. The request URL is provenance only;
+a single owner-intercepted synthetic document is rendered with an offline context,
+page scripts disabled, service workers blocked, downloads denied and Chromium
+sandbox enabled. Every other intercepted request is aborted. The typed result
+records the actual viewport/DOM geometry and missing alt attributes plus the
+snapshot hash. The simulated response is not a real HTTP observation: timing,
+console, network error and CWV measurements remain unmeasured. No silent fallback.
+The PG/Temporal suite exercises actual browser render and ungranted denial plus
+both replays; the selected CI shard provisions the locked Playwright driver and
+Chromium. Native live HTTPS navigation with safe independent egress, and deployed
+browser availability, are still open. No live website quality claim.
+
+QA-02 follow-up: CI must provision the exact browser only on its native PG
+shard, while every artifact-authentication and actual execution step remains
+mandatory. Native browser SDK errors are classified into actionable typed
+failure reasons without raw user input or credentials; the synthetic fixture
+reports the Child failure code and has a real private TCP listener which must
+observe no connection. The existing Web operator policy now derives bounded
+subresource requests from the same authorized document/tenant/host set, reusing
+its per-hop DNS and redirect checks. This is a prerequisite for live navigation,
+not an installed live browser transport. A normal direct browser launch beside
+a database is not a verified egress boundary; live execution still requires
+independently enforced isolation and actual network-effect tests.
+
+QA-02 transport continuation: the existing native Web HTTPS implementation now
+supports both HTML documents and typed browser resources through one guarded GET
+loop. Both retain independent tenant/host admission, all-answer public DNS,
+pinned TLS peer, robots and per-hop redirect checks. HTML evidence remains HTML-only.
+A browser-resource session consumes one shared byte/time budget (including robots),
+verifies the actual response bytes and fails closed on transfer failure. This is
+not a live browser operation yet: no Chromium route uses this session until
+independent network isolation and actual browser behavior are verified. No new
+runtime service or direct untrusted browser egress is introduced.
+
+QA-02 live static mode: the shared guarded HTTP implementation has moved into
+one dedicated transport crate (no service, no alternate network implementation).
+The single browser operation accepts an exact snapshot or a live public HTTPS
+request. The latter requires an independently DBA-provisioned existing Web
+egress policy for the restricted publication owner and tenant, in addition to
+the exact Temporal Start grant. First permit snapshots that policy; a caller
+cannot supply it or expand it. Real GETs use pinned TLS, robots, shared
+byte/time budgets and validated redirects; Chromium stays offline and receives
+only the captured document and admitted CSS/image/font responses. Subresource
+redirects are validated but not falsely rendered at the old URL; they are
+reported as incomplete. Scripts, direct browser egress and dynamic CWV/console
+measurements remain disabled/unmeasured. This is an explicit live static mode,
+not full dynamic browser observation. Native live policy denial cases do not
+contact the Internet. Positive real-site execution, full dynamic behavior and
+deployed acceptance still require evidence. No new service or paid request.
+
+QA-02 diagnostic hardening: live browser egress is authorized before launch,
+and the real public document is fetched only after successful Chromium startup.
+A browser launch failure cannot spend an admitted network request. Native Web
+failures retain distinct safe categories (DNS, destination, peer, robots,
+budget, redirect, response, integrity). A failed resource session preserves its
+first typed failure instead of retrying or replacing it with a generic error.

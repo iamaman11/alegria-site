@@ -572,51 +572,12 @@
     "publishing.rebuild_impact.detect@1": "app/rust/crates/seo_steps/src/publishing_operations.rs",
     "design.site_spec.validate@1": "app/rust/crates/seo_steps/src/design_spec.rs",
     "media.asset.inspect@1": "app/rust/crates/editorial_core/src/media_asset.rs",
-    "media.asset.materialize@1": "app/rust/crates/editorial_core/src/media_asset.rs"
+    "media.asset.materialize@1": "app/rust/crates/editorial_core/src/media_asset.rs",
+    "quality.technical.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
+    "quality.browser.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
+    "quality.browser.observe@1": "app/rust/crates/editorial_core/src/browser_quality.rs"
   },
   "proposed_ports": {
-    "quality.technical.audit@1": {
-      "inputs": {
-        "input": {
-          "id": "quality.technical.audit_input",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "quality.technical.assessment",
-          "revision": 1
-        }
-      }
-    },
-    "quality.browser.observe@1": {
-      "inputs": {
-        "input": {
-          "id": "quality.browser.observe_request",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "quality.browser.observation",
-          "revision": 1
-        }
-      }
-    },
-    "quality.browser.audit@1": {
-      "inputs": {
-        "input": {
-          "id": "quality.browser.audit_input",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "quality.browser.assessment",
-          "revision": 1
-        }
-      }
-    },
     "google.search_console.performance.query@1": {
       "inputs": {
         "input": {

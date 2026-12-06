@@ -18,6 +18,18 @@ async fn main() -> Result<()> {
     // It runs the same registered workflow code entirely offline and exits.
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        #[cfg(target_os = "linux")]
+        if argument == "--browser-isolation-probe" {
+            let profile = args
+                .next()
+                .context("browser isolation probe requires its exact profile")?;
+            anyhow::ensure!(args.next().is_none(), "unexpected extra probe arguments");
+            let profile = profile.to_str().context("invalid profile encoding")?;
+            return infrastructure::adapters::playwright_rs_adapter::probe_ip_socket_denial(
+                profile,
+            )
+            .map_err(|error| anyhow::anyhow!("{error:?}"));
+        }
         #[cfg(unix)]
         if argument == "--publishing-owner" {
             return publishing_owner::command(args).await;

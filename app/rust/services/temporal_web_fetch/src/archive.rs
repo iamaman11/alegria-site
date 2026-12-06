@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::crawl::NativeSiteCaptureV1;
-use crate::transport::NativePageCaptureV1;
 use web_fetch_contracts::site_crawl::{
     ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
 };
+use web_https_transport::NativePageCaptureV1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +35,7 @@ struct SourceEvidenceV1<'a> {
     content_type: &'a str,
     visited_urls: &'a [String],
     robots_by_url:
-        &'a std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
+        &'a std::collections::BTreeMap<String, web_https_transport::RobotsResponseEvidenceV1>,
 }
 
 fn invalid_data(description: &'static str) -> io::Error {
@@ -269,9 +269,9 @@ fn create_private_file(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::RobotsResponseEvidenceV1;
     use std::collections::BTreeMap;
     use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
+    use web_https_transport::RobotsResponseEvidenceV1;
 
     fn capture(bytes: &[u8]) -> NativePageCaptureV1 {
         NativePageCaptureV1 {
@@ -281,6 +281,7 @@ mod tests {
                 content_type: "text/html".into(),
                 content_hash: blake3::hash(bytes).to_hex().to_string(),
                 validated_redirects: 0,
+                redirect_hops: Vec::new(),
                 decoded_body_bytes: bytes.len() as u64,
                 visited_urls: vec!["https://www.example.com/".into()],
                 robots_hashes_by_url: BTreeMap::new(),

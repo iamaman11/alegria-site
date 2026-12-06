@@ -24,6 +24,7 @@ members = [
   "crates/dataforseo_contracts",
   "crates/web_capture_archive",
   "crates/web_fetch_contracts",
+  "crates/web_https_transport",
   "crates/qdrant_effects_core",
   "crates/voyage_api",
   "crates/knowledge_vector_core",

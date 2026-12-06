@@ -80,6 +80,7 @@ NEW_E2E_ARTIFACT_OWNERS = {
 }
 EXACT_EXECUTABLE_NAMES = {
     "integration_harness": "integration_harness-ci-exact",
+    "infrastructure": "infrastructure-ci-exact",
     PG_E2E_PACKAGE: "integration_pg_v3_e2e-ci-exact",
     OUTBOX_E2E_PACKAGE: "integration_outbox_e2e-ci-exact",
     GRAPH_E2E_PACKAGE: "integration_graph_e2e-ci-exact",
@@ -114,6 +115,9 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "stub_discovery_validate_only_denied_replay",
     "validate_only_readback_and_replay",
     "public_https_native_child_sql_receipt_both_replays",
+    "public_https_browser_mediated_sql_child_both_replays",
+    "native_dynamic_browser_sql_child_both_replays",
+    "public_https_browser_dynamic_sql_child_both_replays",
     "verified_archive_registration_sql_receipt_both_replays",
     "real_paid_native_sql_child_both_replays",
     "paid_discovery_native_snapshot_sql_child_both_replays",
@@ -135,7 +139,7 @@ GATE_A_PURE_SUITE_COUNTS = {
     "acquisition_native_v2": 4,
     "semantic_pure_native_v2": 8,
     "truth_native_v2": 6,
-    "seo_steps_native_v2": 17,
+    "seo_steps_native_v2": 19,
 }
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
 

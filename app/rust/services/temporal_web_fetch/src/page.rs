@@ -9,7 +9,7 @@ use web_fetch_contracts::runtime_policy::{OperatorFetchPolicyV1, RuntimeWebFetch
 use web_fetch_contracts::{WebFetchRequestV1, WebPageFetchFailureV1, WebPageSnapshotV1};
 
 use crate::archive::persist_captured_html_v1;
-use crate::transport::{capture_admitted_public_page_v1, NativePageCaptureV1};
+use web_https_transport::{capture_admitted_public_page_v1, NativePageCaptureV1};
 
 pub fn capture_admitted_public_page_and_persist_v1(
     request: &WebFetchRequestV1,
@@ -72,7 +72,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
 
-    use crate::transport::RobotsResponseEvidenceV1;
+    use web_https_transport::RobotsResponseEvidenceV1;
 
     fn request() -> WebFetchRequestV1 {
         WebFetchRequestV1 {
@@ -98,6 +98,7 @@ mod tests {
                 content_type: "text/html".into(),
                 content_hash: blake3::hash(bytes).to_hex().to_string(),
                 validated_redirects: 0,
+                redirect_hops: Vec::new(),
                 decoded_body_bytes: bytes.len() as u64,
                 visited_urls: vec![request.source_url.clone()],
                 robots_hashes_by_url: BTreeMap::from([(

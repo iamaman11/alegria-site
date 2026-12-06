@@ -1339,6 +1339,7 @@ SUITE_OWNERS = {
             "app/rust/crates/voyage_api/",
             "app/rust/services/temporal_web_fetch/",
             "app/rust/crates/web_fetch_contracts/",
+            "app/rust/crates/web_https_transport/",
             "app/rust/crates/http_client/",
             "app/rust/services/temporal_orchestrator/",
             "app/rust/crates/seo_application/src/operation_adapter/",
@@ -1348,7 +1349,7 @@ SUITE_OWNERS = {
         "lock_crates": {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
-            "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts",
+            "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts", "web_https_transport",
             "temporal_knowledge_vector", "knowledge_vector_core", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
