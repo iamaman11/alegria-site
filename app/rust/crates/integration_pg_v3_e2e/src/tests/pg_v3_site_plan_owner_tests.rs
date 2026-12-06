@@ -17,6 +17,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         PlannedPageV1, PlanningScopeV1, SitePlanCommitFailureV1, SitePlanReceiptV1,
         SiteReconcileInputV1, SiteSnapshotV1,
     };
+    use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
+    use truth_domain::observation_contract::{
+        CandidateStatusV1, EvidenceKindV1, EvidenceStateV1, KnowledgeEvidencePageV1,
+        KnowledgeEvidenceQueryV1, ObservationFailureV1, ObservationPageV1, ObservationScopeV1,
+        QueryKnowledgeEvidence, RecordedRuleStatusV1,
+    };
     use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::OpenOptionsExt};
     use temporalio_client::WorkflowDescribeOptions;
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
@@ -29,7 +35,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let export = Command::new(&worker_bin).arg("--export-site-plan-commit-catalog")
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(export.status.success(),"site plan catalog export failed");
-    let document: serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
+    let mut document: serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
     let contract=CommitSitePlan::contract();
     let schema=owner_schema::<CommitSitePlan>(descriptor::<SitePlanCommitFailureV1>(
         &ArtifactSchema {id:"planning.site_plan_commit_failure".into(),revision:1},
@@ -41,6 +47,28 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
     let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
     assert_eq!(route.build_id,build);
+    let read_export=Command::new(&worker_bin).arg("--export-site-knowledge-reads-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(read_export.status.success(),"observation catalog export failed");
+    let read_doc:serde_json::Value=serde_json::from_slice(&read_export.stdout).unwrap();
+    let mut observation_routes=Vec::new();
+    let read_contracts=[ReadSiteState::contract(),QueryKnowledgeEvidence::contract()];
+    assert_eq!(read_doc["entries"].as_array().unwrap().len(),2);
+    for contract in &read_contracts {
+        let entry=read_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
+        let failure=descriptor::<ObservationFailureV1>(
+            &ArtifactSchema {id:"observation.failure".into(),revision:1}, WireRole::SerializeFailure
+        ).unwrap();
+        let schema=if contract.reference==ReadSiteState::contract().reference {
+            owner_schema::<ReadSiteState>(failure).unwrap()
+        } else { owner_schema::<QueryKnowledgeEvidence>(failure).unwrap() };
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract.clone(),route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
 
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
@@ -66,6 +94,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
+        include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -80,7 +110,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let approval = "plan_approval";
     let issuer = "plan_issuer";
     let reserver = "plan_reserver";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver] {
+    let reader="plan_observation_reader";
+    let foreign_reader="plan_observation_foreign";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -91,7 +123,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .unwrap();
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role)
-            .bind(if role == foreign { "foreign-tenant" } else { tenant })
+            .bind(if role == foreign || role == foreign_reader { "foreign-tenant" } else { tenant })
             .execute(&pg.pool).await.unwrap();
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -109,6 +141,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
              pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text),
              pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[]) TO {writer},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_state_for_run_v1(uuid,text,text,text,text,text,bytea,bytea),
+             pipeline.read_knowledge_evidence_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)
+             TO {reader},{foreign_reader};
          GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
          GRANT SELECT ON site.site_scopes,site.keyword_clusters,site.cms_pages TO {writer};
          GRANT INSERT(scope_signature,market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at)
@@ -133,6 +168,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let approval_pg = pool_for(approval);
     let issuer_pg = pool_for(issuer);
     let start_pg = pool_for(reserver);
+    let reader_pg=pool_for(reader);
+    let foreign_reader_pg=pool_for(foreign_reader);
+    assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM site.page_nodes")
+        .fetch_one(&reader_pg).await.is_err());
+    assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM extracted.rule_candidates")
+        .fetch_one(&reader_pg).await.is_err());
 
     let scope = PlanningScopeV1 {
         market: "planning-site".into(),
@@ -205,24 +246,31 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         "postgres://postgres:postgres_password@",
         &format!("postgres://{writer}:{password}@"),1,
     );
-    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf}
+    let reader_url=pg.database_url.replacen(
+        "postgres://postgres:postgres_password@",
+        &format!("postgres://{reader}:{password}@"),1,
+    );
+    struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,source:PathBuf,history:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
         }
     }
     let files=Files {
         catalog:PathBuf::from(format!("/etc/alegria/ci-site-plan-{marker}.json")),
         dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-site-plan-{marker}.dsn")),
+        reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-observation-{marker}.dsn")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
         history:env::temp_dir().join(format!("ci-site-plan-{marker}.history")),
     };
-    fs::write(&files.source,&export.stdout).unwrap();
+    fs::write(&files.source,serde_json::to_vec(&document).unwrap()).unwrap();
     assert!(Command::new("sudo").args(["install","-o","root","-g","root","-m","0644"])
         .arg(&files.source).arg(&files.catalog).status().unwrap().success());
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+        .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
     let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
     let temporal=TemporalHarness::start().await.unwrap();
     let _parent=ChildGuard {child:Command::new(&parent_bin)
@@ -236,6 +284,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE",&files.dsn)
+        .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -247,6 +296,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     catalog.register_contract(contract.clone()).unwrap();
     let mut routes=TrustedRouteCatalog::default();
     routes.register(contract.clone(),route).unwrap();
+    for (contract,route) in observation_routes {
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract,route).unwrap();
+    }
     let input_schema=contract.inputs[&"changes".into()].clone();
     for case in 0..3 {
         let run_id = Uuid::new_v4();
@@ -424,4 +477,218 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(&signature).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(counts,(2,2,1));
     eprintln!("CI_TEMPORAL_PG_SITE_PLAN_COMMIT=PASS");
+
+    // Independent read fixture: deliberately not the scope just built by
+    // planning.commit. Existing persisted rows require no prior Workflow.
+    let read_signature=truth_domain::site_scope::derive_scope(
+        "ci-existing-read-site","en-US","ES","tourist","standard"
+    ).unwrap().scope_signature;
+    sqlx::query("INSERT INTO site.site_scopes(scope_signature,market,locale,country_code,visa_type,applicant_profile,context_key,page_count)
+        VALUES($1,'ci-existing-read-site','en-US','ES','tourist','standard',$2,2)")
+        .bind(&read_signature).bind(context).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO site.page_nodes(page_node_key,scope_signature,page_type_key,dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
+        VALUES('read-a',$1,'hub_page','informational','a','/a/','planned'),
+              ('read-b',$1,'hub_page','informational','b','/b/','planned')")
+        .bind(&read_signature).execute(&pg.pool).await.unwrap();
+    let source="https://existing-evidence.example.test/document";
+    let quote="A recorded candidate may require review.";
+    let source_hash=owner_content_hash(quote.as_bytes());
+    sqlx::query("INSERT INTO kb.sources(source_key,source_type,source_label,trust_level)
+        VALUES($1,'government','Independent fixture',5)")
+        .bind(source).execute(&pg.pool).await.unwrap();
+    let page_id:i64=sqlx::query_scalar("INSERT INTO raw.pages(url,domain,dtype,tenant_id,content_hash)
+        VALUES($1,'existing-evidence.example.test','government',$2,$3) RETURNING id")
+        .bind(source).bind(tenant).bind(&source_hash).fetch_one(&pg.pool).await.unwrap();
+    let section_id:i64=sqlx::query_scalar("INSERT INTO raw.sections(page_id,content_md,content_hash,tenant_id)
+        VALUES($1,$2,$3,$4) RETURNING id")
+        .bind(page_id).bind(quote).bind(&source_hash).bind(tenant).fetch_one(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO kb.concepts(concept_key,concept_type) VALUES('ci-existing-rule','rule')")
+        .execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO extracted.rule_candidates
+        (rule_candidate_id,context_key,raw_section_id,role,concept_canonical_key,
+         raw_mention,confidence,evidence_section_id,evidence_quote,span_start,span_end,
+         source_key,source_snapshot_hash,llm_provider,llm_model,prompt_version,epistemic_status,tenant_id)
+        VALUES('read-candidate',$1,$2,'STEP','ci-existing-rule','candidate',0.98,$2,$3,0,$4,$5,$6,
+               'chat_manual','fixture','fixture@1','needs_hitl',$7)")
+        .bind(context).bind(section_id).bind(quote).bind(quote.len() as i32)
+        .bind(source).bind(&source_hash).bind(tenant).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO verified.rule_instances
+        (rule_instance_id,context_key,rule_type_key,concept_key,role_type,status,source_key,
+         evidence_section_id,evidence_quote,span_start,span_end,source_snapshot_hash)
+        VALUES('read-rule',$1,'step','ci-existing-rule','step','pending',$2,$3,$4,0,$5,$6)")
+        .bind(context).bind(source).bind(section_id).bind(quote).bind(quote.len() as i32)
+        .bind(&source_hash).execute(&pg.pool).await.unwrap();
+    let observation_scope=ObservationScopeV1 {tenant_id:tenant.into(),context_key:context.into()};
+    let site_request=|after:Option<String>| SiteStateRequestV1 {
+        scope:observation_scope.clone(),scope_signature:read_signature.clone(),
+        page:ObservationPageV1 {after,limit:1},
+    };
+    let evidence_request=|kind| KnowledgeEvidenceQueryV1 {
+        scope:observation_scope.clone(),kind,page:ObservationPageV1 {after:None,limit:10},
+    };
+    for (contract,bytes,case) in [
+        (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
+        (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
+        (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Candidate)).unwrap(),"candidate"),
+        (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Rule)).unwrap(),"rule"),
+    ] {
+        let run_id=Uuid::new_v4();
+        let run_scope=RunScope {tenant_id:tenant.into(),run_id:run_id.to_string()};
+        let input_schema=contract.inputs[&"input".into()].clone();
+        let plan=ExecutionPlan {
+            schema_revision:PLAN_SCHEMA_REVISION,scope:run_scope.clone(),
+            allowed_effects:contract.effects.clone(),
+            external_artifacts:BTreeMap::from([("source".into(),ExternalArtifact {
+                schema:input_schema.clone(),scope:run_scope.clone(),provenance:"ci-independent-read".into(),
+            })]),
+            pinned_contracts:Vec::new(),
+            nodes:vec![OperationNode {instance:"read".into(),operation:contract.reference.clone(),
+                inputs:BTreeMap::from([("input".into(),ArtifactBinding::External {artifact:"source".into()})]),
+                outputs:BTreeMap::from([("output".into(),"result".into())]),
+                after:BTreeSet::new(),permitted_effects:contract.effects.clone()}],
+            hash:PlanHash(String::new()),
+        }.seal(&catalog).unwrap();
+        let run=OperationDagRunV6 {
+            schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1 {
+                schema:input_schema,scope:run_scope,provenance:"ci-independent-read".into(),payload:bytes.clone(),
+            })]),
+            owner_commands:BTreeMap::from([("read".into(),OwnerCommandWireV1 {
+                operation:contract.reference.clone(),owner:contract.owner.clone(),
+                contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+            })]),
+            pinned_routes:routes.trusted_snapshot_for([&contract.reference]).unwrap(),plan,
+        };
+        let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
+            .execute(&business_pg).await.unwrap();
+        let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1 {
+            schema_revision:operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
+            plan_hash:run.plan.hash.clone(),
+            command_hashes:BTreeMap::from([("read".into(),owner_content_hash(b"{}"))]),
+            source_payload_hashes:BTreeMap::from([("source".into(),owner_content_hash(&bytes))]),
+        }).unwrap();
+        let request_id=Uuid::new_v4();
+        let event_id=Uuid::new_v4();
+        let nonce=Uuid::new_v4();
+        for (query,pool) in [
+            ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
+             (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+              context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+             VALUES($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '5 minutes')",&approval_pg),
+            ("INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
+             (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
+              context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
+             VALUES($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '4 minutes')",&issuer_pg),
+        ] {
+            sqlx::query(query).bind(event_id).bind(request_id).bind(run_id).bind(tenant)
+                .bind(context).bind(contract.reference.id.as_str()).bind(&parent)
+                .bind(run.plan.hash.as_str()).bind(&expected).bind(&limits)
+                .execute(pool).await.unwrap();
+        }
+        let reserve=||sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,'ci-planning-principal','ci-plan-v1',$4,$5,$6)")
+            .bind(request_id).bind(run_id).bind(tenant).bind(context)
+            .bind(run.plan.hash.as_str()).bind(nonce);
+        assert!(reserve().fetch_one(&start_pg).await.unwrap(),"exact observation reservation");
+        assert!(!reserve().fetch_one(&start_pg).await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+            .bind(request_id).bind(nonce).fetch_one(&start_pg).await.unwrap());
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent.clone()).build())
+            .await.unwrap();
+        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let parent_bytes=events.iter().find_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(&a.input.as_ref().unwrap().payloads[0].data),
+            _=>None,
+        }).unwrap();
+        assert_eq!(parent_bytes,&serde_json::to_vec(&run).unwrap());
+        let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(parent_bytes).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
+             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+            .bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
+            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+            .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pg).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+            .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha).fetch_one(&start_pg).await.unwrap());
+        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.expect("independent observation timeout").expect("independent observation failed");
+        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        let output=&receipt.artifacts[&"result".into()];
+        assert_eq!(receipt.order,vec!["read".into()]);
+        assert_eq!(output.schema,contract.outputs[&"output".into()]);
+        assert_eq!(output.scope,run.plan.scope);
+        let read_run=|input_bytes| postgres_store::scoped_observation::ObservationRun {
+            run_id,instance:"read",parent_run:&parent_run,plan_hash:run.plan.hash.as_str(),
+            parent_start:parent_bytes,input_bytes,
+        };
+        if case.starts_with("site_") {
+            let input:SiteStateRequestV1=serde_json::from_slice(&bytes).unwrap();
+            let observed:SiteStateSnapshotV1=serde_json::from_slice(&output.payload).unwrap();
+            observed.validate_for(&input).unwrap();
+            assert_eq!(observed.pages.len(),1);
+            let first=case=="site_first";
+            assert_eq!(observed.pages[0].page_key,if first {"read-a"} else {"read-b"});
+            assert_eq!(observed.next_after,if first {Some("read-a".into())} else {None});
+            let sql=postgres_store::scoped_observation::read_site_state(&reader_pg,&input,read_run(&bytes)).await.unwrap();
+            assert_eq!(sql.pages,observed.pages);
+            assert_eq!(sql.next_after,observed.next_after);
+            assert_eq!(postgres_store::scoped_observation::read_site_state(&foreign_reader_pg,&input,read_run(&bytes)).await,
+                Err(ObservationFailureV1::ReadDenied));
+            assert!(postgres_store::scoped_observation::read_site_state(&reader_pg,&input,read_run(b"{}")).await.is_err());
+        } else {
+            let input:KnowledgeEvidenceQueryV1=serde_json::from_slice(&bytes).unwrap();
+            let observed:KnowledgeEvidencePageV1=serde_json::from_slice(&output.payload).unwrap();
+            observed.validate_for(&input).unwrap();
+            assert_eq!(observed.rows.len(),1);
+            let row=&observed.rows[0];
+            assert_eq!(row.record_id,if case=="candidate" {"read-candidate"} else {"read-rule"});
+            assert!(!row.source_policy_confirmed);
+            if case=="candidate" {
+                assert!(matches!(&row.state,EvidenceStateV1::Candidate {status:CandidateStatusV1::NeedsHitl}));
+            } else {
+                assert!(matches!(&row.state,EvidenceStateV1::Rule {status:RecordedRuleStatusV1::Pending,..}));
+            }
+            assert_eq!(row.evidence.as_ref().unwrap().section_id,section_id);
+            assert_eq!(row.evidence.as_ref().unwrap().quote,quote);
+            assert_eq!(row.evidence.as_ref().unwrap().url,source);
+            let sql=postgres_store::scoped_observation::query_knowledge_evidence(&reader_pg,&input,read_run(&bytes)).await.unwrap();
+            assert_eq!(sql.rows,observed.rows);
+            assert_eq!(postgres_store::scoped_observation::query_knowledge_evidence(&foreign_reader_pg,&input,read_run(&bytes)).await,
+                Err(ObservationFailureV1::ReadDenied));
+            assert!(postgres_store::scoped_observation::query_knowledge_evidence(&reader_pg,&input,read_run(b"{}")).await.is_err());
+        }
+        gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let children=events.iter().filter_map(|event|match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+            _=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(children.len(),2);
+        let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),vec!["read_scoped_observation_owner_v1".to_string()]);
+        for bytes in [validation_history,history] {
+            fs::write(&files.history,bytes).unwrap();
+            let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+                .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                .output().unwrap();
+            assert!(replay.status.success(),"observation SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        }
+        gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+        eprintln!("CI_PG_SCOPED_OBSERVATION=PASS case={case}");
+    }
 }

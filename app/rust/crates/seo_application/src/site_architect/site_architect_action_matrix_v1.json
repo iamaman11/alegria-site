@@ -122,6 +122,8 @@
     "knowledge.vector_candidates.search@1": "app/rust/crates/truth_domain/src/vector_candidates_contract.rs",
     "knowledge.canonical_enrich@1": "app/rust/crates/seo_domain/src/knowledge_operations.rs",
     "knowledge.verified_rules.load@1": "app/rust/crates/truth_domain/src/verified_support_contract.rs",
+    "knowledge.evidence.query@1": "app/rust/crates/truth_domain/src/observation_contract.rs",
+    "site.state.read@1": "app/rust/crates/planning_contracts/src/site_state.rs",
     "planning.site_reconcile@1": "app/rust/crates/planning_contracts/src/reconcile.rs",
     "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "planning.site_plan.commit@1": "app/rust/crates/planning_contracts/src/lib.rs",
@@ -155,9 +157,7 @@
     "monitoring.availability.observe@1": {"inputs": {"input": {"id": "monitoring.availability.request", "revision": 1}}, "outputs": {"output": {"id": "monitoring.availability.observation", "revision": 1}}},
     "monitoring.observations.persist@1": {"inputs": {"input": {"id": "monitoring.observations.persist_request", "revision": 1}}, "outputs": {"output": {"id": "monitoring.observations.persist_receipt", "revision": 1}}},
     "monitoring.observations.query@1": {"inputs": {"input": {"id": "monitoring.observations.query_request", "revision": 1}}, "outputs": {"output": {"id": "monitoring.observations.page", "revision": 1}}},
-    "monitoring.series.compare@1": {"inputs": {"input": {"id": "monitoring.series.compare_input", "revision": 1}}, "outputs": {"output": {"id": "monitoring.series.assessment", "revision": 1}}},
-    "site.state.read@1": {"inputs": {"input": {"id": "site.state.read_request", "revision": 1}}, "outputs": {"output": {"id": "site.state.snapshot", "revision": 1}}},
-    "knowledge.evidence.query@1": {"inputs": {"input": {"id": "knowledge.evidence.query_request", "revision": 1}}, "outputs": {"output": {"id": "knowledge.evidence.page", "revision": 1}}}
+    "monitoring.series.compare@1": {"inputs": {"input": {"id": "monitoring.series.compare_input", "revision": 1}}, "outputs": {"output": {"id": "monitoring.series.assessment", "revision": 1}}}
   },
   "shared_operation_ids": {
     "knowledge.vector_candidates.search@1": ["EX-03", "KN-02a"]
