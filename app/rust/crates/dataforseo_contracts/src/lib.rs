@@ -791,6 +791,7 @@ mod tests {
                     },
                 },
                 max_cost_usd_micros: 100_000,
+                mode: demand::DemandModeV1::Standard,
             },
             seed_keywords: vec!["kitchen".into()],
         };
