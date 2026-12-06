@@ -275,20 +275,8 @@ impl DemandOutput {
         if !(1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&request.limit) {
             return Err(DemandFailureV1::Page);
         }
-        let (payload, _) =
-            self.archive_payload(archive.admission_id, &archive.dispatch_execution_key, raw)?;
-        let reconstructed = match self {
-            Self::Ideas(_) => {
-                serde_json::from_slice::<KeywordIdeasResultV1>(&payload)
-                    .map_err(|_| DemandFailureV1::Encoding)?
-                    .archive
-            }
-            Self::Metrics(_) => {
-                serde_json::from_slice::<KeywordMetricsResultV1>(&payload)
-                    .map_err(|_| DemandFailureV1::Encoding)?
-                    .archive
-            }
-        };
+        let reconstructed =
+            self.archive_reference(archive.admission_id, &archive.dispatch_execution_key, raw)?;
         if &reconstructed != archive {
             return Err(DemandFailureV1::Evidence);
         }
@@ -321,15 +309,13 @@ impl DemandOutput {
         })
     }
 
-    /// Build the compact result only from fully checked provider evidence.
-    /// Full normalized rows are reproducible from the immutable raw receipt;
-    /// they never need to be copied into a Temporal payload.
-    pub fn archive_payload(
+    /// Derive the exact locator from fully checked provider evidence.
+    pub fn archive_reference(
         &self,
         admission_id: Uuid,
         dispatch_key: &str,
         raw: &[u8],
-    ) -> Result<(Vec<u8>, u64), DemandFailureV1> {
+    ) -> Result<DemandArchiveRefV1, DemandFailureV1> {
         let (evidence, normalized) = match self {
             Self::Ideas(output) => (&output.evidence, serde_json::to_vec(output)),
             Self::Metrics(output) => (&output.evidence, serde_json::to_vec(output)),
@@ -350,12 +336,28 @@ impl DemandOutput {
         {
             return Err(DemandFailureV1::Evidence);
         }
-        let archive = DemandArchiveRefV1 {
+        Ok(DemandArchiveRefV1 {
             admission_id,
             dispatch_execution_key: dispatch_key.to_owned(),
             raw_bytes: raw.len() as u64,
             normalized_bytes: normalized.len() as u64,
             normalized_hash: blake3::hash(&normalized).to_hex().to_string(),
+        })
+    }
+
+    /// Build the compact result only from fully checked provider evidence.
+    /// Full normalized rows are reproducible from the immutable raw receipt;
+    /// they never need to be copied into a Temporal payload.
+    pub fn archive_payload(
+        &self,
+        admission_id: Uuid,
+        dispatch_key: &str,
+        raw: &[u8],
+    ) -> Result<(Vec<u8>, u64), DemandFailureV1> {
+        let archive = self.archive_reference(admission_id, dispatch_key, raw)?;
+        let evidence = match self {
+            Self::Ideas(output) => &output.evidence,
+            Self::Metrics(output) => &output.evidence,
         };
         let payload = match self {
             Self::Ideas(_) => serde_json::to_vec(&KeywordIdeasResultV1 {

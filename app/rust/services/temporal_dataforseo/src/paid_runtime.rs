@@ -708,8 +708,6 @@ mod tests {
 
     #[test]
     fn demand_confirmed_receipt_and_paged_readback_share_exact_provider_bytes() {
-        use dataforseo_contracts::demand::{KeywordIdeasResultV1, KeywordMetricsResultV1};
-
         let admission = Uuid::parse_str("123e4567-e89b-42d3-a456-426614174002").unwrap();
         let dispatch = "a".repeat(64);
         for ideas in [true, false] {
@@ -723,15 +721,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(cost, 60_000);
-            let archive = if ideas {
-                serde_json::from_slice::<KeywordIdeasResultV1>(&result.receipt_bytes)
-                    .unwrap()
-                    .archive
-            } else {
-                serde_json::from_slice::<KeywordMetricsResultV1>(&result.receipt_bytes)
-                    .unwrap()
-                    .archive
+            let parsed_post = request.parse_post(&post_raw).unwrap();
+            let DemandRead::Completed(output) = request.parse_get(&parsed_post, &raw).unwrap()
+            else {
+                panic!("expected Demand completion");
             };
+            let archive = output.archive_reference(admission, &dispatch, &raw).unwrap();
             let stored = StoredEvidence {
                 task_id: post.task_id,
                 post_raw,

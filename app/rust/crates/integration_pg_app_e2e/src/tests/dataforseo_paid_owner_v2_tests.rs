@@ -545,8 +545,14 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     // Positive Demand SQL-only lifecycle with the exact current reservation
     // function. All rows are disposable test data, not a provider receipt or
     // a completed Temporal execution. Reuse the same isolated logins.
-    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql"))
-        .execute(&pg.pool).await.expect("exact Demand Start migration");
+    for (name, migration) in [
+        ("editorial admission", include_str!("../../../../../db/migrations/20261203_0006_editorial_generation_at_most_once.sql")),
+        ("vector admission", include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
+        ("exact Demand Start", include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql")),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await
+            .unwrap_or_else(|error| panic!("{name} migration failed: {error:?}"));
+    }
     for (operation, field) in [
         ("dataforseo.keyword_ideas.discover","seed_keywords"),
         ("dataforseo.keyword_metrics.query","keywords"),
