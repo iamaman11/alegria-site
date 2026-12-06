@@ -2482,11 +2482,19 @@ jobs:
                 assert.equal(await control.text(), 'unexpected browser egress');
                 assert.equal(connections, 1);
                 connections = 0;
+                // A failed navigation can still commit Chromium's error
+                // document asynchronously. Close that page before starting
+                // the independent script probe; no sleeps or retries.
+                const deniedPage = await browser.newPage({offline:false, javaScriptEnabled:true});
+                try {
+                  await assert.rejects(deniedPage.goto(target, {timeout:5000}), /net::ERR_/);
+                  assert.equal(connections, 0);
+                  console.log('CI_BROWSER_OS_DIRECT_NAVIGATION_DENIED=PASS');
+                } finally {
+                  await deniedPage.close();
+                }
                 const dynamic = await browser.newPage({offline:false, javaScriptEnabled:true});
                 try {
-                  await assert.rejects(dynamic.goto(target, {timeout:5000}), /net::ERR_/);
-                  assert.equal(connections, 0);
-                  await dynamic.goto('about:blank');
                   await dynamic.setContent('<main id="state">initial</main>');
                   const result = await dynamic.evaluate(async url => {
                     document.querySelector('#state').textContent = 'executed';
