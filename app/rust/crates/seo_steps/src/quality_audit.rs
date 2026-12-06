@@ -2,6 +2,7 @@
 //! requests or claims live, authenticated, or exhaustive accessibility evidence.
 use std::fmt;
 
+pub use editorial_core::browser_quality::{BrowserObservationSourceV1, BrowserObservationV1};
 use editorial_core::owner_pure_operations::pure_contract;
 use operation_protocol::{owner_content_hash, Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
@@ -340,27 +341,6 @@ impl OwnerPureOperation for AuditTechnicalQuality {
     }
 }
 
-/// Shared measurement shape for the future native browser owner. The audit
-/// may independently consume a valid external observation, not a required
-/// prior execution. None means unmeasured, not zero.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BrowserObservationV1 {
-    pub url: String,
-    pub viewport_width_css_px: u32,
-    pub viewport_height_css_px: u32,
-    pub document_scroll_width_css_px: Option<u32>,
-    pub document_client_width_css_px: Option<u32>,
-    pub http_status: Option<u16>,
-    pub dom_content_loaded_ms: Option<u64>,
-    pub load_event_ms: Option<u64>,
-    pub largest_contentful_paint_ms: Option<u64>,
-    pub cumulative_layout_shift_millionths: Option<u64>,
-    pub console_error_count: Option<u32>,
-    pub request_failure_count: Option<u32>,
-    pub images_missing_alt: Option<u32>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserAuditInputV1 {
@@ -416,6 +396,22 @@ impl OwnerPureOperation for AuditBrowserQuality {
 
         let observation = &input.observation;
         web_url(&observation.url)?;
+        if let BrowserObservationSourceV1::OfflineSnapshot { content_hash } = &observation.source {
+            if content_hash.len() != 64
+                || !content_hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || observation.http_status.is_some()
+                || observation.dom_content_loaded_ms.is_some()
+                || observation.load_event_ms.is_some()
+                || observation.largest_contentful_paint_ms.is_some()
+                || observation.cumulative_layout_shift_millionths.is_some()
+                || observation.console_error_count.is_some()
+                || observation.request_failure_count.is_some()
+            {
+                return Err(QualityFailureV1::InvalidObservation);
+            }
+        }
         if observation.viewport_width_css_px == 0
             || observation.viewport_height_css_px == 0
             || observation.document_client_width_css_px == Some(0)
@@ -530,6 +526,7 @@ mod tests {
     fn browser_audit_distinguishes_unmeasured_from_zero() {
         let mut input = BrowserAuditInputV1 {
             observation: BrowserObservationV1 {
+                source: BrowserObservationSourceV1::CallerSupplied,
                 url: "https://example.test/".into(),
                 viewport_width_css_px: 360,
                 viewport_height_css_px: 800,

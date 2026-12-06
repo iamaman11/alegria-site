@@ -302,7 +302,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             &build_id,
         ),
         seo_steps_native_v2_case(AuditTechnicalQuality::contract(), serde_json::to_vec(&technical).unwrap(), &build_id),
-        seo_steps_native_v2_case(AuditBrowserQuality::contract(), br#"{"observation":{"url":"https://example.test/","viewport_width_css_px":360,"viewport_height_css_px":800,"document_scroll_width_css_px":400,"document_client_width_css_px":360,"http_status":200,"dom_content_loaded_ms":100,"load_event_ms":200,"largest_contentful_paint_ms":null,"cumulative_layout_shift_millionths":null,"console_error_count":0,"request_failure_count":2,"images_missing_alt":null}}"#.to_vec(), &build_id),
+        seo_steps_native_v2_case(AuditBrowserQuality::contract(), br#"{"observation":{"source":{"kind":"caller_supplied"},"url":"https://example.test/","viewport_width_css_px":360,"viewport_height_css_px":800,"document_scroll_width_css_px":400,"document_client_width_css_px":360,"http_status":200,"dom_content_loaded_ms":100,"load_event_ms":200,"largest_contentful_paint_ms":null,"cumulative_layout_shift_millionths":null,"console_error_count":0,"request_failure_count":2,"images_missing_alt":null}}"#.to_vec(), &build_id),
     ];
     let entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))

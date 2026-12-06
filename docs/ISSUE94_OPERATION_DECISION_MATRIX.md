@@ -963,3 +963,19 @@ measurements. Missing signals are not treated as zeros. Both reports explicitly
 identify caller-supplied evidence; neither certifies live indexing, full WCAG,
 or Google field metrics. QA-02 (native browser observation) remains proposed;
 its real network and browser execution must be admitted and tested separately.
+
+## QA-02 — native offline snapshot browser observation
+
+The first implemented mode is an independent, hash-checked HTML snapshot rendered
+in a real headless Playwright Chromium, using the existing publication runtime
+and exact Start/History/SQL durable result. The request URL is provenance only;
+a single owner-intercepted synthetic document is rendered with an offline context,
+page scripts disabled, service workers blocked, downloads denied and Chromium
+sandbox enabled. Every other intercepted request is aborted. The typed result
+records the actual viewport/DOM geometry and missing alt attributes plus the
+snapshot hash. The simulated response is not a real HTTP observation: timing,
+console, network error and CWV measurements remain unmeasured. No silent fallback.
+The PG/Temporal suite exercises actual browser render and ungranted denial plus
+both replays; the selected CI shard provisions the locked Playwright driver and
+Chromium. Native live HTTPS navigation with safe independent egress, and deployed
+browser availability, are still open. No live website quality claim.
