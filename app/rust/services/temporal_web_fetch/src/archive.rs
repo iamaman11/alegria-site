@@ -281,6 +281,7 @@ mod tests {
                 content_type: "text/html".into(),
                 content_hash: blake3::hash(bytes).to_hex().to_string(),
                 validated_redirects: 0,
+                redirect_hops: Vec::new(),
                 decoded_body_bytes: bytes.len() as u64,
                 visited_urls: vec!["https://www.example.com/".into()],
                 robots_hashes_by_url: BTreeMap::new(),

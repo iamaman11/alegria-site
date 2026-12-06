@@ -86,6 +86,9 @@ fn finish_capture(
     native: &mut NativeHttpsTransportV1,
     checked_transport: &WebFetchTransportResultV1,
 ) -> Result<(Vec<u8>, BTreeMap<String, RobotsResponseEvidenceV1>), RuntimeWebFetchError> {
+    if !checked_transport.has_consistent_redirect_trace() {
+        return Err(RuntimeWebFetchError::InvalidRedirect);
+    }
     let bytes = native
         .final_body_bytes
         .take()

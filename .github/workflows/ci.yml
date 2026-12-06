@@ -2395,6 +2395,83 @@ jobs:
               const page = await browser.newPage({offline:true});
               await page.goto('about:blank');
               console.log('CI_BROWSER_SANDBOX_PREFLIGHT=PASS version=' + browser.version());
+              // Native protocol capability proof only: no production routing
+              // changes and no external network access. A redirected stylesheet
+              // must resolve its nested import relative to the final URL.
+              const assert = require('node:assert/strict');
+              const net = require('node:net');
+              let connections = 0;
+              const sentinel = net.createServer(socket => { connections++; socket.destroy(); });
+              await new Promise((resolve, reject) => {
+                sentinel.once('error', reject);
+                sentinel.listen(0, '127.0.0.1', resolve);
+              });
+              try {
+                const denied = 'https://127.0.0.1:' + sentinel.address().port + '/denied.png';
+                const origin = 'https://preview.invalid';
+                const context = await browser.newContext({
+                  offline:true, javaScriptEnabled:false, serviceWorkers:'block',
+                  acceptDownloads:false, viewport:{width:360,height:800}
+                });
+                try {
+                  const probe = await context.newPage();
+                  const cdp = await context.newCDPSession(probe);
+                  const seen = new Map();
+                  let redirectParent;
+                  let failure;
+                  const replies = new Map([
+                    [origin+'/', {type:'text/html', body:'<!doctype html><link rel="stylesheet" href="/entry.css"><main>Measured</main><img src="'+denied+'">'}],
+                    [origin+'/styles/site.css', {type:'text/css', body:'@import "nested.css";'}],
+                    [origin+'/styles/nested.css', {type:'text/css', body:'main { width: 617px; }'}]
+                  ]);
+                  cdp.on('Fetch.requestPaused', async event => {
+                    const {requestId, request, redirectedRequestId} = event;
+                    try {
+                      seen.set(request.url, (seen.get(request.url)||0)+1);
+                      assert.equal(request.method, 'GET');
+                      if (request.url === origin+'/entry.css') {
+                        redirectParent = requestId;
+                        await cdp.send('Fetch.fulfillRequest', {
+                          requestId, responseCode:302, body:'',
+                          responseHeaders:[{name:'location',value:origin+'/styles/site.css'}]
+                        });
+                      } else if (replies.has(request.url)) {
+                        if (request.url === origin+'/styles/site.css') {
+                          assert.equal(redirectedRequestId, redirectParent);
+                        }
+                        const reply = replies.get(request.url);
+                        await cdp.send('Fetch.fulfillRequest', {
+                          requestId, responseCode:200,
+                          responseHeaders:[
+                            {name:'content-type',value:reply.type},
+                            {name:'cache-control',value:'no-store'},
+                            {name:'content-security-policy',value:"default-src 'none'; style-src https:; img-src https:; sandbox"}
+                          ],
+                          body:Buffer.from(reply.body).toString('base64')
+                        });
+                      } else {
+                        await cdp.send('Fetch.failRequest', {requestId,errorReason:'BlockedByClient'});
+                      }
+                    } catch (error) {
+                      failure ||= error;
+                      await cdp.send('Fetch.failRequest', {requestId,errorReason:'Failed'}).catch(()=>{});
+                    }
+                  });
+                  await cdp.send('Fetch.enable', {patterns:[{urlPattern:'*',requestStage:'Request'}]});
+                  await probe.goto(origin+'/', {waitUntil:'load',timeout:30000});
+                  if (failure) throw failure;
+                  assert.equal(seen.get(origin+'/entry.css'),1);
+                  assert.equal(seen.get(origin+'/styles/site.css'),1);
+                  assert.equal(seen.get(origin+'/styles/nested.css'),1);
+                  assert.equal(await probe.evaluate(()=>document.querySelector('main').getBoundingClientRect().width),617);
+                  assert.equal(connections,0);
+                  console.log('CI_BROWSER_CDP_REDIRECT_CAPABILITY=PASS');
+                } finally {
+                  await context.close();
+                }
+              } finally {
+                await new Promise(resolve => sentinel.close(resolve));
+              }
             } finally {
               await browser.close();
             }

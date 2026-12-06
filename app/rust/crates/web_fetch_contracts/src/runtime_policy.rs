@@ -186,6 +186,16 @@ pub trait WebFetchOwnerTransportV1 {
     ) -> Result<WebFetchTransportResponseV1, RuntimeWebFetchError>;
 }
 
+/// Exact HTTP redirect metadata from the common guarded GET loop.
+/// The destination is resolved against the original URL and independently
+/// admitted before any next-hop DNS lookup or connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebFetchRedirectHopV1 {
+    pub source_url: String,
+    pub status_code: u16,
+    pub destination_url: String,
+}
+
 /// A *transport-validated claim*, not a durable snapshot, source ownership
 /// proof or Temporal History receipt. Owner must independently persist source
 /// bytes and mint the typed receipt under a durable idempotency fence.
@@ -200,7 +210,29 @@ pub struct WebFetchTransportResultV1 {
     /// These owner-transport observations must be checked against durable
     /// bytes, then hashed/attested before minting WebPageSnapshotV1.
     pub visited_urls: Vec<String>,
+    /// Retains actual redirect status and resolved destination for consumers
+    /// that must preserve browser URL/base semantics.
+    pub redirect_hops: Vec<WebFetchRedirectHopV1>,
     pub robots_hashes_by_url: BTreeMap<String, String>,
+}
+
+impl WebFetchTransportResultV1 {
+    /// Check that the exact hop metadata agrees with the checked URL order.
+    /// This does not independently grant network authority.
+    pub fn has_consistent_redirect_trace(&self) -> bool {
+        self.visited_urls.last() == Some(&self.final_url)
+            && self.redirect_hops.len() == usize::from(self.validated_redirects)
+            && self.visited_urls.len() == self.redirect_hops.len() + 1
+            && self
+                .visited_urls
+                .windows(2)
+                .zip(&self.redirect_hops)
+                .all(|(urls, hop)| {
+                    urls[0] == hop.source_url
+                        && urls[1] == hop.destination_url
+                        && matches!(hop.status_code, 301 | 302 | 303 | 307 | 308)
+                })
+    }
 }
 
 /// A conservative public Internet address check. Reject all private, loopback,
@@ -438,6 +470,7 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
     let mut target = request.source_url.clone();
     let mut visited = BTreeSet::new();
     let mut visited_in_order = Vec::new();
+    let mut redirect_hops = Vec::new();
     let mut redirect_number = 0u8;
     let mut robots_hashes_by_url = BTreeMap::new();
     let max_bytes = u64::from(request.max_response_bytes);
@@ -524,6 +557,11 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                 // Increment before DNS; at max-redirect count this check
                 // refuses the next URL and makes no external request.
                 validate_static_redirect_hop_v1(request, &next, redirect_number)?;
+                redirect_hops.push(WebFetchRedirectHopV1 {
+                    source_url: target.clone(),
+                    status_code: response.status_code,
+                    destination_url: next.clone(),
+                });
                 redirect_number += 1;
                 target = next;
             }
@@ -554,6 +592,7 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                     validated_redirects: redirect_number,
                     decoded_body_bytes: response.decoded_body_bytes,
                     visited_urls: visited_in_order,
+                    redirect_hops,
                     robots_hashes_by_url,
                 });
             }
@@ -994,6 +1033,21 @@ mod tests {
                 "https://pages.example.net/feedback"
             ]
         );
+        assert_eq!(
+            result.redirect_hops,
+            vec![WebFetchRedirectHopV1 {
+                source_url: "https://www.example.com/review".into(),
+                status_code: 302,
+                destination_url: "https://pages.example.net/feedback".into(),
+            }]
+        );
+        assert!(result.has_consistent_redirect_trace());
+        let mut forged = result.clone();
+        forged.redirect_hops[0].status_code = 200;
+        assert!(!forged.has_consistent_redirect_trace());
+        forged.redirect_hops[0].status_code = 302;
+        forged.redirect_hops[0].destination_url = "https://other.example/".into();
+        assert!(!forged.has_consistent_redirect_trace());
         assert_eq!(result.robots_hashes_by_url.len(), 2);
         assert_eq!(
             transport.resolved,
@@ -1014,6 +1068,8 @@ mod tests {
             drive_owner_browser_resource_v1(&request(), &operator(), &mut transport).unwrap();
         assert_eq!(result.content_type, css.content_type);
         assert_eq!(result.validated_redirects, 1);
+        assert!(result.has_consistent_redirect_trace());
+        assert_eq!(result.redirect_hops[0].status_code, 302);
         assert_eq!(transport.robots.len(), 2);
 
         let mut html_only = MockOwnerTransport::new(vec![redirect_response(), css.clone()]);
