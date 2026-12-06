@@ -362,7 +362,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let browser_hash=owner_content_hash(browser_html.as_bytes());
     let browser_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::OfflineSnapshot{url:"https://example.test/guide".into(),content_hash:browser_hash.clone(),html:browser_html},viewport_width_css_px:360,viewport_height_css_px:800};
     let live_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveStaticPage{request:WebFetchRequestV1{tenant_id:tenant.into(),source_url:"https://www.example.com/guide".into(),allowed_hosts:BTreeSet::from(["www.example.com".into()]),max_response_bytes:4096,max_redirects:1,timeout_seconds:10}},viewport_width_css_px:360,viewport_height_css_px:800};
-    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..24) {
+    // The existing public Web acceptance also uses example.org. No arbitrary
+    // external host, credentials or effectful request is accepted here.
+    let public_browser=env::var("ALEGRIA_CI_PUBLIC_BROWSER_ACCEPTANCE").as_deref()==Ok("true");
+    let public_browser_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveStaticPage{request:WebFetchRequestV1{tenant_id:tenant.into(),source_url:"https://example.org/".into(),allowed_hosts:BTreeSet::from(["example.org".into()]),max_response_bytes:65536,max_redirects:1,timeout_seconds:15}},viewport_width_css_px:360,viewport_height_css_px:800};
+    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..24).chain(std::iter::once(24).filter(|_|public_browser)) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -371,8 +375,18 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 VALUES($1::name,$2,'quality.browser.observe',ARRAY['www.example.net'],4096,1,10,1,0,4096,10,clock_timestamp()+interval '5 minutes')")
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
         }
+        if case==24 {
+            // Separate DBA authorization, after both negative cases.
+            let policy=sqlx::query("UPDATE pipeline.web_owner_policies_v1
+                SET allowed_hosts=ARRAY['example.org'],max_response_bytes=65536,
+                    max_total_bytes=65536,timeout_seconds=15,max_total_seconds=15,
+                    expires_at=clock_timestamp()+interval '5 minutes'
+                WHERE role_name=$1::name AND tenant_id=$2 AND operation_id='quality.browser.observe'")
+                .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
+            assert_eq!(policy.rows_affected(),1);
+        }
         let granted = !matches!(case,7|11|13|15|19|21);
-        let succeeds = case<6 || matches!(case,17|18|20);
+        let succeeds = case<6 || matches!(case,17|18|20|24);
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
             0=>(RequestCmsReview::contract(),BTreeMap::from([
                 ("revision".into(),revision_bytes.clone()),
@@ -497,6 +511,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             ])),
             22|23=>(ObserveBrowserQuality::contract(),BTreeMap::from([
                 ("input".into(),serde_json::to_vec(&live_input).unwrap()),
+            ])),
+            24=>(ObserveBrowserQuality::contract(),BTreeMap::from([
+                ("input".into(),serde_json::to_vec(&public_browser_input).unwrap()),
             ])),
             _=>{
                 let mut receipt=decision.clone().unwrap();
@@ -639,11 +656,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(history_text.contains("browser_network_not_admitted"));
             eprintln!("CI_TEMPORAL_BROWSER_LIVE_EGRESS_DENIED case={case}=PASS");
         }
-        if case==20 && result.is_err() {
+        if matches!(case,20|24) && result.is_err() {
             // This history belongs only to a synthetic CI fixture, but still
             // emit just typed failure codes, never payloads or credentials.
             let history_text=std::str::from_utf8(&history).unwrap();
-            let codes=["authority_missing","identity_mismatch","invalid_input","content_mismatch","browser_unavailable","browser_driver_unavailable","browser_not_installed","browser_sandbox_unavailable","browser_protocol_mismatch","browser_timed_out","browser_navigation_failed","browser_measurement_failed","browser_cleanup_failed","delivery_unavailable"];
+            let codes=["authority_missing","identity_mismatch","invalid_input","content_mismatch","browser_unavailable","browser_driver_unavailable","browser_not_installed","browser_sandbox_unavailable","browser_protocol_mismatch","browser_timed_out","browser_navigation_failed","browser_measurement_failed","browser_cleanup_failed","browser_network_not_admitted","browser_network_capture_failed","browser_dns_unavailable","browser_unsafe_destination","browser_tls_peer_mismatch","browser_robots_denied","browser_network_budget_exceeded","browser_redirect_rejected","browser_response_rejected","browser_content_integrity_failed","delivery_unavailable"];
             let failures=codes.into_iter().filter(|code|history_text.contains(code)).collect::<Vec<_>>();
             eprintln!("CI_TEMPORAL_BROWSER_CHILD_FAILURE={failures:?}");
         }
@@ -750,6 +767,24 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     eprintln!("CI_TEMPORAL_BROWSER_PRIVATE_NETWORK_DENIED=PASS");
                     eprintln!("CI_TEMPORAL_BROWSER_SNAPSHOT_OBSERVE=PASS");
                 },
+                24=>{
+                    let value:BrowserObservationV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    let BrowserObservationSourceV1::LiveStaticPage{requested_url,content_hash,failed_resources,..}=&value.source else {panic!("expected real public static source");};
+                    assert_eq!(requested_url,"https://example.org/");
+                    assert_eq!(value.url,"https://example.org/");
+                    assert_eq!(content_hash.len(),64);
+                    assert!(content_hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+                    assert_eq!(*failed_resources,0);
+                    assert_eq!(value.http_status,Some(200));
+                    assert_eq!(value.viewport_width_css_px,360);
+                    assert_eq!(value.viewport_height_css_px,800);
+                    assert!(matches!((value.document_scroll_width_css_px,value.document_client_width_css_px),
+                        (Some(scroll),Some(client)) if client>0 && scroll>=client));
+                    assert!(matches!((value.dom_content_loaded_ms,value.load_event_ms),
+                        (Some(dom),Some(load)) if dom<=load));
+                    assert!(value.largest_contentful_paint_ms.is_none() && value.console_error_count.is_none());
+                    assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
+                },
                 _=>unreachable!(),
             }
             gate_a_pg_child_readback(&client, &contract.reference, &output).await;
@@ -827,6 +862,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if case==16 {
             gate_a_pg_evidence(&contract.reference,"admitted_delivery_unavailable_no_external_attempt_both_replays");
         }
+        if case==24 {
+            gate_a_pg_evidence(&contract.reference,"public_https_browser_mediated_sql_child_both_replays");
+            eprintln!("CI_TEMPORAL_BROWSER_PUBLIC_STATIC_OBSERVE=PASS");
+        }
         gate_a_pg_evidence(&contract.reference, if succeeds {
             "execution_replay_after_typed_fixture_checks"
         } else {
@@ -848,7 +887,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             (SELECT count(*) FROM pipeline.publishing_release_admissions_v1),
             (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(publishing_counts,(6,1,0));
+    assert_eq!(publishing_counts,(if public_browser {7} else {6},1,0));
     assert!(sqlx::query("SELECT * FROM pipeline.publishing_owner_results_v1").fetch_all(&pool_for(publishing_writer)).await.is_err());
     eprintln!("CI_TEMPORAL_PUBLISHING_EXTERNAL_EFFECTS_FORGED_OR_UNGRANTED_DENIED=PASS");
     eprintln!("CI_TEMPORAL_PUBLISHING_INDEPENDENT_RENDER_MATERIALIZE_CHECK=PASS");

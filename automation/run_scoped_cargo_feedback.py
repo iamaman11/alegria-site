@@ -114,6 +114,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "stub_discovery_validate_only_denied_replay",
     "validate_only_readback_and_replay",
     "public_https_native_child_sql_receipt_both_replays",
+    "public_https_browser_mediated_sql_child_both_replays",
     "verified_archive_registration_sql_receipt_both_replays",
     "real_paid_native_sql_child_both_replays",
     "paid_discovery_native_snapshot_sql_child_both_replays",
