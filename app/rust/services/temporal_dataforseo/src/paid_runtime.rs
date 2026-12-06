@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use dataforseo_contracts::demand::DemandPeriodV1;
+use dataforseo_contracts::demand_wire::{DemandRead, DemandTaskRequest};
 use dataforseo_contracts::{
     verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchV1, OUTPUT_PORT,
 };
-use dataforseo_contracts::demand::DemandPeriodV1;
-use dataforseo_contracts::demand_wire::{DemandRead, DemandTaskRequest};
 use operation_protocol::{AdmittedArtifactV1, Operation, OwnerInvocationV1, OwnerResultV1, PortId};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -306,7 +306,12 @@ impl PaidRuntime {
         .await
         .map_err(paid_failure_from_sql)?;
         row.map(|row| {
-            verify_paid_evidence(query, admission, &invocation.checked_dispatch.execution_key, row)
+            verify_paid_evidence(
+                query,
+                admission,
+                &invocation.checked_dispatch.execution_key,
+                row,
+            )
         })
         .transpose()
     }

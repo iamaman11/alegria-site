@@ -9,12 +9,12 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
+use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
 use dataforseo_contracts::{
     validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchOutputV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
     SCHEMA_REVISION,
 };
-use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
 use reqwest::{Client, Url};
 use serde::Serialize;
 #[cfg(test)]
