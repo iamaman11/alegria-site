@@ -4,9 +4,7 @@
 use google_contracts::response::{decode_response, GoogleResult, MAX_PROVIDER_RESPONSE_BYTES};
 use google_contracts::wire::{CredentialClass, GoogleCommand, HttpMethod};
 use google_contracts::{GoogleFailureV1 as Failure, ProviderSourceV1};
-use http_client::{
-    ProviderCredential, ProviderMethod, SingleJsonPostError, SingleProviderRequest,
-};
+use http_client::{ProviderCredential, ProviderMethod, SingleJsonPostError, SingleProviderRequest};
 use operation_protocol::OperationRef;
 use std::time::Duration;
 

@@ -265,7 +265,11 @@ mod single_post_tests {
         .unwrap();
         assert_eq!(prepared.inner.request.method(), reqwest::Method::POST);
         assert_eq!(
-            prepared.inner.request.body().and_then(reqwest::Body::as_bytes),
+            prepared
+                .inner
+                .request
+                .body()
+                .and_then(reqwest::Body::as_bytes),
             Some(body.as_slice())
         );
         for invalid in [
