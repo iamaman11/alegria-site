@@ -565,89 +565,124 @@ fn contract(operation: &str, input: &str, output: &str, effect: &str) -> Operati
     }
 }
 
-macro_rules! operation {
-    ($name:ident, $input:ident, $output:ident, $id:literal, $in:literal, $out:literal, $effect:literal) => {
-        pub struct $name;
-        impl Operation for $name {
-            type Input = $input;
-            type Output = $output;
-            type Failure = GoogleFailureV1;
-            fn contract() -> OperationContract {
-                contract($id, $in, $out, $effect)
-            }
-        }
-    };
+pub struct SearchPerformanceV1;
+
+impl Operation for SearchPerformanceV1 {
+    type Input = SearchPerformanceRequestV1;
+    type Output = SearchPerformanceObservationV1;
+    type Failure = GoogleFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "google.search_console.performance.query",
+            "google.search_console.performance.request",
+            "google.search_console.performance.observation",
+            "google.search_console.performance.read",
+        )
+    }
 }
 
-operation!(
-    SearchPerformanceV1,
-    SearchPerformanceRequestV1,
-    SearchPerformanceObservationV1,
-    "google.search_console.performance.query",
-    "google.search_console.performance.request",
-    "google.search_console.performance.observation",
-    "google.search_console.performance.read"
-);
+pub struct InspectUrlV1;
 
-operation!(
-    InspectUrlV1,
-    InspectUrlRequestV1,
-    InspectUrlObservationV1,
-    "google.search_console.url_inspection.inspect",
-    "google.search_console.url_inspection.request",
-    "google.search_console.url_inspection.observation",
-    "google.search_console.url_inspection.read"
-);
+impl Operation for InspectUrlV1 {
+    type Input = InspectUrlRequestV1;
+    type Output = InspectUrlObservationV1;
+    type Failure = GoogleFailureV1;
 
-operation!(
-    ListSitemapsV1,
-    ListSitemapsRequestV1,
-    ListSitemapsObservationV1,
-    "google.search_console.sitemaps.list",
-    "google.search_console.sitemaps.request",
-    "google.search_console.sitemaps.observation",
-    "google.search_console.sitemaps.read"
-);
+    fn contract() -> OperationContract {
+        contract(
+            "google.search_console.url_inspection.inspect",
+            "google.search_console.url_inspection.request",
+            "google.search_console.url_inspection.observation",
+            "google.search_console.url_inspection.read",
+        )
+    }
+}
 
-operation!(
-    SubmitSitemapV1,
-    SubmitSitemapRequestV1,
-    SubmitSitemapReceiptV1,
-    "google.search_console.sitemap.submit",
-    "google.search_console.sitemap.submit_request",
-    "google.search_console.sitemap.submit_receipt",
-    "google.search_console.sitemap.submit"
-);
+pub struct ListSitemapsV1;
 
-operation!(
-    AnalyticsReportV1,
-    AnalyticsReportRequestV1,
-    AnalyticsReportObservationV1,
-    "google.analytics_data.report.query",
-    "google.analytics_data.report.request",
-    "google.analytics_data.report.observation",
-    "google.analytics_data.report.read"
-);
+impl Operation for ListSitemapsV1 {
+    type Input = ListSitemapsRequestV1;
+    type Output = ListSitemapsObservationV1;
+    type Failure = GoogleFailureV1;
 
-operation!(
-    PageSpeedAuditV1,
-    PageSpeedRequestV1,
-    PageSpeedObservationV1,
-    "google.pagespeed.audit",
-    "google.pagespeed.request",
-    "google.pagespeed.observation",
-    "google.pagespeed.audit"
-);
+    fn contract() -> OperationContract {
+        contract(
+            "google.search_console.sitemaps.list",
+            "google.search_console.sitemaps.request",
+            "google.search_console.sitemaps.observation",
+            "google.search_console.sitemaps.read",
+        )
+    }
+}
 
-operation!(
-    CruxMetricsV1,
-    CruxRequestV1,
-    CruxObservationV1,
-    "google.crux.metrics.query",
-    "google.crux.metrics.request",
-    "google.crux.metrics.observation",
-    "google.crux.metrics.read"
-);
+pub struct SubmitSitemapV1;
+
+impl Operation for SubmitSitemapV1 {
+    type Input = SubmitSitemapRequestV1;
+    type Output = SubmitSitemapReceiptV1;
+    type Failure = GoogleFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "google.search_console.sitemap.submit",
+            "google.search_console.sitemap.submit_request",
+            "google.search_console.sitemap.submit_receipt",
+            "google.search_console.sitemap.submit",
+        )
+    }
+}
+
+pub struct AnalyticsReportV1;
+
+impl Operation for AnalyticsReportV1 {
+    type Input = AnalyticsReportRequestV1;
+    type Output = AnalyticsReportObservationV1;
+    type Failure = GoogleFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "google.analytics_data.report.query",
+            "google.analytics_data.report.request",
+            "google.analytics_data.report.observation",
+            "google.analytics_data.report.read",
+        )
+    }
+}
+
+pub struct PageSpeedAuditV1;
+
+impl Operation for PageSpeedAuditV1 {
+    type Input = PageSpeedRequestV1;
+    type Output = PageSpeedObservationV1;
+    type Failure = GoogleFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "google.pagespeed.audit",
+            "google.pagespeed.request",
+            "google.pagespeed.observation",
+            "google.pagespeed.audit",
+        )
+    }
+}
+
+pub struct CruxMetricsV1;
+
+impl Operation for CruxMetricsV1 {
+    type Input = CruxRequestV1;
+    type Output = CruxObservationV1;
+    type Failure = GoogleFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "google.crux.metrics.query",
+            "google.crux.metrics.request",
+            "google.crux.metrics.observation",
+            "google.crux.metrics.read",
+        )
+    }
+}
 
 pub fn candidate_contracts() -> [OperationContract; 7] {
     [

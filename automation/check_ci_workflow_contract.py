@@ -216,16 +216,16 @@ def check() -> None:
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
-    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider)" in site_architect
-    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')" in site_architect
-    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider; do" in site_architect
+    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google)" in site_architect
+    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')" in site_architect
+    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google; do" in site_architect
     assert "semantic:temporal_semantic_pure" in site_architect
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
     assert "-p temporal_semantic_pure" in native_dockerfile
     assert "FROM runtime AS semantic" in native_dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
     image_verify = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
-    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')" in image_verify
+    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')" in image_verify
     owner_compose = (ROOT / "infra/site_architect/compose.pure-owners-pilot.yml").read_text(encoding="utf-8")
     assert "  semantic:\n" in owner_compose
     assert "alegria_site_architect_semantic_pilot_v1" in owner_compose
@@ -265,6 +265,7 @@ def check() -> None:
         ("web", "temporal_web_fetch"),
         ("knowledge-vector", "temporal_knowledge_vector"),
         ("editorial-provider", "temporal_editorial_provider"),
+        ("google", "gsc_sync"),
     )
     for owner, binary in image_owners:
         assert f"{owner}:{binary}" in site_architect
@@ -722,7 +723,7 @@ def check() -> None:
     pure_owner_job = scoped_job("rust-e2e-pure-owners")
     effect_owner_job = scoped_job("rust-e2e-effect-owners")
     pure_build = 'cargo build --locked -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
-    effect_build = 'cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer --bins'
+    effect_build = 'cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
     assert pure_build in pure_owner_job and effect_build in effect_owner_job
     assert pure_owner_job.count("cargo build --locked") == 1
     assert effect_owner_job.count("cargo build --locked") == 1

@@ -565,7 +565,7 @@ jobs:
             cargo-registry-${{ runner.os }}-
       - name: Compile independent effect owners and SQL issuers
         working-directory: app/rust
-        run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer --bins
+        run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
 
       - name: Pack isolated DataForSEO owner from its existing compile
         run: |
@@ -4057,7 +4057,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider)
+          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google)
           for owner in "${owners[@]}"; do
             tag="alegria-site-architect-${owner}:${SOURCE_SHA}"
             # All targets share one Rust builder in this runner. Export its
@@ -4076,7 +4076,7 @@ jobs:
             test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' "$tag")" = "$SOURCE_SHA"
           done
 
-      - name: Smoke-test all twelve immutable runtime entrypoints without network access
+      - name: Smoke-test all thirteen immutable runtime entrypoints without network access
         shell: bash
         run: |
           set -euo pipefail
@@ -4092,7 +4092,8 @@ jobs:
             dataforseo:temporal_dataforseo \
             web:temporal_web_fetch \
             knowledge-vector:temporal_knowledge_vector \
-            editorial-provider:temporal_editorial_provider; do
+            editorial-provider:temporal_editorial_provider \
+            google:gsc_sync; do
             owner="${pair%%:*}"
             binary="${pair#*:}"
             entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' "alegria-site-architect-${owner}:${SOURCE_SHA}")"
@@ -4148,7 +4149,7 @@ jobs:
 
           source = os.environ['SOURCE_SHA']
           root = Path(os.environ['ARTIFACT_DIR'])
-          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')
+          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')
           images = []
           for owner in owners:
               tag = f'alegria-site-architect-{owner}:{source}'
@@ -4163,7 +4164,7 @@ jobs:
           }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
           PY
           tags=()
-          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider; do
+          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google; do
             tags+=("alegria-site-architect-${owner}:${SOURCE_SHA}")
           done
           docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"

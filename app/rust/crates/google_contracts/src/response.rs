@@ -994,7 +994,6 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn empty_successful_sitemap_put_is_not_an_indexing_observation() {
         let command = GoogleCommand::SubmitSitemap(SubmitSitemapRequestV1 {
