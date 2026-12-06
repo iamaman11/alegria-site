@@ -10,10 +10,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
+pub mod wire;
+
 pub const OWNER_ID: &str = "google";
 pub const MAX_ROWS: u32 = 25_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GoogleFailureV1 {
     #[error("google.invalid_input")]
@@ -121,9 +125,9 @@ impl SearchPropertyV1 {
         self.provider_id()?;
         let target = public_url(value)?;
         let allowed = match self {
-            Self::Domain { domain } => target.host_str().is_some_and(|host| {
-                host == domain || host.ends_with(&format!(".{domain}"))
-            }),
+            Self::Domain { domain } => target
+                .host_str()
+                .is_some_and(|host| host == domain || host.ends_with(&format!(".{domain}"))),
             Self::UrlPrefix { url } => {
                 let prefix = public_url(url)?;
                 target.origin() == prefix.origin() && target.as_str().starts_with(url)
@@ -144,13 +148,42 @@ macro_rules! choice {
     };
 }
 
-choice!(SearchTypeV1 { Web, Image, Video, News, Discover, GoogleNews });
-choice!(SearchDimensionV1 { Date, Query, Page, Country, Device, SearchAppearance });
-choice!(SearchFilterOperatorV1 {
-    Equals, NotEquals, Contains, NotContains, IncludingRegex, ExcludingRegex
+choice!(SearchTypeV1 {
+    Web,
+    Image,
+    Video,
+    News,
+    Discover,
+    GoogleNews
 });
-choice!(SearchAggregationV1 { Auto, ByPage, ByProperty, ByNewsShowcasePanel });
-choice!(SearchDataStateV1 { Final, All, HourlyAll });
+choice!(SearchDimensionV1 {
+    Date,
+    Query,
+    Page,
+    Country,
+    Device,
+    SearchAppearance,
+    Hour
+});
+choice!(SearchFilterOperatorV1 {
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    IncludingRegex,
+    ExcludingRegex
+});
+choice!(SearchAggregationV1 {
+    Auto,
+    ByPage,
+    ByProperty,
+    ByNewsShowcasePanel
+});
+choice!(SearchDataStateV1 {
+    Final,
+    All,
+    HourlyAll
+});
 
 dto!(SearchFilterV1 {
     dimension: SearchDimensionV1,
@@ -182,12 +215,17 @@ dto!(ProviderEvidenceV1 {
     http_status: u16,
     source: ProviderSourceV1,
 });
-choice!(ProviderSourceV1 { GoogleResponse, FixtureOnly });
+choice!(ProviderSourceV1 {
+    GoogleResponse,
+    FixtureOnly
+});
 
 dto!(SearchPerformanceObservationV1 {
     request: SearchPerformanceRequestV1,
     evidence: ProviderEvidenceV1,
     aggregation: SearchAggregationV1,
+    first_incomplete_date: Option<String>,
+    first_incomplete_hour: Option<String>,
     rows: Vec<SearchPerformanceRowV1>,
 });
 
@@ -297,7 +335,12 @@ dto!(AnalyticsReportObservationV1 {
 });
 
 choice!(PageSpeedStrategyV1 { Mobile, Desktop });
-choice!(LighthouseCategoryV1 { Performance, Accessibility, BestPractices, Seo });
+choice!(LighthouseCategoryV1 {
+    Performance,
+    Accessibility,
+    BestPractices,
+    Seo
+});
 dto!(PageSpeedRequestV1 {
     url: String,
     strategy: PageSpeedStrategyV1,
@@ -327,10 +370,17 @@ dto!(PageSpeedObservationV1 {
     audits: Vec<LighthouseAuditV1>,
 });
 
-choice!(CruxFormFactorV1 { Phone, Desktop, Tablet });
+choice!(CruxFormFactorV1 {
+    Phone,
+    Desktop,
+    Tablet
+});
 choice!(CruxMetricV1 {
-    LargestContentfulPaint, InteractionToNextPaint, CumulativeLayoutShift,
-    FirstContentfulPaint, ExperimentalTimeToFirstByte
+    LargestContentfulPaint,
+    InteractionToNextPaint,
+    CumulativeLayoutShift,
+    FirstContentfulPaint,
+    ExperimentalTimeToFirstByte
 });
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -381,9 +431,13 @@ impl GoogleInputV1 for SearchPerformanceRequestV1 {
         if !(1..=MAX_ROWS).contains(&self.row_limit)
             || self.start_row.checked_add(self.row_limit).is_none()
             || !distinct(&self.dimensions)
-            || self.filters.iter().any(|f| !bounded_text(&f.expression, 4096))
+            || self
+                .filters
+                .iter()
+                .any(|f| !bounded_text(&f.expression, 4096))
             || self.filters.len() > 32
-            || self.data_state == SearchDataStateV1::HourlyAll
+            || (self.data_state == SearchDataStateV1::HourlyAll)
+                != self.dimensions.contains(&SearchDimensionV1::Hour)
         {
             return Err(Failure::InvalidInput);
         }
@@ -394,7 +448,11 @@ impl GoogleInputV1 for SearchPerformanceRequestV1 {
 impl GoogleInputV1 for InspectUrlRequestV1 {
     fn validate(&self) -> Result<(), Failure> {
         self.property.contains_url(&self.inspection_url)?;
-        if self.language_code.as_ref().is_some_and(|s| !bounded_text(s, 32)) {
+        if self
+            .language_code
+            .as_ref()
+            .is_some_and(|s| !bounded_text(s, 32))
+        {
             return Err(Failure::InvalidInput);
         }
         Ok(())
@@ -419,13 +477,18 @@ impl GoogleInputV1 for SubmitSitemapRequestV1 {
 
 fn analytics_name(value: &str) -> bool {
     bounded_text(value, 256)
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.'))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.'))
 }
 
 impl GoogleInputV1 for AnalyticsReportRequestV1 {
     fn validate(&self) -> Result<(), Failure> {
         self.dates.validate()?;
-        if !self.property_id.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == self.property_id)
+        if !self
+            .property_id
+            .parse::<u64>()
+            .is_ok_and(|n| n > 0 && n.to_string() == self.property_id)
             || self.dimensions.len() > 9
             || !(1..=10).contains(&self.metrics.len())
             || !distinct(&self.dimensions)
@@ -444,8 +507,7 @@ impl GoogleInputV1 for AnalyticsReportRequestV1 {
 impl GoogleInputV1 for PageSpeedRequestV1 {
     fn validate(&self) -> Result<(), Failure> {
         public_url(&self.url)?;
-        if self.categories.is_empty()
-            || self.locale.as_ref().is_some_and(|s| !bounded_text(s, 32))
+        if self.categories.is_empty() || self.locale.as_ref().is_some_and(|s| !bounded_text(s, 32))
         {
             return Err(Failure::InvalidInput);
         }
@@ -473,26 +535,27 @@ impl GoogleInputV1 for CruxRequestV1 {
     }
 }
 
-fn contract(
-    operation: &str,
-    input: &str,
-    output: &str,
-    effect: &str,
-) -> OperationContract {
+fn contract(operation: &str, input: &str, output: &str, effect: &str) -> OperationContract {
     OperationContract {
         reference: OperationRef {
             id: OperationId::from(operation),
             revision: 1,
         },
         owner: OperationOwnerId::from(OWNER_ID),
-        inputs: BTreeMap::from([(PortId::from("input"), ArtifactSchema {
-            id: ArtifactTypeId::from(input),
-            revision: 1,
-        })]),
-        outputs: BTreeMap::from([(PortId::from("output"), ArtifactSchema {
-            id: ArtifactTypeId::from(output),
-            revision: 1,
-        })]),
+        inputs: BTreeMap::from([(
+            PortId::from("input"),
+            ArtifactSchema {
+                id: ArtifactTypeId::from(input),
+                revision: 1,
+            },
+        )]),
+        outputs: BTreeMap::from([(
+            PortId::from("output"),
+            ArtifactSchema {
+                id: ArtifactTypeId::from(output),
+                revision: 1,
+            },
+        )]),
         invalidates: BTreeSet::new(),
         effects: BTreeSet::from([EffectId::from(effect)]),
         // No automatic resend until an exact durable provider receipt is
@@ -677,24 +740,42 @@ where
     .seal(&contract)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn exact_property_scope_and_calendar_dates() {
-        let domain = SearchPropertyV1::Domain { domain: "example.org".into() };
+        let domain = SearchPropertyV1::Domain {
+            domain: "example.org".into(),
+        };
         assert_eq!(domain.provider_id().unwrap(), "sc-domain:example.org");
         assert!(domain.contains_url("https://www.example.org/page").is_ok());
         assert!(domain.contains_url("https://notexample.org/page").is_err());
-        assert!(domain.contains_url("https://example.org.evil.test/page").is_err());
-        assert!(domain.contains_url("https://user@example.org/page").is_err());
-        let prefix = SearchPropertyV1::UrlPrefix { url: "https://example.org/store/".into() };
-        assert!(prefix.contains_url("https://example.org/store/product").is_ok());
-        assert!(prefix.contains_url("https://example.org/stores/product").is_err());
-        assert!(prefix.contains_url("http://example.org/store/product").is_err());
-        assert!(DateRangeV1 { start_date: "2026-02-29".into(), end_date: "2026-03-01".into() }.validate().is_err());
+        assert!(domain
+            .contains_url("https://example.org.evil.test/page")
+            .is_err());
+        assert!(domain
+            .contains_url("https://user@example.org/page")
+            .is_err());
+        let prefix = SearchPropertyV1::UrlPrefix {
+            url: "https://example.org/store/".into(),
+        };
+        assert!(prefix
+            .contains_url("https://example.org/store/product")
+            .is_ok());
+        assert!(prefix
+            .contains_url("https://example.org/stores/product")
+            .is_err());
+        assert!(prefix
+            .contains_url("http://example.org/store/product")
+            .is_err());
+        assert!(DateRangeV1 {
+            start_date: "2026-02-29".into(),
+            end_date: "2026-03-01".into()
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
