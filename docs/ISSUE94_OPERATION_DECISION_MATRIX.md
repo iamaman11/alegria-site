@@ -991,3 +991,13 @@ its per-hop DNS and redirect checks. This is a prerequisite for live navigation,
 not an installed live browser transport. A normal direct browser launch beside
 a database is not a verified egress boundary; live execution still requires
 independently enforced isolation and actual network-effect tests.
+
+QA-02 transport continuation: the existing native Web HTTPS implementation now
+supports both HTML documents and typed browser resources through one guarded GET
+loop. Both retain independent tenant/host admission, all-answer public DNS,
+pinned TLS peer, robots and per-hop redirect checks. HTML evidence remains HTML-only.
+A browser-resource session consumes one shared byte/time budget (including robots),
+verifies the actual response bytes and fails closed on transfer failure. This is
+not a live browser operation yet: no Chromium route uses this session until
+independent network isolation and actual browser behavior are verified. No new
+runtime service or direct untrusted browser egress is introduced.

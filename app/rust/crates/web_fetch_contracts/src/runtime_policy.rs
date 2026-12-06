@@ -122,6 +122,8 @@ pub enum RuntimeWebFetchError {
     RobotsNotAllowed,
     #[error("HTTP result is not a successful HTML document")]
     NotHtmlSuccess,
+    #[error("HTTP result is not a successful resource with a valid media type")]
+    NotResourceSuccess,
     #[error("HTTP byte or elapsed-time limit exceeded")]
     RuntimeBudgetExceeded,
     #[error("redirect has no valid location or does not use a supported status")]
@@ -152,6 +154,14 @@ pub struct WebFetchTransportResponseV1 {
     pub content_hash: Option<String>,
 }
 
+/// The same guarded GET transport is used for documents and browser resources.
+/// This is an internal owner choice, never permission to bypass admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebResponseKindV1 {
+    HtmlDocument,
+    BrowserResource,
+}
+
 /// Injected by a separately admitted Temporal owner, never by recipe data.
 /// Implementations MUST keep DNS/robots and HTTPS connections bound to the
 /// selected IP, do certificate hostname verification, and refuse unsafe
@@ -167,9 +177,10 @@ pub trait WebFetchOwnerTransportV1 {
         remaining_deadline_ms: u64,
     ) -> Result<WebFetchTransportProofV1, RuntimeWebFetchError>;
 
-    fn fetch_html_with_limits(
+    fn fetch_response_with_limits(
         &mut self,
         hop: &PinnedWebFetchHopV1,
+        kind: WebResponseKindV1,
         remaining_byte_limit: u64,
         remaining_deadline_ms: u64,
     ) -> Result<WebFetchTransportResponseV1, RuntimeWebFetchError>;
@@ -331,6 +342,15 @@ pub fn authorize_runtime_web_fetch_response_v1(
     operator: &OperatorFetchPolicyV1,
     response: &WebFetchResponseProofV1,
 ) -> Result<(), RuntimeWebFetchError> {
+    authorize_response(request, operator, response, WebResponseKindV1::HtmlDocument)
+}
+
+fn authorize_response(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    response: &WebFetchResponseProofV1,
+    kind: WebResponseKindV1,
+) -> Result<(), RuntimeWebFetchError> {
     check_operator_admission(request, operator)?;
     let limit = u64::from(request.max_response_bytes);
     if response.received_bytes > limit
@@ -346,10 +366,31 @@ pub fn authorize_runtime_web_fetch_response_v1(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if !(200..=299).contains(&response.status_code)
-        || (mime != "text/html" && mime != "application/xhtml+xml")
-    {
-        return Err(RuntimeWebFetchError::NotHtmlSuccess);
+    match kind {
+        WebResponseKindV1::HtmlDocument => {
+            if !(200..=299).contains(&response.status_code)
+                || (mime != "text/html" && mime != "application/xhtml+xml")
+            {
+                return Err(RuntimeWebFetchError::NotHtmlSuccess);
+            }
+        }
+        WebResponseKindV1::BrowserResource => {
+            // Preserve the actual media type. A missing or malformed header
+            // cannot be replaced with a guessed executable content type.
+            let token = |value: &str| {
+                !value.is_empty()
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+                    })
+            };
+            if !(200..=299).contains(&response.status_code)
+                || !mime
+                    .split_once('/')
+                    .is_some_and(|(major, minor)| token(major) && token(minor))
+            {
+                return Err(RuntimeWebFetchError::NotResourceSuccess);
+            }
+        }
     }
     Ok(())
 }
@@ -363,6 +404,26 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
 ) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+    drive_owner_response(request, operator, transport, WebResponseKindV1::HtmlDocument)
+}
+
+/// Browser resource GET uses the same policy and exact redirect loop. No
+/// resource is interpreted as HTML evidence merely because it was fetched.
+pub fn drive_owner_browser_resource_v1<T: WebFetchOwnerTransportV1>(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    transport: &mut T,
+) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+    drive_owner_response(request, operator, transport, WebResponseKindV1::BrowserResource)
+}
+
+fn drive_owner_response<T: WebFetchOwnerTransportV1>(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    transport: &mut T,
+    kind: WebResponseKindV1,
+) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+    operator.authorize(request)?;
     let operator_hosts = check_operator_admission(request, operator)?;
     let mut target = request.source_url.clone();
     let mut visited = BTreeSet::new();
@@ -420,7 +481,8 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
         )?;
         authorize_runtime_web_fetch_http_v1(&hop, &robots)?;
         robots_hashes_by_url.insert(target.clone(), robots.robots_policy_hash);
-        let response = transport.fetch_html_with_limits(&hop, remaining_bytes, remaining_ms)?;
+        let response =
+            transport.fetch_response_with_limits(&hop, kind, remaining_bytes, remaining_ms)?;
         if !response.tls_hostname_verified || response.connected_peer_address != selected {
             return Err(RuntimeWebFetchError::TransportNotVerified);
         }
@@ -456,7 +518,7 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                 target = next;
             }
             200..=299 => {
-                authorize_runtime_web_fetch_response_v1(
+                authorize_response(
                     request,
                     operator,
                     &WebFetchResponseProofV1 {
@@ -466,6 +528,7 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                         decoded_body_bytes: response.decoded_body_bytes,
                         total_elapsed_ms: response.total_elapsed_ms,
                     },
+                    kind,
                 )?;
                 let content_hash = response
                     .content_hash
@@ -484,7 +547,12 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
                     robots_hashes_by_url,
                 });
             }
-            _ => return Err(RuntimeWebFetchError::NotHtmlSuccess),
+            _ => {
+                return Err(match kind {
+                    WebResponseKindV1::HtmlDocument => RuntimeWebFetchError::NotHtmlSuccess,
+                    WebResponseKindV1::BrowserResource => RuntimeWebFetchError::NotResourceSuccess,
+                });
+            }
         }
     }
 }
@@ -858,9 +926,10 @@ mod tests {
             })
         }
 
-        fn fetch_html_with_limits(
+        fn fetch_response_with_limits(
             &mut self,
             hop: &PinnedWebFetchHopV1,
+            _kind: WebResponseKindV1,
             remaining_byte_limit: u64,
             remaining_deadline_ms: u64,
         ) -> Result<WebFetchTransportResponseV1, RuntimeWebFetchError> {
@@ -924,6 +993,37 @@ mod tests {
         assert_eq!(transport.fetched.len(), 2);
         assert_eq!(transport.limits[0], (65_536, 10_000));
         assert_eq!(transport.limits[1], (65_408, 9_000));
+    }
+
+    #[test]
+    fn browser_resources_share_redirect_and_peer_checks_but_not_html_type() {
+        let mut css = final_response();
+        css.content_type = "text/css; charset=utf-8".into();
+        let mut transport = MockOwnerTransport::new(vec![redirect_response(), css.clone()]);
+        let result =
+            drive_owner_browser_resource_v1(&request(), &operator(), &mut transport).unwrap();
+        assert_eq!(result.content_type, css.content_type);
+        assert_eq!(result.validated_redirects, 1);
+        assert_eq!(transport.robots.len(), 2);
+
+        let mut html_only = MockOwnerTransport::new(vec![redirect_response(), css.clone()]);
+        assert_eq!(
+            drive_owner_web_fetch_v1(&request(), &operator(), &mut html_only),
+            Err(RuntimeWebFetchError::NotHtmlSuccess)
+        );
+        let mut unsafe_redirect = redirect_response();
+        unsafe_redirect.redirect_location = Some("https://127.0.0.1/private".into());
+        let mut denied = MockOwnerTransport::new(vec![unsafe_redirect]);
+        assert!(drive_owner_browser_resource_v1(&request(), &operator(), &mut denied).is_err());
+        assert_eq!(denied.resolved.len(), 1);
+        assert_eq!(denied.fetched.len(), 1);
+
+        css.content_type.clear();
+        let mut invalid = MockOwnerTransport::new(vec![redirect_response(), css]);
+        assert_eq!(
+            drive_owner_browser_resource_v1(&request(), &operator(), &mut invalid),
+            Err(RuntimeWebFetchError::NotResourceSuccess)
+        );
     }
 
     #[test]
