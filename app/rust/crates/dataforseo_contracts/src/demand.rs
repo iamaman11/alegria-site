@@ -143,6 +143,41 @@ pub struct KeywordMetricsResultV1 {
     pub archive: DemandArchiveRefV1,
 }
 
+/// Bounded pagination of a checked immutable result; offset is a row index
+/// in provider order, not a cursor into a mutable current search.
+pub const MAX_DEMAND_READ_PAGE_ROWS: u32 = 250;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandPageRequestV1 {
+    pub offset: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandRowsPageV1 {
+    pub archive: DemandArchiveRefV1,
+    pub evidence: DemandEvidenceV1,
+    pub offset: u32,
+    pub next_offset: Option<u32>,
+    pub rows: Vec<KeywordDemandRowV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DemandResultPageV1 {
+    Ideas {
+        page: DemandRowsPageV1,
+        seed_keywords: Vec<String>,
+    },
+    Metrics {
+        page: DemandRowsPageV1,
+        keywords: Vec<String>,
+        unreturned_keywords: Vec<String>,
+    },
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
 )]
@@ -168,6 +203,8 @@ pub enum DemandFailureV1 {
     InvalidOwnerValidation,
     #[error("dataforseo.demand.encoding")]
     Encoding,
+    #[error("dataforseo.demand.invalid_page")]
+    Page,
     #[error(transparent)]
     Paid(#[from] DataForSeoPaidFailureV1),
 }

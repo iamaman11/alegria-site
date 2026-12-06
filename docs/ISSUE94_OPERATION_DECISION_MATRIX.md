@@ -160,6 +160,20 @@ No Demand route is exported yet: authorized paged result readback, native
 positive/negative Start/History tests, real-provider codec compatibility and
 catalog export remain. No external paid effect or deployment was performed.
 
+## Demand typed readback · 06.12.2026
+
+The existing SQL evidence read function is shared by paid execution and
+read-only owner retrieval. The local `--read-demand-result` command requires
+exact checked invocation + archive locator + typed offset/limit (1–250 rows).
+SQL enforces authenticated tenant and exact immutable command/dispatch.
+The reader reconstructs the provider POST/GET result, verifies task, cost,
+stored output and receipt bytes, normalized/raw hashes, and emits a typed
+page in immutable provider order including missing requested terms. It
+does not create an effect claim, use provider credentials or call HTTP.
+This is owner-local readback, not a new product operation or a public MCP
+route. Native SQL positive/negative read tests and end-to-end catalog/
+MCP integration remain before acceptance. No deployment.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

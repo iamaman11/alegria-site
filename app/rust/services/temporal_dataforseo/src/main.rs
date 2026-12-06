@@ -8,7 +8,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand::{
-    DemandFailureV1, DemandPeriodV1, DiscoverKeywordIdeasV1, QueryKeywordMetricsV1,
+    DemandArchiveRefV1, DemandFailureV1, DemandPageRequestV1, DemandPeriodV1,
+    DiscoverKeywordIdeasV1, QueryKeywordMetricsV1,
 };
 use dataforseo_contracts::demand_wire::{validate_demand_owner_request, DemandTaskRequest};
 use dataforseo_contracts::{
@@ -1196,6 +1197,42 @@ fn export_catalog(build: &str) -> Result<String> {
     }))?)
 }
 
+/// Operator-local typed result readback. The SQL function independently
+/// checks the authenticated tenant, exact command and dispatch; the reference
+/// alone is not authority. No provider credentials are read on this path.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DemandReadCommandV1 {
+    schema_revision: u16,
+    invocation: OwnerInvocationV1,
+    archive: DemandArchiveRefV1,
+    page: DemandPageRequestV1,
+}
+
+async fn read_demand_result(path: &Path) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= 2 * 1024 * 1024,
+        "bounded DataForSEO Demand read request required"
+    );
+    let command: DemandReadCommandV1 = serde_json::from_slice(&bytes)?;
+    ensure!(
+        command.schema_revision == SCHEMA_REVISION,
+        "unsupported DataForSEO Demand read revision"
+    );
+    DemandTaskRequest::from_invocation(&command.invocation)?;
+    let pool = PgPool::connect(&database_secret_file()?).await?;
+    let result = paid_runtime::read_demand_page(
+        &pool,
+        &command.invocation,
+        &command.archive,
+        command.page,
+    )
+    .await?;
+    println!("{}", serde_json::to_string(&result)?);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
@@ -1211,14 +1248,17 @@ async fn main() -> Result<()> {
         ensure!(
             arg == "--replay-history"
                 || arg == "--issue-stub-admission"
-                || arg == "--issue-paid-admission",
+                || arg == "--issue-paid-admission"
+                || arg == "--read-demand-result",
             "unknown DataForSEO owner command"
         );
         let file = args
             .next()
             .context("DataForSEO command requires one file")?;
         ensure!(args.next().is_none(), "unexpected replay arguments");
-        if arg == "--issue-stub-admission" {
+        if arg == "--read-demand-result" {
+            read_demand_result(Path::new(&file)).await?;
+        } else if arg == "--issue-stub-admission" {
             operator::issue_from_file(Path::new(&file)).await?;
             println!("CI_TEMPORAL_DATAFORSEO_OPERATOR_ISSUED=PASS");
         } else if arg == "--issue-paid-admission" {

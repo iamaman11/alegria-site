@@ -266,6 +266,61 @@ pub fn validate_demand_owner_request(
 }
 
 impl DemandOutput {
+    pub fn page(
+        &self,
+        archive: &DemandArchiveRefV1,
+        request: DemandPageRequestV1,
+        raw: &[u8],
+    ) -> Result<DemandResultPageV1, DemandFailureV1> {
+        if !(1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&request.limit) {
+            return Err(DemandFailureV1::Page);
+        }
+        let (payload, _) =
+            self.archive_payload(archive.admission_id, &archive.dispatch_execution_key, raw)?;
+        let reconstructed = match self {
+            Self::Ideas(_) => {
+                serde_json::from_slice::<KeywordIdeasResultV1>(&payload)
+                    .map_err(|_| DemandFailureV1::Encoding)?
+                    .archive
+            }
+            Self::Metrics(_) => {
+                serde_json::from_slice::<KeywordMetricsResultV1>(&payload)
+                    .map_err(|_| DemandFailureV1::Encoding)?
+                    .archive
+            }
+        };
+        if &reconstructed != archive {
+            return Err(DemandFailureV1::Evidence);
+        }
+        let (evidence, rows) = match self {
+            Self::Ideas(output) => (&output.evidence, &output.suggestions),
+            Self::Metrics(output) => (&output.evidence, &output.observations),
+        };
+        let total = evidence.provider_result_count;
+        if request.offset > total {
+            return Err(DemandFailureV1::Page);
+        }
+        let end = request.offset.saturating_add(request.limit).min(total);
+        let page = DemandRowsPageV1 {
+            archive: archive.clone(),
+            evidence: evidence.clone(),
+            offset: request.offset,
+            next_offset: (end < total).then_some(end),
+            rows: rows[request.offset as usize..end as usize].to_vec(),
+        };
+        Ok(match self {
+            Self::Ideas(output) => DemandResultPageV1::Ideas {
+                page,
+                seed_keywords: output.seed_keywords.clone(),
+            },
+            Self::Metrics(output) => DemandResultPageV1::Metrics {
+                page,
+                keywords: output.keywords.clone(),
+                unreturned_keywords: output.unreturned_keywords.clone(),
+            },
+        })
+    }
+
     /// Build the compact result only from fully checked provider evidence.
     /// Full normalized rows are reproducible from the immutable raw receipt;
     /// they never need to be copied into a Temporal payload.
@@ -287,6 +342,10 @@ impl DemandOutput {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             || raw.is_empty()
             || raw.len() > MAX_DEMAND_RAW_BYTES
+            || match self {
+                Self::Ideas(output) => output.suggestions.len(),
+                Self::Metrics(output) => output.observations.len(),
+            } != evidence.provider_result_count as usize
             || evidence.provider_response_hash != blake3::hash(raw).to_hex().to_string()
         {
             return Err(DemandFailureV1::Evidence);
@@ -709,6 +768,33 @@ mod tests {
                 .0,
             payload
         );
+        let page = output
+            .page(
+                &reference.archive,
+                DemandPageRequestV1 {
+                    offset: 0,
+                    limit: 1,
+                },
+                &raw,
+            )
+            .unwrap();
+        let DemandResultPageV1::Metrics { page, .. } = page else {
+            panic!("expected metrics page");
+        };
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.next_offset, None);
+        let mut wrong_archive = reference.archive.clone();
+        wrong_archive.normalized_hash = "b".repeat(64);
+        assert!(output
+            .page(
+                &wrong_archive,
+                DemandPageRequestV1 {
+                    offset: 0,
+                    limit: 1,
+                },
+                &raw,
+            )
+            .is_err());
         let DemandOutput::Metrics(output) = *output else {
             panic!("expected metrics");
         };

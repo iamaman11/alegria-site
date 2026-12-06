@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use dataforseo_contracts::demand::DemandPeriodV1;
+use dataforseo_contracts::demand::{
+    DemandArchiveRefV1, DemandFailureV1, DemandPageRequestV1, DemandPeriodV1, DemandResultPageV1,
+};
 use dataforseo_contracts::demand_wire::{DemandRead, DemandTaskRequest};
 use dataforseo_contracts::{
     verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
@@ -208,20 +210,7 @@ impl<'a> PaidQuery<'a> {
                 let (payload, cost) = output
                     .archive_payload(admission, dispatch, raw)
                     .map_err(|_| PaidFailure::EvidenceInvalid)?;
-                let port = PortId::from("output");
-                let result = OwnerResultV1 {
-                    dispatch_execution_key: dispatch.to_owned(),
-                    outputs: BTreeMap::from([(
-                        port.clone(),
-                        AdmittedArtifactV1 {
-                            schema: request.contract().outputs[&port].clone(),
-                            scope: request.scope().clone(),
-                            provenance: format!("dataforseo:paid-demand:{dispatch}"),
-                            payload: payload.clone(),
-                        },
-                    )]),
-                    receipt_bytes: payload,
-                };
+                let result = demand_owner_result(request, dispatch, payload);
                 Ok(Some((
                     result,
                     i64::try_from(cost).map_err(|_| PaidFailure::EvidenceInvalid)?,
@@ -275,6 +264,101 @@ fn verify_evidence(
     verify_paid_evidence(&PaidQuery::Serp(input), Uuid::nil(), dispatch_key, evidence)
 }
 
+/// Read-only access through the existing function-only SQL evidence boundary.
+/// No provider, tariff, effect claim or mutable storage is reachable here.
+pub(super) async fn read_demand_page(
+    pool: &PgPool,
+    invocation: &OwnerInvocationV1,
+    archive: &DemandArchiveRefV1,
+    page: DemandPageRequestV1,
+) -> Result<DemandResultPageV1, DemandFailureV1> {
+    use dataforseo_contracts::demand::MAX_DEMAND_READ_PAGE_ROWS;
+
+    let request = DemandTaskRequest::from_invocation(invocation)?;
+    if archive.dispatch_execution_key != invocation.checked_dispatch.execution_key
+        || archive.admission_id.is_nil()
+    {
+        return Err(DemandFailureV1::Evidence);
+    }
+    if !(1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&page.limit) {
+        return Err(DemandFailureV1::Page);
+    }
+    let stored = read_stored_evidence(pool, archive.admission_id, invocation)
+        .await?
+        .ok_or(PaidFailure::Pending)?;
+    let post = request.parse_post(&stored.post_raw)?;
+    if post.task_id().to_string() != stored.task_id
+        || i64::try_from(post.cost_usd_micros()).ok() != Some(stored.post_cost)
+    {
+        return Err(DemandFailureV1::Evidence);
+    }
+    let (Some(raw), Some(output_bytes), Some(receipt_bytes), Some(cost)) = (
+        stored.result_raw,
+        stored.output_bytes,
+        stored.receipt_bytes,
+        stored.actual_cost,
+    ) else {
+        return Err(PaidFailure::Pending.into());
+    };
+    let DemandRead::Completed(output) = request.parse_get(&post, &raw)? else {
+        return Err(DemandFailureV1::Evidence);
+    };
+    let (expected, actual_cost) = output.archive_payload(
+        archive.admission_id,
+        &archive.dispatch_execution_key,
+        &raw,
+    )?;
+    let result = demand_owner_result(
+        &request,
+        &archive.dispatch_execution_key,
+        expected.clone(),
+    );
+    if expected != output_bytes
+        || i64::try_from(actual_cost).ok() != Some(cost)
+        || serde_json::to_vec(&result).map_err(|_| DemandFailureV1::Encoding)? != receipt_bytes
+    {
+        return Err(DemandFailureV1::Evidence);
+    }
+    output.page(archive, page, &raw)
+}
+
+fn demand_owner_result(
+    request: &DemandTaskRequest,
+    dispatch: &str,
+    payload: Vec<u8>,
+) -> OwnerResultV1 {
+    let port = PortId::from("output");
+    OwnerResultV1 {
+        dispatch_execution_key: dispatch.to_owned(),
+        outputs: BTreeMap::from([(
+            port.clone(),
+            AdmittedArtifactV1 {
+                schema: request.contract().outputs[&port].clone(),
+                scope: request.scope().clone(),
+                provenance: format!("dataforseo:paid-demand:{dispatch}"),
+                payload: payload.clone(),
+            },
+        )]),
+        receipt_bytes: payload,
+    }
+}
+
+async fn read_stored_evidence(
+    pool: &PgPool,
+    admission: Uuid,
+    invocation: &OwnerInvocationV1,
+) -> Result<Option<StoredEvidence>, PaidFailure> {
+    sqlx::query_as::<_, StoredEvidence>(
+        "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)",
+    )
+    .bind(admission)
+    .bind(&invocation.command_bytes)
+    .bind(&invocation.checked_dispatch.execution_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(paid_failure_from_sql)
+}
+
 pub(super) struct DemandSettings {
     pub available: DemandPeriodV1,
     pub quote: u64,
@@ -308,15 +392,7 @@ impl PaidRuntime {
         invocation: &OwnerInvocationV1,
         query: &PaidQuery<'_>,
     ) -> Result<Option<VerifiedEvidence>, PaidFailure> {
-        let row = sqlx::query_as::<_, StoredEvidence>(
-            "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)",
-        )
-        .bind(admission)
-        .bind(&invocation.command_bytes)
-        .bind(&invocation.checked_dispatch.execution_key)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(paid_failure_from_sql)?;
+        let row = read_stored_evidence(&self.pool, admission, invocation).await?;
         row.map(|row| {
             verify_paid_evidence(
                 query,
