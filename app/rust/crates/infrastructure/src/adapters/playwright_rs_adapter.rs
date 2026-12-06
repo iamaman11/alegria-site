@@ -33,6 +33,38 @@ const CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inli
 const LIVE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
 const BROWSER_DEADLINE: Duration = Duration::from_secs(30);
 
+// Script admission is deliberately independent of caller HTML and URLs.
+// Until a deployed OS isolation proof exists, the only script-enabled mode
+// is a compile-time fixture, using captured test resources rather than HTTPS.
+#[derive(Clone, Copy)]
+enum RenderMode {
+    Static,
+    #[cfg(test)]
+    ScriptFixture,
+}
+
+impl RenderMode {
+    fn scripts_enabled(self) -> bool {
+        match self {
+            Self::Static => false,
+            #[cfg(test)]
+            Self::ScriptFixture => true,
+        }
+    }
+
+    fn content_security_policy(self, has_resources: bool) -> &'static str {
+        #[cfg(test)]
+        if matches!(self, Self::ScriptFixture) {
+            return "default-src 'none'; script-src https:; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+        }
+        if has_resources {
+            LIVE_CSP
+        } else {
+            CSP
+        }
+    }
+}
+
 #[derive(Default)]
 struct ResourceCounts {
     loaded: AtomicU32,
@@ -74,6 +106,9 @@ fn resource_mime_matches(resource_type: &str, content_type: &str) -> bool {
                     "application/font-woff" | "application/vnd.ms-fontobject"
                 )
         }
+        // Never reinterpret HTML, JSON or arbitrary bytes as executable
+        // script. Only the explicit supported JavaScript MIME types qualify.
+        "script" => matches!(mime.as_str(), "text/javascript" | "application/javascript"),
         _ => false,
     }
 }
@@ -250,6 +285,7 @@ enum ResourceType {
     Stylesheet,
     Image,
     Font,
+    Script,
     #[serde(other)]
     Other,
 }
@@ -260,8 +296,13 @@ impl ResourceType {
             Self::Stylesheet => Some("stylesheet"),
             Self::Image => Some("image"),
             Self::Font => Some("font"),
+            Self::Script => Some("script"),
             _ => None,
         }
+    }
+
+    fn admitted(self, mode: RenderMode) -> bool {
+        self.mime_family().is_some() && (self != Self::Script || mode.scripts_enabled())
     }
 }
 
@@ -371,6 +412,7 @@ async fn fulfill_cdp_request(
 
 struct BrowserRequests<'a> {
     document: &'a BrowserDocument,
+    mode: RenderMode,
     served: bool,
     pending: HashMap<String, ResourceReply>,
 }
@@ -392,11 +434,9 @@ impl BrowserRequests<'_> {
             && event.request.url == self.document.navigation_url
         {
             self.served = true;
-            let policy = if self.document.resources.is_some() {
-                LIVE_CSP
-            } else {
-                CSP
-            };
+            let policy = self
+                .mode
+                .content_security_policy(self.document.resources.is_some());
             return fulfill_cdp_request(
                 session,
                 id,
@@ -415,7 +455,7 @@ impl BrowserRequests<'_> {
         let Some(resources) = &self.document.resources else {
             return fail_cdp_request(session, id).await;
         };
-        if event.request.method != "GET" || event.resource_type.mime_family().is_none() {
+        if event.request.method != "GET" || !event.resource_type.admitted(self.mode) {
             counts.blocked.fetch_add(1, Ordering::Relaxed);
             return fail_cdp_request(session, id).await;
         }
@@ -619,7 +659,14 @@ async fn render_snapshot(
     browser: &playwright::Browser,
     input: &BrowserObserveRequestV1,
     document: &BrowserDocument,
+    mode: RenderMode,
 ) -> Result<(SnapshotMeasurements, dynamic_lab::LabMeasurement), Failure> {
+    #[cfg(test)]
+    if mode.scripts_enabled()
+        && !matches!(&document.resources, Some(BrowserResources::Captured(_)))
+    {
+        return Err(Failure::BrowserNetworkNotAdmitted);
+    }
     let context = browser
         .new_context_with_options(
             BrowserContextOptions::builder()
@@ -628,7 +675,7 @@ async fn render_snapshot(
                     height: input.viewport_height_css_px,
                 })
                 .offline(true)
-                .javascript_enabled(false)
+                .javascript_enabled(mode.scripts_enabled())
                 .service_workers("block".into())
                 .accept_downloads(false)
                 .build(),
@@ -672,6 +719,7 @@ async fn render_snapshot(
             .map_err(|error| diagnose("enable_cdp_fetch", error, Failure::BrowserProtocolMismatch))?;
         let mut requests = BrowserRequests {
             document,
+            mode,
             served: false,
             pending: HashMap::new(),
         };
@@ -703,9 +751,31 @@ async fn render_snapshot(
         if !requests.served || !requests.pending.is_empty() {
             return Err(Failure::BrowserRedirectRejected);
         }
-        let measured = measure_isolated_dom(&session).await?;
+        // Continue servicing admitted requests while taking the measurement.
+        // In a future admitted script mode, a late request must not deadlock
+        // the owner while Chromium is computing the isolated DOM snapshot.
+        let measurement = measure_isolated_dom(&session);
+        tokio::pin!(measurement);
+        let measured = loop {
+            if overflow.load(Ordering::Acquire) {
+                return Err(Failure::BrowserProtocolMismatch);
+            }
+            tokio::select! {
+                biased;
+                message = receiver.recv() => {
+                    let event: PausedRequest = serde_json::from_value(
+                        message.ok_or(Failure::BrowserProtocolMismatch)?
+                    ).map_err(|_| Failure::BrowserProtocolMismatch)?;
+                    requests.handle(&session, event).await?;
+                }
+                result = &mut measurement => break result?,
+            }
+        };
         if overflow.load(Ordering::Acquire) {
             return Err(Failure::BrowserProtocolMismatch);
+        }
+        if !requests.pending.is_empty() {
+            return Err(Failure::BrowserRedirectRejected);
         }
         let lab = collector.snapshot(measured.time_origin_ms)?;
         Ok((measured, lab))
@@ -752,7 +822,7 @@ pub(super) async fn observe(
     let result = match browser {
         Ok(browser) => {
             let measured = match prepare_document(input, operator).await {
-                Ok(document) => render_snapshot(&browser, input, &document)
+                Ok(document) => render_snapshot(&browser, input, &document, RenderMode::Static)
                     .await
                     .map(|measured| (document, measured)),
                 Err(error) => Err(error),
@@ -845,6 +915,15 @@ mod tests {
     use super::*;
 
     fn captured_css(initial: &str, final_url: &str, body: &[u8]) -> NativeBrowserResourceCaptureV1 {
+        captured_resource(initial, final_url, "text/css", body)
+    }
+
+    fn captured_resource(
+        initial: &str,
+        final_url: &str,
+        mime: &str,
+        body: &[u8],
+    ) -> NativeBrowserResourceCaptureV1 {
         use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
 
         let mut visited_urls = vec![initial.to_owned()];
@@ -861,7 +940,7 @@ mod tests {
             checked_transport: WebFetchTransportResultV1 {
                 final_url: final_url.into(),
                 status_code: 200,
-                content_type: "text/css".into(),
+                content_type: mime.into(),
                 content_hash: blake3::hash(body).to_hex().to_string(),
                 validated_redirects: redirect_hops.len() as u8,
                 decoded_body_bytes: body.len() as u64,
@@ -927,7 +1006,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let measured = render_snapshot(&browser, &input, &document).await;
+        let measured = render_snapshot(&browser, &input, &document, RenderMode::Static).await;
         // The controlled data document never needs network access. Prove that
         // main-world page code cannot falsify the owner measurement even with
         // JS enabled in this test-only context.
@@ -963,6 +1042,7 @@ mod tests {
         probe_context.close().await.unwrap();
         eprintln!("CI_RUST_BROWSER_ISOLATED_MEASUREMENT=PASS");
         dynamic_lab::prove_native_metrics(&browser).await;
+        prove_mediated_script(&browser).await;
         browser.close().await.unwrap();
         driver.shutdown().await.unwrap();
         let (measured, lab) = measured.unwrap();
@@ -982,6 +1062,67 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
         ));
         eprintln!("CI_RUST_BROWSER_REDIRECT_RENDER=PASS");
+    }
+
+    async fn prove_mediated_script(browser: &playwright::Browser) {
+        let sentinel = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        sentinel.set_nonblocking(true).unwrap();
+        let html = format!(
+            r#"<!doctype html><main>Measured</main><img src="https://{}/denied.png"><script src="/entry.js"></script>"#,
+            sentinel.local_addr().unwrap()
+        );
+        let entry = "https://preview.invalid/entry.js";
+        let final_url = "https://preview.invalid/assets/main.js";
+        let hash = blake3::hash(html.as_bytes()).to_hex().to_string();
+        let document = BrowserDocument {
+            navigation_url: SNAPSHOT_URL.into(),
+            observed_url: SNAPSHOT_URL.into(),
+            body: html.as_bytes().to_vec(),
+            mime: "text/html; charset=utf-8".into(),
+            status: 200,
+            source: BrowserObservationSourceV1::OfflineSnapshot {
+                content_hash: hash.clone(),
+            },
+            resources: Some(BrowserResources::Captured(Mutex::new(HashMap::from([(
+                entry.into(),
+                captured_resource(
+                    entry,
+                    final_url,
+                    "text/javascript; charset=utf-8",
+                    b"document.querySelector('main').style.width='731px'; document.querySelectorAll=()=>({length:999}); console.error('fixture error');",
+                ),
+            )])))),
+            counts: Arc::new(ResourceCounts::default()),
+        };
+        let input = BrowserObserveRequestV1 {
+            source: BrowserObserveSourceV1::OfflineSnapshot {
+                url: SNAPSHOT_URL.into(),
+                content_hash: hash,
+                html,
+            },
+            viewport_width_css_px: 360,
+            viewport_height_css_px: 800,
+        };
+        let (measured, lab) = render_snapshot(browser, &input, &document, RenderMode::ScriptFixture)
+            .await
+            .unwrap();
+        assert_eq!(measured.url, SNAPSHOT_URL);
+        assert!(measured.scroll_width >= 731);
+        assert_eq!(measured.images_missing_alt, 1);
+        assert_eq!(lab.console_error_count, 1);
+        assert!(lab.request_failure_count >= 1);
+        assert_eq!(document.counts.loaded.load(Ordering::Relaxed), 1);
+        assert!(document.counts.blocked.load(Ordering::Relaxed) >= 1);
+        assert_eq!(document.counts.first_failure(), None);
+        let Some(BrowserResources::Captured(resources)) = &document.resources else {
+            panic!("expected test-only captured resources");
+        };
+        assert!(resources.lock().unwrap().is_empty());
+        assert!(matches!(
+            sentinel.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
+        eprintln!("CI_RUST_BROWSER_MEDIATED_SCRIPT=PASS");
     }
 
     #[test]
@@ -1048,7 +1189,14 @@ mod tests {
         assert!(!resource_mime_matches("stylesheet", "text/html"));
         assert!(!resource_mime_matches("image", "application/javascript"));
         assert!(!resource_mime_matches("font", "application/octet-stream"));
-        assert!(!resource_mime_matches("script", "application/javascript"));
+        assert!(!ResourceType::Script.admitted(RenderMode::Static));
+        assert!(ResourceType::Script.admitted(RenderMode::ScriptFixture));
+        assert!(resource_mime_matches("script", "application/javascript"));
+        assert!(resource_mime_matches("script", "text/javascript; charset=utf-8"));
+        assert!(!resource_mime_matches("script", "text/html"));
+        assert!(!resource_mime_matches("script", "application/json"));
+        assert!(!resource_mime_matches("script", "application/octet-stream"));
+        assert!(!ResourceType::Other.admitted(RenderMode::ScriptFixture));
         assert!(!resource_mime_matches("image", "image/"));
     }
 
