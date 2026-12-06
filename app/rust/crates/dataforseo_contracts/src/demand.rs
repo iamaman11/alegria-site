@@ -178,6 +178,63 @@ pub enum DemandResultPageV1 {
     },
 }
 
+/// A user may locate one already completed independent Demand run. No
+/// command, admission ID, credential or tenant assertion belongs here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandRunPageRequestV1 {
+    pub canonical_run_id: uuid::Uuid,
+    pub demand_page: DemandPageRequestV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DemandRunPageStatusV1 {
+    VerifiedDemandPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandRunPageV1 {
+    pub status: DemandRunPageStatusV1,
+    pub canonical_run_id: uuid::Uuid,
+    pub parent_workflow_run_id: uuid::Uuid,
+    pub page: DemandResultPageV1,
+}
+
+impl DemandRunPageRequestV1 {
+    pub fn valid(&self) -> bool {
+        !self.canonical_run_id.is_nil()
+            && (1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&self.demand_page.limit)
+    }
+}
+
+impl DemandRunPageV1 {
+    /// Verify transport identity and pagination shape after the trusted
+    /// operator's exact History/SQL proof. Not a substitute for that proof.
+    pub fn matches_request(&self, request: &DemandRunPageRequestV1) -> bool {
+        let rows = match &self.page {
+            DemandResultPageV1::Ideas { page, .. } | DemandResultPageV1::Metrics { page, .. } => page,
+        };
+        let total = rows.evidence.provider_result_count;
+        let offset = request.demand_page.offset;
+        let end = offset.saturating_add(request.demand_page.limit).min(total);
+        request.valid()
+            && self.canonical_run_id == request.canonical_run_id
+            && !self.parent_workflow_run_id.is_nil()
+            && rows.evidence.target.scope.run_id == self.canonical_run_id.to_string()
+            && rows.evidence.schema_revision == SCHEMA_REVISION
+            && !rows.evidence.provider_task_id.is_nil()
+            && !rows.archive.admission_id.is_nil()
+            && rows.archive.raw_bytes > 0
+            && rows.archive.normalized_bytes > 0
+            && rows.offset == offset
+            && offset <= total
+            && rows.rows.len() == end.saturating_sub(offset) as usize
+            && rows.next_offset == (end < total).then_some(end)
+    }
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
 )]

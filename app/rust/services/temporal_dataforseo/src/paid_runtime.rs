@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use dataforseo_contracts::demand::{
     DemandArchiveRefV1, DemandFailureV1, DemandPageRequestV1, DemandPeriodV1, DemandResultPageV1,
 };
-use dataforseo_contracts::demand_wire::{DemandRead, DemandTaskRequest};
+use dataforseo_contracts::demand_wire::{DemandRead, DemandStoredEvidence, DemandTaskRequest};
 use dataforseo_contracts::{
     verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchV1, OUTPUT_PORT,
@@ -211,7 +211,7 @@ impl<'a> PaidQuery<'a> {
                 let (payload, cost) = output
                     .archive_payload(admission, dispatch, raw)
                     .map_err(|_| PaidFailure::EvidenceInvalid)?;
-                let result = demand_owner_result(request, dispatch, payload);
+                let result = request.owner_result(dispatch, payload);
                 Ok(Some((
                     result,
                     i64::try_from(cost).map_err(|_| PaidFailure::EvidenceInvalid)?,
@@ -296,56 +296,19 @@ fn verify_demand_page(
     page: DemandPageRequestV1,
     stored: StoredEvidence,
 ) -> Result<DemandResultPageV1, DemandFailureV1> {
-    let post = request.parse_post(&stored.post_raw)?;
-    if post.task_id().to_string() != stored.task_id
-        || i64::try_from(post.cost_usd_micros()).ok() != Some(stored.post_cost)
-    {
-        return Err(DemandFailureV1::Evidence);
-    }
-    let (raw, output_bytes, receipt_bytes, cost) = match (
-        stored.result_raw,
-        stored.output_bytes,
-        stored.receipt_bytes,
-        stored.actual_cost,
-    ) {
-        (Some(raw), Some(output), Some(receipt), Some(cost)) => (raw, output, receipt, cost),
-        (None, None, None, None) => return Err(PaidFailure::Pending.into()),
-        _ => return Err(DemandFailureV1::Evidence),
-    };
-    let DemandRead::Completed(output) = request.parse_get(&post, &raw)? else {
-        return Err(DemandFailureV1::Evidence);
-    };
-    let (expected, actual_cost) =
-        output.archive_payload(archive.admission_id, &archive.dispatch_execution_key, &raw)?;
-    let result = demand_owner_result(request, &archive.dispatch_execution_key, expected.clone());
-    if expected != output_bytes
-        || i64::try_from(actual_cost).ok() != Some(cost)
-        || serde_json::to_vec(&result).map_err(|_| DemandFailureV1::Encoding)? != receipt_bytes
-    {
-        return Err(DemandFailureV1::Evidence);
-    }
-    output.page(archive, page, &raw)
-}
-
-fn demand_owner_result(
-    request: &DemandTaskRequest,
-    dispatch: &str,
-    payload: Vec<u8>,
-) -> OwnerResultV1 {
-    let port = PortId::from("output");
-    OwnerResultV1 {
-        dispatch_execution_key: dispatch.to_owned(),
-        outputs: BTreeMap::from([(
-            port.clone(),
-            AdmittedArtifactV1 {
-                schema: request.contract().outputs[&port].clone(),
-                scope: request.scope().clone(),
-                provenance: format!("dataforseo:paid-demand:{dispatch}"),
-                payload: payload.clone(),
-            },
-        )]),
-        receipt_bytes: payload,
-    }
+    request.verify_stored_page(
+        archive,
+        page,
+        DemandStoredEvidence {
+            task_id: &stored.task_id,
+            post_raw: &stored.post_raw,
+            post_cost: stored.post_cost,
+            result_raw: stored.result_raw.as_deref(),
+            output_bytes: stored.output_bytes.as_deref(),
+            receipt_bytes: stored.receipt_bytes.as_deref(),
+            actual_cost: stored.actual_cost,
+        },
+    )
 }
 
 async fn read_stored_evidence(
@@ -729,6 +692,13 @@ mod tests {
             let archive = output
                 .archive_reference(admission, &dispatch, &raw)
                 .unwrap();
+            assert_eq!(
+                request.archive_from_owner_result(&dispatch, &result).unwrap(),
+                archive
+            );
+            assert!(request
+                .archive_from_owner_result(&"b".repeat(64), &result)
+                .is_err());
             let stored = StoredEvidence {
                 task_id: post.task_id,
                 post_raw,

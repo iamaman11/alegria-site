@@ -3,10 +3,12 @@
 use crate::demand::*;
 use crate::{
     decode_owner_invocation, decode_owner_validation, money::usd_micros, DataForSeoContractError,
-    Operation, OwnerInvocationV1, OwnerValidationRequestV1, OwnerValidationResultV1, RunScope,
-    SCHEMA_REVISION,
+    AdmittedArtifactV1, Operation, OwnerInvocationV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PortId, RunScope, SCHEMA_REVISION,
 };
+use operation_protocol::OwnerResultV1;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Public Standard price checked 2026-12-06. Installed tariff must be
@@ -232,6 +234,19 @@ pub enum DemandRead {
     Completed(Box<DemandOutput>),
 }
 
+/// Borrowed immutable ledger evidence. This pure verifier owns the exact
+/// typed reconstruction used by both the paid worker and the read operator;
+/// it has no database, network, or authorization capability.
+pub struct DemandStoredEvidence<'a> {
+    pub task_id: &'a str,
+    pub post_raw: &'a [u8],
+    pub post_cost: i64,
+    pub result_raw: Option<&'a [u8]>,
+    pub output_bytes: Option<&'a [u8]>,
+    pub receipt_bytes: Option<&'a [u8]>,
+    pub actual_cost: Option<i64>,
+}
+
 fn invocation_error(error: DataForSeoContractError) -> DemandFailureV1 {
     match error {
         DataForSeoContractError::Encoding => DemandFailureV1::Encoding,
@@ -375,6 +390,100 @@ impl DemandOutput {
 }
 
 impl DemandTaskRequest {
+    /// The one canonical compact owner-result envelope. The payload must
+    /// originate from checked Demand evidence, not from caller assertions.
+    pub fn owner_result(&self, dispatch: &str, payload: Vec<u8>) -> OwnerResultV1 {
+        let port = PortId::from("output");
+        OwnerResultV1 {
+            dispatch_execution_key: dispatch.to_owned(),
+            outputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: self.contract().outputs[&port].clone(),
+                    scope: self.scope().clone(),
+                    provenance: format!("dataforseo:paid-demand:{dispatch}"),
+                    payload: payload.clone(),
+                },
+            )]),
+            receipt_bytes: payload,
+        }
+    }
+
+    /// Recover only a candidate archive from an already attested Child
+    /// result. The subsequent ledger verification must reconstruct it from
+    /// the provider bytes before any row is returned.
+    pub fn archive_from_owner_result(
+        &self,
+        dispatch: &str,
+        result: &OwnerResultV1,
+    ) -> Result<DemandArchiveRefV1, DemandFailureV1> {
+        let archive = match &self.request {
+            Request::Ideas(_) => {
+                serde_json::from_slice::<KeywordIdeasResultV1>(&result.receipt_bytes)
+                    .map_err(|_| DemandFailureV1::Encoding)?
+                    .archive
+            }
+            Request::Metrics(_) => {
+                serde_json::from_slice::<KeywordMetricsResultV1>(&result.receipt_bytes)
+                    .map_err(|_| DemandFailureV1::Encoding)?
+                    .archive
+            }
+        };
+        let expected = self.owner_result(dispatch, result.receipt_bytes.clone());
+        if archive.admission_id.is_nil()
+            || archive.dispatch_execution_key != dispatch
+            || serde_json::to_vec(&expected).map_err(|_| DemandFailureV1::Encoding)?
+                != serde_json::to_vec(result).map_err(|_| DemandFailureV1::Encoding)?
+        {
+            return Err(DemandFailureV1::Evidence);
+        }
+        Ok(archive)
+    }
+
+    /// Verify the immutable POST and confirmed result against the same
+    /// command and exact receipt, then expose a bounded normalized page.
+    pub fn verify_stored_page(
+        &self,
+        archive: &DemandArchiveRefV1,
+        page: DemandPageRequestV1,
+        stored: DemandStoredEvidence<'_>,
+    ) -> Result<DemandResultPageV1, DemandFailureV1> {
+        use crate::DataForSeoPaidFailureV1;
+
+        if !(1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&page.limit) {
+            return Err(DemandFailureV1::Page);
+        }
+        let post = self.parse_post(stored.post_raw)?;
+        if post.task_id().to_string() != stored.task_id
+            || i64::try_from(post.cost_usd_micros()).ok() != Some(stored.post_cost)
+        {
+            return Err(DemandFailureV1::Evidence);
+        }
+        let (raw, output_bytes, receipt_bytes, cost) = match (
+            stored.result_raw,
+            stored.output_bytes,
+            stored.receipt_bytes,
+            stored.actual_cost,
+        ) {
+            (Some(raw), Some(output), Some(receipt), Some(cost)) => (raw, output, receipt, cost),
+            (None, None, None, None) => return Err(DataForSeoPaidFailureV1::Pending.into()),
+            _ => return Err(DemandFailureV1::Evidence),
+        };
+        let DemandRead::Completed(output) = self.parse_get(&post, raw)? else {
+            return Err(DemandFailureV1::Evidence);
+        };
+        let (expected, actual_cost) =
+            output.archive_payload(archive.admission_id, &archive.dispatch_execution_key, raw)?;
+        let result = self.owner_result(&archive.dispatch_execution_key, expected.clone());
+        if expected != output_bytes
+            || i64::try_from(actual_cost).ok() != Some(cost)
+            || serde_json::to_vec(&result).map_err(|_| DemandFailureV1::Encoding)? != receipt_bytes
+        {
+            return Err(DemandFailureV1::Evidence);
+        }
+        output.page(archive, page, raw)
+    }
+
     pub fn max_cost_usd_micros(&self) -> u64 {
         self.request.target().max_cost_usd_micros
     }
