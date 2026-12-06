@@ -558,6 +558,7 @@ struct AuthorizedPaidAcceptance {
 struct AuthorizedDemand {
     case: &'static str,
     period: dataforseo_contracts::demand::DemandPeriodV1,
+    mode: dataforseo_contracts::demand::DemandModeV1,
 }
 
 #[cfg(feature = "e2e")]
@@ -600,7 +601,21 @@ fn authorized_paid_credentials() -> PathBuf {
 #[serial]
 #[ignore = "one explicitly selected paid Demand Standard task requires operator authorization"]
 async fn live_paid_demand_standard_and_typed_readback() {
-    use dataforseo_contracts::demand::{DemandPeriodV1, KEYWORD_IDEAS_ID, KEYWORD_METRICS_ID};
+    run_authorized_demand(dataforseo_contracts::demand::DemandModeV1::Standard).await;
+}
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+#[ignore = "one explicitly selected paid Demand Live task requires operator authorization"]
+async fn live_paid_demand_live_and_typed_readback() {
+    run_authorized_demand(dataforseo_contracts::demand::DemandModeV1::Live).await;
+}
+
+#[cfg(feature = "e2e")]
+async fn run_authorized_demand(mode: dataforseo_contracts::demand::DemandModeV1) {
+    use dataforseo_contracts::demand::{DemandModeV1, DemandPeriodV1, KEYWORD_IDEAS_ID, KEYWORD_METRICS_ID};
+    use dataforseo_contracts::demand_wire::{LIVE_TASK_MIN_USD_MICROS, STANDARD_TASK_MIN_USD_MICROS};
     let credentials_file = authorized_paid_credentials();
     let selected = env::var("CI_DATAFORSEO_DEMAND_OPERATION")
         .expect("authorize exactly one Demand operation");
@@ -614,14 +629,16 @@ async fn live_paid_demand_standard_and_typed_readback() {
             .expect("operator-confirmed provider availability required"),
     ).expect("typed available period");
     assert!(period.from.valid() && period.through.valid() && period.from <= period.through);
+    let (quote_env, minimum) = match mode {
+        DemandModeV1::Standard => ("CI_DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS",STANDARD_TASK_MIN_USD_MICROS),
+        DemandModeV1::Live => ("CI_DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS",LIVE_TASK_MIN_USD_MICROS),
+    };
     let ceiling_usd_micros: u64 =
-        env::var("CI_DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS")
-            .expect("operator-confirmed Standard task tariff required")
+        env::var(quote_env).expect("operator-confirmed exact method tariff required")
             .parse().expect("integer USD micros");
-    assert!((dataforseo_contracts::demand_wire::STANDARD_TASK_MIN_USD_MICROS..=100_000)
-        .contains(&ceiling_usd_micros));
+    assert!((minimum..=100_000).contains(&ceiling_usd_micros));
     dataforseo_native_acceptance(Some(AuthorizedPaidAcceptance {
-        credentials_file, ceiling_usd_micros, demand: Some(AuthorizedDemand { case, period }),
+        credentials_file, ceiling_usd_micros, demand: Some(AuthorizedDemand { case, period, mode }),
     })).await;
 }
 
@@ -765,7 +782,8 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 through: dataforseo_contracts::demand::DemandMonthV1 { year: 2025, month: 12 },
             }),
         max_cost_usd_micros: 100_000,
-        mode: dataforseo_contracts::demand::DemandModeV1::Standard,
+        mode: live.as_ref().and_then(|a| a.demand.as_ref()).map(|d| d.mode)
+            .unwrap_or(dataforseo_contracts::demand::DemandModeV1::Standard),
     };
     let demand_keyword = if live.as_ref().is_some_and(|a| a.demand.is_some()) {
         "kitchen remodeling"
@@ -1124,8 +1142,10 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     paid_command
                         .env("DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON",
                              serde_json::to_string(&selected.period).unwrap())
-                        .env("DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS",
-                             authorized.ceiling_usd_micros.to_string());
+                        .env(match selected.mode {
+                            dataforseo_contracts::demand::DemandModeV1::Standard => "DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS",
+                            dataforseo_contracts::demand::DemandModeV1::Live => "DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS",
+                        }, authorized.ceiling_usd_micros.to_string());
                 }
             }
             worker.0 = Some(paid_command.spawn().expect("physical paid owner"));
@@ -1376,7 +1396,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 let invocation:operation_protocol::OwnerInvocationV1=serde_json::from_slice(&inputs[0].data).unwrap();
                 let task=DemandTaskRequest::from_invocation(&invocation).unwrap();
                 let post=task.parse_post(&row.7).unwrap();
-                let DemandRead::Completed(output)=task.parse_get(&post,&row.4).unwrap() else {
+                let DemandRead::Completed(output)=task.parse_completion(&post,&row.7,&row.4).unwrap() else {
                     panic!("confirmed task must decode");
                 };
                 assert_eq!(output.archive_reference(admission_id,&actual.dispatch_execution_key,&row.4).unwrap(),archive);

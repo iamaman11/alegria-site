@@ -231,6 +231,32 @@ must not run in ordinary CI or without explicit authorization. A timeout is
 not permission to resubmit. Positive actual provider/Temporal completion remains before full acceptance;
 test compilation is not evidence of a paid run.
 
+### Live and Standard execution
+
+Both Demand operations now bind their execution method into the typed
+request and exact approved command bytes. Standard is the default;
+`target.mode="live"` explicitly selects the official Live endpoint.
+The operator must configure the corresponding verified tariff
+(`DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS` or
+`DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS`) and available period.
+The published Standard/Live prices checked on 2026-12-06 are
+$0.06/$0.09 per task, not authorization or a guaranteed account quote
+(https://dataforseo.com/pricing/keywords-data/google-ads).
+Live POST stores the entire response in the existing immutable task
+ledger before finalizing the compact result. Recovery uses those exact
+bytes; no GET, repeat POST or automatic Standard fallback. The same
+128 MiB bounded raw evidence limit applies to Demand POST/result;
+SERP retains its 4 MiB SQL bound and Standard POST its 64 KiB wire bound.
+Live HTTP has a 90-second deadline inside the existing 120-second
+activity attempt; unconfirmed POST remains OutcomeUnknown. The account
+Live request rate limit is provider-owned (12/min), not a new local
+retry or wait mechanism. Unit and disposable SQL tests cover both
+methods, exact costs, raw equality and local restart reconstruction.
+The separate ignored `live_paid_demand_live_and_typed_readback` test
+requires the same explicit authorization and operation selection as
+Standard, but `CI_DATAFORSEO_DEMAND_LIVE_TASK_CEILING_USD_MICROS`
+(90,000..100,000) instead. No real paid acceptance is asserted.
+
 ### User-facing Demand page read
 
 The existing tenant-bound read-only Unix operator now accepts the exact

@@ -344,6 +344,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     ).bind(admission_id).bind(&tenant).bind(b"forged-provider-response".as_slice())
      .execute(&worker_pg).await.is_err(),
      "accidental direct table INSERT cannot fabricate a paid provider task");
+    let oversized_post=vec![b'x';4*1024*1024+1];
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
+    ).bind(admission_id).bind(&command).bind(&dispatch_key)
+     .bind("paid_task_2").bind(&oversized_post).bind(10000_i64)
+     .fetch_one(&worker_pg).await.is_err(),
+     "Demand Live must not widen the original SERP POST bound");
     let post_raw=b"immutable-provider-http-response".to_vec();
     let posted:bool=sqlx::query_scalar(
         "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
@@ -553,9 +560,11 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{name} migration failed: {error:?}"));
     }
-    for (operation, field) in [
-        ("dataforseo.keyword_ideas.discover","seed_keywords"),
-        ("dataforseo.keyword_metrics.query","keywords"),
+    for (operation, field, live) in [
+        ("dataforseo.keyword_ideas.discover","seed_keywords",false),
+        ("dataforseo.keyword_metrics.query","keywords",false),
+        ("dataforseo.keyword_ideas.discover","seed_keywords",true),
+        ("dataforseo.keyword_metrics.query","keywords",true),
     ] {
         let run_id=Uuid::new_v4();
         let request_id=Uuid::new_v4();
@@ -578,6 +587,8 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             }
         });
         dto[field]=serde_json::json!(["sql fixture"]);
+        if live { dto["target"]["mode"]=serde_json::json!("live"); }
+        let cost=if live {90000_i64} else {60000_i64};
         let command=serde_json::to_vec(&dto).unwrap();
         let command_hash=operation_protocol::owner_content_hash(&command);
         let expected=serde_json::json!({
@@ -646,33 +657,33 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"started");
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"uncertain");
         let task_id=Uuid::new_v4().to_string();
-        let post_raw=b"disposable Demand POST fixture".to_vec();
+        let result_raw=vec![b'd';4*1024*1024+1];
+        let post_raw=if live { result_raw.clone() } else { b"disposable Demand POST fixture".to_vec() };
         assert!(sqlx::query_scalar::<_,bool>(
             "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
         ).bind(admission_id).bind(&command).bind(&dispatch_key).bind(&task_id)
-         .bind(&post_raw).bind(60000_i64).fetch_one(&worker_pg).await.unwrap());
+         .bind(&post_raw).bind(cost).fetch_one(&worker_pg).await.unwrap());
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"posted");
         // Exercise the new storage bound beyond the old SERP 4 MiB limit.
         // Typed provider bytes and page reconstruction are covered separately.
-        let result_raw=vec![b'd';4*1024*1024+1];
         let output=b"disposable compact Demand output".to_vec();
         let receipt=b"disposable Demand receipt".to_vec();
         let confirm=|cost:i64|sqlx::query_scalar::<_,bool>(
             "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)"
         ).bind(admission_id).bind(&command).bind(&dispatch_key).bind(&task_id)
          .bind(&result_raw).bind(&output).bind(&receipt).bind(cost);
-        assert!(confirm(59999).fetch_one(&worker_pg).await.is_err());
+        assert!(confirm(cost-1).fetch_one(&worker_pg).await.is_err());
         assert!(confirm(100001).fetch_one(&worker_pg).await.is_err());
-        assert!(confirm(60000).fetch_one(&worker_pg).await.unwrap());
-        assert!(confirm(60000).fetch_one(&worker_pg).await.unwrap());
-        assert!(confirm(60001).fetch_one(&worker_pg).await.is_err());
+        assert!(confirm(cost).fetch_one(&worker_pg).await.unwrap());
+        assert!(confirm(cost).fetch_one(&worker_pg).await.unwrap());
+        assert!(confirm(cost+1).fetch_one(&worker_pg).await.is_err());
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"confirmed");
         let read=||sqlx::query_as::<_,PaidEvidence>(
             "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)"
         ).bind(admission_id).bind(&command).bind(&dispatch_key);
         assert!(read().fetch_one(&foreign_pg).await.is_err());
         assert_eq!(read().fetch_one(&worker_pg).await.unwrap(),
-            (task_id,post_raw,60000,Some(result_raw),Some(output),Some(receipt),Some(60000)));
-        eprintln!("CI_PG_DEMAND_EXACT_RECEIPT_READBACK=PASS operation={operation_id}");
+            (task_id,post_raw,cost,Some(result_raw),Some(output),Some(receipt),Some(cost)));
+        eprintln!("CI_PG_DEMAND_EXACT_RECEIPT_READBACK=PASS operation={operation_id} live={live}");
     }
 }

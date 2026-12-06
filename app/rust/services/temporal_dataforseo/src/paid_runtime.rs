@@ -598,7 +598,7 @@ mod tests {
         }
     }
 
-    fn demand_request(ideas: bool) -> DemandTaskRequest {
+    fn demand_request(ideas: bool, mode: DemandModeV1) -> DemandTaskRequest {
         use dataforseo_contracts::demand::{
             DemandMonthV1, DemandTargetV1, KeywordIdeasRequestV1, KeywordMetricsRequestV1,
         };
@@ -620,7 +620,7 @@ mod tests {
                 },
             },
             max_cost_usd_micros: 100_000,
-            mode: DemandModeV1::Standard,
+            mode,
         };
         if ideas {
             DemandTaskRequest::ideas(
@@ -656,25 +656,45 @@ mod tests {
             .strip_suffix("}]")
             .unwrap();
         let function = request.post_path().split('/').rev().nth(1).unwrap();
+        let live = request.mode() == DemandModeV1::Live;
+        let standard_post = post && !live;
         let template = r#"{"status_code":20000,"tasks":[{"id":"123e4567-e89b-42d3-a456-426614174001","status_code":STATUS,"cost":COST,"path":["v3","keywords_data","google_ads","FUNCTION","METHOD"SUFFIX],"data":{"api":"keywords_data","function":"FUNCTION","se":"google_ads",FIELDS},"result_count":COUNT,"result":ROWS}]}"#;
         template
             .replace("FUNCTION", function)
             .replace("FIELDS", fields)
-            .replace("METHOD", if post { "task_post" } else { "task_get" })
+            .replace(
+                "METHOD",
+                if live {
+                    "live"
+                } else if post {
+                    "task_post"
+                } else {
+                    "task_get"
+                },
+            )
             .replace(
                 "SUFFIX",
-                if post {
+                if post || live {
                     ""
                 } else {
                     r#","123e4567-e89b-42d3-a456-426614174001""#
                 },
             )
-            .replace("STATUS", if post { "20100" } else { "20000" })
-            .replace("COST", if post { "0.06" } else { "0" })
-            .replace("COUNT", if post { "0" } else { "2" })
+            .replace("STATUS", if standard_post { "20100" } else { "20000" })
+            .replace(
+                "COST",
+                if live {
+                    "0.09"
+                } else if post {
+                    "0.06"
+                } else {
+                    "0"
+                },
+            )
+            .replace("COUNT", if standard_post { "0" } else { "2" })
             .replace(
                 "ROWS",
-                if post {
+                if standard_post {
                     "null"
                 } else {
                     r#"[{"keyword":"one","search_partners":false,"search_volume":0},{"keyword":"two","search_partners":false,"search_volume":null}]"#
@@ -687,8 +707,13 @@ mod tests {
     fn demand_confirmed_receipt_and_paged_readback_share_exact_provider_bytes() {
         let admission = Uuid::parse_str("123e4567-e89b-42d3-a456-426614174002").unwrap();
         let dispatch = "a".repeat(64);
-        for ideas in [true, false] {
-            let request = demand_request(ideas);
+        for (ideas, mode) in [
+            (true, DemandModeV1::Standard),
+            (false, DemandModeV1::Standard),
+            (true, DemandModeV1::Live),
+            (false, DemandModeV1::Live),
+        ] {
+            let request = demand_request(ideas, mode);
             let query = PaidQuery::Demand(&request);
             let post_raw = demand_response(&request, true);
             let raw = demand_response(&request, false);
@@ -697,9 +722,18 @@ mod tests {
                 .complete(admission, &dispatch, &post, &raw)
                 .unwrap()
                 .unwrap();
-            assert_eq!(cost, 60_000);
+            assert_eq!(
+                cost,
+                if mode == DemandModeV1::Live {
+                    90_000
+                } else {
+                    60_000
+                }
+            );
             let parsed_post = request.parse_post(&post_raw).unwrap();
-            let DemandRead::Completed(output) = request.parse_get(&parsed_post, &raw).unwrap()
+            let DemandRead::Completed(output) = request
+                .parse_completion(&parsed_post, &post_raw, &raw)
+                .unwrap()
             else {
                 panic!("expected Demand completion");
             };
@@ -786,7 +820,25 @@ mod tests {
             posted.output_bytes = None;
             posted.receipt_bytes = None;
             posted.actual_cost = None;
-            assert_eq!(read(0, 1, posted), Err(PaidFailure::Pending.into()));
+            assert_eq!(read(0, 1, posted.clone()), Err(PaidFailure::Pending.into()));
+            // The durable POST exists but the final receipt does not. A
+            // Live restart must be able to complete locally, byte-for-byte.
+            if mode == DemandModeV1::Live {
+                let VerifiedEvidence::Posted(saved) =
+                    verify_paid_evidence(&query, admission, &dispatch, posted).unwrap()
+                else {
+                    panic!("expected immutable Live POST evidence");
+                };
+                let (recovered, recovered_cost) = query
+                    .complete(admission, &dispatch, &saved, &saved.raw_bytes)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(recovered_cost, cost);
+                assert_eq!(recovered.receipt_bytes, result.receipt_bytes);
+                assert!(query
+                    .complete(admission, &dispatch, &saved, b"wrong Live response")
+                    .is_err());
+            }
         }
     }
 
