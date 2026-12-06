@@ -71,6 +71,7 @@ impl Claim {
 }
 
 #[derive(sqlx::FromRow)]
+#[cfg_attr(test, derive(Clone))]
 struct StoredEvidence {
     task_id: String,
     post_raw: Vec<u8>,
@@ -286,26 +287,37 @@ pub(super) async fn read_demand_page(
     let stored = read_stored_evidence(pool, archive.admission_id, invocation)
         .await?
         .ok_or(PaidFailure::Pending)?;
+    verify_demand_page(&request, archive, page, stored)
+}
+
+fn verify_demand_page(
+    request: &DemandTaskRequest,
+    archive: &DemandArchiveRefV1,
+    page: DemandPageRequestV1,
+    stored: StoredEvidence,
+) -> Result<DemandResultPageV1, DemandFailureV1> {
     let post = request.parse_post(&stored.post_raw)?;
     if post.task_id().to_string() != stored.task_id
         || i64::try_from(post.cost_usd_micros()).ok() != Some(stored.post_cost)
     {
         return Err(DemandFailureV1::Evidence);
     }
-    let (Some(raw), Some(output_bytes), Some(receipt_bytes), Some(cost)) = (
+    let (raw, output_bytes, receipt_bytes, cost) = match (
         stored.result_raw,
         stored.output_bytes,
         stored.receipt_bytes,
         stored.actual_cost,
-    ) else {
-        return Err(PaidFailure::Pending.into());
+    ) {
+        (Some(raw), Some(output), Some(receipt), Some(cost)) => (raw, output, receipt, cost),
+        (None, None, None, None) => return Err(PaidFailure::Pending.into()),
+        _ => return Err(DemandFailureV1::Evidence),
     };
     let DemandRead::Completed(output) = request.parse_get(&post, &raw)? else {
         return Err(DemandFailureV1::Evidence);
     };
     let (expected, actual_cost) =
         output.archive_payload(archive.admission_id, &archive.dispatch_execution_key, &raw)?;
-    let result = demand_owner_result(&request, &archive.dispatch_execution_key, expected.clone());
+    let result = demand_owner_result(request, &archive.dispatch_execution_key, expected.clone());
     if expected != output_bytes
         || i64::try_from(actual_cost).ok() != Some(cost)
         || serde_json::to_vec(&result).map_err(|_| DemandFailureV1::Encoding)? != receipt_bytes
@@ -607,6 +619,191 @@ mod tests {
             output_bytes: None,
             receipt_bytes: None,
             actual_cost: None,
+        }
+    }
+
+    fn demand_request(ideas: bool) -> DemandTaskRequest {
+        use dataforseo_contracts::demand::{
+            DemandMonthV1, DemandTargetV1, KeywordIdeasRequestV1, KeywordMetricsRequestV1,
+        };
+
+        let scope = input().scope;
+        let target = DemandTargetV1 {
+            scope: scope.clone(),
+            location_code: 2840,
+            language_code: "en".into(),
+            search_partners: false,
+            period: DemandPeriodV1 {
+                from: DemandMonthV1 {
+                    year: 2025,
+                    month: 1,
+                },
+                through: DemandMonthV1 {
+                    year: 2025,
+                    month: 2,
+                },
+            },
+            max_cost_usd_micros: 100_000,
+        };
+        if ideas {
+            DemandTaskRequest::ideas(
+                KeywordIdeasRequestV1 {
+                    schema_revision: SCHEMA_REVISION,
+                    target,
+                    seed_keywords: vec!["seed".into()],
+                },
+                &scope,
+            )
+            .unwrap()
+        } else {
+            DemandTaskRequest::metrics(
+                KeywordMetricsRequestV1 {
+                    schema_revision: SCHEMA_REVISION,
+                    target,
+                    keywords: vec!["one".into(), "two".into(), "missing".into()],
+                },
+                &scope,
+            )
+            .unwrap()
+        }
+    }
+
+    // Explicit provider-shaped fixtures only. The production runtime has no
+    // injected endpoint, credential fallback or way to select this transport.
+    fn demand_response(request: &DemandTaskRequest, post: bool) -> Vec<u8> {
+        let body = request.post_body().unwrap();
+        let fields = std::str::from_utf8(&body)
+            .unwrap()
+            .strip_prefix("[{")
+            .unwrap()
+            .strip_suffix("}]")
+            .unwrap();
+        let function = request.post_path().split('/').rev().nth(1).unwrap();
+        let template = r#"{"status_code":20000,"tasks":[{"id":"123e4567-e89b-42d3-a456-426614174001","status_code":STATUS,"cost":COST,"path":["v3","keywords_data","google_ads","FUNCTION","METHOD"SUFFIX],"data":{"api":"keywords_data","function":"FUNCTION","se":"google_ads",FIELDS},"result_count":COUNT,"result":ROWS}]}"#;
+        template
+            .replace("FUNCTION", function)
+            .replace("FIELDS", fields)
+            .replace("METHOD", if post { "task_post" } else { "task_get" })
+            .replace(
+                "SUFFIX",
+                if post {
+                    ""
+                } else {
+                    r#","123e4567-e89b-42d3-a456-426614174001""#
+                },
+            )
+            .replace("STATUS", if post { "20100" } else { "20000" })
+            .replace("COST", if post { "0.06" } else { "0" })
+            .replace("COUNT", if post { "0" } else { "2" })
+            .replace(
+                "ROWS",
+                if post {
+                    "null"
+                } else {
+                    r#"[{"keyword":"one","search_partners":false,"search_volume":0},{"keyword":"two","search_partners":false,"search_volume":null}]"#
+                },
+            )
+            .into_bytes()
+    }
+
+    #[test]
+    fn demand_confirmed_receipt_and_paged_readback_share_exact_provider_bytes() {
+        use dataforseo_contracts::demand::{KeywordIdeasResultV1, KeywordMetricsResultV1};
+
+        let admission = Uuid::parse_str("123e4567-e89b-42d3-a456-426614174002").unwrap();
+        let dispatch = "a".repeat(64);
+        for ideas in [true, false] {
+            let request = demand_request(ideas);
+            let query = PaidQuery::Demand(&request);
+            let post_raw = demand_response(&request, true);
+            let raw = demand_response(&request, false);
+            let post = query.parse_post(&post_raw).unwrap();
+            let (result, cost) = query
+                .complete(admission, &dispatch, &post, &raw)
+                .unwrap()
+                .unwrap();
+            assert_eq!(cost, 60_000);
+            let archive = if ideas {
+                serde_json::from_slice::<KeywordIdeasResultV1>(&result.receipt_bytes)
+                    .unwrap()
+                    .archive
+            } else {
+                serde_json::from_slice::<KeywordMetricsResultV1>(&result.receipt_bytes)
+                    .unwrap()
+                    .archive
+            };
+            let stored = StoredEvidence {
+                task_id: post.task_id,
+                post_raw,
+                post_cost: cost,
+                result_raw: Some(raw),
+                output_bytes: Some(result.receipt_bytes.clone()),
+                receipt_bytes: Some(serde_json::to_vec(&result).unwrap()),
+                actual_cost: Some(cost),
+            };
+            let VerifiedEvidence::Confirmed(replayed) =
+                verify_paid_evidence(&query, admission, &dispatch, stored.clone()).unwrap()
+            else {
+                panic!("expected confirmed Demand");
+            };
+            assert_eq!(replayed.receipt_bytes, result.receipt_bytes);
+            let read = |offset, limit, stored| {
+                verify_demand_page(
+                    &request,
+                    &archive,
+                    DemandPageRequestV1 { offset, limit },
+                    stored,
+                )
+            };
+            for offset in 0..=2 {
+                let page = match read(offset, 1, stored.clone()).unwrap() {
+                    DemandResultPageV1::Ideas {
+                        page,
+                        seed_keywords,
+                    } => {
+                        assert!(ideas);
+                        assert_eq!(seed_keywords, vec!["seed"]);
+                        page
+                    }
+                    DemandResultPageV1::Metrics {
+                        page,
+                        unreturned_keywords,
+                        ..
+                    } => {
+                        assert!(!ideas);
+                        assert_eq!(unreturned_keywords, vec!["missing"]);
+                        page
+                    }
+                };
+                assert_eq!(page.offset, offset);
+                assert_eq!(page.next_offset, (offset == 0).then_some(1));
+                if offset < 2 {
+                    assert_eq!(page.rows.len(), 1);
+                    assert_eq!(
+                        page.rows[0].estimated_monthly_searches,
+                        if offset == 0 { Some(0) } else { None }
+                    );
+                } else {
+                    assert!(page.rows.is_empty());
+                }
+            }
+            assert!(read(3, 1, stored.clone()).is_err());
+            assert!(read(0, 0, stored.clone()).is_err());
+            let mut forged = stored.clone();
+            forged.actual_cost = Some(cost - 1);
+            assert!(read(0, 1, forged).is_err());
+            let mut forged = stored.clone();
+            forged.receipt_bytes = Some(b"wrong receipt".to_vec());
+            assert!(read(0, 1, forged).is_err());
+            let mut partial = stored.clone();
+            partial.receipt_bytes = None;
+            assert_eq!(read(0, 1, partial), Err(DemandFailureV1::Evidence));
+            let mut posted = stored;
+            posted.result_raw = None;
+            posted.output_bytes = None;
+            posted.receipt_bytes = None;
+            posted.actual_cost = None;
+            assert_eq!(read(0, 1, posted), Err(PaidFailure::Pending.into()));
         }
     }
 

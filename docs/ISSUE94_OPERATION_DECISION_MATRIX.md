@@ -203,6 +203,23 @@ completion and paged readback still need dedicated proof; do not mark
 these denial scenarios as full Gate A. Existing SERP fixture uses the same
 single-node factory; no second test harness or provider fallback.
 
+## Demand positive offline receipt tests · 06.12.2026
+
+Both Demand actions have a positive disposable PostgreSQL lifecycle test
+using distinct approved exact one-use Start grants and the same isolated
+roles: wrong operation denied, single attempt, unknown never repeats POST,
+recorded task GET-only, final cost checked, immutable confirmation and
+same-tenant readback. A >4 MiB synthetic result proves the expanded
+Demand storage bound while SERP retains its original limit. This is SQL
+fixture data only, not a provider response or completed Temporal Start.
+The real paid executor's typed reconstruction and page reader have
+positive unit fixtures for both endpoints, zero/unavailable/missing rows,
+end of pagination, altered receipt/cost and partial evidence. Incomplete
+stored evidence is now Evidence rather than Pending. No fake production
+provider transport, no paid calls, no deployed routes.
+Positive actual provider/Temporal completion and user-facing read adapter
+remain before full acceptance.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):
