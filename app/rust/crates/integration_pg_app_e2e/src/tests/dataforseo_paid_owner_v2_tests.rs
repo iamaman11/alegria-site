@@ -21,6 +21,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("DataForSEO paid V2", include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql")),
         ("SERP snapshot persistence", include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
         ("paid evidence readback", include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
+        ("shared demand ledger", include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -279,6 +280,23 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         .bind(&command_hash).bind(&input_hash).bind(30000_i64)
         .execute(&issuer_pg).await.is_err(),
         "one-step two-cent budget rejects a three-cent paid effect");
+    // The SQL ledger now supports three actions but a SERP grant cannot be
+    // relabeled as either demand operation. Test before the valid insertion.
+    let wrong_action=insert_paid.replace("max_cost_usd_micros,expires_at)",
+        "max_cost_usd_micros,expires_at,operation_id)")
+        .replace("interval '3 minutes')","interval '3 minutes',$19)");
+    for operation in ["dataforseo.keyword_ideas.discover@1",
+                      "dataforseo.keyword_metrics.query@1",
+                      "dataforseo.google_organic.search@2"] {
+        assert!(sqlx::query(&wrong_action)
+            .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
+            .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
+            .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
+            .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
+            .bind(&command_hash).bind(&input_hash).bind(20000_i64).bind(operation)
+            .execute(&issuer_pg).await.is_err(),
+            "a grant must bind the exact operation and revision");
+    }
     sqlx::query(insert_paid)
         .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
         .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
@@ -381,6 +399,8 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
      .bind(&result_raw).bind(&typed).bind(&receipt).bind(cost);
     assert!(confirm(30000).fetch_one(&worker_pg).await.is_err(),
         "provider billing over admitted budget cannot be called confirmed");
+    assert!(confirm(9999).fetch_one(&worker_pg).await.is_err(),
+        "final charge cannot understate the immutable POST charge");
     assert!(confirm(15000).fetch_one(&worker_pg).await.unwrap());
     assert!(confirm(15000).fetch_one(&worker_pg).await.unwrap(),
         "identical immutable owner receipt is idempotent");

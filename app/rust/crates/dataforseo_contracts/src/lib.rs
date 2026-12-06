@@ -794,8 +794,7 @@ mod tests {
             },
             seed_keywords: vec!["kitchen".into()],
         };
-        let invocation =
-            owner_invocation_for::<DiscoverKeywordIdeasV1>(&input, &scope, "input");
+        let invocation = owner_invocation_for::<DiscoverKeywordIdeasV1>(&input, &scope, "input");
         assert!(DemandTaskRequest::from_invocation(&invocation).is_ok());
         assert!(verify_dataforseo_owner_invocation(&invocation).is_err());
         let contract = DiscoverKeywordIdeasV1::contract();
@@ -813,7 +812,9 @@ mod tests {
             input_schemas: contract.inputs,
             external_inputs: BTreeMap::from([(
                 PortId::from("input"),
-                invocation.bound_inputs[&PortId::from("input")].artifact.clone(),
+                invocation.bound_inputs[&PortId::from("input")]
+                    .artifact
+                    .clone(),
             )]),
             produced_input_ports: BTreeSet::new(),
         };

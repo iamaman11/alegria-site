@@ -855,10 +855,10 @@ async fn write_admission(
            parent_workflow_run_id,child_workflow_id,child_workflow_run_id,
            child_started_event_id,parent_sha256,child_sha256,
            command_sha256,command_hash,input_hash,command_bytes,
-           max_cost_usd_micros,expires_at,grant_request_id)
+           max_cost_usd_micros,expires_at,grant_request_id,operation_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
                   encode(public.digest($15::bytea,'sha256'),'hex'),
-                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'),$20)"
+                  $16,$17,$15,$18,clock_timestamp()+($19::int * interval '1 second'),$20,$21)"
     } else {
         "INSERT INTO pipeline.dataforseo_owner_admissions_v1
           (admission_id,run_id,tenant_id,context_key,operation_instance,
@@ -892,7 +892,11 @@ async fn write_admission(
         .bind(cost_cap)
         .bind(i32::try_from(request.expires_in_seconds)?);
     let query = match grant_request_id {
-        Some(grant_id) => query.bind(grant_id),
+        Some(grant_id) => query.bind(grant_id).bind(format!(
+            "{}@{}",
+            dispatch.operation.id.as_str(),
+            dispatch.operation.revision
+        )),
         None => query,
     };
     let affected = query.execute(&mut *tx).await?.rows_affected();

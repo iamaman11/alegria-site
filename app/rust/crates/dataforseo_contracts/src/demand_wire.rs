@@ -262,8 +262,7 @@ pub fn validate_demand_owner_request(
     } else {
         return Err(DemandFailureV1::InvalidOwnerValidation);
     }
-    OwnerValidationResultV1::accepted(request)
-        .map_err(|_| DemandFailureV1::InvalidOwnerValidation)
+    OwnerValidationResultV1::accepted(request).map_err(|_| DemandFailureV1::InvalidOwnerValidation)
 }
 
 impl DemandTaskRequest {
