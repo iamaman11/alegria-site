@@ -284,7 +284,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
                 });
                 return performance.timeOrigin;
             }"#,
-            Some(target),
+            Some(&target),
         )
         .await
         .unwrap();
@@ -295,7 +295,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
             let notified = collector.changed.notified();
             {
                 let state = collector.metrics.lock().unwrap();
-                assert!(!state.protocol_failed);
+                assert!(!state.protocol_failed, "native event decode: {state:?}");
                 if state.lcp_epoch_seconds.is_some()
                     && state.console_errors == 1
                     && state.failed_requests >= 1
@@ -307,7 +307,12 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
         }
     })
     .await
-    .expect("native paint, console and request-failure events");
+    .unwrap_or_else(|_| {
+        panic!(
+            "native paint, console and request-failure deadline: {:?}",
+            collector.metrics.lock().unwrap()
+        )
+    });
     let before = collector.metrics.lock().unwrap().finish(origin_ms).unwrap();
     assert!(before.largest_contentful_paint_ms.is_some());
     assert_eq!(before.cumulative_layout_shift_millionths, 0);
@@ -333,7 +338,7 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
             let notified = collector.changed.notified();
             {
                 let state = collector.metrics.lock().unwrap();
-                assert!(!state.protocol_failed);
+                assert!(!state.protocol_failed, "native event decode: {state:?}");
                 if state.cls.maximum > 0.0 {
                     break;
                 }
@@ -342,7 +347,12 @@ pub(super) async fn prove_native_metrics(browser: &Browser) {
         }
     })
     .await
-    .expect("native nonzero layout-shift event");
+    .unwrap_or_else(|_| {
+        panic!(
+            "native nonzero layout-shift deadline: {:?}",
+            collector.metrics.lock().unwrap()
+        )
+    });
     let sample = collector.metrics.lock().unwrap().finish(origin_ms).unwrap();
     assert!(sample.largest_contentful_paint_ms.is_some());
     assert!(sample.cumulative_layout_shift_millionths > 0);
