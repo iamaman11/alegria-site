@@ -2545,6 +2545,7 @@ jobs:
           grep -Fx 'CI_RUST_BROWSER_ISOLATED_MEASUREMENT=PASS' "$log"
           grep -Fx 'CI_RUST_BROWSER_DYNAMIC_METRICS=PASS' "$log"
           grep -Fx 'CI_RUST_BROWSER_MEDIATED_SCRIPT=PASS' "$log"
+          grep -Fx 'CI_RUST_BROWSER_PROCESS_PROFILES=PASS' "$log"
           grep -E '^test result: ok\. 1 passed; 0 failed;' "$log"
       - name: Execute exact selected PG V3 effect and pure-DAG shard
         env:

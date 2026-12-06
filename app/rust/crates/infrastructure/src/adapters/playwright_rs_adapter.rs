@@ -686,6 +686,10 @@ async fn render_snapshot(
             .new_page()
             .await
             .map_err(|error| diagnose("new_page", error, Failure::BrowserUnavailable))?;
+        #[cfg(all(test, target_os = "linux"))]
+        if mode.scripts_enabled() {
+            isolation::verify_process_profiles(browser).await?;
+        }
         let session = context
             .new_cdp_session(&page)
             .await
@@ -777,6 +781,11 @@ async fn render_snapshot(
             return Err(Failure::BrowserRedirectRejected);
         }
         let lab = collector.snapshot(measured.time_origin_ms)?;
+        #[cfg(all(test, target_os = "linux"))]
+        if mode.scripts_enabled() {
+            isolation::verify_process_profiles(browser).await?;
+            eprintln!("CI_RUST_BROWSER_PROCESS_PROFILES=PASS");
+        }
         Ok((measured, lab))
     })
     .await
@@ -908,6 +917,11 @@ pub(super) async fn observe(
 
 // One collector for mediated renders and controlled dynamic acceptance.
 mod dynamic_lab;
+
+// Native Linux identity readback is exercised before and after the
+// script fixture. It is not yet a deployed network admission.
+#[cfg(all(test, target_os = "linux"))]
+mod isolation;
 
 #[cfg(test)]
 mod tests {
