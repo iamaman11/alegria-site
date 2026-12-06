@@ -548,9 +548,16 @@ async fn dataforseo_native_v2_temporal_sql_http_restart_and_ambiguous_post() {
 }
 
 #[cfg(feature = "e2e")]
-struct AuthorizedPaidSerpAcceptance {
+struct AuthorizedPaidAcceptance {
     credentials_file: PathBuf,
-    standard_page_ceiling_usd_micros: u64,
+    ceiling_usd_micros: u64,
+    demand: Option<AuthorizedDemand>,
+}
+
+#[cfg(feature = "e2e")]
+struct AuthorizedDemand {
+    case: &'static str,
+    period: dataforseo_contracts::demand::DemandPeriodV1,
 }
 
 #[cfg(feature = "e2e")]
@@ -558,6 +565,19 @@ struct AuthorizedPaidSerpAcceptance {
 #[serial]
 #[ignore = "one paid provider request requires explicit operator authorization"]
 async fn live_paid_dataforseo_and_independent_serp_persist() {
+    let credentials_file = authorized_paid_credentials();
+    let ceiling_usd_micros: u64 =
+        env::var("CI_DATAFORSEO_STANDARD_PAGE_CEILING_USD_MICROS")
+            .expect("operator-confirmed tariff ceiling required")
+            .parse().expect("integer USD micros");
+    assert!((1..=100_000).contains(&ceiling_usd_micros));
+    dataforseo_native_acceptance(Some(AuthorizedPaidAcceptance {
+        credentials_file, ceiling_usd_micros, demand: None,
+    })).await;
+}
+
+#[cfg(feature = "e2e")]
+fn authorized_paid_credentials() -> PathBuf {
     assert_eq!(
         env::var("CI_DATAFORSEO_PAID_AUTHORIZED").as_deref(),
         Ok("true"),
@@ -572,21 +592,41 @@ async fn live_paid_dataforseo_and_independent_serp_persist() {
         && metadata.file_type().is_file()
         && metadata.permissions().mode() & 0o077 == 0
         && (3..=8192).contains(&metadata.len()));
-    let standard_page_ceiling_usd_micros: u64 =
-        env::var("CI_DATAFORSEO_STANDARD_PAGE_CEILING_USD_MICROS")
-            .expect("operator-confirmed tariff ceiling required")
+    credentials_file
+}
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+#[ignore = "one explicitly selected paid Demand Standard task requires operator authorization"]
+async fn live_paid_demand_standard_and_typed_readback() {
+    use dataforseo_contracts::demand::{DemandPeriodV1, KEYWORD_IDEAS_ID, KEYWORD_METRICS_ID};
+    let credentials_file = authorized_paid_credentials();
+    let selected = env::var("CI_DATAFORSEO_DEMAND_OPERATION")
+        .expect("authorize exactly one Demand operation");
+    let case = match selected.as_str() {
+        KEYWORD_IDEAS_ID => "demand_ideas",
+        KEYWORD_METRICS_ID => "demand_metrics",
+        _ => panic!("exact Demand operation ID required"),
+    };
+    let period: DemandPeriodV1 = serde_json::from_str(
+        &env::var("CI_DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON")
+            .expect("operator-confirmed provider availability required"),
+    ).expect("typed available period");
+    assert!(period.from.valid() && period.through.valid() && period.from <= period.through);
+    let ceiling_usd_micros: u64 =
+        env::var("CI_DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS")
+            .expect("operator-confirmed Standard task tariff required")
             .parse().expect("integer USD micros");
-    // The existing one-query fixture has a 100,000 USD-micros request cap,
-    // a one-request grant and one standard task. Never expand its budget
-    // because an environment variable or an external provider asks for more.
-    assert!((1..=100_000).contains(&standard_page_ceiling_usd_micros));
-    dataforseo_native_acceptance(Some(AuthorizedPaidSerpAcceptance {
-        credentials_file, standard_page_ceiling_usd_micros,
+    assert!((dataforseo_contracts::demand_wire::STANDARD_TASK_MIN_USD_MICROS..=100_000)
+        .contains(&ceiling_usd_micros));
+    dataforseo_native_acceptance(Some(AuthorizedPaidAcceptance {
+        credentials_file, ceiling_usd_micros, demand: Some(AuthorizedDemand { case, period }),
     })).await;
 }
 
 #[cfg(feature = "e2e")]
-async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>) {
+async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     use dataforseo_contracts::{DataForSeoGoogleOrganicSearchOutputV1, DataForSeoSourceStatusV1};
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, OperationDagReceiptV1, OPERATION_DAG_PARENT_QUEUE_V2,
@@ -719,17 +759,21 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
         location_code: 2840,
         language_code: "en".into(),
         search_partners: false,
-        period: dataforseo_contracts::demand::DemandPeriodV1 {
-            from: dataforseo_contracts::demand::DemandMonthV1 { year: 2025, month: 1 },
-            through: dataforseo_contracts::demand::DemandMonthV1 { year: 2025, month: 12 },
-        },
+        period: live.as_ref().and_then(|a| a.demand.as_ref()).map(|d| d.period.clone())
+            .unwrap_or(dataforseo_contracts::demand::DemandPeriodV1 {
+                from: dataforseo_contracts::demand::DemandMonthV1 { year: 2025, month: 1 },
+                through: dataforseo_contracts::demand::DemandMonthV1 { year: 2025, month: 12 },
+            }),
         max_cost_usd_micros: 100_000,
     };
+    let demand_keyword = if live.as_ref().is_some_and(|a| a.demand.is_some()) {
+        "kitchen remodeling"
+    } else { "ci fixture" };
     let ideas = dataforseo_contracts::demand::KeywordIdeasRequestV1 {
-        schema_revision: 1, target: target(ideas_id), seed_keywords: vec!["ci fixture".into()],
+        schema_revision: 1, target: target(ideas_id), seed_keywords: vec![demand_keyword.into()],
     };
     let metrics = dataforseo_contracts::demand::KeywordMetricsRequestV1 {
-        schema_revision: 1, target: target(metrics_id), keywords: vec!["ci fixture".into()],
+        schema_revision: 1, target: target(metrics_id), keywords: vec![demand_keyword.into()],
     };
     let (ideas_run, ideas_routes) = dataforseo_single_node_fixture::<DiscoverKeywordIdeasV1>(
         ideas.target.scope.clone(), serde_json::to_vec(&ideas).unwrap(), &build_id,
@@ -1001,9 +1045,14 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
         ("demand_metrics", metrics_id, &metrics_run, &metrics_context, &catalogs[4]),
     ] {
         let demand = case.starts_with("demand_");
-        // The authorized live SERP test never authorizes extra paid actions.
-        if demand && live.is_some() {
-            continue;
+        // Each opt-in invocation can authorize at most one exact paid task.
+        // Ordinary CI still runs every denial and stub fixture.
+        if let Some(authorized) = &live {
+            if let Some(selected) = &authorized.demand {
+                if case != selected.case { continue; }
+            } else if demand {
+                continue;
+            }
         }
         let admission_id = Uuid::new_v4();
         let parent_id = operation_dag_parent_workflow_id_v2(&business_id.to_string());
@@ -1014,15 +1063,16 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
             let (credentials, ceiling) = match &live {
                 Some(authorized) => (
                     authorized.credentials_file.clone(),
-                    authorized.standard_page_ceiling_usd_micros.to_string(),
+                    if authorized.demand.is_some() { "200000".into() }
+                    else { authorized.ceiling_usd_micros.to_string() },
                 ),
                 None => (locators.request(
                     "invalid-paid-credentials",
                     "ci-invalid-login:ci-invalid-password",
                 ), "200000".into()),
             };
-            worker.0 = Some(
-                Command::new(&dataforseo_bin)
+            let mut paid_command = Command::new(&dataforseo_bin);
+            paid_command
                     .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
                     .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2", "true")
                     .env(
@@ -1036,10 +1086,17 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
                     .env_remove("DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS")
                     .env("TEMPORAL_URL", &temporal.temporal_url)
                     .env("TEMPORAL_NAMESPACE", &temporal.namespace)
-                    .env_remove("DATABASE_URL")
-                    .spawn()
-                    .expect("physical paid owner with deliberately over-cap price"),
-            );
+                    .env_remove("DATABASE_URL");
+            if let Some(authorized) = &live {
+                if let Some(selected) = &authorized.demand {
+                    paid_command
+                        .env("DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON",
+                             serde_json::to_string(&selected.period).unwrap())
+                        .env("DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS",
+                             authorized.ceiling_usd_micros.to_string());
+                }
+            }
+            worker.0 = Some(paid_command.spawn().expect("physical paid owner"));
             mixed_v2_authorize_business_root(&roots, run, context, &parent_id).await;
             Some(reserve_paid_query_grant(&pg, run, context, &parent_id).await)
         } else {
@@ -1229,6 +1286,116 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
                 "paid exact History issuer: {}",
                 String::from_utf8_lossy(&accepted.stderr)
             );
+            if demand && live.is_some() {
+                use dataforseo_contracts::demand::{
+                    DemandPageRequestV1, DemandResultPageV1, KeywordIdeasResultV1, KeywordMetricsResultV1,
+                };
+                use dataforseo_contracts::demand_wire::{DemandRead, DemandTaskRequest};
+                // Standard provider tasks may take hours; this ignored test
+                // never runs in ordinary CI and must not resend on timeout.
+                let completed = timeout(Duration::from_secs(6*60*60+120),
+                    parent.get_result(WorkflowGetResultOptions::default()))
+                    .await.expect("authorized Demand task timed out; reconcile, do not resubmit")
+                    .expect("authorized Demand task failed; reconcile, do not resubmit");
+                let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(receipt.order, vec!["serp_search".into()]);
+                let payload = &receipt.artifacts[&"serp_discovery".into()].payload;
+                let (evidence, archive) = if case == "demand_ideas" {
+                    let result: KeywordIdeasResultV1 = serde_json::from_slice(payload).unwrap();
+                    (result.evidence, result.archive)
+                } else {
+                    let result: KeywordMetricsResultV1 = serde_json::from_slice(payload).unwrap();
+                    (result.evidence, result.archive)
+                };
+                assert_eq!(archive.admission_id, admission_id);
+                assert!(evidence.provider_reported_cost_usd_micros <= 100_000);
+                let child = WorkflowExecutionInfo::builder().namespace(temporal.namespace.clone())
+                    .workflow_id(child_id.clone()).run_id(child_run_id.clone()).build()
+                    .bind_untyped(client.clone());
+                let actual: operation_protocol::OwnerResultV1 = child.get_result(WorkflowGetResultOptions::default())
+                    .await.unwrap().to_value(&PayloadConverter::serde_json());
+                assert_eq!(operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+                    operation_protocol::canonical_owner_result_hash(&receipt.owner_results[&"serp_search".into()]).unwrap());
+                assert_eq!(actual.dispatch_execution_key, archive.dispatch_execution_key);
+                assert_eq!(receipt.produced_evidence[&"serp_discovery".into()].child_workflow_id,child_id);
+                let row:(i64,i64,String,i64,Vec<u8>,Vec<u8>,Vec<u8>,Vec<u8>)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 WHERE admission_id=$1),
+                            (SELECT count(*) FROM pipeline.dataforseo_paid_owner_posted_tasks_v2 WHERE admission_id=$1),
+                            r.provider_task_id,r.actual_cost_usd_micros,r.provider_result_raw_bytes,
+                            r.output_bytes,r.receipt_bytes,p.provider_post_response_bytes
+                       FROM pipeline.dataforseo_paid_owner_receipts_v2 r
+                       JOIN pipeline.dataforseo_paid_owner_posted_tasks_v2 p USING(admission_id)
+                       WHERE r.admission_id=$1"
+                ).bind(admission_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!((row.0,row.1),(1,1));
+                assert_eq!(row.2,evidence.provider_task_id.to_string());
+                assert_eq!(u64::try_from(row.3).unwrap(),evidence.provider_reported_cost_usd_micros);
+                assert_eq!(operation_protocol::owner_content_hash(&row.4),evidence.provider_response_hash);
+                assert_eq!(&row.5,payload);
+                assert_eq!(row.6,serde_json::to_vec(&actual).unwrap());
+                let child_history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) =
+                    &child_history.first().expect("actual owner child History").attributes else {
+                    panic!("expected server child start");
+                };
+                let inputs=&start.input.as_ref().unwrap().payloads;
+                assert_eq!(inputs.len(),1);
+                let invocation:operation_protocol::OwnerInvocationV1=serde_json::from_slice(&inputs[0].data).unwrap();
+                let task=DemandTaskRequest::from_invocation(&invocation).unwrap();
+                let post=task.parse_post(&row.7).unwrap();
+                let DemandRead::Completed(output)=task.parse_get(&post,&row.4).unwrap() else {
+                    panic!("confirmed task must decode");
+                };
+                assert_eq!(output.archive_reference(admission_id,&actual.dispatch_execution_key,&row.4).unwrap(),archive);
+                // Invoke the installed read command with the actual immutable
+                // owner invocation, not a caller-provided synthetic result.
+                let read_page=|reference:&dataforseo_contracts::demand::DemandArchiveRefV1, page:DemandPageRequestV1| {
+                    let file=locators.request("dataforseo-demand-page",&serde_json::json!({
+                        "schema_revision":1,"invocation":invocation,"archive":reference,"page":page,
+                    }).to_string());
+                    Command::new(&dataforseo_bin).arg("--read-demand-result").arg(file)
+                        .env("DATAFORSEO_OWNER_DATABASE_URL_FILE",&paid_roles.worker_secret)
+                        .env("DATAFORSEO_OWNER_TENANT_ID",tenant)
+                        .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE").env_remove("DATABASE_URL")
+                        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap()
+                };
+                for offset in [0,evidence.provider_result_count] {
+                    let page=DemandPageRequestV1 { offset,limit:10 };
+                    let read=read_page(&archive,page);
+                    assert!(read.status.success(),"Demand readback: {}",String::from_utf8_lossy(&read.stderr));
+                    let observed:DemandResultPageV1=serde_json::from_slice(&read.stdout).unwrap();
+                    assert_eq!(observed,output.page(&archive,page,&row.4).unwrap());
+                }
+                let mut forged=archive.clone();
+                forged.normalized_hash="0".repeat(64);
+                assert!(!read_page(&forged,DemandPageRequestV1 {offset:0,limit:1}).status.success());
+                let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+                let children=events.iter().filter_map(|event|match &event.attributes {
+                    Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref(),
+                    _=>None,
+                }).collect::<Vec<_>>();
+                assert_eq!(children.len(),2);
+                for child in children {
+                    let handle=WorkflowExecutionInfo::builder().namespace(temporal.namespace.clone())
+                        .workflow_id(child.workflow_id.clone()).run_id(child.run_id.clone()).build()
+                        .bind_untyped(client.clone());
+                    let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                    let file=secret("dataforseo-demand-paid-history",std::str::from_utf8(&history).unwrap());
+                    let result=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                        .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
+                        .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
+                        .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                        .output().unwrap();
+                    fs::remove_file(file).unwrap();
+                    assert!(result.status.success(),"paid Demand SDK replay failed");
+                    assert!(String::from_utf8_lossy(&result.stdout).contains("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS"));
+                }
+                let op=&run.plan.nodes[0].operation;
+                eprintln!("CI_GATE_A_OPERATION={}@{} evidence=real_paid_demand_sql_page_both_replays",op.id.as_str(),op.revision);
+                grant.starter.close().await;
+                continue;
+            }
             if live.is_some() {
                 let completed = timeout(Duration::from_secs(930),
                     parent.get_result(WorkflowGetResultOptions::default()))

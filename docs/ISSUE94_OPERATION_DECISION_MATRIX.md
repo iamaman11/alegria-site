@@ -217,8 +217,20 @@ positive unit fixtures for both endpoints, zero/unavailable/missing rows,
 end of pagination, altered receipt/cost and partial evidence. Incomplete
 stored evidence is now Evidence rather than Pending. No fake production
 provider transport, no paid calls, no deployed routes.
-Positive actual provider/Temporal completion and user-facing read adapter
-remain before full acceptance.
+The opt-in physical test `live_paid_demand_standard_and_typed_readback`
+selects exactly one operation using `CI_DATAFORSEO_DEMAND_OPERATION` (the
+unversioned exact operation ID), requires `CI_DATAFORSEO_PAID_AUTHORIZED=true`
+and a private `CI_DATAFORSEO_PAID_CREDENTIALS_FILE`, operator-confirmed
+`CI_DATAFORSEO_DEMAND_AVAILABLE_PERIOD_JSON` and
+`CI_DATAFORSEO_DEMAND_STANDARD_TASK_CEILING_USD_MICROS` (60,000..100,000).
+Its public fixture query is "kitchen remodeling"; it admits one Standard task,
+never the other Demand or SERP task. It checks actual Child/parent results,
+SQL task and receipt, both History replays, and installed typed paged readback
+from the actual Child invocation, including tamper denial. This ignored test
+must not run in ordinary CI or without explicit authorization. A timeout is
+not permission to resubmit. Positive actual provider/Temporal completion and
+user-facing read adapter remain before full acceptance; test compilation is
+not evidence of a paid run.
 
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
