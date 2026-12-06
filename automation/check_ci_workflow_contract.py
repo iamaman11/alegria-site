@@ -827,9 +827,13 @@ def check() -> None:
     assert "playwright@1.64.0" in browser_provision
     assert 'node "$cli" install --with-deps chromium' in browser_provision
     assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision
-    assert "PLAYWRIGHT_BROWSERS_PATH=/opt/alegria-ci-chromium" in browser_provision
-    assert "sudo chown -R root:root /opt/alegria-ci-chromium" in browser_provision
-    assert "sudo chmod -R go-w /opt/alegria-ci-chromium" in browser_provision
+    assert "PLAYWRIGHT_BROWSERS_PATH=/usr/lib/alegria-ci-chromium" in browser_provision
+    assert "sudo chown -R root:root /usr/lib/alegria-ci-chromium" in browser_provision
+    assert "sudo chmod -R go-w /usr/lib/alegria-ci-chromium" in browser_provision
+    assert "CI_BROWSER_PROTECTED_PATH=PASS" in browser_provision
+    assert "metadata.st_uid == 0" in browser_provision
+    assert "not metadata.st_mode & 0o022" in browser_provision
+    assert "not stat.S_ISLNK(metadata.st_mode)" in browser_provision
     assert "sudo apparmor_parser -r" in browser_provision
     assert "flags=(enforce)" in browser_provision and "userns," in browser_provision
     assert "flags=(default_allow)" not in browser_provision

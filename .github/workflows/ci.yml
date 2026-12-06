@@ -2389,13 +2389,28 @@ jobs:
           # Chromium. Permit user namespaces only for the exact installed
           # root-owned executables, not for the runner or arbitrary processes.
           # Keep Chromium's own namespace/seccomp sandbox enabled.
-          sudo install -d -o root -g root -m 0755 /opt/alegria-ci-chromium
-          sudo cp -a "$PLAYWRIGHT_BROWSERS_PATH/." /opt/alegria-ci-chromium/
-          sudo chown -R root:root /opt/alegria-ci-chromium
-          sudo chmod -R go-w /opt/alegria-ci-chromium
-          export PLAYWRIGHT_BROWSERS_PATH=/opt/alegria-ci-chromium
+          sudo install -d -o root -g root -m 0755 /usr/lib/alegria-ci-chromium
+          sudo cp -a "$PLAYWRIGHT_BROWSERS_PATH/." /usr/lib/alegria-ci-chromium/
+          sudo chown -R root:root /usr/lib/alegria-ci-chromium
+          sudo chmod -R go-w /usr/lib/alegria-ci-chromium
+          export PLAYWRIGHT_BROWSERS_PATH=/usr/lib/alegria-ci-chromium
           mapfile -t browsers < <(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome -o -name chrome-headless-shell \) -executable | sort)
           test "${#browsers[@]}" -eq 2
+          # Hosted runners may have writable /opt. Verify the complete
+          # root-owned executable path before loading its kernel profile;
+          # do not change permissions of shared system directories.
+          python3 - "${browsers[@]}" <<'PY'
+          import stat
+          import sys
+          from pathlib import Path
+          for executable in map(Path, sys.argv[1:]):
+              for component in (executable, *executable.parents):
+                  metadata = component.lstat()
+                  assert metadata.st_uid == 0, component
+                  assert not metadata.st_mode & 0o022, component
+                  assert not stat.S_ISLNK(metadata.st_mode), component
+          print('CI_BROWSER_PROTECTED_PATH=PASS')
+          PY
           # Probe native OS-level egress isolation without enabling page JS
           # in the production adapter. An unconfined userns profile is not
           # evidence of network confinement. Require an enforcing profile
@@ -2461,7 +2476,7 @@ jobs:
               const main = processInfo.find(p => p.type === 'browser');
               assert.ok(main, 'browser PID is required');
               const label = fs.readFileSync('/proc/' + main.id + '/attr/current', 'utf8').trim();
-              assert.ok(label.startsWith('/opt/alegria-ci-chromium/') && label.endsWith(' (enforce)'), label);
+              assert.ok(label.startsWith('/usr/lib/alegria-ci-chromium/') && label.endsWith(' (enforce)'), label);
               let connections = 0;
               const sentinel = http.createServer((request, response) => {
                 response.setHeader('Access-Control-Allow-Origin', '*');
