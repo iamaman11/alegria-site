@@ -189,6 +189,20 @@ E2E checks the two additional exact contracts and schema fingerprints.
 These are not full paid provider / single-node Temporal execution proofs.
 No deployed catalog or permission change; no live billing.
 
+## Demand native denial acceptance scenarios · 06.12.2026
+
+The existing physical Temporal/PostgreSQL DataForSEO E2E now contains two
+independent demand Starts with real compiled contracts, exact one-use
+grant, real ValidateOnly and effect Child histories, independently verified
+operator admission, then a typed budget denial before POST (missing trusted
+tariff/period). Both children are replayed from the server Histories.
+The ordinary E2E uses invalid credentials and explicitly removes all demand
+tariff/period configuration. The authorized live SERP case skips the two
+Demand cases and cannot expand the approved billing scope. Positive paid
+completion and paged readback still need dedicated proof; do not mark
+these denial scenarios as full Gate A. Existing SERP fixture uses the same
+single-node factory; no second test harness or provider fallback.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):
