@@ -4890,10 +4890,12 @@ dependencies = [
  "regex",
  "runtime_models",
  "schemars 1.2.3",
+ "scraper",
  "seo_domain",
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

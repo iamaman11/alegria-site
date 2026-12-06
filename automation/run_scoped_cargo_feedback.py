@@ -135,7 +135,7 @@ GATE_A_PURE_SUITE_COUNTS = {
     "acquisition_native_v2": 4,
     "semantic_pure_native_v2": 8,
     "truth_native_v2": 6,
-    "seo_steps_native_v2": 17,
+    "seo_steps_native_v2": 19,
 }
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
 
