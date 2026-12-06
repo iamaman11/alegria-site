@@ -174,6 +174,21 @@ This is owner-local readback, not a new product operation or a public MCP
 route. Native SQL positive/negative read tests and end-to-end catalog/
 MCP integration remain before acceptance. No deployment.
 
+## Demand catalog / exact Start tests · 06.12.2026
+
+Native DataForSEO export now contains SERP and both Demand contracts with
+their exact distinct schemas and one existing owner queue. The release
+assembler requires all source-declared operations (currently 57) plus 3
+internal routes; Planned operations (19) remain explicitly unavailable,
+not fabricated export entries. The canonical set check in native assembler
+remains mandatory. Catalog shape alone is not runtime readiness.
+The real PostgreSQL one-step reservation test now exercises both Demand
+IDs, exact external command hashes, missing/mismatched hashes, unsupported
+revision, nonpaid budget and excess request count. Native owner catalog
+E2E checks the two additional exact contracts and schema fingerprints.
+These are not full paid provider / single-node Temporal execution proofs.
+No deployed catalog or permission change; no live billing.
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

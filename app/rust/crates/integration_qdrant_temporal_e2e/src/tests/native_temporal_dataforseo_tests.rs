@@ -642,28 +642,43 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidSerpAcceptance>
     // Use real owner-exported V3 declarations, not the historical V1
     // fixture registry. SERP persistence requires both exact source schemas.
     use operation_protocol::Operation;
-    let export = |binary: &PathBuf, flag: &str| {
+    let export = |binary: &PathBuf, flag: &str, count: usize| {
         let result = Command::new(binary).arg(flag)
             .env("WORKER_BUILD_ID", &build_id).output().unwrap();
         assert!(result.status.success(), "native catalog export: {}",
             String::from_utf8_lossy(&result.stderr));
         let document: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(document["schema_revision"], 3);
-        assert_eq!(document["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(document["entries"].as_array().unwrap().len(), count);
         document
     };
-    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3");
-    let serp_document = export(&pg_bin, "--export-serp-snapshot-catalog");
+    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3", 3);
+    let serp_document = export(&pg_bin, "--export-serp-snapshot-catalog", 1);
     let source = &document["entries"][0];
     assert_eq!(
         source["owner_schema"],
         serde_json::to_value(dataforseo_contracts::dataforseo_owner_schema_v3().unwrap()).unwrap()
     );
     assert_eq!(source["route"], serde_json::to_value(&success.pinned_routes[0]).unwrap());
+    use dataforseo_contracts::demand::{DiscoverKeywordIdeasV1, QueryKeywordMetricsV1};
+    for (index, contract, schema) in [
+        (1, DiscoverKeywordIdeasV1::contract(),
+         dataforseo_contracts::demand::keyword_ideas_schema_v3().unwrap()),
+        (2, QueryKeywordMetricsV1::contract(),
+         dataforseo_contracts::demand::keyword_metrics_schema_v3().unwrap()),
+    ] {
+        let entry = &document["entries"][index];
+        assert_eq!(entry["contract"], serde_json::to_value(contract).unwrap());
+        assert_eq!(entry["owner_schema"], serde_json::to_value(schema).unwrap());
+        assert_eq!(entry["route"]["task_queue"], dataforseo_contracts::DATAFORSEO_OWNER_QUEUE_V1);
+    }
     document["entries"].as_array_mut().unwrap().push(serp_document["entries"][0].clone());
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&document);
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
+    for contract in [DiscoverKeywordIdeasV1::contract(), QueryKeywordMetricsV1::contract()] {
+        assert_eq!(installed.routes.catalog().contract(&contract.reference), Some(&contract));
+    }
     let persist_contract = dataforseo_contracts::PersistSerpSnapshotV1::contract();
     assert_eq!(installed.routes.catalog().contract(&persist_contract.reference), Some(&persist_contract));
     let source_contract = dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract();

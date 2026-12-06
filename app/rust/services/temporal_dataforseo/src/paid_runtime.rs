@@ -303,16 +303,9 @@ pub(super) async fn read_demand_page(
     let DemandRead::Completed(output) = request.parse_get(&post, &raw)? else {
         return Err(DemandFailureV1::Evidence);
     };
-    let (expected, actual_cost) = output.archive_payload(
-        archive.admission_id,
-        &archive.dispatch_execution_key,
-        &raw,
-    )?;
-    let result = demand_owner_result(
-        &request,
-        &archive.dispatch_execution_key,
-        expected.clone(),
-    );
+    let (expected, actual_cost) =
+        output.archive_payload(archive.admission_id, &archive.dispatch_execution_key, &raw)?;
+    let result = demand_owner_result(&request, &archive.dispatch_execution_key, expected.clone());
     if expected != output_bytes
         || i64::try_from(actual_cost).ok() != Some(cost)
         || serde_json::to_vec(&result).map_err(|_| DemandFailureV1::Encoding)? != receipt_bytes

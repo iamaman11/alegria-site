@@ -1173,27 +1173,45 @@ fn export_catalog(build: &str) -> Result<String> {
             && build.bytes().any(|byte| byte != b'0'),
         "DataForSEO owner requires immutable build SHA"
     );
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
-    let owner_schema = dataforseo_contracts::dataforseo_owner_schema_v3()?;
-    let route = operation_protocol::PinnedOwnerRouteV1 {
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        contract_hash: contract.fingerprint()?,
-        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: DATAFORSEO_OWNER_QUEUE_V1.into(),
-        build_id: build.into(),
-    };
-    let parameters: Value = serde_json::from_slice(
-        &owner_schema.schema.inputs[&PortId::from(INPUT_PORT)].descriptor_bytes,
-    )?;
-    Ok(serde_json::to_string(&json!({
-        "schema_revision": 3,
-        "entries": [{
+    let mut entries = Vec::new();
+    for (contract, owner_schema, input_port) in [
+        (
+            DataForSeoGoogleOrganicSearchV1::contract(),
+            dataforseo_contracts::dataforseo_owner_schema_v3()?,
+            INPUT_PORT,
+        ),
+        (
+            DiscoverKeywordIdeasV1::contract(),
+            dataforseo_contracts::demand::keyword_ideas_schema_v3()?,
+            "input",
+        ),
+        (
+            QueryKeywordMetricsV1::contract(),
+            dataforseo_contracts::demand::keyword_metrics_schema_v3()?,
+            "input",
+        ),
+    ] {
+        let route = operation_protocol::PinnedOwnerRouteV1 {
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint()?,
+            workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue: DATAFORSEO_OWNER_QUEUE_V1.into(),
+            build_id: build.into(),
+        };
+        let parameters: Value = serde_json::from_slice(
+            &owner_schema.schema.inputs[&PortId::from(input_port)].descriptor_bytes,
+        )?;
+        entries.push(json!({
             "contract": contract,
             "route": route,
             "parameter_schema": parameters,
             "owner_schema": owner_schema,
-        }],
+        }));
+    }
+    Ok(serde_json::to_string(&json!({
+        "schema_revision": 3,
+        "entries": entries,
     }))?)
 }
 
@@ -1222,13 +1240,9 @@ async fn read_demand_result(path: &Path) -> Result<()> {
     );
     DemandTaskRequest::from_invocation(&command.invocation)?;
     let pool = PgPool::connect(&database_secret_file()?).await?;
-    let result = paid_runtime::read_demand_page(
-        &pool,
-        &command.invocation,
-        &command.archive,
-        command.page,
-    )
-    .await?;
+    let result =
+        paid_runtime::read_demand_page(&pool, &command.invocation, &command.archive, command.page)
+            .await?;
     println!("{}", serde_json::to_string(&result)?);
     Ok(())
 }

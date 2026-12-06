@@ -555,10 +555,13 @@ fn site_architect_tools_report(
 /// Derive the public inventory from the bundled canonical product matrix.
 /// Internal owner operations remain executable but are not product actions.
 fn site_architect_release_operations() -> Result<Vec<OperationRef>> {
+    use seo_application::site_architect::matrix::ContractStatus;
+
     let matrix = seo_application::site_architect::matrix::operation_matrix(&[])?;
     let mut expected: BTreeSet<_> = matrix
         .actions
         .into_iter()
+        .filter(|action| action.status == ContractStatus::SourceDeclared)
         .map(|action| action.operation)
         .collect();
     for id in [
@@ -833,9 +836,17 @@ mod site_architect_cli_tests {
         let matrix = seo_application::site_architect::matrix::operation_matrix(&[]).unwrap();
         let expected = site_architect_release_operations().unwrap();
         assert_eq!(matrix.actions.len(), 76);
-        assert_eq!(expected.len(), 79);
+        let declared = matrix
+            .actions
+            .iter()
+            .filter(|action| action.declaration.is_some())
+            .count();
+        assert_eq!(expected.len(), declared + 3);
         for action in matrix.actions {
-            assert!(expected.contains(&action.operation));
+            assert_eq!(
+                expected.contains(&action.operation),
+                action.declaration.is_some()
+            );
         }
     }
 

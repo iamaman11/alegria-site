@@ -116,7 +116,11 @@ def assemble(source: str, destination: Path) -> None:
         rows = report["operations"]
         matrix = json.loads((ROOT / "app/rust/crates/seo_application/src/site_architect/"
                              "site_architect_action_matrix_v1.json").read_text(encoding="utf-8"))
-        product = len({op for row in matrix["candidates"] for op in row["operations"]})
+        planned_product = {op for row in matrix["candidates"] for op in row["operations"]}
+        declared = set(matrix["declared_rust_contracts"])
+        if not declared <= planned_product:
+            raise ValueError("native source declaration outside product matrix")
+        product = len(declared)
         # The native assembler already requires the exact canonical set,
         # including its three internal operations; this check does not
         # substitute a count for native identity/schema validation.
@@ -129,7 +133,8 @@ def assemble(source: str, destination: Path) -> None:
         (destination / names[0]).write_bytes(catalog)
         (destination / names[1]).write_bytes(audit)
         print(f"NATIVE_OWNER_CATALOG=PASS product={product} internal=3 exports={len(export_commands(source))} "
-              f"bytes={len(catalog)} sha256={hashlib.sha256(catalog).hexdigest()} "
+              f"planned={len(planned_product) - product} bytes={len(catalog)} "
+              f"sha256={hashlib.sha256(catalog).hexdigest()} "
               f"source_sha={source} readiness=NOT_CHECKED")
 
 
