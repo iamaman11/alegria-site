@@ -33,8 +33,12 @@ fn sdk_failure(error: &playwright::Error, default: Failure) -> Failure {
         Error::ServerNotFound | Error::DriverMisconfigured(_) => Failure::BrowserDriverUnavailable,
         Error::BrowserNotInstalled { .. } => Failure::BrowserNotInstalled,
         Error::Timeout(_) | Error::NavigationTimeout { .. } => Failure::BrowserTimedOut,
-        Error::TypeMismatch { .. } | Error::UnknownObjectType(_) => Failure::BrowserProtocolMismatch,
-        Error::ProtocolError(message) | Error::ServerError(message) | Error::LaunchFailed(message) => {
+        Error::TypeMismatch { .. } | Error::UnknownObjectType(_) => {
+            Failure::BrowserProtocolMismatch
+        }
+        Error::ProtocolError(message)
+        | Error::ServerError(message)
+        | Error::LaunchFailed(message) => {
             let message = message.to_ascii_lowercase();
             if message.contains("sandbox")
                 || message.contains("failed to move to new namespace")
@@ -189,11 +193,19 @@ pub(super) async fn observe_snapshot(
             let closed = tokio::time::timeout(BROWSER_DEADLINE, browser.close()).await;
             match closed {
                 Ok(Ok(())) => measured,
-                Ok(Err(error)) => Err(diagnose("close_browser", error, Failure::BrowserCleanupFailed)),
+                Ok(Err(error)) => Err(diagnose(
+                    "close_browser",
+                    error,
+                    Failure::BrowserCleanupFailed,
+                )),
                 Err(_) => Err(Failure::BrowserCleanupFailed),
             }
         }
-        Err(error) => Err(diagnose("launch_chromium", error, Failure::BrowserUnavailable)),
+        Err(error) => Err(diagnose(
+            "launch_chromium",
+            error,
+            Failure::BrowserUnavailable,
+        )),
     };
     tokio::time::timeout(BROWSER_DEADLINE, playwright.shutdown())
         .await

@@ -556,10 +556,9 @@ mod tests {
             "https://www.example.com:8443/style.css",
             "https://user:pass@www.example.com/style.css",
         ] {
-            assert!(prepare_browser_resource_request_v1(
-                &document, &authority, target, 512, 3
-            )
-            .is_err());
+            assert!(
+                prepare_browser_resource_request_v1(&document, &authority, target, 512, 3).is_err()
+            );
         }
         let dns = [public_ip(), "127.0.0.1".parse().unwrap()];
         assert_eq!(
@@ -583,13 +582,7 @@ mod tests {
         )
         .is_err());
         assert_eq!(
-            prepare_browser_resource_request_v1(
-                &document,
-                &authority,
-                &document.source_url,
-                0,
-                3,
-            ),
+            prepare_browser_resource_request_v1(&document, &authority, &document.source_url, 0, 3,),
             Err(RuntimeWebFetchError::RuntimeBudgetExceeded)
         );
     }
