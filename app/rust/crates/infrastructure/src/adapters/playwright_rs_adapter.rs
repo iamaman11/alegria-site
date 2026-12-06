@@ -727,11 +727,7 @@ pub(super) async fn observe(
 mod tests {
     use super::*;
 
-    fn captured_css(
-        initial: &str,
-        final_url: &str,
-        body: &[u8],
-    ) -> NativeBrowserResourceCaptureV1 {
+    fn captured_css(initial: &str, final_url: &str, body: &[u8]) -> NativeBrowserResourceCaptureV1 {
         use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
 
         let mut visited_urls = vec![initial.to_owned()];
