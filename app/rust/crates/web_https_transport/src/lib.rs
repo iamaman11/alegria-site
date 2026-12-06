@@ -162,7 +162,9 @@ impl NativeBrowserResourceSessionV1 {
             self.document.max_response_bytes,
             self.document.timeout_seconds,
         ) {
-            Ok(_) => self.capture(url, WebResponseKindV1::BrowserResource).map(Some),
+            Ok(_) => self
+                .capture(url, WebResponseKindV1::BrowserResource)
+                .map(Some),
             Err(RuntimeWebFetchError::Static(_) | RuntimeWebFetchError::OperatorHostDenied) => {
                 Ok(None)
             }

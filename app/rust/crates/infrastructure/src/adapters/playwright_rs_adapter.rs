@@ -82,7 +82,9 @@ async fn prepare_document(
                 let url = request.source_url.clone();
                 let mut session = NativeBrowserResourceSessionV1::new(request, operator)?;
                 let capture = session.capture(&url, WebResponseKindV1::HtmlDocument)?;
-                Ok::<_, web_fetch_contracts::runtime_policy::RuntimeWebFetchError>((session, capture))
+                Ok::<_, web_fetch_contracts::runtime_policy::RuntimeWebFetchError>((
+                    session, capture,
+                ))
             })
             .await
             .map_err(|_| Failure::BrowserNetworkCaptureFailed)?

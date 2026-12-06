@@ -413,10 +413,17 @@ impl OwnerPureOperation for AuditBrowserQuality {
                 return Err(QualityFailureV1::InvalidObservation);
             }
         }
-        if let BrowserObservationSourceV1::LiveStaticPage { content_hash, requested_url, .. } = &observation.source {
+        if let BrowserObservationSourceV1::LiveStaticPage {
+            content_hash,
+            requested_url,
+            ..
+        } = &observation.source
+        {
             web_url(requested_url)?;
             if content_hash.len() != 64
-                || !content_hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !content_hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || observation.http_status.is_none()
                 || observation.dom_content_loaded_ms.is_some()
                 || observation.load_event_ms.is_some()
@@ -437,8 +444,17 @@ impl OwnerPureOperation for AuditBrowserQuality {
             return Err(QualityFailureV1::InvalidObservation);
         }
         let mut issues = Vec::new();
-        if let BrowserObservationSourceV1::LiveStaticPage { blocked_resources, redirected_resources_not_rendered, failed_resources, .. } = &observation.source {
-            if *blocked_resources > 0 || *redirected_resources_not_rendered > 0 || *failed_resources > 0 {
+        if let BrowserObservationSourceV1::LiveStaticPage {
+            blocked_resources,
+            redirected_resources_not_rendered,
+            failed_resources,
+            ..
+        } = &observation.source
+        {
+            if *blocked_resources > 0
+                || *redirected_resources_not_rendered > 0
+                || *failed_resources > 0
+            {
                 issues.push(Issue::StaticResourcesIncomplete);
             }
         }

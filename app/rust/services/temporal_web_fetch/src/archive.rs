@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::crawl::NativeSiteCaptureV1;
-use web_https_transport::NativePageCaptureV1;
 use web_fetch_contracts::site_crawl::{
     ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
 };
+use web_https_transport::NativePageCaptureV1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,9 +269,9 @@ fn create_private_file(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use web_https_transport::RobotsResponseEvidenceV1;
     use std::collections::BTreeMap;
     use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
+    use web_https_transport::RobotsResponseEvidenceV1;
 
     fn capture(bytes: &[u8]) -> NativePageCaptureV1 {
         NativePageCaptureV1 {
