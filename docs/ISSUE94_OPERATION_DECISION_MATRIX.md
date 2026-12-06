@@ -228,9 +228,26 @@ never the other Demand or SERP task. It checks actual Child/parent results,
 SQL task and receipt, both History replays, and installed typed paged readback
 from the actual Child invocation, including tamper denial. This ignored test
 must not run in ordinary CI or without explicit authorization. A timeout is
-not permission to resubmit. Positive actual provider/Temporal completion and
-user-facing read adapter remain before full acceptance; test compilation is
-not evidence of a paid run.
+not permission to resubmit. Positive actual provider/Temporal completion remains before full acceptance;
+test compilation is not evidence of a paid run.
+
+### User-facing Demand page read
+
+The existing tenant-bound read-only Unix operator now accepts the exact
+`DemandRunPageRequestV1` (canonical_run_id, demand_page {offset, limit}) via
+the same protected socket/file bridge. The local MCP exposes
+`site_architect_read_demand`; no caller-supplied command, admission, tenant,
+provider endpoint or credentials. Only one completed independent DEM-01/02
+run is supported. It reconstructs the exact native parent and both Child
+Histories, binds the independently stored SQL receipt to the Child result,
+and uses the shared typed Demand verifier. Deployment must explicitly grant
+the existing isolated read-only operator SQL LOGIN EXECUTE on
+`pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text)` (no table or
+paid mutation privileges). No new SQL grant is made by this commit.
+The existing 64 KiB reply budget is retained; request fewer rows if needed.
+The separate status tool remains redacted and does not expose provider data.
+This path needs compiled and physical verification, including real provider
+completion, before claiming deployed readiness.
 
 ## Приоритет индивидуальной приёмки · 03.12.2026
 

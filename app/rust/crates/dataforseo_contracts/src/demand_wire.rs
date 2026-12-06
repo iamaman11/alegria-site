@@ -2,8 +2,8 @@
 //! constructing a request nor decoding evidence supplies an effect permit.
 use crate::demand::*;
 use crate::{
-    decode_owner_invocation, decode_owner_validation, money::usd_micros, DataForSeoContractError,
-    AdmittedArtifactV1, Operation, OwnerInvocationV1, OwnerValidationRequestV1,
+    decode_owner_invocation, decode_owner_validation, money::usd_micros, AdmittedArtifactV1,
+    DataForSeoContractError, Operation, OwnerInvocationV1, OwnerValidationRequestV1,
     OwnerValidationResultV1, PortId, RunScope, SCHEMA_REVISION,
 };
 use operation_protocol::OwnerResultV1;
