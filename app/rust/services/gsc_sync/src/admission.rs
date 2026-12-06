@@ -10,7 +10,9 @@ use operation_protocol::{
 pub fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1, Failure> {
-    request.validate_shape().map_err(|_| Failure::InvalidInput)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidInput)?;
     let input = request
         .external_inputs
         .get(&PortId::from("input"))

@@ -305,8 +305,8 @@ impl GoogleActivities {
         .map_err(|_| terminal(Failure::AdmissionDenied))?;
         let (source, command) = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
-        let run = Uuid::parse_str(&checked.scope.run_id)
-            .map_err(|_| terminal(Failure::InvalidInput))?;
+        let run =
+            Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::InvalidInput))?;
         let operation = checked.operation.id.as_str();
         let authority_json: String = sqlx::query_scalar(
             "SELECT pipeline.read_google_owner_authority_v1($1,$2,$3,$4,$5)::text",
@@ -321,7 +321,9 @@ impl GoogleActivities {
         .map_err(sql_error)?;
         let authority: Authority = serde_json::from_str(&authority_json)
             .map_err(|_| terminal(Failure::AdmissionDenied))?;
-        authority.verify(invocation, source, &command).map_err(terminal)?;
+        authority
+            .verify(invocation, source, &command)
+            .map_err(terminal)?;
         let class = command.prepare().map_err(terminal)?.credential_class();
         let secret = std::env::var(credential_name(class))
             .map_err(|_| terminal(Failure::CredentialUnavailable))?;
@@ -395,20 +397,19 @@ impl GoogleActivities {
                         .map_err(|_| terminal(Failure::OutcomeUnknown))?,
                 };
                 self.verify_result(invocation, &authority, source, &result)?;
-                let bytes = serde_json::to_vec(&result)
-                    .map_err(|_| terminal(Failure::OutcomeUnknown))?;
+                let bytes =
+                    serde_json::to_vec(&result).map_err(|_| terminal(Failure::OutcomeUnknown))?;
                 let expected_sha = self.result_sha(&bytes).await?;
                 let mut confirmation = self.pool.begin().await.map_err(sql_error)?;
-                let stored: String = sqlx::query_scalar(
-                    "SELECT pipeline.confirm_google_owner_v1($1,$2,$3,$4)",
-                )
-                .bind(run)
-                .bind(&checked.execution_key)
-                .bind(permit)
-                .bind(&bytes)
-                .fetch_one(&mut *confirmation)
-                .await
-                .map_err(|_| terminal(Failure::OutcomeUnknown))?;
+                let stored: String =
+                    sqlx::query_scalar("SELECT pipeline.confirm_google_owner_v1($1,$2,$3,$4)")
+                        .bind(run)
+                        .bind(&checked.execution_key)
+                        .bind(permit)
+                        .bind(&bytes)
+                        .fetch_one(&mut *confirmation)
+                        .await
+                        .map_err(|_| terminal(Failure::OutcomeUnknown))?;
                 if stored != expected_sha {
                     return Err(terminal(Failure::OutcomeUnknown));
                 }
@@ -471,7 +472,11 @@ impl AlegriaOwnerOperationV1Workflow {
                 .build(),
         );
         Ok(ctx
-            .execute_activity(GoogleActivities::execute_google_owner_v1, invocation, options)
+            .execute_activity(
+                GoogleActivities::execute_google_owner_v1,
+                invocation,
+                options,
+            )
             .await?)
     }
 }
@@ -561,7 +566,10 @@ async fn main() -> Result<()> {
             println!("{}", export_catalog(&std::env::var("WORKER_BUILD_ID")?)?);
             return Ok(());
         }
-        ensure!(argument == "--replay-history", "unknown Google owner command");
+        ensure!(
+            argument == "--replay-history",
+            "unknown Google owner command"
+        );
         let path = args.next().context("missing History file")?;
         ensure!(args.next().is_none(), "unexpected replay argument");
         let history = WorkflowHistory::from_json(&std::fs::read(path)?)
