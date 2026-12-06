@@ -265,6 +265,7 @@ impl ObservationOwner {
                    AND p.prosecdef
                    AND has_function_privilege(current_user,p.oid,'EXECUTE')
                    AND p.oid NOT IN (
+                     'pipeline.current_session_tenant_v1()'::regprocedure,
                      'pipeline.read_site_state_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)'::regprocedure,
                      'pipeline.read_knowledge_evidence_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)'::regprocedure))",
         )

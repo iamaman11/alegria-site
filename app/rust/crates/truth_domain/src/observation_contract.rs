@@ -23,7 +23,10 @@ pub struct ObservationScopeV1 {
 
 impl ObservationScopeV1 {
     pub fn valid_for(&self, tenant: &str) -> bool {
-        identity(&self.tenant_id) && self.tenant_id == tenant && identity(&self.context_key)
+        identity(&self.tenant_id)
+            && self.tenant_id.len() <= 128
+            && self.tenant_id == tenant
+            && identity(&self.context_key)
     }
 }
 
