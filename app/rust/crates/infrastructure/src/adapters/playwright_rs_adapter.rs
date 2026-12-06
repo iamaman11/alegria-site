@@ -4,7 +4,7 @@
 pub use playwright_rs as playwright;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -501,12 +501,18 @@ async fn render_snapshot(
             .await
             .map_err(|error| diagnose("new_cdp_session", error, Failure::BrowserProtocolMismatch))?;
         let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let event_overflow = Arc::clone(&overflow);
         session.on("Fetch.requestPaused", move |params| {
             let sender = sender.clone();
+            let overflow = Arc::clone(&event_overflow);
             async move {
-                // The session callback only delivers events; the owner loop
-                // serializes all native captures and CDP acknowledgements.
-                let _ = sender.send(params).await;
+                // Never wait inside the SDK callback for queue capacity:
+                // the owner may be awaiting a CDP acknowledgement. An
+                // overloaded session fails closed instead of losing events.
+                if sender.try_send(params).is_err() {
+                    overflow.store(true, Ordering::Release);
+                }
                 Ok(())
             }
         });
@@ -525,6 +531,9 @@ async fn render_snapshot(
         let navigation = page.goto(&document.navigation_url, None);
         tokio::pin!(navigation);
         loop {
+            if overflow.load(Ordering::Acquire) {
+                return Err(Failure::BrowserProtocolMismatch);
+            }
             tokio::select! {
                 biased;
                 message = receiver.recv() => {
@@ -540,6 +549,9 @@ async fn render_snapshot(
                     break;
                 }
             }
+        }
+        if overflow.load(Ordering::Acquire) {
+            return Err(Failure::BrowserProtocolMismatch);
         }
         if !requests.served || !requests.pending.is_empty() {
             return Err(Failure::BrowserRedirectRejected);
