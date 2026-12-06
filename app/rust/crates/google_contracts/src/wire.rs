@@ -282,7 +282,10 @@ impl GoogleCommand {
                 };
                 (
                     HttpMethod::Post,
-                    endpoint(GSC, &[&input.property.provider_id()?, "searchAnalytics", "query"])?,
+                    endpoint(
+                        GSC,
+                        &[&input.property.provider_id()?, "searchAnalytics", "query"],
+                    )?,
                     body(&PerformanceBody {
                         start_date: &input.dates.start_date,
                         end_date: &input.dates.end_date,
@@ -299,7 +302,10 @@ impl GoogleCommand {
             }
             Self::InspectUrl(input) => (
                 HttpMethod::Post,
-                endpoint("https://searchconsole.googleapis.com/v1/", &["urlInspection", "index:inspect"])?,
+                endpoint(
+                    "https://searchconsole.googleapis.com/v1/",
+                    &["urlInspection", "index:inspect"],
+                )?,
                 body(&InspectionBody {
                     site_url: input.property.provider_id()?,
                     inspection_url: &input.inspection_url,
@@ -312,11 +318,23 @@ impl GoogleCommand {
                 if let Some(index) = &input.sitemap_index {
                     url.query_pairs_mut().append_pair("sitemapIndex", index);
                 }
-                (HttpMethod::Get, url, None, CredentialClass::SearchConsoleRead)
+                (
+                    HttpMethod::Get,
+                    url,
+                    None,
+                    CredentialClass::SearchConsoleRead,
+                )
             }
             Self::SubmitSitemap(input) => (
                 HttpMethod::Put,
-                endpoint(GSC, &[&input.property.provider_id()?, "sitemaps", &input.sitemap_url])?,
+                endpoint(
+                    GSC,
+                    &[
+                        &input.property.provider_id()?,
+                        "sitemaps",
+                        &input.sitemap_url,
+                    ],
+                )?,
                 None,
                 CredentialClass::SearchConsoleWrite,
             ),
@@ -331,7 +349,11 @@ impl GoogleCommand {
                         start_date: &input.dates.start_date,
                         end_date: &input.dates.end_date,
                     }],
-                    dimensions: input.dimensions.iter().map(|d| Name { name: &d.0 }).collect(),
+                    dimensions: input
+                        .dimensions
+                        .iter()
+                        .map(|d| Name { name: &d.0 })
+                        .collect(),
                     metrics: input.metrics.iter().map(|m| Name { name: &m.0 }).collect(),
                     offset: input.offset.to_string(),
                     limit: input.limit.to_string(),
@@ -340,7 +362,10 @@ impl GoogleCommand {
                 CredentialClass::AnalyticsRead,
             ),
             Self::PageSpeed(input) => {
-                let mut url = endpoint("https://www.googleapis.com/pagespeedonline/v5/", &["runPagespeed"])?;
+                let mut url = endpoint(
+                    "https://www.googleapis.com/pagespeedonline/v5/",
+                    &["runPagespeed"],
+                )?;
                 {
                     let mut query = url.query_pairs_mut();
                     query.append_pair("url", &input.url);
@@ -361,7 +386,10 @@ impl GoogleCommand {
                 };
                 (
                     HttpMethod::Post,
-                    endpoint("https://chromeuxreport.googleapis.com/v1/", &["records:queryRecord"])?,
+                    endpoint(
+                        "https://chromeuxreport.googleapis.com/v1/",
+                        &["records:queryRecord"],
+                    )?,
                     body(&CruxBody {
                         origin,
                         url,

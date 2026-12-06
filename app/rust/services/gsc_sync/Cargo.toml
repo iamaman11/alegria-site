@@ -11,3 +11,6 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 http_client = { path = "../../crates/http_client" }
+google_contracts = { path = "../../crates/google_contracts" }
+operation_protocol = { path = "../../crates/operation_protocol" }
+chrono = { workspace = true }

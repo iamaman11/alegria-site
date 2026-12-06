@@ -230,18 +230,30 @@ fn inspection(
         referring_urls: value.referring_urls,
         sitemaps: value.sitemap,
     });
-    let mobile_usability = result.mobile_usability_result.map(|value| InspectionVerdictV1 {
-        verdict: value.verdict,
-        issues: value.issues.into_iter().map(|issue| issue.issue_type).collect(),
-    });
+    let mobile_usability = result
+        .mobile_usability_result
+        .map(|value| InspectionVerdictV1 {
+            verdict: value.verdict,
+            issues: value
+                .issues
+                .into_iter()
+                .map(|issue| issue.issue_type)
+                .collect(),
+        });
     let rich_results = result.rich_results_result.map(|value| InspectionVerdictV1 {
         verdict: value.verdict,
-        issues: value.detected_items.into_iter().flat_map(|group| {
-            group.items.into_iter().flat_map(move |item| {
-                let kind = group.result_type.clone();
-                item.issues.into_iter().map(move |issue| format!("{kind}: {}", issue.message))
+        issues: value
+            .detected_items
+            .into_iter()
+            .flat_map(|group| {
+                group.items.into_iter().flat_map(move |item| {
+                    let kind = group.result_type.clone();
+                    item.issues
+                        .into_iter()
+                        .map(move |issue| format!("{kind}: {}", issue.message))
+                })
             })
-        }).collect(),
+            .collect(),
     });
     Ok(GoogleResult::InspectUrl(InspectUrlObservationV1 {
         request,
@@ -381,8 +393,16 @@ fn analytics(
     bytes: &[u8],
 ) -> Result<GoogleResult, Failure> {
     let wire: AnalyticsResponse = parse(bytes)?;
-    if !wire.dimension_headers.iter().map(|h| &h.name).eq(request.dimensions.iter().map(|d| &d.0))
-        || !wire.metric_headers.iter().map(|h| &h.name).eq(request.metrics.iter().map(|m| &m.0))
+    if !wire
+        .dimension_headers
+        .iter()
+        .map(|h| &h.name)
+        .eq(request.dimensions.iter().map(|d| &d.0))
+        || !wire
+            .metric_headers
+            .iter()
+            .map(|h| &h.name)
+            .eq(request.metrics.iter().map(|m| &m.0))
         || wire.rows.len() > request.limit as usize
         || (!wire.rows.is_empty()
             && request.offset.saturating_add(wire.rows.len() as u64) > wire.row_count)
@@ -393,19 +413,30 @@ fn analytics(
     for row in wire.rows {
         if row.dimension_values.len() != request.dimensions.len()
             || row.metric_values.len() != request.metrics.len()
-            || row.metric_values.iter().any(|cell| {
-                !cell.value.parse::<f64>().is_ok_and(f64::is_finite)
-            })
+            || row
+                .metric_values
+                .iter()
+                .any(|cell| !cell.value.parse::<f64>().is_ok_and(f64::is_finite))
         {
             return Err(Failure::InvalidResponse);
         }
         rows.push(AnalyticsRowV1 {
-            dimensions: row.dimension_values.into_iter().map(|cell| cell.value).collect(),
-            metrics: row.metric_values.into_iter().map(|cell| cell.value).collect(),
+            dimensions: row
+                .dimension_values
+                .into_iter()
+                .map(|cell| cell.value)
+                .collect(),
+            metrics: row
+                .metric_values
+                .into_iter()
+                .map(|cell| cell.value)
+                .collect(),
         });
     }
     let metadata = wire.metadata;
-    let sampled = metadata.as_ref().and_then(|value| value.sampling_metadatas.as_ref())
+    let sampled = metadata
+        .as_ref()
+        .and_then(|value| value.sampling_metadatas.as_ref())
         .map(|samples| -> Result<bool, Failure> {
             let mut sampled = false;
             for sample in samples {
@@ -417,24 +448,40 @@ fn analytics(
                 sampled |= read < total;
             }
             Ok(sampled)
-        }).transpose()?;
-    Ok(GoogleResult::AnalyticsReport(AnalyticsReportObservationV1 {
-        request,
-        evidence,
-        dimension_headers: wire.dimension_headers.into_iter()
-            .map(|header| AnalyticsDimensionV1(header.name)).collect(),
-        metric_headers: wire.metric_headers.into_iter().map(|header| AnalyticsMetricHeaderV1 {
-            name: AnalyticsMetricV1(header.name),
-            metric_type: header.metric_type,
-        }).collect(),
-        rows,
-        row_count: wire.row_count,
-        subject_to_thresholding: metadata.as_ref().and_then(|value| value.subject_to_thresholding),
-        data_loss_from_other_row: metadata.as_ref().and_then(|value| value.data_loss_from_other_row),
-        sampled,
-        currency_code: metadata.as_ref().and_then(|value| value.currency_code.clone()),
-        time_zone: metadata.and_then(|value| value.time_zone),
-    }))
+        })
+        .transpose()?;
+    Ok(GoogleResult::AnalyticsReport(
+        AnalyticsReportObservationV1 {
+            request,
+            evidence,
+            dimension_headers: wire
+                .dimension_headers
+                .into_iter()
+                .map(|header| AnalyticsDimensionV1(header.name))
+                .collect(),
+            metric_headers: wire
+                .metric_headers
+                .into_iter()
+                .map(|header| AnalyticsMetricHeaderV1 {
+                    name: AnalyticsMetricV1(header.name),
+                    metric_type: header.metric_type,
+                })
+                .collect(),
+            rows,
+            row_count: wire.row_count,
+            subject_to_thresholding: metadata
+                .as_ref()
+                .and_then(|value| value.subject_to_thresholding),
+            data_loss_from_other_row: metadata
+                .as_ref()
+                .and_then(|value| value.data_loss_from_other_row),
+            sampled,
+            currency_code: metadata
+                .as_ref()
+                .and_then(|value| value.currency_code.clone()),
+            time_zone: metadata.and_then(|value| value.time_zone),
+        },
+    ))
 }
 
 #[derive(Deserialize)]
@@ -487,7 +534,11 @@ fn pagespeed(
     bytes: &[u8],
 ) -> Result<GoogleResult, Failure> {
     let wire = parse::<PageSpeedEnvelope>(bytes)?.lighthouse_result;
-    if wire.runtime_error.as_ref().is_some_and(|error| error.code != "NO_ERROR") {
+    if wire
+        .runtime_error
+        .as_ref()
+        .is_some_and(|error| error.code != "NO_ERROR")
+    {
         return Err(Failure::ProviderRejected);
     }
     if !same_url(&wire.requested_url, &request.url)
@@ -499,16 +550,25 @@ fn pagespeed(
     }
     let mut categories = Vec::new();
     for item in &request.categories {
-        let value = wire.categories.get(category(*item)).ok_or(Failure::InvalidResponse)?;
+        let value = wire
+            .categories
+            .get(category(*item))
+            .ok_or(Failure::InvalidResponse)?;
         if !score(value.score) {
             return Err(Failure::InvalidResponse);
         }
-        categories.push(LighthouseCategoryScoreV1 { category: *item, score: value.score });
+        categories.push(LighthouseCategoryScoreV1 {
+            category: *item,
+            score: value.score,
+        });
     }
     let mut audits = Vec::new();
     for (id, value) in wire.audits {
-        if value.id != id || !score(value.score)
-            || value.numeric_value.is_some_and(|number| !number.is_finite())
+        if value.id != id
+            || !score(value.score)
+            || value
+                .numeric_value
+                .is_some_and(|number| !number.is_finite())
         {
             return Err(Failure::InvalidResponse);
         }
@@ -596,7 +656,13 @@ impl MetricNumber {
     fn exact(self) -> Result<String, Failure> {
         match self {
             Self::Integer(value) => Ok(value.to_string()),
-            Self::Decimal(value) if value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => Ok(value),
+            Self::Decimal(value)
+                if value
+                    .parse::<f64>()
+                    .is_ok_and(|n| n.is_finite() && n >= 0.0) =>
+            {
+                Ok(value)
+            }
             _ => Err(Failure::InvalidResponse),
         }
     }
@@ -634,18 +700,19 @@ fn crux(
     let observed_target = match (&request.target, key.url, key.origin) {
         (CruxTargetV1::Url { url }, Some(observed), None) => {
             if !same_url(url, &observed)
-                && !wire.url_normalization_details.as_ref().is_some_and(|details| {
-                    same_url(url, &details.original_url)
-                        && same_url(&observed, &details.normalized_url)
-                })
+                && !wire
+                    .url_normalization_details
+                    .as_ref()
+                    .is_some_and(|details| {
+                        same_url(url, &details.original_url)
+                            && same_url(&observed, &details.normalized_url)
+                    })
             {
                 return Err(Failure::InvalidResponse);
             }
             CruxTargetV1::Url { url: observed }
         }
-        (CruxTargetV1::Origin { origin }, None, Some(observed))
-            if same_url(origin, &observed) =>
-        {
+        (CruxTargetV1::Origin { origin }, None, Some(observed)) if same_url(origin, &observed) => {
             CruxTargetV1::Origin { origin: observed }
         }
         _ => return Err(Failure::InvalidResponse),
@@ -654,7 +721,9 @@ fn crux(
         start_date: wire.record.collection_period.first_date.format()?,
         end_date: wire.record.collection_period.last_date.format()?,
     };
-    collection_period.validate().map_err(|_| Failure::InvalidResponse)?;
+    collection_period
+        .validate()
+        .map_err(|_| Failure::InvalidResponse)?;
     let mut metrics = Vec::new();
     let mut returned = wire.record.metrics;
     for metric in &request.metrics {
@@ -673,8 +742,16 @@ fn crux(
                 density: bin.density,
             });
         }
-        let p75 = value.percentiles.and_then(|p| p.p75).map(MetricNumber::exact).transpose()?;
-        metrics.push(CruxMetricObservationV1 { metric: *metric, p75, histogram });
+        let p75 = value
+            .percentiles
+            .and_then(|p| p.p75)
+            .map(MetricNumber::exact)
+            .transpose()?;
+        metrics.push(CruxMetricObservationV1 {
+            metric: *metric,
+            p75,
+            histogram,
+        });
     }
     if !returned.is_empty() || metrics.is_empty() {
         return Err(Failure::InvalidResponse);
@@ -748,7 +825,11 @@ mod tests {
 
     const WHEN: &str = "2026-12-07T00:00:00Z";
 
-    fn decode_fixture(command: GoogleCommand, status: u16, bytes: &[u8]) -> Result<GoogleResult, Failure> {
+    fn decode_fixture(
+        command: GoogleCommand,
+        status: u16,
+        bytes: &[u8],
+    ) -> Result<GoogleResult, Failure> {
         decode_response(
             &command.contract().reference,
             &command.canonical_input().unwrap(),
@@ -762,28 +843,45 @@ mod tests {
     #[test]
     fn empty_successful_sitemap_put_is_not_an_indexing_observation() {
         let command = GoogleCommand::SubmitSitemap(SubmitSitemapRequestV1 {
-            property: SearchPropertyV1::Domain { domain: "example.org".into() },
+            property: SearchPropertyV1::Domain {
+                domain: "example.org".into(),
+            },
             sitemap_url: "https://example.org/sitemap.xml".into(),
         });
         let result = decode_fixture(command.clone(), 204, b"").unwrap();
-        let GoogleResult::SubmitSitemap(receipt) = result else { panic!("wrong result"); };
+        let GoogleResult::SubmitSitemap(receipt) = result else {
+            panic!("wrong result");
+        };
         assert_eq!(receipt.evidence.http_status, 204);
-        assert!(matches!(decode_fixture(command.clone(), 200, b"{}"), Err(Failure::InvalidResponse)));
-        assert!(matches!(decode_fixture(command, 429, b"{}"), Err(Failure::QuotaExceeded)));
+        assert!(matches!(
+            decode_fixture(command.clone(), 200, b"{}"),
+            Err(Failure::InvalidResponse)
+        ));
+        assert!(matches!(
+            decode_fixture(command, 429, b"{}"),
+            Err(Failure::QuotaExceeded)
+        ));
     }
 
     #[test]
     fn crux_no_data_is_not_zero_and_precision_is_retained() {
         let command = GoogleCommand::Crux(CruxRequestV1 {
-            target: CruxTargetV1::Origin { origin: "https://example.org".into() },
+            target: CruxTargetV1::Origin {
+                origin: "https://example.org".into(),
+            },
             form_factor: None,
             metrics: BTreeSet::from([CruxMetricV1::CumulativeLayoutShift]),
         });
         let raw = br#"{"record":{"key":{"origin":"https://example.org"},"collectionPeriod":{"firstDate":{"year":2026,"month":10,"day":1},"lastDate":{"year":2026,"month":10,"day":28}},"metrics":{"cumulative_layout_shift":{"percentiles":{"p75":"0.0420"},"histogram":[{"start":"0.00","end":"0.10","density":0.9},{"start":"0.10","density":0.1}]}}}}"#;
         let result = decode_fixture(command.clone(), 200, raw).unwrap();
-        let GoogleResult::Crux(value) = result else { panic!("wrong result"); };
+        let GoogleResult::Crux(value) = result else {
+            panic!("wrong result");
+        };
         assert_eq!(value.metrics[0].p75.as_deref(), Some("0.0420"));
         assert_eq!(value.evidence.source, ProviderSourceV1::FixtureOnly);
-        assert!(matches!(decode_fixture(command, 404, b"{}"), Err(Failure::NoData)));
+        assert!(matches!(
+            decode_fixture(command, 404, b"{}"),
+            Err(Failure::NoData)
+        ));
     }
 }

@@ -1740,8 +1740,11 @@ name = "gsc_sync"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
+ "google_contracts",
  "http_client",
  "oauth2",
+ "operation_protocol",
  "serde_json",
  "tokio",
  "tracing",
