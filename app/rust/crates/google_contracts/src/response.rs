@@ -852,7 +852,7 @@ mod tests {
         )
     }
 
-fn property() -> SearchPropertyV1 {
+    fn property() -> SearchPropertyV1 {
         SearchPropertyV1::Domain {
             domain: "example.org".into(),
         }
@@ -863,6 +863,14 @@ fn property() -> SearchPropertyV1 {
             start_date: "2026-10-01".into(),
             end_date: "2026-10-28".into(),
         }
+    }
+
+    #[test]
+    fn request_dto_cannot_accept_credentials_or_arbitrary_endpoint() {
+        let input = r#"{"property":{"kind":"domain","domain":"example.org"},"sitemap_url":"https://example.org/sitemap.xml","access_token":"forged"}"#;
+        assert!(serde_json::from_str::<SubmitSitemapRequestV1>(input).is_err());
+        let input = r#"{"url":"https://example.org/","strategy":"mobile","categories":["performance"],"locale":null,"endpoint":"https://evil.test"}"#;
+        assert!(serde_json::from_str::<PageSpeedRequestV1>(input).is_err());
     }
 
     #[test]

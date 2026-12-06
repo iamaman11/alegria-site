@@ -790,12 +790,4 @@ mod tests {
         }
         assert_eq!(candidate_schemas().unwrap().len(), 7);
     }
-
-    #[test]
-    fn request_dto_cannot_accept_credentials_or_arbitrary_endpoint() {
-        let input = r#"{"property":{"kind":"domain","domain":"example.org"},"sitemap_url":"https://example.org/sitemap.xml","access_token":"forged"}"#;
-        assert!(serde_json::from_str::<SubmitSitemapRequestV1>(input).is_err());
-        let input = r#"{"url":"https://example.org/","strategy":"mobile","categories":["performance"],"locale":null,"endpoint":"https://evil.test"}"#;
-        assert!(serde_json::from_str::<PageSpeedRequestV1>(input).is_err());
-    }
 }
