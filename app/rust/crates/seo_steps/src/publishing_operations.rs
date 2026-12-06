@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use editorial_core::cms_review_contracts::{CmsApprovedRevisionV1, CmsRevisionIdentityV1};
+pub use editorial_core::media_asset;
 pub use editorial_core::operation_owner_schema_json::{
     prepare_publishing_effect, prepare_publishing_effect_invocation,
     prepare_publishing_materialization, publishing_candidate_hash, publishing_effect_contracts,

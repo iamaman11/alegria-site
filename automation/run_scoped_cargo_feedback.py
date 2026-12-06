@@ -130,12 +130,12 @@ GATE_A_EVIDENCE_KINDS = frozenset({
 # The existing native test suites each run a distinct set of positive and
 # negative fixtures. Count the paired observations, not the number of Rust
 # test functions or a successful group marker. The SEO suite additionally
-# exercises one internal helper that is intentionally outside the 55 actions.
+# exercises one internal helper that is intentionally outside the canonical action matrix.
 GATE_A_PURE_SUITE_COUNTS = {
     "acquisition_native_v2": 4,
     "semantic_pure_native_v2": 8,
     "truth_native_v2": 6,
-    "seo_steps_native_v2": 16,
+    "seo_steps_native_v2": 17,
 }
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
 

@@ -39,7 +39,7 @@ async fn materialize_current_native_candidate_in_tx(
     materialize_publishing_candidate(root, candidate)
 }
 
-/// The five publication_runtime operations use the existing renderer,
+/// The publication_runtime operations use the existing renderer,
 /// immutable storage and Cloudflare delivery adapter. The PostgreSQL-owned
 /// admission operation is deliberately rejected at this entry.
 #[cfg(unix)]
@@ -59,6 +59,33 @@ pub async fn execute_native_publication_runtime(
     };
     publication_origin(origin).map_err(|_| F::InvalidInput)?;
     match prepared {
+        P::InspectMedia(input) => {
+            let root = root.to_path_buf();
+            let tenant = tenant.to_owned();
+            let context = context.to_owned();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::adapters::media_asset_adapter::inspect(&root, &tenant, &context, &input.source)
+            })
+            .await
+            .map_err(|_| F::StorageUnavailable)??;
+            Ok(O::MediaInspection(Box::new(result)))
+        }
+        P::MaterializeMedia(input) => {
+            let root = root.to_path_buf();
+            let tenant = tenant.to_owned();
+            let context = context.to_owned();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::adapters::media_asset_adapter::materialize(
+                    &root,
+                    &tenant,
+                    &context,
+                    &input.source,
+                )
+            })
+            .await
+            .map_err(|_| F::StorageUnavailable)??;
+            Ok(O::MediaManifest(Box::new(result)))
+        }
         P::Render(approved) => {
             let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
             let candidate = static_site_builder_adapter::render_native_publishing_candidate_in_tx(

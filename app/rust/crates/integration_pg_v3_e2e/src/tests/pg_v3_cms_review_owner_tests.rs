@@ -32,6 +32,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         RollbackPublishingRelease, DeliveryReceiptV1, ReleaseVerificationV1,
         VerifiedReleaseV1, PublicFileObservationV1,
     };
+    use editorial_core::media_asset::{InspectMediaAsset,MaterializeMediaAsset,MediaContentV1,MediaDimensionsV1,MediaFormatV1,MediaInspectRequestV1,MediaInspectionV1,MediaManifestV1,MediaMaterializeRequestV1,MediaSourceV1};
     use editorial_core::operation_owner_schema_json::{publishing_effect_contracts,publishing_effect_owner_schemas};
     use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
     use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::OpenOptionsExt};
@@ -73,7 +74,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     assert!(publishing_export.status.success(),"Publishing catalog export failed: {}",String::from_utf8_lossy(&publishing_export.stderr));
     let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
     let publishing_entries=publishing_document["entries"].as_array().unwrap();
-    assert_eq!(publishing_entries.len(),6);
+    assert_eq!(publishing_entries.len(),8);
     let publishing_schemas=publishing_effect_owner_schemas().unwrap();
     for contract in publishing_effect_contracts() {
         let entry=publishing_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
@@ -115,6 +116,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
         include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
         include_str!("../../../../../db/migrations/20261204_0016_native_publishing_owner.sql"),
+        include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
+        include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
+        include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -122,7 +126,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     // issued restricted owner Start. Missing real History/grant stays denied.
     for operation in ["publishing.render_candidate", "publishing.artifact.materialize",
         "publishing.release.check", "publishing.release.deliver", "publishing.release.verify",
-        "publishing.release.rollback"] {
+        "publishing.release.rollback","media.asset.inspect","media.asset.materialize"] {
         assert!(sqlx::query_scalar::<_,serde_json::Value>(
             "SELECT pipeline.require_publishing_start_v1($1,$2,$3,$4,$5)")
             .bind(Uuid::new_v4()).bind("unattested-parent").bind(b"{}".as_slice())
@@ -340,8 +344,13 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     // Child. Earlier outputs are simply caller-supplied typed data here.
     // Exercise the real admitted delivery before deliberately changing the
     // canonical CMS revision in case 9. No provider configuration is present.
-    for case in (0..9).chain(std::iter::once(16)).chain(9..16) {
-        let granted = !matches!(case,7|11|13|15);
+    let media_bytes=vec![137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,96,96,96,0,0,0,4,0,1,246,23,56,85,0,0,0,0,73,69,78,68,174,66,96,130];
+    let media_source=MediaSourceV1{content_hash:owner_content_hash(&media_bytes),byte_length:media_bytes.len() as u64,content:MediaContentV1::Inline{bytes:media_bytes.clone()}};
+    let denied_bytes=b"ungranted media".to_vec();
+    let denied_media=MediaSourceV1{content_hash:owner_content_hash(&denied_bytes),byte_length:denied_bytes.len() as u64,content:MediaContentV1::Inline{bytes:denied_bytes}};
+    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..20) {
+        let granted = !matches!(case,7|11|13|15|19);
+        let succeeds = case<6 || matches!(case,17|18);
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
             0=>(RequestCmsReview::contract(),BTreeMap::from([
                 ("revision".into(),revision_bytes.clone()),
@@ -438,6 +447,29 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     ]))
                 }
             },
+            17=>(InspectMediaAsset::contract(),BTreeMap::from([
+                ("input".into(),serde_json::to_vec(&MediaInspectRequestV1{source:media_source.clone()}).unwrap()),
+            ])),
+            18=>{
+                use std::os::unix::fs::DirBuilderExt;
+                let inbox=files.release_root.join("media-inbox-v1");
+                let tenant_dir=inbox.join(owner_content_hash(tenant.as_bytes()));
+                let context_dir=tenant_dir.join(owner_content_hash(context.as_bytes()));
+                for directory in [&inbox,&tenant_dir,&context_dir] {
+                    fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+                }
+                fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+                    .open(context_dir.join(format!("{}.source",media_source.content_hash)))
+                    .unwrap().write_all(&media_bytes).unwrap();
+                let mut source=media_source.clone();
+                source.content=MediaContentV1::Staged;
+                (MaterializeMediaAsset::contract(),BTreeMap::from([
+                    ("input".into(),serde_json::to_vec(&MediaMaterializeRequestV1{source}).unwrap()),
+                ]))
+            },
+            19=>(MaterializeMediaAsset::contract(),BTreeMap::from([
+                ("input".into(),serde_json::to_vec(&MediaMaterializeRequestV1{source:denied_media.clone()}).unwrap()),
+            ])),
             _=>{
                 let mut receipt=decision.clone().unwrap();
                 if case==6 {receipt.checked.decision.reason="forged".into();}
@@ -562,7 +594,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(children.len(),2,"each independent CMS operation needs ValidateOnly and Child");
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
-        let publishing=contract.reference.id.as_str().starts_with("publishing.");
+        let publishing=contract.owner.as_str()=="publication_runtime" || contract.reference.id.as_str().starts_with("publishing.");
         assert_eq!(scheduled_temporal_activities(&history),vec![if publishing {
             "execute_publishing_owner_v1".to_string()
         } else { "execute_cms_review_owner_v1".to_string() }]);
@@ -575,11 +607,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 "real admitted delivery must report the typed transport failure");
         }
         let mut replay_histories=vec![history];
-        if case<6 || publishing {
+        if succeeds || publishing {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
             replay_histories.insert(0,validation_history);
         }
-        if case<6 {
+        if succeeds {
             let output:OperationDagReceiptV1=result.expect("native CMS operation").to_value(&PayloadConverter::serde_json());
             assert_eq!(output.order,vec!["one_step".into()]);
             let artifact=&output.artifacts[&"result".into()];
@@ -643,6 +675,21 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert_eq!(stored,serde_json::to_value(&value).unwrap());
                     admission=Some(value);
                 },
+                17=>{
+                    let value:MediaInspectionV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.content_hash,media_source.content_hash);
+                    assert_eq!(value.format,MediaFormatV1::Png);
+                    assert_eq!(value.dimensions,Some(MediaDimensionsV1{width:1,height:1}));
+                    assert!(!files.release_root.join("media-assets-v1").exists());
+                    eprintln!("CI_TEMPORAL_MEDIA_INSPECT=PASS");
+                },
+                18=>{
+                    let value:MediaManifestV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.inspection.content_hash,media_source.content_hash);
+                    assert_eq!(fs::read(files.release_root.join(&value.storage_key)).unwrap(),media_bytes);
+                    assert!(!files.release_root.join("public").exists());
+                    eprintln!("CI_TEMPORAL_MEDIA_MATERIALIZE=PASS");
+                },
                 _=>unreachable!(),
             }
             gate_a_pg_child_readback(&client, &contract.reference, &output).await;
@@ -661,13 +708,20 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if publishing {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-            assert_eq!(count,if case<6 {1} else {0});
-            if case>=10 {
+            assert_eq!(count,if succeeds {1} else {0});
+            if (10..17).contains(&case) || case==19 {
                 // A granted run must reach the durable owner attempt.
                 // An ungranted run must never obtain an effect permit.
                 let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
                     .bind(run_id).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(attempts,if granted {1} else {0});
+                if case==19 {
+                    let forbidden=files.release_root.join("media-assets-v1")
+                        .join(owner_content_hash(tenant.as_bytes())).join(owner_content_hash(context.as_bytes()))
+                        .join(format!("{}.bin",denied_media.content_hash));
+                    assert!(!forbidden.exists());
+                    eprintln!("CI_TEMPORAL_MEDIA_UNGRANTED_WRITE_DENIED=PASS");
+                }
                 assert!(!files.release_root.join("public").exists());
                 if case==16 {
                     // A missing backend must not materialize a release or
@@ -700,16 +754,16 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             "CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"
         } else { "CI_TEMPORAL_PG_OWNER_REPLAY=PASS" }));
         }
-        if case<6 || publishing {
+        if succeeds || publishing {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
         }
-        if case<6 && publishing {
+        if succeeds && publishing {
             gate_a_pg_evidence(&contract.reference,"sql_receipt_readback_and_execution_replay");
         }
         if case==16 {
             gate_a_pg_evidence(&contract.reference,"admitted_delivery_unavailable_no_external_attempt_both_replays");
         }
-        gate_a_pg_evidence(&contract.reference, if case<6 {
+        gate_a_pg_evidence(&contract.reference, if succeeds {
             "execution_replay_after_typed_fixture_checks"
         } else {
             "native_effect_refused_execution_replay"
@@ -730,7 +784,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             (SELECT count(*) FROM pipeline.publishing_release_admissions_v1),
             (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(publishing_counts,(3,1,0));
+    assert_eq!(publishing_counts,(5,1,0));
     assert!(sqlx::query("SELECT * FROM pipeline.publishing_owner_results_v1").fetch_all(&pool_for(publishing_writer)).await.is_err());
     eprintln!("CI_TEMPORAL_PUBLISHING_EXTERNAL_EFFECTS_FORGED_OR_UNGRANTED_DENIED=PASS");
     eprintln!("CI_TEMPORAL_PUBLISHING_INDEPENDENT_RENDER_MATERIALIZE_CHECK=PASS");

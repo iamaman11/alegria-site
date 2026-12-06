@@ -403,7 +403,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_exact_routes_keep_the_two_owner_queues_separate() {
+    fn exact_routes_keep_the_two_owner_queues_separate() {
         let build = "a".repeat(40);
         let document = export_catalog(&build).unwrap();
         let contracts = publishing_effect_contracts();
@@ -419,7 +419,7 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            5
+            7
         );
         for contract in contracts {
             assert!(document.contains(contract.reference.id.as_str()));

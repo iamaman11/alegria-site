@@ -1,6 +1,7 @@
 pub mod cms_publish_step;
 pub mod cms_review_wire;
 pub mod content_contract_validate_step;
+pub mod design_spec;
 pub mod draft_assemble_step;
 pub mod draft_normalize_step;
 pub mod draft_qa_step;

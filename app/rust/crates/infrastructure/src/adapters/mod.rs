@@ -5,6 +5,8 @@ pub mod editorial_llm_adapter;
 pub mod expert_extraction_core;
 pub mod hyper_adapter;
 pub mod manual_llm_queue;
+#[cfg(unix)]
+mod media_asset_adapter;
 pub mod playwright_rs_adapter;
 pub mod proto_runtime_payload_store;
 #[cfg(unix)]

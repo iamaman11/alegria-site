@@ -588,8 +588,12 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 12] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 13] {
         [
+            (
+                seo_steps::design_spec::ValidateDesignSiteSpec::contract().reference,
+                br#"{"site_key":"site","revision":"design-1","breakpoints":[{"key":"base","min_width_px":0,"columns":1}],"text_styles":[{"key":"body","font_family":"system-ui","font_size_px":16,"font_weight":400,"foreground":{"red":0,"green":0,"blue":0},"background":{"red":255,"green":255,"blue":255}}],"templates":[{"key":"article","text_style_keys":["body"]}]}"#,
+            ),
             (
                 ExtractProceduralRules::contract().reference,
                 br#"{"section_id":"section-1","raw_text":"Visa fee EUR 25","mentions":[]}"#,

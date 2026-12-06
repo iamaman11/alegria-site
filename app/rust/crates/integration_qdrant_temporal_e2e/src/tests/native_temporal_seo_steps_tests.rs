@@ -141,7 +141,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 16);
+    assert_eq!(schemas.len(), 17);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -227,6 +227,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ("change".into(), serde_json::to_vec(&change).unwrap()),
         ("lineage".into(), serde_json::to_vec(lineage).unwrap()),
     ]);
+    use seo_steps::design_spec::{DesignSpecAssessmentV1, DesignSpecStatusV1, ValidateDesignSiteSpec};
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -291,6 +292,11 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_ports_case(
             DetectPublishingRebuildImpact::contract(), rebuild_ports(&lineage), &build_id,
+        ),
+        seo_steps_native_v2_case(
+            ValidateDesignSiteSpec::contract(),
+            br#"{"site_key":"site","revision":"design-1","breakpoints":[{"key":"base","min_width_px":0,"columns":1}],"text_styles":[{"key":"body","font_family":"system-ui","font_size_px":16,"font_weight":400,"foreground":{"red":0,"green":0,"blue":0},"background":{"red":255,"green":255,"blue":255}}],"templates":[{"key":"article","text_style_keys":["body"]}]}"#.to_vec(),
+            &build_id,
         ),
     ];
     let entries = cases.iter()
@@ -480,6 +486,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.impacts[0].priority, 1);
                 assert_eq!(output.evidence_basis, EditorialContractEvidenceV1::CallerSupplied);
                 eprintln!("CI_TEMPORAL_PUBLISHING_REBUILD_IMPACT_INDEPENDENT=PASS");
+            },
+            16 => {
+                let output: DesignSpecAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.status, DesignSpecStatusV1::Consistent);
+                assert_eq!(output.revision, "design-1");
+                assert!(output.contrast[0].passes);
+                assert!(output.issues.is_empty());
             },
             _ => unreachable!(),
         }
@@ -687,6 +700,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         (AssessEditorialPageAdmissibility::contract(), b"null".as_slice()),
         (AssembleEditorialDraft::contract(), b"null".as_slice()),
         (NormalizeEditorialDraft::contract(), b"null".as_slice()),
+        (ValidateDesignSiteSpec::contract(), b"null".as_slice()),
     ].into_iter().map(|(contract,payload)| seo_steps_native_v2_case(contract,payload.to_vec(),&build_id))
         .collect::<Vec<_>>();
     let mut invalid_reconcile = reconcile_input.clone();
