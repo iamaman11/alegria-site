@@ -2407,17 +2407,27 @@ jobs:
             printf '#include <tunables/global>\n'
             for executable in "${browsers[@]}"; do
               test "$(stat -c '%u' "$executable")" = 0
-              printf 'profile "%s" flags=(default_allow) {\n  userns,\n  audit deny network inet,\n  audit deny network inet6,\n  audit deny network packet,\n}\n' "$executable"
+              # Explicit enforce: default_allow was reported unconfined on
+              # the runner. Preserve ordinary browser file/IPC operations
+              # and Chromium's userns sandbox; no unconfined exec or profile
+              # transition is granted. This probes direct socket confinement,
+              # not a complete filesystem/IPC security policy.
+              printf 'profile "%s" flags=(enforce) {\n' "$executable"
+              printf '  /** mrwklix,\n  / r,\n  capability,\n  signal,\n  ptrace,\n  mount,\n  umount,\n  pivot_root,\n  userns,\n  network unix,\n  network netlink,\n  unix,\n'
+              printf '  audit deny network inet,\n  audit deny network inet6,\n  audit deny network packet,\n}\n'
             done
           } > "$profile"
           sudo apparmor_parser -r "$profile"
           for executable in "${browsers[@]}"; do
-            aa-exec -p "$executable" -- python3 - <<'PY'
+            aa-exec -p "$executable" -- python3 - "$executable" <<'PY'
           import errno
           import socket
+          import sys
           from pathlib import Path
           label = Path('/proc/self/attr/current').read_text().strip()
+          print(f'CI_BROWSER_OS_PROFILE={label}', flush=True)
           assert label.endswith(' (enforce)'), label
+          assert sys.argv[1] in label.removesuffix(' (enforce)').split('//&'), label
           for family in (socket.AF_INET, socket.AF_INET6):
               for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
                   try:

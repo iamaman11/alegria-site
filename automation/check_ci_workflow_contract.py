@@ -828,8 +828,13 @@ def check() -> None:
     assert "sudo chown -R root:root /opt/alegria-ci-chromium" in browser_provision
     assert "sudo chmod -R go-w /opt/alegria-ci-chromium" in browser_provision
     assert "sudo apparmor_parser -r" in browser_provision
-    assert "flags=(default_allow)" in browser_provision and "userns," in browser_provision
+    assert "flags=(enforce)" in browser_provision and "userns," in browser_provision
+    assert "flags=(default_allow)" not in browser_provision
     assert "flags=(unconfined)" not in browser_provision
+    assert "network unix," in browser_provision and "network netlink," in browser_provision
+    assert "/** mrwklix," in browser_provision
+    assert "CI_BROWSER_OS_PROFILE=" in browser_provision
+    assert "assert sys.argv[1] in label.removesuffix" in browser_provision
     for family in ("inet", "inet6", "packet"):
         assert f"audit deny network {family}," in browser_provision
     assert "CI_BROWSER_OS_IP_SOCKET_DENIAL=PASS" in browser_provision
