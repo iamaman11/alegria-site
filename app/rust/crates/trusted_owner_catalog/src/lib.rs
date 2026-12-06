@@ -954,7 +954,9 @@ mod tests {
         assert!(decode_trusted_catalog(&bytes).is_ok());
         bytes.push(b' ');
         let error = decode_trusted_catalog(&bytes).err().unwrap();
-        assert!(error.to_string().contains("owner catalog exceeds the size limit"));
+        assert!(error
+            .to_string()
+            .contains("owner catalog exceeds the size limit"));
     }
 
     #[test]

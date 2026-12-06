@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+pub mod demand;
+
 pub const OPERATION_ID: &str = "dataforseo.google_organic.search";
 pub const OPERATION_REVISION: u32 = 1;
 pub const OWNER_ID: &str = "dataforseo";
@@ -289,6 +291,23 @@ impl Operation for DataForSeoGoogleOrganicSearchV1 {
 pub fn dataforseo_owner_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
+    owner_schema_v3::<DataForSeoGoogleOrganicSearchV1>(
+        INPUT_PORT,
+        OUTPUT_PORT,
+        "dataforseo.google_organic.failure",
+    )
+}
+
+fn owner_schema_v3<O: Operation>(
+    input_port: &str,
+    output_port: &str,
+    failure_id: &str,
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+where
+    O::Input: schemars::JsonSchema,
+    O::Output: schemars::JsonSchema,
+    O::Failure: schemars::JsonSchema,
+{
     use operation_protocol::{
         OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3,
         OwnerSchemaErrorV3, PlanError, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
@@ -317,9 +336,9 @@ pub fn dataforseo_owner_schema_v3(
         })
     }
 
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
-    let input = PortId::from(INPUT_PORT);
-    let output = PortId::from(OUTPUT_PORT);
+    let contract = O::contract();
+    let input = PortId::from(input_port);
+    let output = PortId::from(output_port);
     OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
         operation: contract.reference.clone(),
@@ -327,15 +346,15 @@ pub fn dataforseo_owner_schema_v3(
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<DataForSeoGoogleOrganicSearchInputV1>(&contract.inputs[&input], true)?,
+            descriptor::<O::Input>(&contract.inputs[&input], true)?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<DataForSeoGoogleOrganicSearchOutputV1>(&contract.outputs[&output], false)?,
+            descriptor::<O::Output>(&contract.outputs[&output], false)?,
         )]),
-        failure: descriptor::<DataForSeoContractError>(
+        failure: descriptor::<O::Failure>(
             &ArtifactSchema {
-                id: ArtifactTypeId::from("dataforseo.google_organic.failure"),
+                id: ArtifactTypeId::from(failure_id),
                 revision: 1,
             },
             false,

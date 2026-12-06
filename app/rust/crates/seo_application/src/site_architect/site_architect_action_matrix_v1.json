@@ -80,6 +80,8 @@
     {"id": "KN-03", "decision": "KEEP", "operations": ["knowledge.evidence.query@1"]}
   ],
   "declared_rust_contracts": {
+    "dataforseo.keyword_ideas.discover@1": "app/rust/crates/dataforseo_contracts/src/demand.rs",
+    "dataforseo.keyword_metrics.query@1": "app/rust/crates/dataforseo_contracts/src/demand.rs",
     "acquisition.classify_source_page@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.evaluate_dom_blocks@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.html.section@1": "app/rust/crates/acquisition/src/operations.rs",
@@ -137,8 +139,6 @@
     "publishing.rebuild_impact.detect@1": "app/rust/crates/seo_steps/src/publishing_operations.rs"
   },
   "proposed_ports": {
-    "dataforseo.keyword_ideas.discover@1": {"inputs": {"input": {"id": "dataforseo.keyword_ideas.request", "revision": 1}}, "outputs": {"output": {"id": "dataforseo.keyword_ideas.evidence", "revision": 1}}},
-    "dataforseo.keyword_metrics.query@1": {"inputs": {"input": {"id": "dataforseo.keyword_metrics.request", "revision": 1}}, "outputs": {"output": {"id": "dataforseo.keyword_metrics.evidence", "revision": 1}}},
     "design.site_spec.validate@1": {"inputs": {"input": {"id": "design.site_spec", "revision": 1}}, "outputs": {"output": {"id": "design.site_spec.assessment", "revision": 1}}},
     "media.asset.inspect@1": {"inputs": {"input": {"id": "media.asset.inspect_request", "revision": 1}}, "outputs": {"output": {"id": "media.asset.inspection", "revision": 1}}},
     "media.asset.materialize@1": {"inputs": {"input": {"id": "media.asset.materialize_request", "revision": 1}}, "outputs": {"output": {"id": "media.asset.manifest", "revision": 1}}},

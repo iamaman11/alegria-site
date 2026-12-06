@@ -1,0 +1,499 @@
+//! Google Ads keyword-demand contracts. No HTTP, paid admission or worker route.
+//! The existing DataForSEO owner must bind these DTOs to its durable paid fence.
+use super::*;
+
+pub const KEYWORD_IDEAS_ID: &str = "dataforseo.keyword_ideas.discover";
+pub const KEYWORD_METRICS_ID: &str = "dataforseo.keyword_metrics.query";
+pub const MAX_IDEA_SEEDS: usize = 20;
+pub const MAX_METRIC_KEYWORDS: usize = 1000;
+pub const MAX_IDEA_RESULTS: usize = 20_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandMonthV1 {
+    pub year: u16,
+    pub month: u8,
+}
+
+impl DemandMonthV1 {
+    fn valid(self) -> bool {
+        self.year >= 2000 && (1..=12).contains(&self.month)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandPeriodV1 {
+    pub from: DemandMonthV1,
+    pub through: DemandMonthV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandTargetV1 {
+    pub scope: RunScope,
+    pub location_code: i64,
+    pub language_code: String,
+    pub search_partners: bool,
+    pub period: DemandPeriodV1,
+    pub max_cost_usd_micros: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordIdeasRequestV1 {
+    pub schema_revision: u16,
+    pub target: DemandTargetV1,
+    pub seed_keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordMetricsRequestV1 {
+    pub schema_revision: u16,
+    pub target: DemandTargetV1,
+    pub keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaidCompetitionV1 {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonthlyDemandV1 {
+    pub period: DemandMonthV1,
+    pub estimated_searches: u64,
+}
+
+/// None is unavailable data, not a measured zero. Competition is paid-ad
+/// competition, never an organic ranking difficulty measurement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordDemandRowV1 {
+    pub keyword: String,
+    pub estimated_monthly_searches: Option<u64>,
+    pub paid_competition: Option<PaidCompetitionV1>,
+    pub paid_competition_index: Option<u8>,
+    pub cpc_usd_micros: Option<u64>,
+    pub monthly_searches: Option<Vec<MonthlyDemandV1>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DemandEvidenceV1 {
+    pub schema_revision: u16,
+    pub target: DemandTargetV1,
+    pub provider_task_id: uuid::Uuid,
+    pub input_hash: String,
+    pub provider_response_hash: String,
+    pub provider_reported_cost_usd_micros: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordIdeasEvidenceV1 {
+    pub evidence: DemandEvidenceV1,
+    pub seed_keywords: Vec<String>,
+    pub suggestions: Vec<KeywordDemandRowV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordMetricsEvidenceV1 {
+    pub evidence: DemandEvidenceV1,
+    pub keywords: Vec<String>,
+    pub observations: Vec<KeywordDemandRowV1>,
+    /// Exact requested terms not represented in the returned rows.
+    pub unreturned_keywords: Vec<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DemandFailureV1 {
+    #[error("dataforseo.demand.invalid_revision")]
+    Revision,
+    #[error("dataforseo.demand.invalid_scope")]
+    Scope,
+    #[error("dataforseo.demand.invalid_keyword")]
+    Keyword,
+    #[error("dataforseo.demand.invalid_target")]
+    Target,
+    #[error("dataforseo.demand.invalid_period")]
+    Period,
+    #[error("dataforseo.demand.invalid_budget")]
+    Budget,
+    #[error("dataforseo.demand.invalid_evidence")]
+    Evidence,
+    #[error(transparent)]
+    Paid(#[from] DataForSeoPaidFailureV1),
+}
+
+fn valid_keyword(keyword: &str) -> bool {
+    !keyword.is_empty()
+        && keyword.chars().count() <= 80
+        && keyword.trim() == keyword
+        && !keyword.chars().any(char::is_control)
+}
+
+fn validate_request(
+    revision: u16,
+    target: &DemandTargetV1,
+    terms: &[String],
+    max_terms: usize,
+    expected_scope: &RunScope,
+) -> Result<(), DemandFailureV1> {
+    if revision != SCHEMA_REVISION {
+        return Err(DemandFailureV1::Revision);
+    }
+    let run = uuid::Uuid::parse_str(&target.scope.run_id).map_err(|_| DemandFailureV1::Scope)?;
+    if &target.scope != expected_scope
+        || target.scope.run_id != run.to_string()
+        || target.scope.tenant_id.is_empty()
+        || target.scope.tenant_id.len() > 256
+        || target.scope.tenant_id.trim() != target.scope.tenant_id
+        || target.scope.tenant_id.chars().any(char::is_control)
+    {
+        return Err(DemandFailureV1::Scope);
+    }
+    let mut seen = BTreeSet::new();
+    if terms.is_empty()
+        || terms.len() > max_terms
+        || terms.iter().any(|term| {
+            !valid_keyword(term) || !seen.insert(term.to_lowercase())
+        })
+    {
+        return Err(DemandFailureV1::Keyword);
+    }
+    let language = &target.language_code;
+    if target.location_code <= 0
+        || !(2..=8).contains(&language.len())
+        || language.starts_with('-')
+        || language.ends_with('-')
+        || language.bytes().filter(|byte| *byte == b'-').count() > 1
+        || !language
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+    {
+        return Err(DemandFailureV1::Target);
+    }
+    let period = &target.period;
+    if !period.from.valid() || !period.through.valid() || period.from > period.through {
+        return Err(DemandFailureV1::Period);
+    }
+    if !(1..=MAX_REQUEST_COST_USD_MICROS).contains(&target.max_cost_usd_micros) {
+        return Err(DemandFailureV1::Budget);
+    }
+    Ok(())
+}
+
+impl KeywordIdeasRequestV1 {
+    pub fn validate(&self, scope: &RunScope) -> Result<(), DemandFailureV1> {
+        validate_request(
+            self.schema_revision,
+            &self.target,
+            &self.seed_keywords,
+            MAX_IDEA_SEEDS,
+            scope,
+        )
+    }
+}
+
+impl KeywordMetricsRequestV1 {
+    pub fn validate(&self, scope: &RunScope) -> Result<(), DemandFailureV1> {
+        validate_request(
+            self.schema_revision,
+            &self.target,
+            &self.keywords,
+            MAX_METRIC_KEYWORDS,
+            scope,
+        )
+    }
+}
+
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_evidence<T: Serialize>(
+    evidence: &DemandEvidenceV1,
+    target: &DemandTargetV1,
+    input: &T,
+    rows: &[KeywordDemandRowV1],
+    max_rows: usize,
+) -> Result<(), DemandFailureV1> {
+    let bytes = serde_json::to_vec(input).map_err(|_| DemandFailureV1::Evidence)?;
+    if evidence.schema_revision != SCHEMA_REVISION
+        || &evidence.target != target
+        || evidence.provider_task_id.is_nil()
+        || evidence.input_hash != blake3::hash(&bytes).to_hex().to_string()
+        || !valid_hash(&evidence.provider_response_hash)
+        || evidence.provider_reported_cost_usd_micros > target.max_cost_usd_micros
+        || rows.len() > max_rows
+    {
+        return Err(DemandFailureV1::Evidence);
+    }
+    let mut keywords = BTreeSet::new();
+    for row in rows {
+        if !valid_keyword(&row.keyword)
+            || !keywords.insert(row.keyword.to_lowercase())
+            || row.paid_competition_index.is_some_and(|index| index > 100)
+        {
+            return Err(DemandFailureV1::Evidence);
+        }
+        let mut months = BTreeSet::new();
+        if let Some(history) = &row.monthly_searches {
+            for month in history {
+                if !month.period.valid()
+                    || month.period < target.period.from
+                    || month.period > target.period.through
+                    || !months.insert(month.period)
+                {
+                    return Err(DemandFailureV1::Evidence);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl KeywordIdeasEvidenceV1 {
+    /// Shape and lineage only; the paid owner must authenticate raw evidence.
+    pub fn validate(&self, input: &KeywordIdeasRequestV1) -> Result<(), DemandFailureV1> {
+        input.validate(&input.target.scope)?;
+        if self.seed_keywords != input.seed_keywords {
+            return Err(DemandFailureV1::Evidence);
+        }
+        validate_evidence(
+            &self.evidence,
+            &input.target,
+            input,
+            &self.suggestions,
+            MAX_IDEA_RESULTS,
+        )
+    }
+}
+
+impl KeywordMetricsEvidenceV1 {
+    pub fn validate(&self, input: &KeywordMetricsRequestV1) -> Result<(), DemandFailureV1> {
+        input.validate(&input.target.scope)?;
+        if self.keywords != input.keywords {
+            return Err(DemandFailureV1::Evidence);
+        }
+        validate_evidence(
+            &self.evidence,
+            &input.target,
+            input,
+            &self.observations,
+            MAX_METRIC_KEYWORDS,
+        )?;
+        let observed: BTreeSet<_> = self
+            .observations
+            .iter()
+            .map(|row| row.keyword.to_lowercase())
+            .collect();
+        let requested: BTreeSet<_> = input.keywords.iter().map(|term| term.to_lowercase()).collect();
+        if !observed.is_subset(&requested) {
+            return Err(DemandFailureV1::Evidence);
+        }
+        let missing: Vec<_> = input
+            .keywords
+            .iter()
+            .filter(|term| !observed.contains(&term.to_lowercase()))
+            .cloned()
+            .collect();
+        if self.unreturned_keywords != missing {
+            return Err(DemandFailureV1::Evidence);
+        }
+        Ok(())
+    }
+}
+
+fn contract(
+    id: &str,
+    input: &str,
+    output: &str,
+    effect: &str,
+) -> OperationContract {
+    OperationContract {
+        reference: OperationRef {
+            id: OperationId::from(id),
+            revision: 1,
+        },
+        owner: OperationOwnerId::from(OWNER_ID),
+        inputs: BTreeMap::from([(
+            PortId::from("input"),
+            ArtifactSchema {
+                id: ArtifactTypeId::from(input),
+                revision: 1,
+            },
+        )]),
+        outputs: BTreeMap::from([(
+            PortId::from("output"),
+            ArtifactSchema {
+                id: ArtifactTypeId::from(output),
+                revision: 1,
+            },
+        )]),
+        invalidates: BTreeSet::new(),
+        effects: BTreeSet::from([EffectId::from(effect)]),
+        idempotency: IdempotencyPolicy::AtMostOnce,
+    }
+}
+
+pub struct DiscoverKeywordIdeasV1;
+
+impl Operation for DiscoverKeywordIdeasV1 {
+    type Input = KeywordIdeasRequestV1;
+    type Output = KeywordIdeasEvidenceV1;
+    type Failure = DemandFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            KEYWORD_IDEAS_ID,
+            "dataforseo.keyword_ideas.request",
+            "dataforseo.keyword_ideas.evidence",
+            "dataforseo.keyword_ideas.paid_task_post",
+        )
+    }
+}
+
+pub struct QueryKeywordMetricsV1;
+
+impl Operation for QueryKeywordMetricsV1 {
+    type Input = KeywordMetricsRequestV1;
+    type Output = KeywordMetricsEvidenceV1;
+    type Failure = DemandFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            KEYWORD_METRICS_ID,
+            "dataforseo.keyword_metrics.request",
+            "dataforseo.keyword_metrics.evidence",
+            "dataforseo.keyword_metrics.paid_task_post",
+        )
+    }
+}
+
+pub fn keyword_ideas_schema_v3(
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+{
+    owner_schema_v3::<DiscoverKeywordIdeasV1>(
+        "input",
+        "output",
+        "dataforseo.keyword_ideas.failure",
+    )
+}
+
+pub fn keyword_metrics_schema_v3(
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+{
+    owner_schema_v3::<QueryKeywordMetricsV1>(
+        "input",
+        "output",
+        "dataforseo.keyword_metrics.failure",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> DemandTargetV1 {
+        DemandTargetV1 {
+            scope: RunScope {
+                tenant_id: "tenant-a".into(),
+                run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+            },
+            location_code: 2840,
+            language_code: "en".into(),
+            search_partners: false,
+            period: DemandPeriodV1 {
+                from: DemandMonthV1 { year: 2025, month: 1 },
+                through: DemandMonthV1 { year: 2025, month: 12 },
+            },
+            max_cost_usd_micros: 100_000,
+        }
+    }
+
+    #[test]
+    fn exact_contracts_are_distinct_paid_actions_with_native_schemas() {
+        let ideas = DiscoverKeywordIdeasV1::contract();
+        let metrics = QueryKeywordMetricsV1::contract();
+        assert_ne!(ideas.reference, metrics.reference);
+        assert_ne!(ideas.effects, metrics.effects);
+        assert_eq!(ideas.owner, metrics.owner);
+        assert_eq!(ideas.idempotency, IdempotencyPolicy::AtMostOnce);
+        assert_eq!(metrics.idempotency, IdempotencyPolicy::AtMostOnce);
+        keyword_ideas_schema_v3().unwrap();
+        keyword_metrics_schema_v3().unwrap();
+    }
+
+    #[test]
+    fn validates_provider_limits_scope_and_duplicate_terms() {
+        let mut input = KeywordIdeasRequestV1 {
+            schema_revision: 1,
+            target: target(),
+            seed_keywords: vec!["Kitchen".into()],
+        };
+        let scope = input.target.scope.clone();
+        assert!(input.validate(&scope).is_ok());
+        input.seed_keywords.push("kitchen".into());
+        assert_eq!(input.validate(&scope), Err(DemandFailureV1::Keyword));
+        input.seed_keywords = (0..21).map(|i| format!("term {i}")).collect();
+        assert_eq!(input.validate(&scope), Err(DemandFailureV1::Keyword));
+        input.seed_keywords.truncate(20);
+        assert!(input.validate(&scope).is_ok());
+        let mut foreign = scope.clone();
+        foreign.tenant_id = "other".into();
+        assert_eq!(input.validate(&foreign), Err(DemandFailureV1::Scope));
+        input.target.period.through.month = 13;
+        assert_eq!(input.validate(&scope), Err(DemandFailureV1::Period));
+    }
+
+    #[test]
+    fn missing_metrics_are_distinct_from_zero_and_foreign_rows_fail() {
+        let input = KeywordMetricsRequestV1 {
+            schema_revision: 1,
+            target: target(),
+            keywords: vec!["zero".into(), "missing".into()],
+        };
+        let mut output = KeywordMetricsEvidenceV1 {
+            evidence: DemandEvidenceV1 {
+                schema_revision: 1,
+                target: input.target.clone(),
+                provider_task_id: uuid::Uuid::parse_str(&input.target.scope.run_id).unwrap(),
+                input_hash: blake3::hash(&serde_json::to_vec(&input).unwrap())
+                    .to_hex()
+                    .to_string(),
+                provider_response_hash: "a".repeat(64),
+                provider_reported_cost_usd_micros: 10,
+            },
+            keywords: input.keywords.clone(),
+            observations: vec![KeywordDemandRowV1 {
+                keyword: "zero".into(),
+                estimated_monthly_searches: Some(0),
+                paid_competition: None,
+                paid_competition_index: None,
+                cpc_usd_micros: None,
+                monthly_searches: None,
+            }],
+            unreturned_keywords: vec!["missing".into()],
+        };
+        assert!(output.validate(&input).is_ok());
+        output.unreturned_keywords.clear();
+        assert_eq!(output.validate(&input), Err(DemandFailureV1::Evidence));
+        output.unreturned_keywords.push("missing".into());
+        output.observations[0].keyword = "foreign".into();
+        assert_eq!(output.validate(&input), Err(DemandFailureV1::Evidence));
+    }
+}
