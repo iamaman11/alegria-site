@@ -27,6 +27,7 @@ PG_EXPORTS = (
     "serp-snapshot",
     "cms-review",
     "site-plan-commit",
+    "site-knowledge-reads",
     "raw-source-registration",
     "truth-source",
 )

@@ -103,6 +103,16 @@ BEGIN
         WHERE s.scope_signature=v_scope AND s.context_key=p_context) THEN
         RAISE EXCEPTION 'site scope unavailable' USING ERRCODE='AV002';
     END IF;
+    IF EXISTS(
+        SELECT 1 FROM site.page_nodes p
+        LEFT JOIN site.cms_pages c ON c.page_node_key=p.page_node_key
+        LEFT JOIN site.page_nodes parent ON parent.page_node_key=p.parent_page_node_key
+        LEFT JOIN site.site_scopes ps ON ps.scope_signature=parent.scope_signature
+        LEFT JOIN pipeline.tenant_context_ownership own ON own.context_key=ps.context_key
+        WHERE p.scope_signature=v_scope
+          AND ((c.page_node_key IS NOT NULL AND c.scope_signature IS DISTINCT FROM v_scope)
+               OR (p.parent_page_node_key IS NOT NULL AND own.tenant_id IS DISTINCT FROM p_tenant))
+    ) THEN RAISE EXCEPTION 'site observation lineage denied' USING ERRCODE='AV003'; END IF;
     WITH selected AS (
         SELECT p.page_node_key AS id,p.canonical_url_path,p.parent_page_node_key,
                p.hierarchy_depth,p.lifecycle_state

@@ -265,17 +265,13 @@ impl Operation for QueryKnowledgeEvidence {
     type Failure = ObservationFailureV1;
 
     fn contract() -> OperationContract {
-        let mut contract = crate::verified_support_contract::contract(
+        crate::verified_support_contract::contract(
             "knowledge.evidence.query",
             "postgres_truth",
             &[("input", "knowledge.evidence.query_request")],
             ("output", "knowledge.evidence.page"),
             Some("postgres.knowledge_evidence.read"),
-        );
-        // A read may safely be retried before completion. The native
-        // History captures the actual successful observation.
-        contract.idempotency = operation_protocol::IdempotencyPolicy::AtMostOnce;
-        contract
+        )
     }
 }
 

@@ -905,3 +905,25 @@ does not turn any of these technical methods into a required fixed site step.
   reject unknown run modes before any effect**.
 - Three arbitrary real-effect Temporal DAG compositions, provider-side effect
   admission, historical replay and four owner-only rebuild results remain open.
+
+
+## STATE-01 / KN-03 independent observations · 06.12.2026
+
+The accepted main 9eea9d5 contains 57/76 declarations. The next code slice
+adds two actual native PG contracts (59/76), exported by the existing
+PG owner, with external typed input and a single-node Temporal Start.
+`site.state.read@1` observes an exact context-owned site scope: page URL,
+parent/depth/lifecycle, recorded CMS status/current revision and latest
+publication event. It is not public URL verification or a full reconcile
+input. `knowledge.evidence.query@1` reads either recorded candidate or
+rule rows (including disputed/rejected/pending); explicit provenance,
+recorded status, curator policy confirmation and owned source section.
+It does not re-adjudicate knowledge or replace verified support.
+Both use a shared bounded keyset page (1..50), independent repeatable-read
+read-only snapshots with a UTC observation time; pages are not a frozen
+multi-request snapshot. The existing PG Temporal worker owns ValidateOnly,
+History-bound Activity and typed result/receipt. Separate restricted
+LOGIN DSN `PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE`; explicitly grant
+only the two new SQL read functions, no table/mutation capability.
+No new tables, services, dependencies or direct MCP SQL path. Migration
+and physical independent Start/read/History tests still require CI proof.
