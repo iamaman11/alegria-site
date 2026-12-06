@@ -740,7 +740,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert_eq!(value.document_scroll_width_css_px,Some(600));
                     assert_eq!(value.document_client_width_css_px,Some(360));
                     assert_eq!(value.images_missing_alt,Some(1));
-                    assert!(value.http_status.is_none() && value.load_event_ms.is_none());
+                    assert!(value.http_status.is_none());
+                    assert!(matches!((value.dom_content_loaded_ms,value.load_event_ms),
+                        (Some(dom),Some(load)) if dom<=load));
+                    assert!(value.largest_contentful_paint_ms.is_none() && value.cumulative_layout_shift_millionths.is_none());
+                    eprintln!("CI_TEMPORAL_BROWSER_MEDIATED_TIMING=PASS");
                     assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock),
                         "offline browser must not connect even to an actual listening private endpoint");
                     eprintln!("CI_TEMPORAL_BROWSER_PRIVATE_NETWORK_DENIED=PASS");

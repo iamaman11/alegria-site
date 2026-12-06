@@ -40,7 +40,10 @@ pub struct BrowserObservationV1 {
     pub document_scroll_width_css_px: Option<u32>,
     pub document_client_width_css_px: Option<u32>,
     pub http_status: Option<u16>,
+    /// Navigation timing to DOMContentLoaded start. For OfflineSnapshot and
+    /// LiveStaticPage this is the mediated render, not live navigation latency.
     pub dom_content_loaded_ms: Option<u64>,
+    /// Navigation timing to load event start, with the same source semantics.
     pub load_event_ms: Option<u64>,
     pub largest_contentful_paint_ms: Option<u64>,
     pub cumulative_layout_shift_millionths: Option<u64>,

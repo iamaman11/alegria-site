@@ -355,6 +355,7 @@ pub enum BrowserIssueV1 {
     LayoutUnmeasured,
     HorizontalOverflow,
     TimingUnmeasured,
+    MediatedRenderOnly,
     LargestContentfulPaintUnmeasured,
     CumulativeLayoutShiftUnmeasured,
     ConsoleUnmeasured,
@@ -403,8 +404,6 @@ impl OwnerPureOperation for AuditBrowserQuality {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || observation.http_status.is_some()
-                || observation.dom_content_loaded_ms.is_some()
-                || observation.load_event_ms.is_some()
                 || observation.largest_contentful_paint_ms.is_some()
                 || observation.cumulative_layout_shift_millionths.is_some()
                 || observation.console_error_count.is_some()
@@ -425,8 +424,6 @@ impl OwnerPureOperation for AuditBrowserQuality {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || observation.http_status.is_none()
-                || observation.dom_content_loaded_ms.is_some()
-                || observation.load_event_ms.is_some()
                 || observation.largest_contentful_paint_ms.is_some()
                 || observation.cumulative_layout_shift_millionths.is_some()
                 || observation.console_error_count.is_some()
@@ -444,6 +441,13 @@ impl OwnerPureOperation for AuditBrowserQuality {
             return Err(QualityFailureV1::InvalidObservation);
         }
         let mut issues = Vec::new();
+        if matches!(
+            &observation.source,
+            BrowserObservationSourceV1::OfflineSnapshot { .. }
+                | BrowserObservationSourceV1::LiveStaticPage { .. }
+        ) {
+            issues.push(Issue::MediatedRenderOnly);
+        }
         if let BrowserObservationSourceV1::LiveStaticPage {
             blocked_resources,
             redirected_resources_not_rendered,
@@ -556,6 +560,60 @@ mod tests {
         assert_eq!(
             AuditTechnicalQuality::evaluate(&forged),
             Err(QualityFailureV1::ContentMismatch)
+        );
+    }
+
+    #[test]
+    fn mediated_render_timing_is_not_live_navigation_evidence() {
+        let mut input = BrowserAuditInputV1 {
+            observation: BrowserObservationV1 {
+                source: BrowserObservationSourceV1::OfflineSnapshot {
+                    content_hash: "a".repeat(64),
+                },
+                url: "https://example.test/".into(),
+                viewport_width_css_px: 360,
+                viewport_height_css_px: 800,
+                document_scroll_width_css_px: Some(360),
+                document_client_width_css_px: Some(360),
+                http_status: None,
+                dom_content_loaded_ms: Some(12),
+                load_event_ms: Some(24),
+                largest_contentful_paint_ms: None,
+                cumulative_layout_shift_millionths: None,
+                console_error_count: None,
+                request_failure_count: None,
+                images_missing_alt: Some(0),
+            },
+        };
+        let report = AuditBrowserQuality::evaluate(&input).unwrap();
+        assert!(report.issues.contains(&BrowserIssueV1::MediatedRenderOnly));
+        assert!(!report.issues.contains(&BrowserIssueV1::TimingUnmeasured));
+        assert!(report
+            .issues
+            .contains(&BrowserIssueV1::LargestContentfulPaintUnmeasured));
+        input.observation.source = BrowserObservationSourceV1::LiveStaticPage {
+            requested_url: "https://example.test/".into(),
+            content_hash: "b".repeat(64),
+            validated_redirects: 0,
+            loaded_resources: 1,
+            blocked_resources: 0,
+            redirected_resources_not_rendered: 0,
+            failed_resources: 0,
+        };
+        input.observation.http_status = Some(200);
+        let report = AuditBrowserQuality::evaluate(&input).unwrap();
+        assert!(report.issues.contains(&BrowserIssueV1::MediatedRenderOnly));
+        assert!(!report.issues.contains(&BrowserIssueV1::TimingUnmeasured));
+        input.observation.load_event_ms = Some(1);
+        assert_eq!(
+            AuditBrowserQuality::evaluate(&input),
+            Err(QualityFailureV1::InvalidObservation)
+        );
+        input.observation.load_event_ms = Some(24);
+        input.observation.largest_contentful_paint_ms = Some(10);
+        assert_eq!(
+            AuditBrowserQuality::evaluate(&input),
+            Err(QualityFailureV1::InvalidObservation)
         );
     }
 

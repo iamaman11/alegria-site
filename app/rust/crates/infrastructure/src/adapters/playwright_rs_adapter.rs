@@ -220,6 +220,8 @@ struct SnapshotMeasurements {
     scroll_width: u32,
     client_width: u32,
     images_missing_alt: u32,
+    dom_content_loaded_ms: Option<u64>,
+    load_event_ms: Option<u64>,
 }
 
 async fn render_snapshot(
@@ -369,14 +371,21 @@ async fn render_snapshot(
         }
         // Fixed owner-authored measurement; page scripts are disabled.
         page.evaluate::<(), SnapshotMeasurements>(
-            r#"() => ({
-                url: location.href,
-                viewport_width: window.innerWidth,
-                viewport_height: window.innerHeight,
-                scroll_width: document.documentElement.scrollWidth,
-                client_width: document.documentElement.clientWidth,
-                images_missing_alt: document.querySelectorAll('img:not([alt])').length
-            })"#,
+            r#"() => {
+                const navigation = performance.getEntriesByType('navigation')[0];
+                const elapsed = value => Number.isFinite(value) && value > 0
+                    ? Math.round(value) : null;
+                return {
+                    url: location.href,
+                    viewport_width: window.innerWidth,
+                    viewport_height: window.innerHeight,
+                    scroll_width: document.documentElement.scrollWidth,
+                    client_width: document.documentElement.clientWidth,
+                    images_missing_alt: document.querySelectorAll('img:not([alt])').length,
+                    dom_content_loaded_ms: elapsed(navigation?.domContentLoadedEventStart),
+                    load_event_ms: elapsed(navigation?.loadEventStart)
+                };
+            }"#,
             None,
         )
         .await
@@ -462,6 +471,10 @@ pub(super) async fn observe(
         || measured.viewport_height != input.viewport_height_css_px
         || measured.client_width == 0
         || measured.scroll_width < measured.client_width
+        || !matches!(
+            (measured.dom_content_loaded_ms, measured.load_event_ms),
+            (Some(dom), Some(load)) if dom <= load
+        )
     {
         return Err(Failure::BrowserMeasurementFailed);
     }
@@ -488,11 +501,12 @@ pub(super) async fn observe(
         viewport_height_css_px: measured.viewport_height,
         document_scroll_width_css_px: Some(measured.scroll_width),
         document_client_width_css_px: Some(measured.client_width),
-        // Only live static mode has an actual HTTPS status. Browser timing,
-        // console and network metrics are not inferred from mediated bytes.
+        // Only live static mode has an actual HTTPS status. Navigation
+        // timings measure this mediated browser render, not end-to-end live
+        // navigation. Dynamic CWV, console and network remain unmeasured.
         http_status,
-        dom_content_loaded_ms: None,
-        load_event_ms: None,
+        dom_content_loaded_ms: measured.dom_content_loaded_ms,
+        load_event_ms: measured.load_event_ms,
         largest_contentful_paint_ms: None,
         cumulative_layout_shift_millionths: None,
         console_error_count: None,
