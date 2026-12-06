@@ -178,9 +178,8 @@ impl NativeBrowserResourceSessionV1 {
             self.remaining_bytes,
             seconds,
         )?;
-        let mut native = NativeHttpsTransportV1::new(Duration::from_secs(u64::from(
-            request.timeout_seconds,
-        )));
+        let mut native =
+            NativeHttpsTransportV1::new(Duration::from_secs(u64::from(request.timeout_seconds)));
         native.total_body_budget = Some(u64::from(request.max_response_bytes));
         let checked_transport = match kind {
             WebResponseKindV1::HtmlDocument => {
@@ -741,11 +740,17 @@ mod tests {
         };
         let mut session = NativeBrowserResourceSessionV1::new(request, operator).unwrap();
         assert!(session
-            .capture("https://127.0.0.1/private", WebResponseKindV1::BrowserResource)
+            .capture(
+                "https://127.0.0.1/private",
+                WebResponseKindV1::BrowserResource
+            )
             .is_err());
         assert_eq!(
             session
-                .capture("https://www.example.com/style.css", WebResponseKindV1::BrowserResource)
+                .capture(
+                    "https://www.example.com/style.css",
+                    WebResponseKindV1::BrowserResource
+                )
                 .unwrap_err(),
             RuntimeWebFetchError::TransportFailed
         );

@@ -404,7 +404,12 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
 ) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
-    drive_owner_response(request, operator, transport, WebResponseKindV1::HtmlDocument)
+    drive_owner_response(
+        request,
+        operator,
+        transport,
+        WebResponseKindV1::HtmlDocument,
+    )
 }
 
 /// Browser resource GET uses the same policy and exact redirect loop. No
@@ -414,7 +419,12 @@ pub fn drive_owner_browser_resource_v1<T: WebFetchOwnerTransportV1>(
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
 ) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
-    drive_owner_response(request, operator, transport, WebResponseKindV1::BrowserResource)
+    drive_owner_response(
+        request,
+        operator,
+        transport,
+        WebResponseKindV1::BrowserResource,
+    )
 }
 
 fn drive_owner_response<T: WebFetchOwnerTransportV1>(
