@@ -13,7 +13,7 @@ use web_fetch_contracts::site_crawl::{
     SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
 };
 
-use crate::transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
+use web_https_transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
 
 // The contract owns the complete typed failure vocabulary.
 pub use web_fetch_contracts::site_crawl::SiteCrawlFailureV1 as NativeSiteCrawlErrorV1;

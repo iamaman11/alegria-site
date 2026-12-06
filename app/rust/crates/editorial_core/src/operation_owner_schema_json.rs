@@ -1505,6 +1505,8 @@ pub struct PublishingStartAuthorityV1 {
     pub operation_id: String,
     pub source_payload_hashes: BTreeMap<String, String>,
     pub command_hash: String,
+    #[serde(default)]
+    pub browser_egress: Option<crate::browser_quality::BrowserEgressAuthorityV1>,
 }
 
 impl PublishingStartAuthorityV1 {
@@ -1529,6 +1531,7 @@ impl PublishingStartAuthorityV1 {
             || self.parent_run_id != invocation.parent.run_id
             || self.operation_id != checked.operation.id.as_str()
             || self.context_key.trim().is_empty()
+            || (self.browser_egress.is_some() && self.operation_id != "quality.browser.observe")
             || actual.len() != invocation.bound_inputs.len()
             || self.source_payload_hashes != actual
             || self.command_hash

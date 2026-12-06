@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::crawl::NativeSiteCaptureV1;
-use crate::transport::NativePageCaptureV1;
+use web_https_transport::NativePageCaptureV1;
 use web_fetch_contracts::site_crawl::{
     ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
 };
@@ -35,7 +35,7 @@ struct SourceEvidenceV1<'a> {
     content_type: &'a str,
     visited_urls: &'a [String],
     robots_by_url:
-        &'a std::collections::BTreeMap<String, crate::transport::RobotsResponseEvidenceV1>,
+        &'a std::collections::BTreeMap<String, web_https_transport::RobotsResponseEvidenceV1>,
 }
 
 fn invalid_data(description: &'static str) -> io::Error {
@@ -269,7 +269,7 @@ fn create_private_file(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::RobotsResponseEvidenceV1;
+    use web_https_transport::RobotsResponseEvidenceV1;
     use std::collections::BTreeMap;
     use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
 

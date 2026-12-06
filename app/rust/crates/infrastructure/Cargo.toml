@@ -17,6 +17,8 @@ policies = { path = "../policies" }
 postgres_store = { path = "../postgres_store" }
 operation_protocol = { path = "../operation_protocol" }
 voyage_api = { path = "../voyage_api" }
+web_fetch_contracts = { path = "../web_fetch_contracts" }
+web_https_transport = { path = "../web_https_transport" }
 sqlx = { workspace = true }
 tokio-postgres = { workspace = true }
 tracing = { workspace = true }

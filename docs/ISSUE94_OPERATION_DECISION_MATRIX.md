@@ -1001,3 +1001,19 @@ verifies the actual response bytes and fails closed on transfer failure. This is
 not a live browser operation yet: no Chromium route uses this session until
 independent network isolation and actual browser behavior are verified. No new
 runtime service or direct untrusted browser egress is introduced.
+
+QA-02 live static mode: the shared guarded HTTP implementation has moved into
+one dedicated transport crate (no service, no alternate network implementation).
+The single browser operation accepts an exact snapshot or a live public HTTPS
+request. The latter requires an independently DBA-provisioned existing Web
+egress policy for the restricted publication owner and tenant, in addition to
+the exact Temporal Start grant. First permit snapshots that policy; a caller
+cannot supply it or expand it. Real GETs use pinned TLS, robots, shared
+byte/time budgets and validated redirects; Chromium stays offline and receives
+only the captured document and admitted CSS/image/font responses. Subresource
+redirects are validated but not falsely rendered at the old URL; they are
+reported as incomplete. Scripts, direct browser egress and dynamic CWV/console
+measurements remain disabled/unmeasured. This is an explicit live static mode,
+not full dynamic browser observation. Native live policy denial cases do not
+contact the Internet. Positive real-site execution, full dynamic behavior and
+deployed acceptance still require evidence. No new service or paid request.

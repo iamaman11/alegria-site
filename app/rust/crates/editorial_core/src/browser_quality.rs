@@ -4,13 +4,28 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+pub use web_fetch_contracts::WebFetchRequestV1;
+
 use crate::publishing_contracts::{publishing_contract, PublishingFailureV1 as Failure};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BrowserObservationSourceV1 {
     CallerSupplied,
-    OfflineSnapshot { content_hash: String },
+    OfflineSnapshot {
+        content_hash: String,
+    },
+    /// A current, independently fetched document rendered in an offline,
+    /// script-disabled browser with mediated GETs for static resources.
+    LiveStaticPage {
+        requested_url: String,
+        content_hash: String,
+        validated_redirects: u8,
+        loaded_resources: u32,
+        blocked_resources: u32,
+        redirected_resources_not_rendered: u32,
+        failed_resources: u32,
+    },
 }
 
 /// Shared browser measurement DTO. None means unmeasured, not zero.
@@ -34,35 +49,92 @@ pub struct BrowserObservationV1 {
     pub images_missing_alt: Option<u32>,
 }
 
-/// Observe a supplied exact HTML snapshot in a real browser with no network
-/// or page scripts. URL is provenance only, never a browser navigation target.
+/// Independent request: either exact supplied bytes or a real admitted
+/// public HTTPS capture. Never pass a browser target as an untyped string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowserObserveSourceV1 {
+    OfflineSnapshot {
+        url: String,
+        html: String,
+        content_hash: String,
+    },
+    LiveStaticPage {
+        request: WebFetchRequestV1,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserObserveRequestV1 {
-    pub url: String,
-    pub html: String,
-    pub content_hash: String,
+    pub source: BrowserObserveSourceV1,
     pub viewport_width_css_px: u32,
     pub viewport_height_css_px: u32,
 }
 
+/// Read only from the independently authenticated SQL owner authority.
+/// Never a member of the caller's BrowserObserveRequestV1.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserEgressAuthorityV1 {
+    pub allowed_hosts: std::collections::BTreeSet<String>,
+    pub max_response_bytes: u32,
+    pub max_redirects: u8,
+    pub timeout_seconds: u8,
+}
+
+impl BrowserEgressAuthorityV1 {
+    pub fn authorize(
+        &self,
+        tenant: &str,
+        request: &WebFetchRequestV1,
+    ) -> Result<web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1, Failure> {
+        let operator = web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1 {
+            authorized_tenant_id: tenant.into(),
+            allowed_hosts: self.allowed_hosts.clone(),
+            max_response_bytes: self.max_response_bytes,
+            max_redirects: self.max_redirects,
+            timeout_seconds: self.timeout_seconds,
+        };
+        operator
+            .authorize(request)
+            .map_err(|_| Failure::BrowserNetworkNotAdmitted)?;
+        Ok(operator)
+    }
+}
+
 impl BrowserObserveRequestV1 {
     pub fn validate(&self) -> Result<(), Failure> {
-        let url = Url::parse(&self.url).map_err(|_| Failure::InvalidInput)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || self.viewport_width_css_px == 0
+        if self.viewport_width_css_px == 0
             || self.viewport_height_css_px == 0
             || i32::try_from(self.viewport_width_css_px).is_err()
             || i32::try_from(self.viewport_height_css_px).is_err()
         {
             return Err(Failure::InvalidInput);
         }
-        if owner_content_hash(self.html.as_bytes()) != self.content_hash {
-            return Err(Failure::ContentMismatch);
+        match &self.source {
+            BrowserObserveSourceV1::OfflineSnapshot {
+                url,
+                html,
+                content_hash,
+            } => {
+                let url = Url::parse(url).map_err(|_| Failure::InvalidInput)?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || url.host_str().is_none()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(Failure::InvalidInput);
+                }
+                if owner_content_hash(html.as_bytes()) != *content_hash {
+                    return Err(Failure::ContentMismatch);
+                }
+            }
+            BrowserObserveSourceV1::LiveStaticPage { request } => {
+                web_fetch_contracts::validate_static_web_fetch_request_v1(request)
+                    .map_err(|_| Failure::InvalidInput)?;
+            }
         }
         Ok(())
     }
@@ -94,17 +166,62 @@ mod tests {
     fn exact_snapshot_identity_and_viewport_are_required() {
         let html = "<h1>Preview</h1>";
         let mut input = BrowserObserveRequestV1 {
-            url: "https://example.test/guide".into(),
-            html: html.into(),
-            content_hash: owner_content_hash(html.as_bytes()),
+            source: BrowserObserveSourceV1::OfflineSnapshot {
+                url: "https://example.test/guide".into(),
+                html: html.into(),
+                content_hash: owner_content_hash(html.as_bytes()),
+            },
             viewport_width_css_px: 360,
             viewport_height_css_px: 800,
         };
         input.validate().unwrap();
-        input.html.push('!');
+        if let BrowserObserveSourceV1::OfflineSnapshot { html, .. } = &mut input.source {
+            html.push('!');
+        }
         assert_eq!(input.validate(), Err(Failure::ContentMismatch));
-        input.html.pop();
-        input.url = "file:///etc/passwd".into();
+        if let BrowserObserveSourceV1::OfflineSnapshot { html, url, .. } = &mut input.source {
+            html.pop();
+            *url = "file:///etc/passwd".into();
+        }
         assert_eq!(input.validate(), Err(Failure::InvalidInput));
+    }
+
+    #[test]
+    fn live_request_cannot_authorize_its_own_tenant_or_hosts() {
+        use std::collections::BTreeSet;
+
+        let request = WebFetchRequestV1 {
+            tenant_id: "tenant-a".into(),
+            source_url: "https://www.example.com/".into(),
+            allowed_hosts: BTreeSet::from(["www.example.com".into()]),
+            max_response_bytes: 4096,
+            max_redirects: 2,
+            timeout_seconds: 10,
+        };
+        let input = BrowserObserveRequestV1 {
+            source: BrowserObserveSourceV1::LiveStaticPage {
+                request: request.clone(),
+            },
+            viewport_width_css_px: 360,
+            viewport_height_css_px: 800,
+        };
+        input.validate().unwrap();
+        let authority = BrowserEgressAuthorityV1 {
+            allowed_hosts: request.allowed_hosts.clone(),
+            max_response_bytes: 4096,
+            max_redirects: 2,
+            timeout_seconds: 10,
+        };
+        assert!(authority.authorize("tenant-a", &request).is_ok());
+        assert_eq!(
+            authority.authorize("tenant-b", &request),
+            Err(Failure::BrowserNetworkNotAdmitted)
+        );
+        let mut denied = authority;
+        denied.allowed_hosts = BTreeSet::from(["www.example.net".into()]);
+        assert_eq!(
+            denied.authorize("tenant-a", &request),
+            Err(Failure::BrowserNetworkNotAdmitted)
+        );
     }
 }

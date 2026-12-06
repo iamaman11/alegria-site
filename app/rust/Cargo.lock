@@ -1253,6 +1253,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "web_fetch_contracts",
 ]
 
 [[package]]
@@ -2226,6 +2227,8 @@ dependencies = [
  "truth_domain",
  "uuid",
  "voyage_api",
+ "web_fetch_contracts",
+ "web_https_transport",
 ]
 
 [[package]]
@@ -5861,7 +5864,6 @@ dependencies = [
  "chrono",
  "futures",
  "operation_protocol",
- "reqwest 0.13.5",
  "scraper",
  "serde",
  "serde_json",
@@ -5878,6 +5880,7 @@ dependencies = [
  "uuid",
  "web_capture_archive",
  "web_fetch_contracts",
+ "web_https_transport",
 ]
 
 [[package]]
@@ -7143,6 +7146,17 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "url",
+]
+
+[[package]]
+name = "web_https_transport"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "reqwest 0.13.5",
+ "url",
+ "web_capture_archive",
+ "web_fetch_contracts",
 ]
 
 [[package]]

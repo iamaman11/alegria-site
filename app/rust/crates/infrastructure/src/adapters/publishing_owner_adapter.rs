@@ -250,6 +250,7 @@ impl PublishingOwnerAdapter {
                 &self.root,
                 run,
                 prepared,
+                authority.browser_egress.as_ref(),
                 &NativeCloudflareStaticDelivery,
             )
             .await?

@@ -361,6 +361,7 @@ pub enum BrowserIssueV1 {
     ConsoleErrors,
     NetworkUnmeasured,
     RequestFailures,
+    StaticResourcesIncomplete,
     ImageAltUnmeasured,
     ImagesMissingAlt,
 }
@@ -412,6 +413,21 @@ impl OwnerPureOperation for AuditBrowserQuality {
                 return Err(QualityFailureV1::InvalidObservation);
             }
         }
+        if let BrowserObservationSourceV1::LiveStaticPage { content_hash, requested_url, .. } = &observation.source {
+            web_url(requested_url)?;
+            if content_hash.len() != 64
+                || !content_hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || observation.http_status.is_none()
+                || observation.dom_content_loaded_ms.is_some()
+                || observation.load_event_ms.is_some()
+                || observation.largest_contentful_paint_ms.is_some()
+                || observation.cumulative_layout_shift_millionths.is_some()
+                || observation.console_error_count.is_some()
+                || observation.request_failure_count.is_some()
+            {
+                return Err(QualityFailureV1::InvalidObservation);
+            }
+        }
         if observation.viewport_width_css_px == 0
             || observation.viewport_height_css_px == 0
             || observation.document_client_width_css_px == Some(0)
@@ -421,6 +437,11 @@ impl OwnerPureOperation for AuditBrowserQuality {
             return Err(QualityFailureV1::InvalidObservation);
         }
         let mut issues = Vec::new();
+        if let BrowserObservationSourceV1::LiveStaticPage { blocked_resources, redirected_resources_not_rendered, failed_resources, .. } = &observation.source {
+            if *blocked_resources > 0 || *redirected_resources_not_rendered > 0 || *failed_resources > 0 {
+                issues.push(Issue::StaticResourcesIncomplete);
+            }
+        }
         match observation.http_status {
             None => issues.push(Issue::HttpStatusUnmeasured),
             Some(status) if !(100..=599).contains(&status) => {

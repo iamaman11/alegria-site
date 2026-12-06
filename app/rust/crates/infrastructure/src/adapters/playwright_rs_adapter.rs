@@ -1,28 +1,114 @@
-//! Native Playwright adapter for an exact, offline HTML snapshot. This is a
-//! browser render, not a live site navigation or a network performance test.
+//! Native Playwright render of supplied or freshly acquired static HTML.
+//! All browser network requests are blocked or fulfilled by the admitted GET transport.
+//! Script execution and direct browser egress are not enabled.
 pub use playwright_rs as playwright;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use playwright::protocol::FulfillOptions;
 use playwright::{BrowserContextOptions, LaunchOptions, Playwright, Viewport};
 use seo_steps::publishing_operations::browser_quality::{
-    BrowserObservationSourceV1, BrowserObservationV1, BrowserObserveRequestV1,
+    BrowserEgressAuthorityV1, BrowserObservationSourceV1, BrowserObservationV1,
+    BrowserObserveRequestV1, BrowserObserveSourceV1,
 };
 use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
+use web_fetch_contracts::runtime_policy::WebResponseKindV1;
+use web_https_transport::NativeBrowserResourceSessionV1;
 
 pub fn adapter_name() -> &'static str {
     "playwright_rs_adapter"
 }
 
-// Never navigate to the caller's URL. The one admitted response is served by
-// Playwright itself and every other intercepted request is aborted.
+// Offline snapshots use a synthetic origin. Live static pages navigate only
+// inside an offline context, fulfilled from the admitted native transport.
 const SNAPSHOT_URL: &str = "https://preview.invalid/";
 const CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
+const LIVE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
 const BROWSER_DEADLINE: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct ResourceCounts {
+    loaded: AtomicU32,
+    blocked: AtomicU32,
+    redirected: AtomicU32,
+    failed: AtomicU32,
+}
+
+struct BrowserDocument {
+    navigation_url: String,
+    observed_url: String,
+    body: Vec<u8>,
+    mime: String,
+    status: u16,
+    source: BrowserObservationSourceV1,
+    resources: Option<Arc<tokio::sync::Mutex<NativeBrowserResourceSessionV1>>>,
+    counts: Arc<ResourceCounts>,
+}
+
+async fn prepare_document(
+    input: &BrowserObserveRequestV1,
+    tenant: &str,
+    authority: Option<&BrowserEgressAuthorityV1>,
+) -> Result<BrowserDocument, Failure> {
+    input.validate()?;
+    let counts = Arc::new(ResourceCounts::default());
+    match &input.source {
+        BrowserObserveSourceV1::OfflineSnapshot {
+            url,
+            html,
+            content_hash,
+        } => Ok(BrowserDocument {
+            navigation_url: SNAPSHOT_URL.into(),
+            observed_url: url.clone(),
+            body: html.as_bytes().to_vec(),
+            mime: "text/html; charset=utf-8".into(),
+            status: 200,
+            source: BrowserObservationSourceV1::OfflineSnapshot {
+                content_hash: content_hash.clone(),
+            },
+            resources: None,
+            counts,
+        }),
+        BrowserObserveSourceV1::LiveStaticPage { request } => {
+            let operator = authority
+                .ok_or(Failure::BrowserNetworkNotAdmitted)?
+                .authorize(tenant, request)?;
+            let requested_url = request.source_url.clone();
+            let request = request.clone();
+            let (session, capture) = tokio::task::spawn_blocking(move || {
+                let url = request.source_url.clone();
+                let mut session = NativeBrowserResourceSessionV1::new(request, operator)?;
+                let capture = session.capture(&url, WebResponseKindV1::HtmlDocument)?;
+                Ok::<_, web_fetch_contracts::runtime_policy::RuntimeWebFetchError>((session, capture))
+            })
+            .await
+            .map_err(|_| Failure::BrowserNetworkCaptureFailed)?
+            .map_err(|_| Failure::BrowserNetworkCaptureFailed)?;
+            let proof = capture.checked_transport;
+            Ok(BrowserDocument {
+                navigation_url: proof.final_url.clone(),
+                observed_url: proof.final_url,
+                body: capture.body_bytes,
+                mime: proof.content_type,
+                status: proof.status_code,
+                source: BrowserObservationSourceV1::LiveStaticPage {
+                    requested_url,
+                    content_hash: proof.content_hash,
+                    validated_redirects: proof.validated_redirects,
+                    loaded_resources: 0,
+                    blocked_resources: 0,
+                    redirected_resources_not_rendered: 0,
+                    failed_resources: 0,
+                },
+                resources: Some(Arc::new(tokio::sync::Mutex::new(session))),
+                counts,
+            })
+        }
+    }
+}
 
 // Classify actual SDK failures without emitting HTML, URLs, process
 // environment, credentials, or raw provider errors into shared logs.
@@ -79,6 +165,7 @@ struct SnapshotMeasurements {
 async fn render_snapshot(
     browser: &playwright::Browser,
     input: &BrowserObserveRequestV1,
+    document: &BrowserDocument,
 ) -> Result<SnapshotMeasurements, Failure> {
     let context = browser
         .new_context_with_options(
@@ -96,37 +183,99 @@ async fn render_snapshot(
         .await
         .map_err(|error| diagnose("new_context", error, Failure::BrowserUnavailable))?;
     let result = tokio::time::timeout(BROWSER_DEADLINE, async {
-        let html = Arc::new(input.html.clone());
+        let body = Arc::new(document.body.clone());
+        let target = Arc::new(document.navigation_url.clone());
+        let mime = Arc::new(document.mime.clone());
+        let status = document.status;
+        let resources = document.resources.clone();
+        let counts = Arc::clone(&document.counts);
+        let policy = if resources.is_some() { LIVE_CSP } else { CSP };
         let served = Arc::new(AtomicBool::new(false));
         let served_in_route = Arc::clone(&served);
         context
             .route("**/*", move |route| {
-                let html = Arc::clone(&html);
+                let body = Arc::clone(&body);
+                let target = Arc::clone(&target);
+                let mime = Arc::clone(&mime);
                 let served = Arc::clone(&served_in_route);
+                let resources = resources.clone();
+                let counts = Arc::clone(&counts);
                 async move {
                     let request = route.request();
-                    if request.url() == SNAPSHOT_URL
+                    if request.url() == target.as_str()
                         && request.method() == "GET"
                         && request.is_navigation_request()
                         && !served.swap(true, Ordering::SeqCst)
                     {
                         let headers = HashMap::from([
-                            ("content-security-policy".into(), CSP.into()),
+                            ("content-security-policy".into(), policy.into()),
                             ("cache-control".into(), "no-store".into()),
                             ("x-content-type-options".into(), "nosniff".into()),
                         ]);
-                        route
+                        return route
                             .fulfill(
                                 FulfillOptions::builder()
-                                    .status(200)
-                                    .content_type("text/html; charset=utf-8")
+                                    .status(status)
+                                    .content_type(mime.as_str())
                                     .headers(headers)
-                                    .body_string(html.as_str())
+                                    .body(body.as_ref().clone())
                                     .build(),
                             )
-                            .await
-                    } else {
-                        route.abort(None).await
+                            .await;
+                    }
+                    // No native browser request is continued. Only GET
+                    // stylesheet/image/font bytes acquired by the trusted
+                    // transport may be supplied to the offline browser.
+                    let Some(session) = resources else {
+                        return route.abort(None).await;
+                    };
+                    if request.method() != "GET"
+                        || !matches!(request.resource_type(), "stylesheet" | "image" | "font")
+                    {
+                        counts.blocked.fetch_add(1, Ordering::Relaxed);
+                        return route.abort(None).await;
+                    }
+                    let url = request.url().to_owned();
+                    let fetch_url = url.clone();
+                    let mut session = session.lock_owned().await;
+                    let capture = tokio::task::spawn_blocking(move || {
+                        session.capture_browser_resource(&fetch_url)
+                    })
+                    .await;
+                    match capture {
+                        Ok(Ok(Some(resource))) => {
+                            let proof = resource.checked_transport;
+                            // Do not pretend final redirect bytes were served
+                            // at the original URL (relative CSS and origin
+                            // semantics could differ). Report this explicitly.
+                            if proof.final_url != url {
+                                counts.redirected.fetch_add(1, Ordering::Relaxed);
+                                return route.abort(None).await;
+                            }
+                            let response = route
+                                .fulfill(
+                                    FulfillOptions::builder()
+                                        .status(proof.status_code)
+                                        .content_type(proof.content_type)
+                                        .body(resource.body_bytes)
+                                        .build(),
+                                )
+                                .await;
+                            if response.is_ok() {
+                                counts.loaded.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                counts.failed.fetch_add(1, Ordering::Relaxed);
+                            }
+                            response
+                        }
+                        Ok(Ok(None)) => {
+                            counts.blocked.fetch_add(1, Ordering::Relaxed);
+                            route.abort(None).await
+                        }
+                        _ => {
+                            counts.failed.fetch_add(1, Ordering::Relaxed);
+                            route.abort(None).await
+                        }
                     }
                 }
             })
@@ -136,7 +285,7 @@ async fn render_snapshot(
             .new_page()
             .await
             .map_err(|error| diagnose("new_page", error, Failure::BrowserUnavailable))?;
-        page.goto(SNAPSHOT_URL, None)
+        page.goto(&document.navigation_url, None)
             .await
             .map_err(|error| diagnose("goto_snapshot", error, Failure::BrowserNavigationFailed))?
             .ok_or(Failure::BrowserNavigationFailed)?;
@@ -168,10 +317,12 @@ async fn render_snapshot(
     result
 }
 
-pub(super) async fn observe_snapshot(
+pub(super) async fn observe(
     input: &BrowserObserveRequestV1,
+    tenant: &str,
+    authority: Option<&BrowserEgressAuthorityV1>,
 ) -> Result<BrowserObservationV1, Failure> {
-    input.validate()?;
+    let mut document = prepare_document(input, tenant, authority).await?;
     // The browser and its driver must be installed as part of deployment.
     // No installation, fallback browser, disabled sandbox or live network.
     let playwright = tokio::time::timeout(BROWSER_DEADLINE, Playwright::launch())
@@ -189,7 +340,7 @@ pub(super) async fn observe_snapshot(
         .await;
     let result = match browser {
         Ok(browser) => {
-            let measured = render_snapshot(&browser, input).await;
+            let measured = render_snapshot(&browser, input, &document).await;
             let closed = tokio::time::timeout(BROWSER_DEADLINE, browser.close()).await;
             match closed {
                 Ok(Ok(())) => measured,
@@ -212,7 +363,7 @@ pub(super) async fn observe_snapshot(
         .map_err(|_| Failure::BrowserCleanupFailed)?
         .map_err(|error| diagnose("shutdown_driver", error, Failure::BrowserCleanupFailed))?;
     let measured = result?;
-    if measured.url != SNAPSHOT_URL
+    if measured.url != document.navigation_url
         || measured.viewport_width != input.viewport_width_css_px
         || measured.viewport_height != input.viewport_height_css_px
         || measured.client_width == 0
@@ -220,18 +371,32 @@ pub(super) async fn observe_snapshot(
     {
         return Err(Failure::BrowserMeasurementFailed);
     }
+    let http_status = if let BrowserObservationSourceV1::LiveStaticPage {
+        loaded_resources,
+        blocked_resources,
+        redirected_resources_not_rendered,
+        failed_resources,
+        ..
+    } = &mut document.source
+    {
+        *loaded_resources = document.counts.loaded.load(Ordering::Relaxed);
+        *blocked_resources = document.counts.blocked.load(Ordering::Relaxed);
+        *redirected_resources_not_rendered = document.counts.redirected.load(Ordering::Relaxed);
+        *failed_resources = document.counts.failed.load(Ordering::Relaxed);
+        Some(document.status)
+    } else {
+        None
+    };
     Ok(BrowserObservationV1 {
-        source: BrowserObservationSourceV1::OfflineSnapshot {
-            content_hash: input.content_hash.clone(),
-        },
-        url: input.url.clone(),
+        source: document.source,
+        url: document.observed_url,
         viewport_width_css_px: measured.viewport_width,
         viewport_height_css_px: measured.viewport_height,
         document_scroll_width_css_px: Some(measured.scroll_width),
         document_client_width_css_px: Some(measured.client_width),
         // The fulfilled document is not a real HTTP observation, and policy-
         // blocked resources/scripts cannot prove live failure counts or CWV.
-        http_status: None,
+        http_status,
         dom_content_loaded_ms: None,
         load_event_ms: None,
         largest_contentful_paint_ms: None,

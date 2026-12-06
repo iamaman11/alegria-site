@@ -32,7 +32,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         RollbackPublishingRelease, DeliveryReceiptV1, ReleaseVerificationV1,
         VerifiedReleaseV1, PublicFileObservationV1,
     };
-    use editorial_core::browser_quality::{BrowserObservationSourceV1,BrowserObservationV1,BrowserObserveRequestV1,ObserveBrowserQuality};
+    use editorial_core::browser_quality::{BrowserObservationSourceV1,BrowserObservationV1,BrowserObserveRequestV1,BrowserObserveSourceV1,ObserveBrowserQuality,WebFetchRequestV1};
     use editorial_core::media_asset::{InspectMediaAsset,MaterializeMediaAsset,MediaContentV1,MediaDimensionsV1,MediaFormatV1,MediaInspectRequestV1,MediaInspectionV1,MediaManifestV1,MediaMaterializeRequestV1,MediaSourceV1};
     use editorial_core::operation_owner_schema_json::{publishing_effect_contracts,publishing_effect_owner_schemas};
     use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
@@ -110,6 +110,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
         include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
         include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
+        include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
         include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql"),
@@ -121,6 +122,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
         include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
         include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
+        include_str!("../../../../../db/migrations/20261206_0007_browser_live_egress_authority.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -357,8 +359,18 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     browser_network_sentinel.set_nonblocking(true).unwrap();
     let forbidden_origin=format!("http://{}",browser_network_sentinel.local_addr().unwrap());
     let browser_html=format!(r#"<!doctype html><html lang="en"><head><link rel="preconnect" href="{forbidden_origin}"><style>@import url('{forbidden_origin}/style');body{{margin:0}}main{{width:600px}}</style></head><body><main>Wide</main><img src="{forbidden_origin}/image"><iframe src="{forbidden_origin}/frame"></iframe><script>fetch('{forbidden_origin}/script');document.body.innerHTML='should not run'</script></body></html>"#);
-    let browser_input=BrowserObserveRequestV1{url:"https://example.test/guide".into(),content_hash:owner_content_hash(browser_html.as_bytes()),html:browser_html,viewport_width_css_px:360,viewport_height_css_px:800};
-    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..22) {
+    let browser_hash=owner_content_hash(browser_html.as_bytes());
+    let browser_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::OfflineSnapshot{url:"https://example.test/guide".into(),content_hash:browser_hash.clone(),html:browser_html},viewport_width_css_px:360,viewport_height_css_px:800};
+    let live_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveStaticPage{request:WebFetchRequestV1{tenant_id:tenant.into(),source_url:"https://www.example.com/guide".into(),allowed_hosts:BTreeSet::from(["www.example.com".into()]),max_response_bytes:4096,max_redirects:1,timeout_seconds:10}},viewport_width_css_px:360,viewport_height_css_px:800};
+    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..24) {
+        if case==23 {
+            // DBA policy deliberately excludes the requested host. No public
+            // network request is made by either live-mode refusal case.
+            sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+                (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+                VALUES($1::name,$2,'quality.browser.observe',ARRAY['www.example.net'],4096,1,10,1,0,4096,10,clock_timestamp()+interval '5 minutes')")
+                .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
+        }
         let granted = !matches!(case,7|11|13|15|19|21);
         let succeeds = case<6 || matches!(case,17|18|20);
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
@@ -482,6 +494,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             ])),
             20|21=>(ObserveBrowserQuality::contract(),BTreeMap::from([
                 ("input".into(),serde_json::to_vec(&browser_input).unwrap()),
+            ])),
+            22|23=>(ObserveBrowserQuality::contract(),BTreeMap::from([
+                ("input".into(),serde_json::to_vec(&live_input).unwrap()),
             ])),
             _=>{
                 let mut receipt=decision.clone().unwrap();
@@ -619,6 +634,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(history_text.contains("delivery_unavailable"),
                 "real admitted delivery must report the typed transport failure");
         }
+        if matches!(case,22|23) {
+            let history_text=std::str::from_utf8(&history).unwrap();
+            assert!(history_text.contains("browser_network_not_admitted"));
+            eprintln!("CI_TEMPORAL_BROWSER_LIVE_EGRESS_DENIED case={case}=PASS");
+        }
         if case==20 && result.is_err() {
             // This history belongs only to a synthetic CI fixture, but still
             // emit just typed failure codes, never payloads or credentials.
@@ -713,8 +733,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 },
                 20=>{
                     let value:BrowserObservationV1=serde_json::from_slice(&artifact.payload).unwrap();
-                    assert_eq!(value.source,BrowserObservationSourceV1::OfflineSnapshot{content_hash:browser_input.content_hash.clone()});
-                    assert_eq!(value.url,browser_input.url);
+                    assert_eq!(value.source,BrowserObservationSourceV1::OfflineSnapshot{content_hash:browser_hash.clone()});
+                    assert_eq!(value.url,"https://example.test/guide");
                     assert_eq!(value.viewport_width_css_px,360);
                     assert_eq!(value.viewport_height_css_px,800);
                     assert_eq!(value.document_scroll_width_css_px,Some(600));
@@ -745,7 +765,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,if succeeds {1} else {0});
-            if (10..17).contains(&case) || matches!(case,19|21) {
+            if (10..17).contains(&case) || matches!(case,19|21|22|23) {
                 // A granted run must reach the durable owner attempt.
                 // An ungranted run must never obtain an effect permit.
                 let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")

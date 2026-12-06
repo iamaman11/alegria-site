@@ -85,7 +85,7 @@ PURE_OWNER_RUNTIME_SOURCE_FILES = frozenset({
     (TEMPORAL_SEMANTIC_PURE_SRC / "main.rs").resolve(),
 })
 WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES = frozenset({
-    (TEMPORAL_WEB_FETCH_SRC / "transport.rs").resolve(),
+    (RUST_ROOT / "crates" / "web_https_transport" / "src" / "lib.rs").resolve(),
 })
 OPERATION_PROTOCOL_MANIFEST = RUST_ROOT / "crates" / "operation_protocol" / "Cargo.toml"
 PG_OWNER_MANIFEST = RUST_ROOT / "services" / "temporal_pg_effects" / "Cargo.toml"
@@ -223,7 +223,8 @@ MANIFEST_DEP_EXCEPTIONS = {
     OWNER_HISTORY_MANIFEST: OWNER_HISTORY_SDKS,
     EDITORIAL_PROVIDER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     KNOWLEDGE_VECTOR_MANIFEST: EDITORIAL_PROVIDER_SDKS,
-    WEB_FETCH_OWNER_MANIFEST: WEB_FETCH_OWNER_RUNTIME_SDKS | {"reqwest"},
+    WEB_FETCH_OWNER_MANIFEST: WEB_FETCH_OWNER_RUNTIME_SDKS,
+    (RUST_ROOT / "crates" / "web_https_transport" / "Cargo.toml").resolve(): {"reqwest"},
     (INTEGRATION_HARNESS_DIR / "Cargo.toml").resolve(): {
         "neo4rs",
         "qdrant-client",

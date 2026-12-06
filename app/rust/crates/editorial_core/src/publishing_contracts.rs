@@ -248,6 +248,8 @@ pub enum PublishingFailureV1 {
     BrowserNavigationFailed,
     BrowserMeasurementFailed,
     BrowserCleanupFailed,
+    BrowserNetworkNotAdmitted,
+    BrowserNetworkCaptureFailed,
 }
 
 impl fmt::Display for PublishingFailureV1 {

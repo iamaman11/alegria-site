@@ -1,0 +1,11 @@
+[package]
+name = "web_https_transport"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+blake3 = { workspace = true }
+reqwest = { workspace = true, features = ["blocking"] }
+url = { workspace = true }
+web_capture_archive = { path = "../web_capture_archive" }
+web_fetch_contracts = { path = "../web_fetch_contracts" }

@@ -55,7 +55,7 @@ pub fn capture_admitted_public_page_v1(
 
 /// The crawl's budget includes all body bytes, including robots, not just
 /// the final HTML. No caller-supplied transport or endpoint is accepted.
-pub(crate) fn capture_admitted_crawl_page_v1(
+pub fn capture_admitted_crawl_page_v1(
     request: &WebFetchRequestV1,
     operator: &OperatorFetchPolicyV1,
 ) -> Result<(NativePageCaptureV1, u32), RuntimeWebFetchError> {
@@ -146,6 +146,28 @@ impl NativeBrowserResourceSessionV1 {
             remaining_bytes,
             failed: false,
         })
+    }
+
+    /// A browser may reference a URL outside its admitted host set. Deny
+    /// that reference before DNS without consuming or expanding authority.
+    /// Actual failed transfers still poison the session.
+    pub fn capture_browser_resource(
+        &mut self,
+        url: &str,
+    ) -> Result<Option<NativeBrowserResourceCaptureV1>, RuntimeWebFetchError> {
+        match prepare_browser_resource_request_v1(
+            &self.document,
+            &self.operator,
+            url,
+            self.document.max_response_bytes,
+            self.document.timeout_seconds,
+        ) {
+            Ok(_) => self.capture(url, WebResponseKindV1::BrowserResource).map(Some),
+            Err(RuntimeWebFetchError::Static(_) | RuntimeWebFetchError::OperatorHostDenied) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn capture(
