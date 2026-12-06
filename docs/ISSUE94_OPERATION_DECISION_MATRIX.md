@@ -979,3 +979,15 @@ The PG/Temporal suite exercises actual browser render and ungranted denial plus
 both replays; the selected CI shard provisions the locked Playwright driver and
 Chromium. Native live HTTPS navigation with safe independent egress, and deployed
 browser availability, are still open. No live website quality claim.
+
+QA-02 follow-up: CI must provision the exact browser only on its native PG
+shard, while every artifact-authentication and actual execution step remains
+mandatory. Native browser SDK errors are classified into actionable typed
+failure reasons without raw user input or credentials; the synthetic fixture
+reports the Child failure code and has a real private TCP listener which must
+observe no connection. The existing Web operator policy now derives bounded
+subresource requests from the same authorized document/tenant/host set, reusing
+its per-hop DNS and redirect checks. This is a prerequisite for live navigation,
+not an installed live browser transport. A normal direct browser launch beside
+a database is not a verified egress boundary; live execution still requires
+independently enforced isolation and actual network-effect tests.

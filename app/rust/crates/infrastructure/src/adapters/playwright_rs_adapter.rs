@@ -24,6 +24,43 @@ const SNAPSHOT_URL: &str = "https://preview.invalid/";
 const CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
 const BROWSER_DEADLINE: Duration = Duration::from_secs(30);
 
+// Classify actual SDK failures without emitting HTML, URLs, process
+// environment, credentials, or raw provider errors into shared logs.
+fn sdk_failure(error: &playwright::Error, default: Failure) -> Failure {
+    use playwright::Error;
+    match error {
+        Error::Context(_, source) => sdk_failure(source, default),
+        Error::ServerNotFound | Error::DriverMisconfigured(_) => Failure::BrowserDriverUnavailable,
+        Error::BrowserNotInstalled { .. } => Failure::BrowserNotInstalled,
+        Error::Timeout(_) | Error::NavigationTimeout { .. } => Failure::BrowserTimedOut,
+        Error::TypeMismatch { .. } | Error::UnknownObjectType(_) => Failure::BrowserProtocolMismatch,
+        Error::ProtocolError(message) | Error::ServerError(message) | Error::LaunchFailed(message) => {
+            let message = message.to_ascii_lowercase();
+            if message.contains("sandbox")
+                || message.contains("failed to move to new namespace")
+                || message.contains("zygote_host_impl_linux")
+            {
+                Failure::BrowserSandboxUnavailable
+            } else if message.contains("executable doesn't exist")
+                || message.contains("executable does not exist")
+            {
+                Failure::BrowserNotInstalled
+            } else if message.contains("unknown method") || message.contains("unknown object") {
+                Failure::BrowserProtocolMismatch
+            } else {
+                default
+            }
+        }
+        _ => default,
+    }
+}
+
+fn diagnose(stage: &'static str, error: playwright::Error, default: Failure) -> Failure {
+    let failure = sdk_failure(&error, default);
+    tracing::warn!(stage, failure = ?failure, "native browser observation failed");
+    failure
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SnapshotMeasurements {
@@ -53,7 +90,7 @@ async fn render_snapshot(
                 .build(),
         )
         .await
-        .map_err(|_| Failure::BrowserUnavailable)?;
+        .map_err(|error| diagnose("new_context", error, Failure::BrowserUnavailable))?;
     let result = tokio::time::timeout(BROWSER_DEADLINE, async {
         let html = Arc::new(input.html.clone());
         let served = Arc::new(AtomicBool::new(false));
@@ -90,14 +127,14 @@ async fn render_snapshot(
                 }
             })
             .await
-            .map_err(|_| Failure::BrowserNavigationFailed)?;
+            .map_err(|error| diagnose("install_route", error, Failure::BrowserNavigationFailed))?;
         let page = context
             .new_page()
             .await
-            .map_err(|_| Failure::BrowserUnavailable)?;
+            .map_err(|error| diagnose("new_page", error, Failure::BrowserUnavailable))?;
         page.goto(SNAPSHOT_URL, None)
             .await
-            .map_err(|_| Failure::BrowserNavigationFailed)?
+            .map_err(|error| diagnose("goto_snapshot", error, Failure::BrowserNavigationFailed))?
             .ok_or(Failure::BrowserNavigationFailed)?;
         if !served.load(Ordering::SeqCst) {
             return Err(Failure::BrowserNavigationFailed);
@@ -115,15 +152,15 @@ async fn render_snapshot(
             None,
         )
         .await
-        .map_err(|_| Failure::BrowserMeasurementFailed)
+        .map_err(|error| diagnose("measure_dom", error, Failure::BrowserMeasurementFailed))
     })
     .await
-    .map_err(|_| Failure::BrowserNavigationFailed)
+    .map_err(|_| Failure::BrowserTimedOut)
     .and_then(|result| result);
     tokio::time::timeout(BROWSER_DEADLINE, context.close())
         .await
         .map_err(|_| Failure::BrowserCleanupFailed)?
-        .map_err(|_| Failure::BrowserCleanupFailed)?;
+        .map_err(|error| diagnose("close_context", error, Failure::BrowserCleanupFailed))?;
     result
 }
 
@@ -135,8 +172,8 @@ pub(super) async fn observe_snapshot(
     // No installation, fallback browser, disabled sandbox or live network.
     let playwright = tokio::time::timeout(BROWSER_DEADLINE, Playwright::launch())
         .await
-        .map_err(|_| Failure::BrowserUnavailable)?
-        .map_err(|_| Failure::BrowserUnavailable)?;
+        .map_err(|_| Failure::BrowserTimedOut)?
+        .map_err(|error| diagnose("launch_driver", error, Failure::BrowserDriverUnavailable))?;
     let browser = playwright
         .chromium()
         .launch_with_options(
@@ -150,18 +187,18 @@ pub(super) async fn observe_snapshot(
         Ok(browser) => {
             let measured = render_snapshot(&browser, input).await;
             let closed = tokio::time::timeout(BROWSER_DEADLINE, browser.close()).await;
-            if !matches!(closed, Ok(Ok(()))) {
-                Err(Failure::BrowserCleanupFailed)
-            } else {
-                measured
+            match closed {
+                Ok(Ok(())) => measured,
+                Ok(Err(error)) => Err(diagnose("close_browser", error, Failure::BrowserCleanupFailed)),
+                Err(_) => Err(Failure::BrowserCleanupFailed),
             }
         }
-        Err(_) => Err(Failure::BrowserUnavailable),
+        Err(error) => Err(diagnose("launch_chromium", error, Failure::BrowserUnavailable)),
     };
     tokio::time::timeout(BROWSER_DEADLINE, playwright.shutdown())
         .await
         .map_err(|_| Failure::BrowserCleanupFailed)?
-        .map_err(|_| Failure::BrowserCleanupFailed)?;
+        .map_err(|error| diagnose("shutdown_driver", error, Failure::BrowserCleanupFailed))?;
     let measured = result?;
     if measured.url != SNAPSHOT_URL
         || measured.viewport_width != input.viewport_width_css_px
@@ -191,4 +228,37 @@ pub(super) async fn observe_snapshot(
         request_failure_count: None,
         images_missing_alt: Some(measured.images_missing_alt),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_browser_failures_preserve_actionable_reason_without_raw_details() {
+        assert_eq!(
+            sdk_failure(
+                &playwright::Error::DriverMisconfigured("private path".into()),
+                Failure::BrowserUnavailable
+            ),
+            Failure::BrowserDriverUnavailable
+        );
+        assert_eq!(
+            sdk_failure(
+                &playwright::Error::ServerError("No usable sandbox!".into()),
+                Failure::BrowserUnavailable
+            ),
+            Failure::BrowserSandboxUnavailable
+        );
+        assert_eq!(
+            sdk_failure(
+                &playwright::Error::NavigationTimeout {
+                    url: "https://preview.invalid/".into(),
+                    duration_ms: 30_000,
+                },
+                Failure::BrowserNavigationFailed
+            ),
+            Failure::BrowserTimedOut
+        );
+    }
 }

@@ -42,6 +42,30 @@ impl OperatorFetchPolicyV1 {
     }
 }
 
+/// Derive a subresource request from an independently authorized document.
+/// No browser-controlled URL can enlarge its tenant, exact host allowlist,
+/// redirect, byte or time budgets. The transport must still call the same
+/// per-hop DNS/TLS/robots checks and account for all resources in the
+/// session budget before any connection. This function performs no I/O.
+pub fn prepare_browser_resource_request_v1(
+    document: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    resource_url: &str,
+    remaining_bytes: u32,
+    remaining_seconds: u8,
+) -> Result<WebFetchRequestV1, RuntimeWebFetchError> {
+    operator.authorize(document)?;
+    if remaining_bytes == 0 || remaining_seconds == 0 {
+        return Err(RuntimeWebFetchError::RuntimeBudgetExceeded);
+    }
+    let mut resource = document.clone();
+    resource.source_url = resource_url.to_owned();
+    resource.max_response_bytes = resource.max_response_bytes.min(remaining_bytes);
+    resource.timeout_seconds = resource.timeout_seconds.min(remaining_seconds);
+    operator.authorize(&resource)?;
+    Ok(resource)
+}
+
 /// A pre-connect decision. Transport must connect to `pinned_address`
 /// without performing a second, independent hostname resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,6 +529,69 @@ mod tests {
             public_ip(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn browser_resources_inherit_exact_tenant_hosts_and_remaining_budgets() {
+        let document = request();
+        let authority = operator();
+        let resource = prepare_browser_resource_request_v1(
+            &document,
+            &authority,
+            "https://pages.example.net/site.css",
+            512,
+            3,
+        )
+        .unwrap();
+        assert_eq!(resource.tenant_id, document.tenant_id);
+        assert_eq!(resource.allowed_hosts, document.allowed_hosts);
+        assert_eq!(resource.max_response_bytes, 512);
+        assert_eq!(resource.timeout_seconds, 3);
+        assert_eq!(resource.max_redirects, document.max_redirects);
+        for target in [
+            "https://127.0.0.1/private",
+            "https://169.254.169.254/latest",
+            "https://foreign.example.org/style.css",
+            "http://www.example.com/style.css",
+            "https://www.example.com:8443/style.css",
+            "https://user:pass@www.example.com/style.css",
+        ] {
+            assert!(prepare_browser_resource_request_v1(
+                &document, &authority, target, 512, 3
+            )
+            .is_err());
+        }
+        let dns = [public_ip(), "127.0.0.1".parse().unwrap()];
+        assert_eq!(
+            prepare_runtime_web_fetch_hop_v1(
+                &resource,
+                &authority,
+                &resource.source_url,
+                0,
+                &dns,
+                public_ip(),
+            ),
+            Err(RuntimeWebFetchError::UnsafeDnsAnswer)
+        );
+        assert!(prepare_runtime_web_fetch_hop_v1(
+            &resource,
+            &authority,
+            "https://foreign.example.org/redirect",
+            1,
+            &[public_ip()],
+            public_ip(),
+        )
+        .is_err());
+        assert_eq!(
+            prepare_browser_resource_request_v1(
+                &document,
+                &authority,
+                &document.source_url,
+                0,
+                3,
+            ),
+            Err(RuntimeWebFetchError::RuntimeBudgetExceeded)
+        );
     }
 
     #[test]

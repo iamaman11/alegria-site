@@ -350,8 +350,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let media_source=MediaSourceV1{content_hash:owner_content_hash(&media_bytes),byte_length:media_bytes.len() as u64,content:MediaContentV1::Inline{bytes:media_bytes.clone()}};
     let denied_bytes=b"ungranted media".to_vec();
     let denied_media=MediaSourceV1{content_hash:owner_content_hash(&denied_bytes),byte_length:denied_bytes.len() as u64,content:MediaContentV1::Inline{bytes:denied_bytes}};
-    let browser_html=r#"<!doctype html><html lang="en"><head><style>body{margin:0}main{width:600px}</style></head><body><main>Wide</main><img src="https://127.0.0.1:1/denied"><script>document.body.innerHTML='should not run'</script></body></html>"#;
-    let browser_input=BrowserObserveRequestV1{url:"https://example.test/guide".into(),html:browser_html.into(),content_hash:owner_content_hash(browser_html.as_bytes()),viewport_width_css_px:360,viewport_height_css_px:800};
+    // A real loopback listener must see no connection attempt, including from
+    // CSS, image, iframe, speculative preconnect or page script. No external
+    // website and no arbitrary sleep are needed for this fixture.
+    let browser_network_sentinel=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    browser_network_sentinel.set_nonblocking(true).unwrap();
+    let forbidden_origin=format!("http://{}",browser_network_sentinel.local_addr().unwrap());
+    let browser_html=format!(r#"<!doctype html><html lang="en"><head><link rel="preconnect" href="{forbidden_origin}"><style>@import url('{forbidden_origin}/style');body{{margin:0}}main{{width:600px}}</style></head><body><main>Wide</main><img src="{forbidden_origin}/image"><iframe src="{forbidden_origin}/frame"></iframe><script>fetch('{forbidden_origin}/script');document.body.innerHTML='should not run'</script></body></html>"#);
+    let browser_input=BrowserObserveRequestV1{url:"https://example.test/guide".into(),content_hash:owner_content_hash(browser_html.as_bytes()),html:browser_html,viewport_width_css_px:360,viewport_height_css_px:800};
     for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..22) {
         let granted = !matches!(case,7|11|13|15|19|21);
         let succeeds = case<6 || matches!(case,17|18|20);
@@ -613,6 +619,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(history_text.contains("delivery_unavailable"),
                 "real admitted delivery must report the typed transport failure");
         }
+        if case==20 && result.is_err() {
+            // This history belongs only to a synthetic CI fixture, but still
+            // emit just typed failure codes, never payloads or credentials.
+            let history_text=std::str::from_utf8(&history).unwrap();
+            let codes=["authority_missing","identity_mismatch","invalid_input","content_mismatch","browser_unavailable","browser_driver_unavailable","browser_not_installed","browser_sandbox_unavailable","browser_protocol_mismatch","browser_timed_out","browser_navigation_failed","browser_measurement_failed","browser_cleanup_failed","delivery_unavailable"];
+            let failures=codes.into_iter().filter(|code|history_text.contains(code)).collect::<Vec<_>>();
+            eprintln!("CI_TEMPORAL_BROWSER_CHILD_FAILURE={failures:?}");
+        }
         let mut replay_histories=vec![history];
         if succeeds || publishing {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
@@ -707,6 +721,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert_eq!(value.document_client_width_css_px,Some(360));
                     assert_eq!(value.images_missing_alt,Some(1));
                     assert!(value.http_status.is_none() && value.load_event_ms.is_none());
+                    assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock),
+                        "offline browser must not connect even to an actual listening private endpoint");
+                    eprintln!("CI_TEMPORAL_BROWSER_PRIVATE_NETWORK_DENIED=PASS");
                     eprintln!("CI_TEMPORAL_BROWSER_SNAPSHOT_OBSERVE=PASS");
                 },
                 _=>unreachable!(),
@@ -735,6 +752,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     .bind(run_id).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(attempts,if granted {1} else {0});
                 if case==21 {
+                    assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
                     eprintln!("CI_TEMPORAL_BROWSER_UNGRANTED_OBSERVE_DENIED=PASS");
                 }
                 if case==19 {
