@@ -883,6 +883,38 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 "CI_GATE_A_OPERATION=web.site.crawl@1 evidence=live_accepted",
             ], successful=True)
 
+    def test_gate_a_seo_design_requires_seventeen_paired_observations(self) -> None:
+        operations = [
+            "cms.review.decision.check@1",
+            "design.site_spec.validate@1",
+            "editorial.content_contract.validate@1",
+            "editorial.draft.assemble@1",
+            "editorial.draft.normalize@1",
+            "editorial.draft_quality.validate@1",
+            "editorial.page_admissibility.check@1",
+            "editorial.pii.redact@1",
+            "planning.ia.build@1",
+            "planning.links.recommend@1",
+            "planning.site_reconcile@1",
+            "publishing.preview.validate@1",
+            "publishing.rebuild_impact.detect@1",
+            "seo_steps.build_seo_opportunities@1",
+            "seo_steps.extract_procedural_rules@1",
+            "seo_steps.normalize_serp_queries@1",
+            "seo_steps.prepare_opportunity_input@1",
+        ]
+        lines = [
+            f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
+            for op in operations for kind in (GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE)
+        ]
+        observed = gate_a_fixture_observations("seo_steps_native_v2", lines, successful=True)
+        self.assertEqual(observed["status"], "passed_fixture_suite")
+        self.assertEqual(len(observed["operations"]), 17)
+        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]), 16)
+        without_design = [line for line in lines if "design.site_spec.validate@1" not in line]
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("seo_steps_native_v2", without_design, successful=True)
+
     def test_gate_a_precompiled_fixture_does_not_promote_sql_or_stub_to_live_acceptance(self) -> None:
         command = list(SUITE_OWNERS["dataforseo_paid_owner_pg_v2"]["command"])
         marker = ("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 "
