@@ -32,7 +32,9 @@ async-trait = "0.1"
 uuid = { workspace = true }
 chrono = { workspace = true }
 reqwest = { workspace = true, features = ["json", "rustls"] }
-hyper = { workspace = true }
+# This adapter owns the HTTP/1 server API; do not rely on feature unification
+# with unrelated runtime packages to make an independent build compile.
+hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
