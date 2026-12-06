@@ -107,6 +107,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
     "stub_fixture_sql_child_readback_restart",
     "stub_ambiguous_post_no_second_effect",
     "paid_budget_denial_no_provider_call",
+    "paid_budget_denial_native_history_both_replays_no_provider_call",
     "sql_fixture_snapshot_receipt_idempotency_no_temporal",
     "forged_discovery_no_receipt_execution_replay",
     "stub_discovery_validate_only_denied_replay",
