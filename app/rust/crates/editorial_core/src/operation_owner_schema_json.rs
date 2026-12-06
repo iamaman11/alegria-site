@@ -1199,11 +1199,14 @@ pub fn prepare_publishing_materialization(
     Ok(artifact)
 }
 
-/// Schema declarations for the six independent effect operations. These
+/// Schema declarations for the independent publication and media effect operations. These
 /// descriptors are not installed routes and do not authorize any effect.
 pub fn publishing_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::cms_review_contracts::CmsApprovedRevisionV1;
+    use crate::media_asset::{
+        InspectMediaAsset, MaterializeMediaAsset, MediaInspectRequestV1, MediaMaterializeRequestV1,
+    };
     use crate::publishing_contracts::*;
     fn schema<O: Operation>(
         inputs: BTreeMap<PortId, OwnerDtoDescriptorV3>,
@@ -1274,6 +1277,13 @@ pub fn publishing_effect_owner_schemas(
             port::<RollbackPublishingRelease, DeliveryReceiptV1>("delivery")?,
             port::<RollbackPublishingRelease, ReleaseVerificationV1>("previous")?,
         ]))?,
+        schema::<InspectMediaAsset>(BTreeMap::from([port::<InspectMediaAsset, MediaInspectRequestV1>(
+            "input",
+        )?]))?,
+        schema::<MaterializeMediaAsset>(BTreeMap::from([port::<
+            MaterializeMediaAsset,
+            MediaMaterializeRequestV1,
+        >("input")?]))?,
     ];
     Ok(entries
         .into_iter()
@@ -1291,12 +1301,17 @@ pub enum PreparedPublishingEffectV1 {
     Deliver(Box<crate::publishing_contracts::ReleaseDeliverInputV1>),
     Verify(Box<crate::publishing_contracts::ReleaseVerifyInputV1>),
     Rollback(Box<crate::publishing_contracts::ReleaseRollbackInputV1>),
+    InspectMedia(Box<crate::media_asset::MediaInspectRequestV1>),
+    MaterializeMedia(Box<crate::media_asset::MediaMaterializeRequestV1>),
 }
 
 pub fn prepare_publishing_effect(
     operation: &OperationRef,
     inputs: &BTreeMap<PortId, &[u8]>,
 ) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
+    use crate::media_asset::{
+        InspectMediaAsset, MaterializeMediaAsset, MediaInspectRequestV1, MediaMaterializeRequestV1,
+    };
     use crate::publishing_contracts::*;
     use PreparedPublishingEffectV1 as Prepared;
     use PublishingFailureV1 as F;
@@ -1315,6 +1330,16 @@ pub fn prepare_publishing_effect(
         .ok_or(F::InputTooLarge)?;
     if size > DAG_MAX_INPUT_BYTES {
         return Err(F::InputTooLarge);
+    }
+    if operation == &InspectMediaAsset::contract().reference && inputs.len() == 1 {
+        let input: MediaInspectRequestV1 = decode(inputs, "input")?;
+        input.source.validate()?;
+        return Ok(Prepared::InspectMedia(Box::new(input)));
+    }
+    if operation == &MaterializeMediaAsset::contract().reference && inputs.len() == 1 {
+        let input: MediaMaterializeRequestV1 = decode(inputs, "input")?;
+        input.source.validate()?;
+        return Ok(Prepared::MaterializeMedia(Box::new(input)));
     }
     if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
         let input = decode(inputs, "approved")?;
@@ -1363,7 +1388,8 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 6] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 8] {
+    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset};
     use crate::publishing_contracts::*;
     [
         RenderPublishingCandidate::contract(),
@@ -1372,6 +1398,8 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         DeliverPublishingRelease::contract(),
         VerifyPublishingRelease::contract(),
         RollbackPublishingRelease::contract(),
+        InspectMediaAsset::contract(),
+        MaterializeMediaAsset::contract(),
     ]
 }
 
@@ -1520,6 +1548,8 @@ pub enum PublishingEffectOutputV1 {
     Delivery(Box<crate::publishing_contracts::DeliveryReceiptV1>),
     Verification(Box<crate::publishing_contracts::ReleaseVerificationV1>),
     Rollback(Box<crate::publishing_contracts::RollbackReceiptV1>),
+    MediaInspection(Box<crate::media_asset::MediaInspectionV1>),
+    MediaManifest(Box<crate::media_asset::MediaManifestV1>),
 }
 
 impl PublishingEffectOutputV1 {
@@ -1527,9 +1557,20 @@ impl PublishingEffectOutputV1 {
         &self,
         operation: &OperationRef,
     ) -> Result<(PortId, Vec<u8>), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset};
         use crate::publishing_contracts::*;
         use PublishingFailureV1 as F;
         let (expected, port, bytes) = match self {
+            Self::MediaInspection(value) => (
+                InspectMediaAsset::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::MediaManifest(value) => (
+                MaterializeMediaAsset::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
             Self::Candidate(value) => (
                 RenderPublishingCandidate::contract(),
                 "candidate",
@@ -1622,7 +1663,7 @@ mod publishing_effect_tests {
             Err(PublishingFailureV1::IdentityMismatch)
         );
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 6);
+        assert_eq!(contracts.len(), 8);
         assert_eq!(
             contracts
                 .iter()
@@ -1635,7 +1676,7 @@ mod publishing_effect_tests {
     #[test]
     fn exact_effect_schemas_and_verification_to_rollback_port() {
         let schemas = publishing_effect_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 6);
+        assert_eq!(schemas.len(), 8);
         let verification = VerifyPublishingRelease::contract();
         let rollback = RollbackPublishingRelease::contract();
         assert_eq!(

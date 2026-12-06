@@ -936,5 +936,17 @@ text contrast measurements, unique identities and exact template style reference
 It returns a structured assessment and per-style diagnostics, not rendered-page
 or full accessibility certification. No browser, filesystem, provider or database
 effect; input is independently supplied through the same one-node Temporal path.
-Media inspection and materialization remain proposed in this first linked source
-commit of the Design + Media slice; no manifest may pretend a write took place.
+The linked MED-01/MED-02 source changes use the existing publication runtime
+and exact History/Start grant. Both have independent typed input with expected
+BLAKE3 and byte length: inline bytes use the existing wire budget, or a staged
+reference resolves to an operator-provisioned private media inbox under exact
+authenticated tenant/context. Staged bytes are streamed, not embedded in History.
+Inspection hashes all bytes and reports format signatures and raster header
+sizes for PNG/JPEG/GIF/WebP; this is not full codec decoding or licensing proof.
+Materialization writes a private content-addressed file via a synced same-directory
+stage and atomic no-overwrite hard link, then reads back length/hash/metadata.
+A confirmed result rechecks the physical manifest. No public delivery, arbitrary
+paths, new service or new grant mechanism. Unknown formats remain private binary
+assets, explicitly unrecognized; no browser/pixel correctness is claimed.
+The existing PG/Temporal suite adds independent inspect/write/refused Start,
+SQL receipt and both Child replay checks. Exact-head CI is still required.

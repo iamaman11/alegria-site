@@ -570,37 +570,11 @@
     "publishing.release.rollback@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
     "publishing.preview.validate@1": "app/rust/crates/seo_steps/src/publishing_operations.rs",
     "publishing.rebuild_impact.detect@1": "app/rust/crates/seo_steps/src/publishing_operations.rs",
-    "design.site_spec.validate@1": "app/rust/crates/seo_steps/src/design_spec.rs"
+    "design.site_spec.validate@1": "app/rust/crates/seo_steps/src/design_spec.rs",
+    "media.asset.inspect@1": "app/rust/crates/editorial_core/src/media_asset.rs",
+    "media.asset.materialize@1": "app/rust/crates/editorial_core/src/media_asset.rs"
   },
   "proposed_ports": {
-    "media.asset.inspect@1": {
-      "inputs": {
-        "input": {
-          "id": "media.asset.inspect_request",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "media.asset.inspection",
-          "revision": 1
-        }
-      }
-    },
-    "media.asset.materialize@1": {
-      "inputs": {
-        "input": {
-          "id": "media.asset.materialize_request",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "media.asset.manifest",
-          "revision": 1
-        }
-      }
-    },
     "quality.technical.audit@1": {
       "inputs": {
         "input": {

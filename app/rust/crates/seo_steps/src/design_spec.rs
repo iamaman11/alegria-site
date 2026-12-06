@@ -6,7 +6,7 @@ use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::owner_pure_operations::pure_contract;
+use editorial_core::owner_pure_operations::pure_contract;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

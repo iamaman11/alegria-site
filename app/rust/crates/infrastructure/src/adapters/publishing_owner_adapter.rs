@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
-    OperationRef, OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4,
+    OperationRef, OwnerInvocationV1, OwnerResultV1, PortId, TemporalExecutionIdentityV4,
 };
 use seo_steps::publishing_operations::{
     publishing_start_source_bytes, PreparedPublishingEffectV1, PublishingEffectOutputV1,
@@ -150,11 +150,12 @@ impl PublishingOwnerAdapter {
         .bind(&checked.execution_key)
         .bind(parent_start_bytes)
         .bind(checked.operation.id.as_str())
-        .bind(Json(sources))
+        .bind(Json(&sources))
         .fetch_one(&mut *tx)
         .await
         .map_err(sql_error)?;
         authority.verify(invocation)?;
+        let readback_context = authority.context_key.clone();
         let decision = match (permit, stored, digest) {
             (Some(permit), None, None) if !permit.is_nil() => {
                 PublishingOwnerDecision::First(authority, permit)
@@ -177,6 +178,37 @@ impl PublishingOwnerAdapter {
             _ => return Err(F::IdentityMismatch.into()),
         };
         tx.commit().await.map_err(sql_error)?;
+        if checked.operation.id.as_str() == "media.asset.materialize" {
+            if let PublishingOwnerDecision::Confirmed(result) = &decision {
+                use seo_steps::publishing_operations::media_asset::{
+                    MediaManifestV1, MediaMaterializeRequestV1,
+                };
+                let output = result
+                    .outputs
+                    .get(&PortId::from("output"))
+                    .ok_or(F::ContentMismatch)?;
+                let manifest: MediaManifestV1 =
+                    serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
+                let request: MediaMaterializeRequestV1 = serde_json::from_slice(
+                    sources.get(&PortId::from("input")).ok_or(F::ContentMismatch)?,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                if manifest.inspection.content_hash != request.source.content_hash
+                    || manifest.inspection.byte_length != request.source.byte_length
+                {
+                    return Err(F::ContentMismatch.into());
+                }
+                let root = self.root.clone();
+                let tenant = checked.scope.tenant_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::media_asset_adapter::verify_manifest(
+                        &root, &tenant, &readback_context, &manifest,
+                    )
+                })
+                .await
+                .map_err(|_| F::StorageUnavailable)??;
+            }
+        }
         Ok(decision)
     }
 

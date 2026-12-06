@@ -2194,6 +2194,7 @@ dependencies = [
  "acquisition",
  "anyhow",
  "async-trait",
+ "blake3",
  "bytes",
  "chrono",
  "contracts",
