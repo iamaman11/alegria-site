@@ -15,7 +15,9 @@ use seo_steps::publishing_operations::browser_quality::{
     BrowserObserveRequestV1, BrowserObserveSourceV1,
 };
 use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
-use web_fetch_contracts::runtime_policy::WebResponseKindV1;
+use web_fetch_contracts::runtime_policy::{
+    OperatorFetchPolicyV1, RuntimeWebFetchError, WebResponseKindV1,
+};
 use web_https_transport::NativeBrowserResourceSessionV1;
 
 pub fn adapter_name() -> &'static str {
@@ -50,10 +52,8 @@ struct BrowserDocument {
 
 async fn prepare_document(
     input: &BrowserObserveRequestV1,
-    tenant: &str,
-    authority: Option<&BrowserEgressAuthorityV1>,
+    operator: Option<OperatorFetchPolicyV1>,
 ) -> Result<BrowserDocument, Failure> {
-    input.validate()?;
     let counts = Arc::new(ResourceCounts::default());
     match &input.source {
         BrowserObserveSourceV1::OfflineSnapshot {
@@ -73,9 +73,7 @@ async fn prepare_document(
             counts,
         }),
         BrowserObserveSourceV1::LiveStaticPage { request } => {
-            let operator = authority
-                .ok_or(Failure::BrowserNetworkNotAdmitted)?
-                .authorize(tenant, request)?;
+            let operator = operator.ok_or(Failure::BrowserNetworkNotAdmitted)?;
             let requested_url = request.source_url.clone();
             let request = request.clone();
             let (session, capture) = tokio::task::spawn_blocking(move || {
@@ -88,7 +86,7 @@ async fn prepare_document(
             })
             .await
             .map_err(|_| Failure::BrowserNetworkCaptureFailed)?
-            .map_err(|_| Failure::BrowserNetworkCaptureFailed)?;
+            .map_err(network_failure)?;
             let proof = capture.checked_transport;
             Ok(BrowserDocument {
                 navigation_url: proof.final_url.clone(),
@@ -110,6 +108,28 @@ async fn prepare_document(
             })
         }
     }
+}
+
+fn network_failure(error: RuntimeWebFetchError) -> Failure {
+    use RuntimeWebFetchError as E;
+    let failure = match error {
+        E::Static(_) | E::TenantNotAdmitted | E::OperatorHostDenied => {
+            Failure::BrowserNetworkNotAdmitted
+        }
+        E::OperatorBudgetExceeded | E::RuntimeBudgetExceeded => {
+            Failure::BrowserNetworkBudgetExceeded
+        }
+        E::MissingDnsAnswer => Failure::BrowserDnsUnavailable,
+        E::UnsafeDnsAnswer | E::UnpinnedAddress => Failure::BrowserUnsafeDestination,
+        E::TransportNotVerified => Failure::BrowserTlsPeerMismatch,
+        E::RobotsNotAllowed => Failure::BrowserRobotsDenied,
+        E::InvalidRedirect | E::RedirectLoop => Failure::BrowserRedirectRejected,
+        E::NotHtmlSuccess | E::NotResourceSuccess => Failure::BrowserResponseRejected,
+        E::InvalidContentHash => Failure::BrowserContentIntegrityFailed,
+        E::TransportFailed => Failure::BrowserNetworkCaptureFailed,
+    };
+    tracing::warn!(failure = ?failure, "guarded browser HTTPS request refused or failed");
+    failure
 }
 
 // Classify actual SDK failures without emitting HTML, URLs, process
@@ -274,7 +294,13 @@ async fn render_snapshot(
                             counts.blocked.fetch_add(1, Ordering::Relaxed);
                             route.abort(None).await
                         }
-                        _ => {
+                        Ok(Err(error)) => {
+                            network_failure(error);
+                            counts.failed.fetch_add(1, Ordering::Relaxed);
+                            route.abort(None).await
+                        }
+                        Err(_) => {
+                            tracing::warn!("guarded browser resource task failed");
                             counts.failed.fetch_add(1, Ordering::Relaxed);
                             route.abort(None).await
                         }
@@ -324,9 +350,17 @@ pub(super) async fn observe(
     tenant: &str,
     authority: Option<&BrowserEgressAuthorityV1>,
 ) -> Result<BrowserObservationV1, Failure> {
-    let mut document = prepare_document(input, tenant, authority).await?;
-    // The browser and its driver must be installed as part of deployment.
-    // No installation, fallback browser, disabled sandbox or live network.
+    input.validate()?;
+    let operator = match &input.source {
+        BrowserObserveSourceV1::OfflineSnapshot { .. } => None,
+        BrowserObserveSourceV1::LiveStaticPage { request } => Some(
+            authority
+                .ok_or(Failure::BrowserNetworkNotAdmitted)?
+                .authorize(tenant, request)?,
+        ),
+    };
+    // Check admission before launching anything, and browser availability
+    // before acquiring a public document. No network effect on launch failure.
     let playwright = tokio::time::timeout(BROWSER_DEADLINE, Playwright::launch())
         .await
         .map_err(|_| Failure::BrowserTimedOut)?
@@ -342,7 +376,12 @@ pub(super) async fn observe(
         .await;
     let result = match browser {
         Ok(browser) => {
-            let measured = render_snapshot(&browser, input, &document).await;
+            let measured = match prepare_document(input, operator).await {
+                Ok(document) => render_snapshot(&browser, input, &document)
+                    .await
+                    .map(|measured| (document, measured)),
+                Err(error) => Err(error),
+            };
             let closed = tokio::time::timeout(BROWSER_DEADLINE, browser.close()).await;
             match closed {
                 Ok(Ok(())) => measured,
@@ -364,7 +403,7 @@ pub(super) async fn observe(
         .await
         .map_err(|_| Failure::BrowserCleanupFailed)?
         .map_err(|error| diagnose("shutdown_driver", error, Failure::BrowserCleanupFailed))?;
-    let measured = result?;
+    let (mut document, measured) = result?;
     if measured.url != document.navigation_url
         || measured.viewport_width != input.viewport_width_css_px
         || measured.viewport_height != input.viewport_height_css_px
@@ -396,8 +435,8 @@ pub(super) async fn observe(
         viewport_height_css_px: measured.viewport_height,
         document_scroll_width_css_px: Some(measured.scroll_width),
         document_client_width_css_px: Some(measured.client_width),
-        // The fulfilled document is not a real HTTP observation, and policy-
-        // blocked resources/scripts cannot prove live failure counts or CWV.
+        // Only live static mode has an actual HTTPS status. Browser timing,
+        // console and network metrics are not inferred from mediated bytes.
         http_status,
         dom_content_loaded_ms: None,
         load_event_ms: None,
@@ -412,6 +451,29 @@ pub(super) async fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_network_failures_retain_exact_safe_category() {
+        use RuntimeWebFetchError as E;
+        for (error, expected) in [
+            (E::MissingDnsAnswer, Failure::BrowserDnsUnavailable),
+            (E::UnsafeDnsAnswer, Failure::BrowserUnsafeDestination),
+            (E::TransportNotVerified, Failure::BrowserTlsPeerMismatch),
+            (E::RobotsNotAllowed, Failure::BrowserRobotsDenied),
+            (
+                E::RuntimeBudgetExceeded,
+                Failure::BrowserNetworkBudgetExceeded,
+            ),
+            (E::RedirectLoop, Failure::BrowserRedirectRejected),
+            (E::NotResourceSuccess, Failure::BrowserResponseRejected),
+            (
+                E::InvalidContentHash,
+                Failure::BrowserContentIntegrityFailed,
+            ),
+        ] {
+            assert_eq!(network_failure(error), expected);
+        }
+    }
 
     #[test]
     fn native_browser_failures_preserve_actionable_reason_without_raw_details() {

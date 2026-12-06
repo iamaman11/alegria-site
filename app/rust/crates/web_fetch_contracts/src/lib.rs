@@ -80,7 +80,7 @@ pub struct WebPageSnapshotV1 {
 
 pub struct WebPublicPageFetchV1;
 
-#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum WebFetchPolicyError {
     #[error("tenant identity must be present and bounded")]

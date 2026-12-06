@@ -128,7 +128,7 @@ pub struct NativeBrowserResourceSessionV1 {
     operator: OperatorFetchPolicyV1,
     deadline: Instant,
     remaining_bytes: u32,
-    failed: bool,
+    failure: Option<RuntimeWebFetchError>,
 }
 
 impl NativeBrowserResourceSessionV1 {
@@ -144,7 +144,7 @@ impl NativeBrowserResourceSessionV1 {
             operator,
             deadline,
             remaining_bytes,
-            failed: false,
+            failure: None,
         })
     }
 
@@ -177,12 +177,12 @@ impl NativeBrowserResourceSessionV1 {
         url: &str,
         kind: WebResponseKindV1,
     ) -> Result<NativeBrowserResourceCaptureV1, RuntimeWebFetchError> {
-        if self.failed {
-            return Err(RuntimeWebFetchError::TransportFailed);
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
         }
         let result = self.capture_once(url, kind);
-        if result.is_err() {
-            self.failed = true;
+        if let Err(error) = &result {
+            self.failure = Some(error.clone());
         }
         result
     }
@@ -763,12 +763,12 @@ mod tests {
             timeout_seconds: request.timeout_seconds,
         };
         let mut session = NativeBrowserResourceSessionV1::new(request, operator).unwrap();
-        assert!(session
+        let first = session
             .capture(
                 "https://127.0.0.1/private",
-                WebResponseKindV1::BrowserResource
+                WebResponseKindV1::BrowserResource,
             )
-            .is_err());
+            .unwrap_err();
         assert_eq!(
             session
                 .capture(
@@ -776,7 +776,7 @@ mod tests {
                     WebResponseKindV1::BrowserResource
                 )
                 .unwrap_err(),
-            RuntimeWebFetchError::TransportFailed
+            first
         );
     }
 

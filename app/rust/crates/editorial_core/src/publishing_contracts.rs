@@ -250,6 +250,14 @@ pub enum PublishingFailureV1 {
     BrowserCleanupFailed,
     BrowserNetworkNotAdmitted,
     BrowserNetworkCaptureFailed,
+    BrowserDnsUnavailable,
+    BrowserUnsafeDestination,
+    BrowserTlsPeerMismatch,
+    BrowserRobotsDenied,
+    BrowserNetworkBudgetExceeded,
+    BrowserRedirectRejected,
+    BrowserResponseRejected,
+    BrowserContentIntegrityFailed,
 }
 
 impl fmt::Display for PublishingFailureV1 {

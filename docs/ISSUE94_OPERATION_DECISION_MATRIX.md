@@ -1017,3 +1017,10 @@ measurements remain disabled/unmeasured. This is an explicit live static mode,
 not full dynamic browser observation. Native live policy denial cases do not
 contact the Internet. Positive real-site execution, full dynamic behavior and
 deployed acceptance still require evidence. No new service or paid request.
+
+QA-02 diagnostic hardening: live browser egress is authorized before launch,
+and the real public document is fetched only after successful Chromium startup.
+A browser launch failure cannot spend an admitted network request. Native Web
+failures retain distinct safe categories (DNS, destination, peer, robots,
+budget, redirect, response, integrity). A failed resource session preserves its
+first typed failure instead of retrying or replacing it with a generic error.

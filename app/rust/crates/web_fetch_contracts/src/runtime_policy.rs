@@ -98,7 +98,7 @@ pub struct WebFetchResponseProofV1 {
 }
 
 #[derive(
-    Debug, Error, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+    Debug, Clone, Error, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeWebFetchError {
