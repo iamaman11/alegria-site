@@ -80,6 +80,7 @@ NEW_E2E_ARTIFACT_OWNERS = {
 }
 EXACT_EXECUTABLE_NAMES = {
     "integration_harness": "integration_harness-ci-exact",
+    "infrastructure": "infrastructure-ci-exact",
     PG_E2E_PACKAGE: "integration_pg_v3_e2e-ci-exact",
     OUTBOX_E2E_PACKAGE: "integration_outbox_e2e-ci-exact",
     GRAPH_E2E_PACKAGE: "integration_graph_e2e-ci-exact",

@@ -78,6 +78,32 @@ fn resource_mime_matches(resource_type: &str, content_type: &str) -> bool {
     }
 }
 
+// The only production resource source is the independently admitted native
+// HTTPS session. The deterministic captured-response source is compiled into
+// the Rust test executable only, never a deployed adapter or caller option.
+enum BrowserResources {
+    Native(Arc<tokio::sync::Mutex<NativeBrowserResourceSessionV1>>),
+    #[cfg(test)]
+    Captured(Mutex<HashMap<String, NativeBrowserResourceCaptureV1>>),
+}
+
+impl BrowserResources {
+    async fn capture(&self, url: &str) -> Result<Option<NativeBrowserResourceCaptureV1>, Failure> {
+        match self {
+            Self::Native(session) => {
+                let mut session = Arc::clone(session).lock_owned().await;
+                let url = url.to_owned();
+                tokio::task::spawn_blocking(move || session.capture_browser_resource(&url))
+                    .await
+                    .map_err(|_| Failure::BrowserNetworkCaptureFailed)?
+                    .map_err(network_failure)
+            }
+            #[cfg(test)]
+            Self::Captured(resources) => Ok(resources.lock().expect("fixture lock").remove(url)),
+        }
+    }
+}
+
 struct BrowserDocument {
     navigation_url: String,
     observed_url: String,
@@ -85,7 +111,7 @@ struct BrowserDocument {
     mime: String,
     status: u16,
     source: BrowserObservationSourceV1,
-    resources: Option<Arc<tokio::sync::Mutex<NativeBrowserResourceSessionV1>>>,
+    resources: Option<BrowserResources>,
     counts: Arc<ResourceCounts>,
 }
 
@@ -142,7 +168,9 @@ async fn prepare_document(
                     redirected_resources_not_rendered: 0,
                     failed_resources: 0,
                 },
-                resources: Some(Arc::new(tokio::sync::Mutex::new(session))),
+                resources: Some(BrowserResources::Native(Arc::new(tokio::sync::Mutex::new(
+                    session,
+                )))),
                 counts,
             })
         }
@@ -392,22 +420,15 @@ impl BrowserRequests<'_> {
             return fail_cdp_request(session, id).await;
         }
 
-        let fetch_url = event.request.url.clone();
-        let mut resource_session = Arc::clone(resources).lock_owned().await;
-        let capture = tokio::task::spawn_blocking(move || {
-            resource_session.capture_browser_resource(&fetch_url)
-        })
-        .await;
-        let reply = match capture {
-            Ok(Ok(Some(resource))) => {
+        let reply = match resources.capture(&event.request.url).await {
+            Ok(Some(resource)) => {
                 ResourceReply::checked(&event.request.url, event.resource_type, resource)
             }
-            Ok(Ok(None)) => {
+            Ok(None) => {
                 counts.blocked.fetch_add(1, Ordering::Relaxed);
                 return fail_cdp_request(session, id).await;
             }
-            Ok(Err(error)) => Err(network_failure(error)),
-            Err(_) => Err(Failure::BrowserNetworkCaptureFailed),
+            Err(failure) => Err(failure),
         };
         match reply {
             Ok(reply) => self.serve_resource(session, event, reply).await,
@@ -705,6 +726,114 @@ pub(super) async fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn captured_css(
+        initial: &str,
+        final_url: &str,
+        body: &[u8],
+    ) -> NativeBrowserResourceCaptureV1 {
+        use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
+
+        let mut visited_urls = vec![initial.to_owned()];
+        let mut redirect_hops = Vec::new();
+        if initial != final_url {
+            visited_urls.push(final_url.to_owned());
+            redirect_hops.push(WebFetchRedirectHopV1 {
+                source_url: initial.into(),
+                status_code: 302,
+                destination_url: final_url.into(),
+            });
+        }
+        NativeBrowserResourceCaptureV1 {
+            checked_transport: WebFetchTransportResultV1 {
+                final_url: final_url.into(),
+                status_code: 200,
+                content_type: "text/css".into(),
+                content_hash: blake3::hash(body).to_hex().to_string(),
+                validated_redirects: redirect_hops.len() as u8,
+                decoded_body_bytes: body.len() as u64,
+                visited_urls,
+                redirect_hops,
+                robots_hashes_by_url: Default::default(),
+            },
+            body_bytes: body.to_vec(),
+            robots_by_url: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires provisioned sandboxed Chromium; executed by native QA CI"]
+    async fn native_cdp_render_replays_redirected_css_at_final_url() {
+        let sentinel = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        sentinel.set_nonblocking(true).unwrap();
+        let html = format!(
+            r#"<!doctype html><link rel="stylesheet" href="/entry.css"><main>Measured</main><img src="https://{}/denied.png">"#,
+            sentinel.local_addr().unwrap()
+        );
+        let entry = "https://preview.invalid/entry.css";
+        let final_url = "https://preview.invalid/styles/site.css";
+        let nested = "https://preview.invalid/styles/nested.css";
+        let document = BrowserDocument {
+            navigation_url: SNAPSHOT_URL.into(),
+            observed_url: SNAPSHOT_URL.into(),
+            body: html.as_bytes().to_vec(),
+            mime: "text/html; charset=utf-8".into(),
+            status: 200,
+            source: BrowserObservationSourceV1::OfflineSnapshot {
+                content_hash: blake3::hash(html.as_bytes()).to_hex().to_string(),
+            },
+            resources: Some(BrowserResources::Captured(Mutex::new(HashMap::from([
+                (
+                    entry.into(),
+                    captured_css(entry, final_url, b"@import 'nested.css';"),
+                ),
+                (
+                    nested.into(),
+                    captured_css(nested, nested, b"main {width:617px}"),
+                ),
+            ])))),
+            counts: Arc::new(ResourceCounts::default()),
+        };
+        let input = BrowserObserveRequestV1 {
+            source: BrowserObserveSourceV1::OfflineSnapshot {
+                url: SNAPSHOT_URL.into(),
+                content_hash: blake3::hash(html.as_bytes()).to_hex().to_string(),
+                html,
+            },
+            viewport_width_css_px: 360,
+            viewport_height_css_px: 800,
+        };
+        let driver = Playwright::launch().await.unwrap();
+        let browser = driver
+            .chromium()
+            .launch_with_options(
+                LaunchOptions::new()
+                    .headless(true)
+                    .chromium_sandbox(true)
+                    .timeout(BROWSER_DEADLINE.as_millis() as f64),
+            )
+            .await
+            .unwrap();
+        let measured = render_snapshot(&browser, &input, &document).await;
+        browser.close().await.unwrap();
+        driver.shutdown().await.unwrap();
+        let measured = measured.unwrap();
+        assert_eq!(measured.url, SNAPSHOT_URL);
+        assert!(measured.scroll_width >= 617);
+        assert_eq!(measured.viewport_width, 360);
+        assert_eq!(document.counts.loaded.load(Ordering::Relaxed), 2);
+        assert!(document.counts.blocked.load(Ordering::Relaxed) >= 1);
+        assert_eq!(document.counts.first_failure(), None);
+        let Some(BrowserResources::Captured(resources)) = &document.resources else {
+            panic!("expected test-only captured resources");
+        };
+        assert!(resources.lock().unwrap().is_empty());
+        assert!(matches!(
+            sentinel.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
+        eprintln!("CI_RUST_BROWSER_REDIRECT_RENDER=PASS");
+    }
 
     #[test]
     fn redirected_reply_requires_exact_next_url_method_and_resource_type() {
