@@ -14,7 +14,7 @@ ALTER TABLE pipeline.dataforseo_paid_owner_admissions_v2
 -- The compact typed receipt stays bounded at 512 KiB. Preserve the original
 -- 4 MiB SERP function cap, and widen only the raw result storage constraint.
 -- Resolve the original generated CHECK name by exact single-column identity.
-DO $
+DO $migration$
 DECLARE v_check NAME;
 BEGIN
     SELECT c.conname INTO STRICT v_check
@@ -26,7 +26,7 @@ BEGIN
     EXECUTE format('ALTER TABLE pipeline.dataforseo_paid_owner_receipts_v2 DROP CONSTRAINT %I',
                    v_check);
 END;
-$;
+$migration$;
 ALTER TABLE pipeline.dataforseo_paid_owner_receipts_v2
     ADD CONSTRAINT paid_provider_result_bytes_bound
         CHECK (octet_length(provider_result_raw_bytes) BETWEEN 1 AND 134217728);
