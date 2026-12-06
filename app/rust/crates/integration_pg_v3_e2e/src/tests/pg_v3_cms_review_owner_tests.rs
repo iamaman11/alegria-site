@@ -32,6 +32,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         RollbackPublishingRelease, DeliveryReceiptV1, ReleaseVerificationV1,
         VerifiedReleaseV1, PublicFileObservationV1,
     };
+    use editorial_core::browser_quality::{BrowserObservationSourceV1,BrowserObservationV1,BrowserObserveRequestV1,ObserveBrowserQuality};
     use editorial_core::media_asset::{InspectMediaAsset,MaterializeMediaAsset,MediaContentV1,MediaDimensionsV1,MediaFormatV1,MediaInspectRequestV1,MediaInspectionV1,MediaManifestV1,MediaMaterializeRequestV1,MediaSourceV1};
     use editorial_core::operation_owner_schema_json::{publishing_effect_contracts,publishing_effect_owner_schemas};
     use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
@@ -74,7 +75,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     assert!(publishing_export.status.success(),"Publishing catalog export failed: {}",String::from_utf8_lossy(&publishing_export.stderr));
     let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
     let publishing_entries=publishing_document["entries"].as_array().unwrap();
-    assert_eq!(publishing_entries.len(),8);
+    assert_eq!(publishing_entries.len(),9);
     let publishing_schemas=publishing_effect_owner_schemas().unwrap();
     for contract in publishing_effect_contracts() {
         let entry=publishing_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
@@ -119,6 +120,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
         include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
+        include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -126,7 +128,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     // issued restricted owner Start. Missing real History/grant stays denied.
     for operation in ["publishing.render_candidate", "publishing.artifact.materialize",
         "publishing.release.check", "publishing.release.deliver", "publishing.release.verify",
-        "publishing.release.rollback","media.asset.inspect","media.asset.materialize"] {
+        "publishing.release.rollback","media.asset.inspect","media.asset.materialize","quality.browser.observe"] {
         assert!(sqlx::query_scalar::<_,serde_json::Value>(
             "SELECT pipeline.require_publishing_start_v1($1,$2,$3,$4,$5)")
             .bind(Uuid::new_v4()).bind("unattested-parent").bind(b"{}".as_slice())
@@ -348,9 +350,17 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let media_source=MediaSourceV1{content_hash:owner_content_hash(&media_bytes),byte_length:media_bytes.len() as u64,content:MediaContentV1::Inline{bytes:media_bytes.clone()}};
     let denied_bytes=b"ungranted media".to_vec();
     let denied_media=MediaSourceV1{content_hash:owner_content_hash(&denied_bytes),byte_length:denied_bytes.len() as u64,content:MediaContentV1::Inline{bytes:denied_bytes}};
-    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..20) {
-        let granted = !matches!(case,7|11|13|15|19);
-        let succeeds = case<6 || matches!(case,17|18);
+    // A real loopback listener must see no connection attempt, including from
+    // CSS, image, iframe, speculative preconnect or page script. No external
+    // website and no arbitrary sleep are needed for this fixture.
+    let browser_network_sentinel=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    browser_network_sentinel.set_nonblocking(true).unwrap();
+    let forbidden_origin=format!("http://{}",browser_network_sentinel.local_addr().unwrap());
+    let browser_html=format!(r#"<!doctype html><html lang="en"><head><link rel="preconnect" href="{forbidden_origin}"><style>@import url('{forbidden_origin}/style');body{{margin:0}}main{{width:600px}}</style></head><body><main>Wide</main><img src="{forbidden_origin}/image"><iframe src="{forbidden_origin}/frame"></iframe><script>fetch('{forbidden_origin}/script');document.body.innerHTML='should not run'</script></body></html>"#);
+    let browser_input=BrowserObserveRequestV1{url:"https://example.test/guide".into(),content_hash:owner_content_hash(browser_html.as_bytes()),html:browser_html,viewport_width_css_px:360,viewport_height_css_px:800};
+    for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..22) {
+        let granted = !matches!(case,7|11|13|15|19|21);
+        let succeeds = case<6 || matches!(case,17|18|20);
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
             0=>(RequestCmsReview::contract(),BTreeMap::from([
                 ("revision".into(),revision_bytes.clone()),
@@ -469,6 +479,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             },
             19=>(MaterializeMediaAsset::contract(),BTreeMap::from([
                 ("input".into(),serde_json::to_vec(&MediaMaterializeRequestV1{source:denied_media.clone()}).unwrap()),
+            ])),
+            20|21=>(ObserveBrowserQuality::contract(),BTreeMap::from([
+                ("input".into(),serde_json::to_vec(&browser_input).unwrap()),
             ])),
             _=>{
                 let mut receipt=decision.clone().unwrap();
@@ -606,6 +619,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(history_text.contains("delivery_unavailable"),
                 "real admitted delivery must report the typed transport failure");
         }
+        if case==20 && result.is_err() {
+            // This history belongs only to a synthetic CI fixture, but still
+            // emit just typed failure codes, never payloads or credentials.
+            let history_text=std::str::from_utf8(&history).unwrap();
+            let codes=["authority_missing","identity_mismatch","invalid_input","content_mismatch","browser_unavailable","browser_driver_unavailable","browser_not_installed","browser_sandbox_unavailable","browser_protocol_mismatch","browser_timed_out","browser_navigation_failed","browser_measurement_failed","browser_cleanup_failed","delivery_unavailable"];
+            let failures=codes.into_iter().filter(|code|history_text.contains(code)).collect::<Vec<_>>();
+            eprintln!("CI_TEMPORAL_BROWSER_CHILD_FAILURE={failures:?}");
+        }
         let mut replay_histories=vec![history];
         if succeeds || publishing {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
@@ -690,6 +711,21 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert!(!files.release_root.join("public").exists());
                     eprintln!("CI_TEMPORAL_MEDIA_MATERIALIZE=PASS");
                 },
+                20=>{
+                    let value:BrowserObservationV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.source,BrowserObservationSourceV1::OfflineSnapshot{content_hash:browser_input.content_hash.clone()});
+                    assert_eq!(value.url,browser_input.url);
+                    assert_eq!(value.viewport_width_css_px,360);
+                    assert_eq!(value.viewport_height_css_px,800);
+                    assert_eq!(value.document_scroll_width_css_px,Some(600));
+                    assert_eq!(value.document_client_width_css_px,Some(360));
+                    assert_eq!(value.images_missing_alt,Some(1));
+                    assert!(value.http_status.is_none() && value.load_event_ms.is_none());
+                    assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock),
+                        "offline browser must not connect even to an actual listening private endpoint");
+                    eprintln!("CI_TEMPORAL_BROWSER_PRIVATE_NETWORK_DENIED=PASS");
+                    eprintln!("CI_TEMPORAL_BROWSER_SNAPSHOT_OBSERVE=PASS");
+                },
                 _=>unreachable!(),
             }
             gate_a_pg_child_readback(&client, &contract.reference, &output).await;
@@ -709,12 +745,16 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,if succeeds {1} else {0});
-            if (10..17).contains(&case) || case==19 {
+            if (10..17).contains(&case) || matches!(case,19|21) {
                 // A granted run must reach the durable owner attempt.
                 // An ungranted run must never obtain an effect permit.
                 let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
                     .bind(run_id).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(attempts,if granted {1} else {0});
+                if case==21 {
+                    assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
+                    eprintln!("CI_TEMPORAL_BROWSER_UNGRANTED_OBSERVE_DENIED=PASS");
+                }
                 if case==19 {
                     let forbidden=files.release_root.join("media-assets-v1")
                         .join(owner_content_hash(tenant.as_bytes())).join(owner_content_hash(context.as_bytes()))
@@ -784,7 +824,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             (SELECT count(*) FROM pipeline.publishing_release_admissions_v1),
             (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(publishing_counts,(5,1,0));
+    assert_eq!(publishing_counts,(6,1,0));
     assert!(sqlx::query("SELECT * FROM pipeline.publishing_owner_results_v1").fetch_all(&pool_for(publishing_writer)).await.is_err());
     eprintln!("CI_TEMPORAL_PUBLISHING_EXTERNAL_EFFECTS_FORGED_OR_UNGRANTED_DENIED=PASS");
     eprintln!("CI_TEMPORAL_PUBLISHING_INDEPENDENT_RENDER_MATERIALIZE_CHECK=PASS");

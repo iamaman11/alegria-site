@@ -239,6 +239,15 @@ pub enum PublishingFailureV1 {
     StorageUnavailable,
     DeliveryUnavailable,
     ReadbackMismatch,
+    BrowserUnavailable,
+    BrowserDriverUnavailable,
+    BrowserNotInstalled,
+    BrowserSandboxUnavailable,
+    BrowserProtocolMismatch,
+    BrowserTimedOut,
+    BrowserNavigationFailed,
+    BrowserMeasurementFailed,
+    BrowserCleanupFailed,
 }
 
 impl fmt::Display for PublishingFailureV1 {

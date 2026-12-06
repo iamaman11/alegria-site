@@ -47,6 +47,8 @@ pub use operation_protocol::OwnerPureOperation;
 pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     let mut catalog = ContractCatalog::default();
     catalog.register::<crate::design_spec::ValidateDesignSiteSpec>()?;
+    catalog.register::<crate::quality_audit::AuditTechnicalQuality>()?;
+    catalog.register::<crate::quality_audit::AuditBrowserQuality>()?;
     catalog.register::<ExtractProceduralRules>()?;
     catalog.register::<NormalizeSerpQueries>()?;
     catalog.register::<BuildSeoOpportunities>()?;
@@ -1450,7 +1452,7 @@ mod tests {
         assert!(check.effects.is_empty());
         assert_eq!(check.inputs.len(), 2);
         assert_eq!(check.outputs.len(), 1);
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 17);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 19);
     }
 
     #[test]

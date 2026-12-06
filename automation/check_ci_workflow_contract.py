@@ -797,7 +797,30 @@ def check() -> None:
     assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 8
     assert pg_runner.count('name: rust-e2e-legacy-${{ github.sha }}') == 1
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
-    assert "if: matrix.shard" not in pg_runner
+    # Only browser runtime provisioning is shard-specific; authentication,
+    # artifact installation and actual test execution remain unconditional.
+    browser_step = "      - name: Provision exact Playwright browser for native QA observation\n"
+    assert pg_runner.count(browser_step) == 1
+    browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
+    assert pg_runner.count("if: matrix.shard") == 1
+    assert "        if: matrix.shard == 'pg_effect_cms_planning'" in browser_provision
+    assert "playwright@1.64.0" in browser_provision
+    assert 'node "$cli" install --with-deps chromium' in browser_provision
+    assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision
+    assert "PLAYWRIGHT_BROWSERS_PATH=/opt/alegria-ci-chromium" in browser_provision
+    assert "sudo chown -R root:root /opt/alegria-ci-chromium" in browser_provision
+    assert "sudo chmod -R go-w /opt/alegria-ci-chromium" in browser_provision
+    assert "sudo apparmor_parser -r" in browser_provision
+    assert "flags=(unconfined)" in browser_provision and "userns," in browser_provision
+    assert "chromiumSandbox:true" in browser_provision
+    assert "CI_BROWSER_SANDBOX_PREFLIGHT=PASS" in browser_provision
+    assert "sysctl -w" not in browser_provision
+    assert "apparmor_restrict_unprivileged_userns=0" not in browser_provision
+    assert "chromiumSandbox:false" not in browser_provision
+    assert "--no-sandbox" not in "\n".join(
+        line for line in browser_provision.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert pg_runner.index(browser_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "name: Authenticate existing exact-source Publishing runtime executable" in pg_runner
     assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1

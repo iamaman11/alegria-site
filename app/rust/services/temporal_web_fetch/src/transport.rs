@@ -19,9 +19,10 @@ use reqwest::header::{
 };
 use url::Url;
 use web_fetch_contracts::runtime_policy::{
-    drive_owner_web_fetch_v1, is_public_egress_ip_v1, OperatorFetchPolicyV1, PinnedWebFetchHopV1,
+    drive_owner_browser_resource_v1, drive_owner_web_fetch_v1, is_public_egress_ip_v1,
+    prepare_browser_resource_request_v1, OperatorFetchPolicyV1, PinnedWebFetchHopV1,
     RuntimeWebFetchError, WebFetchOwnerTransportV1, WebFetchTransportProofV1,
-    WebFetchTransportResponseV1, WebFetchTransportResultV1,
+    WebFetchTransportResponseV1, WebFetchTransportResultV1, WebResponseKindV1,
 };
 use web_fetch_contracts::WebFetchRequestV1;
 
@@ -73,12 +74,24 @@ fn capture_checked(
     native: &mut NativeHttpsTransportV1,
 ) -> Result<NativePageCaptureV1, RuntimeWebFetchError> {
     let checked_transport = drive_owner_web_fetch_v1(request, operator, native)?;
-    let html_bytes = native
-        .final_html_bytes
+    let (html_bytes, robots_by_url) = finish_capture(native, &checked_transport)?;
+    Ok(NativePageCaptureV1 {
+        checked_transport,
+        html_bytes,
+        robots_by_url,
+    })
+}
+
+fn finish_capture(
+    native: &mut NativeHttpsTransportV1,
+    checked_transport: &WebFetchTransportResultV1,
+) -> Result<(Vec<u8>, BTreeMap<String, RobotsResponseEvidenceV1>), RuntimeWebFetchError> {
+    let bytes = native
+        .final_body_bytes
         .take()
         .ok_or(RuntimeWebFetchError::TransportFailed)?;
-    if blake3::hash(&html_bytes).to_hex().to_string() != checked_transport.content_hash
-        || html_bytes.len() as u64 != checked_transport.decoded_body_bytes
+    if blake3::hash(&bytes).to_hex().to_string() != checked_transport.content_hash
+        || bytes.len() as u64 != checked_transport.decoded_body_bytes
     {
         return Err(RuntimeWebFetchError::InvalidContentHash);
     }
@@ -95,11 +108,104 @@ fn capture_checked(
     {
         return Err(RuntimeWebFetchError::RobotsNotAllowed);
     }
-    Ok(NativePageCaptureV1 {
-        checked_transport,
-        html_bytes,
-        robots_by_url: std::mem::take(&mut native.robots_by_url),
-    })
+    Ok((bytes, std::mem::take(&mut native.robots_by_url)))
+}
+
+/// Actual response bytes from the same pinned public HTTPS transport.
+/// Not a browser observation or a durable owner receipt.
+#[derive(Debug)]
+pub struct NativeBrowserResourceCaptureV1 {
+    pub checked_transport: WebFetchTransportResultV1,
+    pub body_bytes: Vec<u8>,
+    pub robots_by_url: BTreeMap<String, RobotsResponseEvidenceV1>,
+}
+
+/// One sequential browser resource session, scoped to the independently
+/// admitted document and one total byte/deadline budget, including robots.
+/// A failed transfer poisons the session: there is no ambiguous resend.
+pub struct NativeBrowserResourceSessionV1 {
+    document: WebFetchRequestV1,
+    operator: OperatorFetchPolicyV1,
+    deadline: Instant,
+    remaining_bytes: u32,
+    failed: bool,
+}
+
+impl NativeBrowserResourceSessionV1 {
+    pub fn new(
+        document: WebFetchRequestV1,
+        operator: OperatorFetchPolicyV1,
+    ) -> Result<Self, RuntimeWebFetchError> {
+        operator.authorize(&document)?;
+        let deadline = Instant::now() + Duration::from_secs(u64::from(document.timeout_seconds));
+        let remaining_bytes = document.max_response_bytes;
+        Ok(Self {
+            document,
+            operator,
+            deadline,
+            remaining_bytes,
+            failed: false,
+        })
+    }
+
+    pub fn capture(
+        &mut self,
+        url: &str,
+        kind: WebResponseKindV1,
+    ) -> Result<NativeBrowserResourceCaptureV1, RuntimeWebFetchError> {
+        if self.failed {
+            return Err(RuntimeWebFetchError::TransportFailed);
+        }
+        let result = self.capture_once(url, kind);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn capture_once(
+        &mut self,
+        url: &str,
+        kind: WebResponseKindV1,
+    ) -> Result<NativeBrowserResourceCaptureV1, RuntimeWebFetchError> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let seconds = u8::try_from(remaining.as_secs())
+            .map_err(|_| RuntimeWebFetchError::RuntimeBudgetExceeded)?;
+        let request = prepare_browser_resource_request_v1(
+            &self.document,
+            &self.operator,
+            url,
+            self.remaining_bytes,
+            seconds,
+        )?;
+        let mut native = NativeHttpsTransportV1::new(Duration::from_secs(u64::from(
+            request.timeout_seconds,
+        )));
+        native.total_body_budget = Some(u64::from(request.max_response_bytes));
+        let checked_transport = match kind {
+            WebResponseKindV1::HtmlDocument => {
+                drive_owner_web_fetch_v1(&request, &self.operator, &mut native)?
+            }
+            WebResponseKindV1::BrowserResource => {
+                drive_owner_browser_resource_v1(&request, &self.operator, &mut native)?
+            }
+        };
+        let observed = u32::try_from(native.total_body_bytes)
+            .map_err(|_| RuntimeWebFetchError::RuntimeBudgetExceeded)?;
+        let (body_bytes, robots_by_url) = finish_capture(&mut native, &checked_transport)?;
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(observed)
+            .ok_or(RuntimeWebFetchError::RuntimeBudgetExceeded)?;
+        if Instant::now() >= self.deadline {
+            return Err(RuntimeWebFetchError::RuntimeBudgetExceeded);
+        }
+        Ok(NativeBrowserResourceCaptureV1 {
+            checked_transport,
+            body_bytes,
+            robots_by_url,
+        })
+    }
 }
 
 pub struct NativeHttpsTransportV1 {
@@ -108,7 +214,7 @@ pub struct NativeHttpsTransportV1 {
     total_robots_bytes: u64,
     total_body_budget: Option<u64>,
     total_body_bytes: u64,
-    final_html_bytes: Option<Vec<u8>>,
+    final_body_bytes: Option<Vec<u8>>,
     robots_by_url: BTreeMap<String, RobotsResponseEvidenceV1>,
 }
 
@@ -120,7 +226,7 @@ impl NativeHttpsTransportV1 {
             total_robots_bytes: 0,
             total_body_budget: None,
             total_body_bytes: 0,
-            final_html_bytes: None,
+            final_body_bytes: None,
             robots_by_url: BTreeMap::new(),
         }
     }
@@ -320,18 +426,25 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
         })
     }
 
-    fn fetch_html_with_limits(
+    fn fetch_response_with_limits(
         &mut self,
         hop: &PinnedWebFetchHopV1,
+        kind: WebResponseKindV1,
         remaining_byte_limit: u64,
         remaining_deadline_ms: u64,
     ) -> Result<WebFetchTransportResponseV1, RuntimeWebFetchError> {
-        self.final_html_bytes = None;
+        self.final_body_bytes = None;
         let client = self.client_for(hop, self.time_left(remaining_deadline_ms)?)?;
         let response = client
             .get(&hop.url)
             .header(USER_AGENT, HTTP_AGENT)
-            .header(ACCEPT, "text/html,application/xhtml+xml")
+            .header(
+                ACCEPT,
+                match kind {
+                    WebResponseKindV1::HtmlDocument => "text/html,application/xhtml+xml",
+                    WebResponseKindV1::BrowserResource => "*/*",
+                },
+            )
             .header(ACCEPT_ENCODING, "identity")
             .send()
             .map_err(|_| RuntimeWebFetchError::TransportFailed)?;
@@ -357,8 +470,8 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
         };
         let received_bytes = bytes.len() as u64;
         let content_hash = if (200..=299).contains(&status) {
-            self.final_html_bytes = Some(bytes);
-            self.final_html_bytes
+            self.final_body_bytes = Some(bytes);
+            self.final_body_bytes
                 .as_ref()
                 .map(|value| blake3::hash(value).to_hex().to_string())
         } else {
@@ -609,6 +722,35 @@ fn robots_prefix_pattern_matches_v1(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_resource_session_denies_private_target_before_dns_and_fails_closed() {
+        let request = WebFetchRequestV1 {
+            tenant_id: "tenant-a".into(),
+            source_url: "https://www.example.com/".into(),
+            allowed_hosts: BTreeSet::from(["www.example.com".into()]),
+            max_response_bytes: 4096,
+            max_redirects: 2,
+            timeout_seconds: 10,
+        };
+        let operator = OperatorFetchPolicyV1 {
+            authorized_tenant_id: request.tenant_id.clone(),
+            allowed_hosts: request.allowed_hosts.clone(),
+            max_response_bytes: request.max_response_bytes,
+            max_redirects: request.max_redirects,
+            timeout_seconds: request.timeout_seconds,
+        };
+        let mut session = NativeBrowserResourceSessionV1::new(request, operator).unwrap();
+        assert!(session
+            .capture("https://127.0.0.1/private", WebResponseKindV1::BrowserResource)
+            .is_err());
+        assert_eq!(
+            session
+                .capture("https://www.example.com/style.css", WebResponseKindV1::BrowserResource)
+                .unwrap_err(),
+            RuntimeWebFetchError::TransportFailed
+        );
+    }
+
     use super::*;
 
     #[test]

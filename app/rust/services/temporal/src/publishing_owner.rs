@@ -419,7 +419,7 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            7
+            8
         );
         for contract in contracts {
             assert!(document.contains(contract.reference.id.as_str()));
