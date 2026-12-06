@@ -1,0 +1,789 @@
+//! Typed projection of the official provider response, at the wire boundary.
+//! This is not a trusted observation until the real owner seals its receipt.
+use super::wire::{aggregation, category, crux_metric, form_factor, GoogleCommand};
+use super::*;
+use serde::de::DeserializeOwned;
+
+pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum GoogleResult {
+    SearchPerformance(SearchPerformanceObservationV1),
+    InspectUrl(InspectUrlObservationV1),
+    ListSitemaps(ListSitemapsObservationV1),
+    SubmitSitemap(SubmitSitemapReceiptV1),
+    AnalyticsReport(AnalyticsReportObservationV1),
+    PageSpeed(PageSpeedObservationV1),
+    Crux(CruxObservationV1),
+}
+
+impl GoogleResult {
+    pub fn encode(&self) -> Result<Vec<u8>, Failure> {
+        fn bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
+            operation_protocol::enforce_json_budget(
+                value,
+                operation_protocol::DAG_MAX_RESULT_BYTES,
+                "Google result",
+            )
+            .map_err(|_| Failure::ResponseTooLarge)?;
+            serde_json::to_vec(value).map_err(|_| Failure::InvalidResponse)
+        }
+        match self {
+            Self::SearchPerformance(value) => bounded(value),
+            Self::InspectUrl(value) => bounded(value),
+            Self::ListSitemaps(value) => bounded(value),
+            Self::SubmitSitemap(value) => bounded(value),
+            Self::AnalyticsReport(value) => bounded(value),
+            Self::PageSpeed(value) => bounded(value),
+            Self::Crux(value) => bounded(value),
+        }
+    }
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(bytes).map_err(|_| Failure::InvalidResponse)
+}
+
+fn score(value: Option<f64>) -> bool {
+    value.is_none_or(|score| score.is_finite() && (0.0..=1.0).contains(&score))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PerformanceResponse {
+    #[serde(default)]
+    rows: Vec<PerformanceRow>,
+    response_aggregation_type: String,
+    metadata: Option<PerformanceMetadata>,
+}
+
+#[derive(Deserialize)]
+struct PerformanceRow {
+    #[serde(default)]
+    keys: Vec<String>,
+    clicks: f64,
+    impressions: f64,
+    ctr: f64,
+    position: f64,
+}
+
+#[derive(Deserialize)]
+struct PerformanceMetadata {
+    #[serde(rename = "first_incomplete_date")]
+    first_incomplete_date: Option<String>,
+    #[serde(rename = "first_incomplete_hour")]
+    first_incomplete_hour: Option<String>,
+}
+
+fn performance(
+    request: SearchPerformanceRequestV1,
+    evidence: ProviderEvidenceV1,
+    bytes: &[u8],
+) -> Result<GoogleResult, Failure> {
+    let wire: PerformanceResponse = parse(bytes)?;
+    let observed_aggregation = [
+        SearchAggregationV1::Auto,
+        SearchAggregationV1::ByPage,
+        SearchAggregationV1::ByProperty,
+        SearchAggregationV1::ByNewsShowcasePanel,
+    ]
+    .into_iter()
+    .find(|value| aggregation(*value) == wire.response_aggregation_type)
+    .ok_or(Failure::InvalidResponse)?;
+    if wire.rows.len() > request.row_limit as usize
+        || (request.aggregation != SearchAggregationV1::Auto
+            && observed_aggregation != request.aggregation)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let mut keys = BTreeSet::new();
+    let mut rows = Vec::new();
+    for row in wire.rows {
+        if row.keys.len() != request.dimensions.len()
+            || !keys.insert(row.keys.clone())
+            || [row.clicks, row.impressions, row.position]
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+            || !score(Some(row.ctr))
+            || row.clicks > row.impressions
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        rows.push(SearchPerformanceRowV1 {
+            keys: row.keys,
+            clicks: row.clicks,
+            impressions: row.impressions,
+            ctr: row.ctr,
+            position: row.position,
+        });
+    }
+    let (first_incomplete_date, first_incomplete_hour) = wire
+        .metadata
+        .map(|value| (value.first_incomplete_date, value.first_incomplete_hour))
+        .unwrap_or_default();
+    Ok(GoogleResult::SearchPerformance(
+        SearchPerformanceObservationV1 {
+            request,
+            evidence,
+            aggregation: observed_aggregation,
+            first_incomplete_date,
+            first_incomplete_hour,
+            rows,
+        },
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectionEnvelope {
+    inspection_result: InspectionResult,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectionResult {
+    inspection_result_link: Option<String>,
+    index_status_result: Option<IndexResult>,
+    mobile_usability_result: Option<MobileResult>,
+    rich_results_result: Option<RichResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexResult {
+    verdict: Option<String>,
+    coverage_state: Option<String>,
+    robots_txt_state: Option<String>,
+    indexing_state: Option<String>,
+    page_fetch_state: Option<String>,
+    last_crawl_time: Option<String>,
+    google_canonical: Option<String>,
+    user_canonical: Option<String>,
+    #[serde(default)]
+    referring_urls: Vec<String>,
+    #[serde(default)]
+    sitemap: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct MobileIssue {
+    #[serde(rename = "issueType")]
+    issue_type: String,
+}
+
+#[derive(Deserialize)]
+struct MobileResult {
+    verdict: Option<String>,
+    #[serde(default)]
+    issues: Vec<MobileIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RichResult {
+    verdict: Option<String>,
+    #[serde(default)]
+    detected_items: Vec<RichItems>,
+}
+
+#[derive(Deserialize)]
+struct RichItems {
+    #[serde(rename = "richResultType")]
+    result_type: String,
+    #[serde(default)]
+    items: Vec<RichItem>,
+}
+
+#[derive(Deserialize)]
+struct RichItem {
+    #[serde(default)]
+    issues: Vec<RichIssue>,
+}
+
+#[derive(Deserialize)]
+struct RichIssue {
+    #[serde(rename = "issueMessage")]
+    message: String,
+}
+
+fn inspection(
+    request: InspectUrlRequestV1,
+    evidence: ProviderEvidenceV1,
+    bytes: &[u8],
+) -> Result<GoogleResult, Failure> {
+    let result = parse::<InspectionEnvelope>(bytes)?.inspection_result;
+    if result.index_status_result.is_none()
+        && result.mobile_usability_result.is_none()
+        && result.rich_results_result.is_none()
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let index_status = result.index_status_result.map(|value| IndexStatusV1 {
+        verdict: value.verdict,
+        coverage_state: value.coverage_state,
+        robots_txt_state: value.robots_txt_state,
+        indexing_state: value.indexing_state,
+        page_fetch_state: value.page_fetch_state,
+        last_crawl_time: value.last_crawl_time,
+        google_canonical: value.google_canonical,
+        user_canonical: value.user_canonical,
+        referring_urls: value.referring_urls,
+        sitemaps: value.sitemap,
+    });
+    let mobile_usability = result.mobile_usability_result.map(|value| InspectionVerdictV1 {
+        verdict: value.verdict,
+        issues: value.issues.into_iter().map(|issue| issue.issue_type).collect(),
+    });
+    let rich_results = result.rich_results_result.map(|value| InspectionVerdictV1 {
+        verdict: value.verdict,
+        issues: value.detected_items.into_iter().flat_map(|group| {
+            group.items.into_iter().flat_map(move |item| {
+                let kind = group.result_type.clone();
+                item.issues.into_iter().map(move |issue| format!("{kind}: {}", issue.message))
+            })
+        }).collect(),
+    });
+    Ok(GoogleResult::InspectUrl(InspectUrlObservationV1 {
+        request,
+        evidence,
+        inspection_result_link: result.inspection_result_link,
+        index_status,
+        mobile_usability,
+        rich_results,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SitemapList {
+    #[serde(default)]
+    sitemap: Vec<SitemapWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SitemapWire {
+    path: String,
+    last_submitted: Option<String>,
+    last_downloaded: Option<String>,
+    is_pending: bool,
+    #[serde(rename = "isSitemapsIndex")]
+    is_sitemap_index: bool,
+    errors: String,
+    warnings: String,
+    #[serde(default)]
+    contents: Vec<SitemapContentWire>,
+}
+
+#[derive(Deserialize)]
+struct SitemapContentWire {
+    #[serde(rename = "type")]
+    content_type: String,
+    submitted: Option<String>,
+    indexed: Option<String>,
+}
+
+fn count(value: &str) -> Result<u64, Failure> {
+    value.parse().map_err(|_| Failure::InvalidResponse)
+}
+
+fn sitemaps(
+    request: ListSitemapsRequestV1,
+    evidence: ProviderEvidenceV1,
+    bytes: &[u8],
+) -> Result<GoogleResult, Failure> {
+    let wire: SitemapList = parse(bytes)?;
+    let mut entries = Vec::new();
+    for item in wire.sitemap {
+        public_url(&item.path).map_err(|_| Failure::InvalidResponse)?;
+        let mut contents = Vec::new();
+        for content in item.contents {
+            contents.push(SitemapContentV1 {
+                content_type: content.content_type,
+                submitted: content.submitted.as_deref().map(count).transpose()?,
+                indexed: content.indexed.as_deref().map(count).transpose()?,
+            });
+        }
+        entries.push(SitemapEntryV1 {
+            path: item.path,
+            last_submitted: item.last_submitted,
+            last_downloaded: item.last_downloaded,
+            is_pending: item.is_pending,
+            is_sitemap_index: item.is_sitemap_index,
+            errors: count(&item.errors)?,
+            warnings: count(&item.warnings)?,
+            contents,
+        });
+    }
+    Ok(GoogleResult::ListSitemaps(ListSitemapsObservationV1 {
+        request,
+        evidence,
+        sitemaps: entries,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyticsResponse {
+    #[serde(default)]
+    dimension_headers: Vec<Header>,
+    metric_headers: Vec<MetricHeader>,
+    #[serde(default)]
+    rows: Vec<AnalyticsWireRow>,
+    row_count: u64,
+    metadata: Option<AnalyticsMetadata>,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct MetricHeader {
+    name: String,
+    #[serde(rename = "type")]
+    metric_type: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyticsWireRow {
+    #[serde(default)]
+    dimension_values: Vec<Cell>,
+    metric_values: Vec<Cell>,
+}
+
+#[derive(Deserialize)]
+struct Cell {
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyticsMetadata {
+    subject_to_thresholding: Option<bool>,
+    data_loss_from_other_row: Option<bool>,
+    sampling_metadatas: Option<Vec<SamplingMetadata>>,
+    currency_code: Option<String>,
+    time_zone: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SamplingMetadata {
+    samples_read_count: String,
+    sampling_space_size: String,
+}
+
+fn analytics(
+    request: AnalyticsReportRequestV1,
+    evidence: ProviderEvidenceV1,
+    bytes: &[u8],
+) -> Result<GoogleResult, Failure> {
+    let wire: AnalyticsResponse = parse(bytes)?;
+    if !wire.dimension_headers.iter().map(|h| &h.name).eq(request.dimensions.iter().map(|d| &d.0))
+        || !wire.metric_headers.iter().map(|h| &h.name).eq(request.metrics.iter().map(|m| &m.0))
+        || wire.rows.len() > request.limit as usize
+        || (!wire.rows.is_empty()
+            && request.offset.saturating_add(wire.rows.len() as u64) > wire.row_count)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let mut rows = Vec::new();
+    for row in wire.rows {
+        if row.dimension_values.len() != request.dimensions.len()
+            || row.metric_values.len() != request.metrics.len()
+            || row.metric_values.iter().any(|cell| {
+                !cell.value.parse::<f64>().is_ok_and(f64::is_finite)
+            })
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        rows.push(AnalyticsRowV1 {
+            dimensions: row.dimension_values.into_iter().map(|cell| cell.value).collect(),
+            metrics: row.metric_values.into_iter().map(|cell| cell.value).collect(),
+        });
+    }
+    let metadata = wire.metadata;
+    let sampled = metadata.as_ref().and_then(|value| value.sampling_metadatas.as_ref())
+        .map(|samples| -> Result<bool, Failure> {
+            let mut sampled = false;
+            for sample in samples {
+                let read = count(&sample.samples_read_count)?;
+                let total = count(&sample.sampling_space_size)?;
+                if read > total || total == 0 {
+                    return Err(Failure::InvalidResponse);
+                }
+                sampled |= read < total;
+            }
+            Ok(sampled)
+        }).transpose()?;
+    Ok(GoogleResult::AnalyticsReport(AnalyticsReportObservationV1 {
+        request,
+        evidence,
+        dimension_headers: wire.dimension_headers.into_iter()
+            .map(|header| AnalyticsDimensionV1(header.name)).collect(),
+        metric_headers: wire.metric_headers.into_iter().map(|header| AnalyticsMetricHeaderV1 {
+            name: AnalyticsMetricV1(header.name),
+            metric_type: header.metric_type,
+        }).collect(),
+        rows,
+        row_count: wire.row_count,
+        subject_to_thresholding: metadata.as_ref().and_then(|value| value.subject_to_thresholding),
+        data_loss_from_other_row: metadata.as_ref().and_then(|value| value.data_loss_from_other_row),
+        sampled,
+        currency_code: metadata.as_ref().and_then(|value| value.currency_code.clone()),
+        time_zone: metadata.and_then(|value| value.time_zone),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageSpeedEnvelope {
+    lighthouse_result: LighthouseResult,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LighthouseResult {
+    requested_url: String,
+    final_url: String,
+    lighthouse_version: String,
+    fetch_time: String,
+    categories: BTreeMap<String, CategoryWire>,
+    audits: BTreeMap<String, AuditWire>,
+    runtime_error: Option<RuntimeError>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeError {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct CategoryWire {
+    score: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuditWire {
+    id: String,
+    title: String,
+    description: String,
+    score: Option<f64>,
+    score_display_mode: String,
+    numeric_value: Option<f64>,
+    numeric_unit: Option<String>,
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    matches!((public_url(a), public_url(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn pagespeed(
+    request: PageSpeedRequestV1,
+    evidence: ProviderEvidenceV1,
+    bytes: &[u8],
+) -> Result<GoogleResult, Failure> {
+    let wire = parse::<PageSpeedEnvelope>(bytes)?.lighthouse_result;
+    if wire.runtime_error.as_ref().is_some_and(|error| error.code != "NO_ERROR") {
+        return Err(Failure::ProviderRejected);
+    }
+    if !same_url(&wire.requested_url, &request.url)
+        || public_url(&wire.final_url).is_err()
+        || wire.lighthouse_version.is_empty()
+        || chrono::DateTime::parse_from_rfc3339(&wire.fetch_time).is_err()
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let mut categories = Vec::new();
+    for item in &request.categories {
+        let value = wire.categories.get(category(*item)).ok_or(Failure::InvalidResponse)?;
+        if !score(value.score) {
+            return Err(Failure::InvalidResponse);
+        }
+        categories.push(LighthouseCategoryScoreV1 { category: *item, score: value.score });
+    }
+    let mut audits = Vec::new();
+    for (id, value) in wire.audits {
+        if value.id != id || !score(value.score)
+            || value.numeric_value.is_some_and(|number| !number.is_finite())
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        audits.push(LighthouseAuditV1 {
+            id,
+            title: value.title,
+            description: value.description,
+            score: value.score,
+            score_display_mode: value.score_display_mode,
+            numeric_value: value.numeric_value,
+            numeric_unit: value.numeric_unit,
+        });
+    }
+    Ok(GoogleResult::PageSpeed(PageSpeedObservationV1 {
+        request,
+        evidence,
+        final_url: wire.final_url,
+        lighthouse_version: wire.lighthouse_version,
+        fetch_time: wire.fetch_time,
+        categories,
+        audits,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CruxEnvelope {
+    record: CruxRecord,
+    url_normalization_details: Option<Normalization>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Normalization {
+    original_url: String,
+    normalized_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CruxRecord {
+    key: CruxKey,
+    collection_period: CollectionPeriod,
+    metrics: BTreeMap<String, CruxWireMetric>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CruxKey {
+    url: Option<String>,
+    origin: Option<String>,
+    form_factor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionPeriod {
+    first_date: CalendarDate,
+    last_date: CalendarDate,
+}
+
+#[derive(Deserialize)]
+struct CalendarDate {
+    year: i32,
+    month: u32,
+    day: u32,
+}
+
+impl CalendarDate {
+    fn format(self) -> Result<String, Failure> {
+        NaiveDate::from_ymd_opt(self.year, self.month, self.day)
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .ok_or(Failure::InvalidResponse)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MetricNumber {
+    Integer(u64),
+    Decimal(String),
+}
+
+impl MetricNumber {
+    fn exact(self) -> Result<String, Failure> {
+        match self {
+            Self::Integer(value) => Ok(value.to_string()),
+            Self::Decimal(value) if value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => Ok(value),
+            _ => Err(Failure::InvalidResponse),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CruxWireMetric {
+    #[serde(default)]
+    histogram: Vec<HistogramBin>,
+    percentiles: Option<Percentiles>,
+}
+
+#[derive(Deserialize)]
+struct HistogramBin {
+    start: MetricNumber,
+    end: Option<MetricNumber>,
+    density: f64,
+}
+
+#[derive(Deserialize)]
+struct Percentiles {
+    p75: Option<MetricNumber>,
+}
+
+fn crux(
+    request: CruxRequestV1,
+    evidence: ProviderEvidenceV1,
+    bytes: &[u8],
+) -> Result<GoogleResult, Failure> {
+    let wire: CruxEnvelope = parse(bytes)?;
+    let key = wire.record.key;
+    if key.form_factor.as_deref() != request.form_factor.map(form_factor) {
+        return Err(Failure::InvalidResponse);
+    }
+    let observed_target = match (&request.target, key.url, key.origin) {
+        (CruxTargetV1::Url { url }, Some(observed), None) => {
+            if !same_url(url, &observed)
+                && !wire.url_normalization_details.as_ref().is_some_and(|details| {
+                    same_url(url, &details.original_url)
+                        && same_url(&observed, &details.normalized_url)
+                })
+            {
+                return Err(Failure::InvalidResponse);
+            }
+            CruxTargetV1::Url { url: observed }
+        }
+        (CruxTargetV1::Origin { origin }, None, Some(observed))
+            if same_url(origin, &observed) =>
+        {
+            CruxTargetV1::Origin { origin: observed }
+        }
+        _ => return Err(Failure::InvalidResponse),
+    };
+    let collection_period = DateRangeV1 {
+        start_date: wire.record.collection_period.first_date.format()?,
+        end_date: wire.record.collection_period.last_date.format()?,
+    };
+    collection_period.validate().map_err(|_| Failure::InvalidResponse)?;
+    let mut metrics = Vec::new();
+    let mut returned = wire.record.metrics;
+    for metric in &request.metrics {
+        let Some(value) = returned.remove(crux_metric(*metric)) else {
+            // Absence is visible from requested vs returned metrics.
+            continue;
+        };
+        let mut histogram = Vec::new();
+        for bin in value.histogram {
+            if !score(Some(bin.density)) {
+                return Err(Failure::InvalidResponse);
+            }
+            histogram.push(CruxHistogramBinV1 {
+                start: bin.start.exact()?,
+                end: bin.end.map(MetricNumber::exact).transpose()?,
+                density: bin.density,
+            });
+        }
+        let p75 = value.percentiles.and_then(|p| p.p75).map(MetricNumber::exact).transpose()?;
+        metrics.push(CruxMetricObservationV1 { metric: *metric, p75, histogram });
+    }
+    if !returned.is_empty() || metrics.is_empty() {
+        return Err(Failure::InvalidResponse);
+    }
+    Ok(GoogleResult::Crux(CruxObservationV1 {
+        request,
+        evidence,
+        observed_target,
+        collection_period,
+        metrics,
+    }))
+}
+
+/// Inputs and response bytes must come from the actual admitted invocation.
+/// No caller-supplied response hash. The eventual owner alone chooses the
+/// source classification and observation timestamp.
+pub fn decode_response(
+    operation: &OperationRef,
+    exact_input: &[u8],
+    status: u16,
+    raw_response: &[u8],
+    observed_at: &str,
+    source: ProviderSourceV1,
+) -> Result<GoogleResult, Failure> {
+    let command = GoogleCommand::decode(operation, exact_input)?;
+    if !(200..300).contains(&status) {
+        return Err(match status {
+            401 | 403 => Failure::AdmissionDenied,
+            429 => Failure::QuotaExceeded,
+            404 if matches!(command, GoogleCommand::Crux(_)) => Failure::NoData,
+            500..=599 => Failure::ProviderUnavailable,
+            _ => Failure::ProviderRejected,
+        });
+    }
+    if raw_response.len() > MAX_PROVIDER_RESPONSE_BYTES {
+        return Err(Failure::ResponseTooLarge);
+    }
+    if !chrono::DateTime::parse_from_rfc3339(observed_at)
+        .is_ok_and(|date| date.offset().local_minus_utc() == 0)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let evidence = ProviderEvidenceV1 {
+        input_hash: operation_protocol::owner_content_hash(exact_input),
+        response_hash: operation_protocol::owner_content_hash(raw_response),
+        observed_at_utc: observed_at.into(),
+        http_status: status,
+        source,
+    };
+    let result = match command {
+        GoogleCommand::SearchPerformance(request) => performance(request, evidence, raw_response)?,
+        GoogleCommand::InspectUrl(request) => inspection(request, evidence, raw_response)?,
+        GoogleCommand::ListSitemaps(request) => sitemaps(request, evidence, raw_response)?,
+        GoogleCommand::SubmitSitemap(request) => {
+            if !raw_response.is_empty() {
+                return Err(Failure::InvalidResponse);
+            }
+            GoogleResult::SubmitSitemap(SubmitSitemapReceiptV1 { request, evidence })
+        }
+        GoogleCommand::AnalyticsReport(request) => analytics(request, evidence, raw_response)?,
+        GoogleCommand::PageSpeed(request) => pagespeed(request, evidence, raw_response)?,
+        GoogleCommand::Crux(request) => crux(request, evidence, raw_response)?,
+    };
+    result.encode()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHEN: &str = "2026-12-07T00:00:00Z";
+
+    fn decode_fixture(command: GoogleCommand, status: u16, bytes: &[u8]) -> Result<GoogleResult, Failure> {
+        decode_response(
+            &command.contract().reference,
+            &command.canonical_input().unwrap(),
+            status,
+            bytes,
+            WHEN,
+            ProviderSourceV1::FixtureOnly,
+        )
+    }
+
+    #[test]
+    fn empty_successful_sitemap_put_is_not_an_indexing_observation() {
+        let command = GoogleCommand::SubmitSitemap(SubmitSitemapRequestV1 {
+            property: SearchPropertyV1::Domain { domain: "example.org".into() },
+            sitemap_url: "https://example.org/sitemap.xml".into(),
+        });
+        let result = decode_fixture(command.clone(), 204, b"").unwrap();
+        let GoogleResult::SubmitSitemap(receipt) = result else { panic!("wrong result"); };
+        assert_eq!(receipt.evidence.http_status, 204);
+        assert!(matches!(decode_fixture(command.clone(), 200, b"{}"), Err(Failure::InvalidResponse)));
+        assert!(matches!(decode_fixture(command, 429, b"{}"), Err(Failure::QuotaExceeded)));
+    }
+
+    #[test]
+    fn crux_no_data_is_not_zero_and_precision_is_retained() {
+        let command = GoogleCommand::Crux(CruxRequestV1 {
+            target: CruxTargetV1::Origin { origin: "https://example.org".into() },
+            form_factor: None,
+            metrics: BTreeSet::from([CruxMetricV1::CumulativeLayoutShift]),
+        });
+        let raw = br#"{"record":{"key":{"origin":"https://example.org"},"collectionPeriod":{"firstDate":{"year":2026,"month":10,"day":1},"lastDate":{"year":2026,"month":10,"day":28}},"metrics":{"cumulative_layout_shift":{"percentiles":{"p75":"0.0420"},"histogram":[{"start":"0.00","end":"0.10","density":0.9},{"start":"0.10","density":0.1}]}}}}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::Crux(value) = result else { panic!("wrong result"); };
+        assert_eq!(value.metrics[0].p75.as_deref(), Some("0.0420"));
+        assert_eq!(value.evidence.source, ProviderSourceV1::FixtureOnly);
+        assert!(matches!(decode_fixture(command, 404, b"{}"), Err(Failure::NoData)));
+    }
+}

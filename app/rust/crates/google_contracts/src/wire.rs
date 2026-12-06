@@ -61,7 +61,7 @@ fn body<T: Serialize>(value: &T) -> Result<Option<Vec<u8>>, Failure> {
 
 macro_rules! names {
     ($ty:ident, $name:ident, {$($variant:ident => $wire:literal),+ $(,)?}) => {
-        fn $name(value: $ty) -> &'static str {
+        pub(super) fn $name(value: $ty) -> &'static str {
             match value {
                 $($ty::$variant => $wire),+
             }
