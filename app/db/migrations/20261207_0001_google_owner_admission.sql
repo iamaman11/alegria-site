@@ -124,7 +124,7 @@ BEGIN
        OR (g.limits->>'max_effect_dispatches')::numeric<>1
        OR (g.limits->>'max_provider_requests')::numeric IS DISTINCT FROM
             CASE WHEN p_family='google' THEN 1 ELSE 0 END
-       OR (g.limits->>'max_charge_minor_units')::numeric<>0
+       OR (g.limits->>'max_charge_minor_units')::numeric IS DISTINCT FROM 0
        OR v_size>(g.limits->>'max_admitted_source_bytes')::numeric
     THEN RAISE EXCEPTION 'Publishing Start denied' USING ERRCODE='AV001'; END IF;
     SELECT * INTO a FROM pipeline.operation_dag_one_step_request_approvals_v1 ap

@@ -1743,12 +1743,20 @@ dependencies = [
  "chrono",
  "google_contracts",
  "http_client",
- "oauth2",
  "operation_protocol",
+ "serde",
  "serde_json",
+ "sqlx",
+ "temporal_owner_history",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-macros",
+ "temporalio-sdk",
+ "temporalio-workflow",
  "tokio",
- "tracing",
- "tracing-subscriber",
+ "trusted_owner_catalog",
+ "url",
+ "uuid",
 ]
 
 [[package]]

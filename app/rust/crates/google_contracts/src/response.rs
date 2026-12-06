@@ -18,6 +18,18 @@ pub enum GoogleResult {
 }
 
 impl GoogleResult {
+    pub fn evidence(&self) -> &ProviderEvidenceV1 {
+        match self {
+            Self::SearchPerformance(value) => &value.evidence,
+            Self::InspectUrl(value) => &value.evidence,
+            Self::ListSitemaps(value) => &value.evidence,
+            Self::SubmitSitemap(value) => &value.evidence,
+            Self::AnalyticsReport(value) => &value.evidence,
+            Self::PageSpeed(value) => &value.evidence,
+            Self::Crux(value) => &value.evidence,
+        }
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, Failure> {
         fn bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
             operation_protocol::enforce_json_budget(
