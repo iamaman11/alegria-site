@@ -2396,19 +2396,41 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH=/opt/alegria-ci-chromium
           mapfile -t browsers < <(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome -o -name chrome-headless-shell \) -executable | sort)
           test "${#browsers[@]}" -eq 2
-          if test -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns && test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1; then
-            command -v apparmor_parser
-            profile="$RUNNER_TEMP/alegria-ci-chromium.apparmor"
-            {
-              printf '#include <tunables/global>\n'
-              for executable in "${browsers[@]}"; do
-                test "$(stat -c '%u' "$executable")" = 0
-                printf 'profile "%s" flags=(unconfined) {\n  userns,\n}\n' "$executable"
-              done
-            } > "$profile"
-            sudo apparmor_parser -r "$profile"
-            echo CI_BROWSER_USERNS_PROFILE=INSTALLED_EXACT_EXECUTABLES
-          fi
+          # Probe native OS-level egress isolation without enabling page JS
+          # in the production adapter. An unconfined userns profile is not
+          # evidence of network confinement. Require an enforcing profile
+          # for the exact root-owned browser executable, not the Rust owner.
+          command -v apparmor_parser
+          command -v aa-exec
+          profile="$RUNNER_TEMP/alegria-ci-chromium.apparmor"
+          {
+            printf '#include <tunables/global>\n'
+            for executable in "${browsers[@]}"; do
+              test "$(stat -c '%u' "$executable")" = 0
+              printf 'profile "%s" flags=(default_allow) {\n  userns,\n  audit deny network inet,\n  audit deny network inet6,\n  audit deny network packet,\n}\n' "$executable"
+            done
+          } > "$profile"
+          sudo apparmor_parser -r "$profile"
+          for executable in "${browsers[@]}"; do
+            aa-exec -p "$executable" -- python3 - <<'PY'
+          import errno
+          import socket
+          from pathlib import Path
+          label = Path('/proc/self/attr/current').read_text().strip()
+          assert label.endswith(' (enforce)'), label
+          for family in (socket.AF_INET, socket.AF_INET6):
+              for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                  try:
+                      sock = socket.socket(family, kind)
+                  except OSError as error:
+                      assert error.errno in (errno.EACCES, errno.EPERM), error
+                  else:
+                      sock.close()
+                      raise AssertionError(f'IP socket permitted: {family=} {kind=}')
+          print('CI_BROWSER_OS_IP_SOCKET_DENIAL=PASS')
+          PY
+          done
+          echo CI_BROWSER_USERNS_PROFILE=INSTALLED_EXACT_EXECUTABLES
           # Real, sandboxed startup preflight; never pass --no-sandbox.
           node - "$RUNNER_TEMP/qa-playwright/node_modules/playwright" <<'NODE'
           const { chromium } = require(process.argv[2]);
@@ -2418,6 +2440,53 @@ jobs:
               const page = await browser.newPage({offline:true});
               await page.goto('about:blank');
               console.log('CI_BROWSER_SANDBOX_PREFLIGHT=PASS version=' + browser.version());
+              // A separate online, JS-enabled capability probe: do not rely
+              // on Playwright offline emulation or route interception to deny
+              // the connection. Production page scripts remain disabled.
+              const assert = require('node:assert/strict');
+              const fs = require('node:fs');
+              const http = require('node:http');
+              const cdp = await browser.newBrowserCDPSession();
+              const { processInfo } = await cdp.send('SystemInfo.getProcessInfo');
+              const main = processInfo.find(p => p.type === 'browser');
+              assert.ok(main, 'browser PID is required');
+              const label = fs.readFileSync('/proc/' + main.id + '/attr/current', 'utf8').trim();
+              assert.ok(label.startsWith('/opt/alegria-ci-chromium/') && label.endsWith(' (enforce)'), label);
+              let connections = 0;
+              const sentinel = http.createServer((request, response) => {
+                response.setHeader('Access-Control-Allow-Origin', '*');
+                response.end('unexpected browser egress');
+              });
+              sentinel.on('connection', () => connections++);
+              await new Promise((resolve, reject) => {
+                sentinel.once('error', reject);
+                sentinel.listen(0, '127.0.0.1', resolve);
+              });
+              try {
+                const dynamic = await browser.newPage({offline:false, javaScriptEnabled:true});
+                try {
+                  await dynamic.setContent('<main id="state">initial</main>');
+                  const target = 'http://127.0.0.1:' + sentinel.address().port + '/probe';
+                  const result = await dynamic.evaluate(async url => {
+                    document.querySelector('#state').textContent = 'executed';
+                    try {
+                      await fetch(url, {signal:AbortSignal.timeout(3000)});
+                      return 'network-permitted';
+                    } catch (error) {
+                      return error.name;
+                    }
+                  }, target);
+                  assert.equal(await dynamic.locator('#state').textContent(), 'executed');
+                  assert.equal(result, 'TypeError');
+                  assert.equal(connections, 0);
+                  console.log('CI_BROWSER_OS_CONFINED_JS_PROBE=PASS');
+                } finally {
+                  await dynamic.close();
+                }
+              } finally {
+                await new Promise(resolve => sentinel.close(resolve));
+                await cdp.detach();
+              }
             } finally {
               await browser.close();
             }
