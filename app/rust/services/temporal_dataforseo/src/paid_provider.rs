@@ -146,47 +146,7 @@ fn usd_micros(value: &Value) -> Result<u64> {
         Value::String(value) => value.clone(),
         _ => anyhow::bail!("DataForSEO reported a non-numeric cost"),
     };
-    ensure!(!raw.starts_with('-'), "negative provider cost");
-    let (mantissa, exponent) = match raw.find(|ch| ch == 'e' || ch == 'E') {
-        Some(index) => (&raw[..index], raw[index + 1..].parse::<i32>()?),
-        None => (raw.as_str(), 0),
-    };
-    // `i32::MIN.abs()` would panic; never apply abs() to untrusted JSON.
-    ensure!(
-        (-256..=15).contains(&exponent),
-        "unbounded provider cost exponent"
-    );
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    ensure!(
-        !whole.is_empty()
-            && whole.bytes().all(|byte| byte.is_ascii_digit())
-            && fraction.bytes().all(|byte| byte.is_ascii_digit()),
-        "malformed provider cost"
-    );
-    let decimal = format!("{whole}{fraction}");
-    let digits = decimal.parse::<u128>()?;
-    let decimal_shift = exponent + 6 - i32::try_from(fraction.len())?;
-    let micros = if decimal_shift >= 0 {
-        ensure!(decimal_shift <= 38, "DataForSEO cost overflow");
-        digits
-            .checked_mul(10_u128.pow(u32::try_from(decimal_shift)?))
-            .context("DataForSEO cost overflow")?
-    } else if -decimal_shift > 38 {
-        // Any positive value smaller than one USD micro-unit must still
-        // reserve one micro-unit, without exponentiation overflow.
-        if digits > 0 {
-            1
-        } else {
-            0
-        }
-    } else {
-        let divisor = 10_u128.pow(u32::try_from(-decimal_shift)?);
-        digits
-            .checked_add(divisor - 1)
-            .context("cost rounding overflow")?
-            / divisor
-    };
-    Ok(u64::try_from(micros)?)
+    dataforseo_contracts::money::usd_micros(&raw).context("invalid DataForSEO cost")
 }
 
 fn provider_task(bytes: &[u8], cap: usize) -> Result<Value> {

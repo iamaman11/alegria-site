@@ -98,6 +98,34 @@ SQL admission/ledger и Temporal owner routing, хранение больших 
 через типизированные artifact refs, replay/receipt и тесты. Не выдавать
 новые декларации за работающие операции. Никаких paid calls.
 
+## Demand provider wire · 06.12.2026
+
+Официальные Standard endpoints подтверждены по Google Ads Keywords Data.
+На странице тарифа поставщика указан $0.06 за задачу (не устаревшие $0.05
+из JSON-примеров), Live $0.09. Standard обычно занимает 1–3 часа,
+Live — секунды. Существующий SERP Activity ограничен 900 секундами;
+не переносить это ограничение на demand и не вводить artificial sleep.
+Выбор режима должен соответствовать интерактивной или пакетной работе;
+Live допускается только с тем же durable one-POST fence (unknown outcome
+не разрешает повторную оплату). Пока реализован чистый codec Standard.
+
+`dataforseo_contracts::demand_wire`: фиксированные endpoints, exact
+query/tag/path/UUID, полные календарные месяцы, проверка доступного периода
+и operator tariff перед новым POST, Pending/Completed, бесплатный GET,
+проверка количества строк, нормализация null/zero/spell/competition/CPC.
+Общий decimal USD conversion используется и действующим SERP owner.
+128 MiB — временный защитный предел сырого ответа, не допустимый размер
+Temporal History; 20k suggestions и 48 месяцев требуют сохранения больших
+результатов по ссылке. Измерить реальный максимальный ответ, не обрезать
+данные. Схемы DTO остаются owner-native, matrix 57 declared/19 Planned.
+
+Не подключать сеть, пока существующий paid SQL grant/ledger не расширен
+по точным action IDs и пока владелец не поддерживает хранение и выдачу
+артефактов. Codec не является authorization. Официальные источники:
+https://dataforseo.com/pricing/keywords-data/google-ads
+https://docs.dataforseo.com/v3/keywords_data/google_ads/keywords_for_keywords/task_get/
+https://docs.dataforseo.com/v3/keywords_data/google_ads/search_volume/task_get/
+
 ## Приоритет индивидуальной приёмки · 03.12.2026
 
 По решению пользователя и [основному плану #150](https://github.com/iamaman11/alegria-site/issues/150):

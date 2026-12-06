@@ -69,7 +69,7 @@ pub enum PaidCompetitionV1 {
 #[serde(deny_unknown_fields)]
 pub struct MonthlyDemandV1 {
     pub period: DemandMonthV1,
-    pub estimated_searches: u64,
+    pub estimated_searches: Option<u64>,
 }
 
 /// None is unavailable data, not a measured zero. Competition is paid-ad
@@ -78,6 +78,7 @@ pub struct MonthlyDemandV1 {
 #[serde(deny_unknown_fields)]
 pub struct KeywordDemandRowV1 {
     pub keyword: String,
+    pub corrected_keyword: Option<String>,
     pub estimated_monthly_searches: Option<u64>,
     pub paid_competition: Option<PaidCompetitionV1>,
     pub paid_competition_index: Option<u8>,
@@ -94,6 +95,7 @@ pub struct DemandEvidenceV1 {
     pub input_hash: String,
     pub provider_response_hash: String,
     pub provider_reported_cost_usd_micros: u64,
+    pub provider_result_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -199,7 +201,11 @@ impl KeywordMetricsRequestV1 {
             &self.keywords,
             MAX_METRIC_KEYWORDS,
             scope,
-        )
+        )?;
+        if self.keywords.iter().any(|term| term.split_whitespace().count() > 10) {
+            return Err(DemandFailureV1::Keyword);
+        }
+        Ok(())
     }
 }
 
@@ -225,6 +231,7 @@ fn validate_evidence<T: Serialize>(
         || !valid_hash(&evidence.provider_response_hash)
         || evidence.provider_reported_cost_usd_micros > target.max_cost_usd_micros
         || rows.len() > max_rows
+        || usize::try_from(evidence.provider_result_count).ok() != Some(rows.len())
     {
         return Err(DemandFailureV1::Evidence);
     }
@@ -233,6 +240,10 @@ fn validate_evidence<T: Serialize>(
         if !valid_keyword(&row.keyword)
             || !keywords.insert(row.keyword.to_lowercase())
             || row.paid_competition_index.is_some_and(|index| index > 100)
+            || row
+                .corrected_keyword
+                .as_deref()
+                .is_some_and(|term| !valid_keyword(term))
         {
             return Err(DemandFailureV1::Evidence);
         }
@@ -464,10 +475,12 @@ mod tests {
                     .to_string(),
                 provider_response_hash: "a".repeat(64),
                 provider_reported_cost_usd_micros: 10,
+                provider_result_count: 1,
             },
             keywords: input.keywords.clone(),
             observations: vec![KeywordDemandRowV1 {
                 keyword: "zero".into(),
+                corrected_keyword: None,
                 estimated_monthly_searches: Some(0),
                 paid_competition: None,
                 paid_competition_index: None,

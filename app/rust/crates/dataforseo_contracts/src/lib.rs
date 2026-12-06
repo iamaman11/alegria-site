@@ -19,6 +19,8 @@ use thiserror::Error;
 use url::Url;
 
 pub mod demand;
+pub mod demand_wire;
+pub mod money;
 
 pub const OPERATION_ID: &str = "dataforseo.google_organic.search";
 pub const OPERATION_REVISION: u32 = 1;
