@@ -1719,7 +1719,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "operation_protocol",
- "schemars",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
