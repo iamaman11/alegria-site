@@ -1,4 +1,5 @@
 //! Deterministic mention detection for acquired source sections.
+use primitives::lexical::LexicalText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -88,11 +89,20 @@ fn is_date_token(token: &str) -> bool {
 
 fn push_phrase_mentions(
     mentions: &mut Vec<EntityMention>,
-    lowered: &str,
+    text: &LexicalText,
     phrases: &[(&str, &str, bool, bool, f32)],
 ) {
     for (needle, entity_type, has_numeric, is_central, confidence) in phrases {
-        if lowered.contains(needle) {
+        let matched = if matches!(
+            *needle,
+            "страхов" | "анкет" | "декларац" | "справк" | "посольств" | "консульств"
+                | "студент" | "пенсионер"
+        ) {
+            text.has_prefix(needle)
+        } else {
+            text.has(needle)
+        };
+        if matched {
             mentions.push(EntityMention {
                 raw_text: (*needle).to_string(),
                 entity_type: (*entity_type).to_string(),
@@ -105,7 +115,7 @@ fn push_phrase_mentions(
 }
 
 pub fn execute(input: &EntitySpanInput) -> EntitySpanOutput {
-    let lowered = normalized(&input.raw_text);
+    let text = LexicalText::new(&input.raw_text);
     let tokens = token_pairs(&input.raw_text);
     let mut mentions: Vec<EntityMention> = Vec::new();
 
@@ -146,7 +156,7 @@ pub fn execute(input: &EntitySpanInput) -> EntitySpanOutput {
 
     push_phrase_mentions(
         &mut mentions,
-        &lowered,
+        &text,
         &[
             ("паспорт", "concept", false, true, 0.82),
             ("passport", "concept", false, true, 0.82),
