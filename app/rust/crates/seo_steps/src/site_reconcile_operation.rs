@@ -9,7 +9,7 @@ mod tests {
     use planning_contracts::{IaBuildOutputV1, LinkPlanOutputV1, PlanningScopeV1};
 
     fn input() -> SiteReconcileInputV1 {
-        let scope = PlanningScopeV1 {
+        let scope = PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
             market: "alegria-site".into(),
             locale: "ru-RU".into(),
             country_code: "ES".into(),
@@ -17,7 +17,7 @@ mod tests {
             applicant_profile: "standard".into(),
             raw_scope_tuple: None,
             scope_signature: None,
-        };
+        });
         let tree = BuildInformationArchitecture::evaluate(&IaBuildInputV1 {
             scope: scope.clone(),
             keyword_clusters: Vec::new(),
