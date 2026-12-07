@@ -51,11 +51,49 @@ fn numeric_fragments(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn clause_marker<'a>(text: &'a str, pattern: &'static str) -> Option<&'a str> {
-    Regex::new(pattern)
-        .expect("static clause marker")
-        .find(text)
-        .map(|item| item.as_str())
+// The fixed marker vocabulary is compiled once, not once per section.
+type Qualification = (&'static str, Regex, &'static str, &'static str);
+
+fn qualifications() -> &'static [Qualification] {
+    static MARKERS: OnceLock<Vec<Qualification>> = OnceLock::new();
+    MARKERS.get_or_init(|| {
+        [
+            (
+                "exception",
+                r"\b(?:кроме|за исключением|except|unless|excluding)\b",
+                "exception clause requires explicit applicability review",
+                "add_exception_rule",
+            ),
+            (
+                "alternative",
+                r"\b(?:либо|или предоставить|вместо|or|instead of|alternatively)\b",
+                "alternative path requires explicit modeling",
+                "add_alternative_rule",
+            ),
+            (
+                "condition",
+                r"\b(?:если|при условии|if|provided that|only when)\b",
+                "conditional statement requires applicability review",
+                "review_condition",
+            ),
+            (
+                "negation",
+                r"\b(?:не|нет|not|never|no longer|without)\b",
+                "negative statement requires polarity review",
+                "review_negation",
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, pattern, reason, action)| {
+            (
+                kind,
+                Regex::new(pattern).expect("static clause marker"),
+                reason,
+                action,
+            )
+        })
+        .collect()
+    })
 }
 
 pub fn execute(input: &CompletenessJudgeInput) -> CompletenessJudgeOutput {
@@ -110,36 +148,11 @@ pub fn execute(input: &CompletenessJudgeInput) -> CompletenessJudgeOutput {
 
     // A caller-supplied rule key cannot prove that a qualification was
     // modeled correctly. V1 has no applicability or entailment evidence.
-    for (kind, pattern, reason, action) in [
-        (
-            "exception",
-            r"\b(?:кроме|за исключением|except|unless|excluding)\b",
-            "exception clause requires explicit applicability review",
-            "add_exception_rule",
-        ),
-        (
-            "alternative",
-            r"\b(?:либо|или предоставить|вместо|or|instead of|alternatively)\b",
-            "alternative path requires explicit modeling",
-            "add_alternative_rule",
-        ),
-        (
-            "condition",
-            r"\b(?:если|при условии|if|provided that|only when)\b",
-            "conditional statement requires applicability review",
-            "review_condition",
-        ),
-        (
-            "negation",
-            r"\b(?:не|нет|not|never|no longer|without)\b",
-            "negative statement requires polarity review",
-            "review_negation",
-        ),
-    ] {
-        if let Some(fragment) = clause_marker(&text, pattern) {
+    for (kind, pattern, reason, action) in qualifications() {
+        if let Some(fragment) = pattern.find(&text) {
             missing.push(MissingElement {
                 loss_type: kind.to_string(),
-                raw_fragment: fragment.to_string(),
+                raw_fragment: fragment.as_str().to_string(),
                 reason: reason.to_string(),
                 action: action.to_string(),
             });
