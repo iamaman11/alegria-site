@@ -18,9 +18,19 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// A single planning scope with mutually exclusive subject shapes.
+/// Visa payloads retain their exact historical field names. A topic scope
+/// cannot contain visa fields, even as empty placeholders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PlanningScopeV1 {
+    Visa(VisaPlanningScopeV1),
+    Topic(TopicPlanningScopeV1),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PlanningScopeV1 {
+pub struct VisaPlanningScopeV1 {
     pub market: String,
     pub locale: String,
     pub country_code: String,
@@ -32,8 +42,8 @@ pub struct PlanningScopeV1 {
     pub scope_signature: Option<String>,
 }
 
-impl From<&PlanningScopeV1> for SeoScopePayload {
-    fn from(scope: &PlanningScopeV1) -> Self {
+impl From<&VisaPlanningScopeV1> for SeoScopePayload {
+    fn from(scope: &VisaPlanningScopeV1) -> Self {
         Self {
             market: scope.market.clone(),
             locale: scope.locale.clone(),
@@ -44,6 +54,19 @@ impl From<&PlanningScopeV1> for SeoScopePayload {
             scope_signature: scope.scope_signature.clone().unwrap_or_default(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicPlanningScopeV1 {
+    pub market: String,
+    pub locale: String,
+    pub site_key: String,
+    pub topic_key: String,
+    #[serde(default)]
+    pub raw_scope_tuple: Option<String>,
+    #[serde(default)]
+    pub scope_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
