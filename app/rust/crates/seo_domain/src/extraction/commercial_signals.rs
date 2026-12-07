@@ -3,6 +3,7 @@
 //! Source loading, consent and section gates belong to a separate owner.
 //! This deterministic algorithm reproduces the commercial half of EX-07.
 
+use primitives::lexical::LexicalText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -29,12 +30,13 @@ pub struct CommercialSignalOutput {
 
 /// Lexical commercial detection only; no sale, pricing decision or effect.
 pub fn execute(input: &CommercialSignalInput) -> CommercialSignalOutput {
-    let lowered = input.raw_text.to_lowercase();
+    let text = LexicalText::new(&input.raw_text);
     let mut signals = Vec::new();
-    if lowered.contains("консультац")
-        || lowered.contains("под ключ")
-        || lowered.contains("заказать")
-        || lowered.contains("service")
+    if text.has_prefix("консультац")
+        || text.has("под ключ")
+        || text.has("заказать")
+        || text.has("service")
+        || text.has("services")
     {
         signals.push(CommercialSignal {
             signal_type: "service_offer".to_owned(),
@@ -42,9 +44,10 @@ pub fn execute(input: &CommercialSignalInput) -> CommercialSignalOutput {
             confidence: 0.84,
         });
     }
-    if lowered.contains("стоимость услуги")
-        || lowered.contains("our fee")
-        || lowered.contains("price")
+    if text.has("стоимость услуги")
+        || text.has("our fee")
+        || text.has("price")
+        || text.has("prices")
     {
         signals.push(CommercialSignal {
             signal_type: "commercial_price".to_owned(),
@@ -76,7 +79,7 @@ mod tests {
     fn no_commercial_signal_in_keyword_context() {
         let result = execute(&CommercialSignalInput {
             section_id: "s2".to_owned(),
-            raw_text: "SEO ranking, SERP, keyword and internal links".to_owned(),
+            raw_text: "SEO ranking, SERP, keyword, priceless microservice".to_owned(),
         });
         assert!(result.signals.is_empty());
     }
