@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef, PortId,
+    ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef,
+    PortId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
