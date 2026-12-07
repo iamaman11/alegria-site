@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 
 use crate::{
     direct_pure,
+    native_policy::NativePolicy,
     pure_application::{self, PureApplicationError, PureExecution, RequestId},
 };
 
@@ -40,6 +41,7 @@ struct Config {
     issuer: String,
     resource: String,
     subject: String,
+    policy: Option<NativePolicy>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -108,13 +110,14 @@ impl Reply {
     fn application(command: &SignedNativeMcpCommandV1, error: PureApplicationError) -> Self {
         use PureApplicationError::*;
         let status = match &error {
-            StartOutcomeUnknown(_) | MissingServerRunId => Status::StartOutcomeUnknown,
+            StartOutcomeUnknown(_) | MissingServerRunId | PolicyAlreadyRecorded
+            | PolicyOutcomeUnknown => Status::StartOutcomeUnknown,
             InvalidRequestId | SingleCompile(_) | RecipeCompile(_) | InvalidRunComparison
-            | RunNotCancellable | RunsNotBothCompleted => Status::Invalid,
+            | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => Status::Invalid,
             InvalidTenant
             | CatalogUnavailable(_)
             | InvalidTemporalConfig(_)
-            | TemporalConnection(_) => Status::NotReady,
+            | TemporalConnection(_) | PolicyUnavailable => Status::NotReady,
             _ => Status::Unavailable,
         };
         Self {
@@ -150,7 +153,7 @@ struct CompareRequest {
     second_request_id: String,
 }
 
-async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
+async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePolicy>) -> Reply {
     use NativeMcpAction::*;
     let invalid = || Reply::error(command, Status::Invalid, "invalid_payload");
     let not_ready = || Reply::error(command, Status::NotReady, "installation_unavailable");
@@ -227,7 +230,12 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                             Err(error) => Reply::application(command, error),
                         };
                     }
-                    let prepared = match application.prepare(&request_id, &request) {
+                    let compiled = if mode == ValidationMode::Owners {
+                        application.prepare(&request_id, &request)
+                    } else {
+                        application.prepare_execution(&request_id, &request)
+                    };
+                    let prepared = match compiled {
                         Ok(run) => run,
                         Err(error) => return Reply::application(command, error),
                     };
@@ -241,7 +249,7 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                     let execution = if mode == ValidationMode::Owners {
                         pure_application::start_owner_validation(&client, &prepared).await
                     } else {
-                        pure_application::execute(&client, &prepared, false).await
+                        pure_application::execute(&client, &prepared, false, policy).await
                     };
                     match execution {
                         Ok(PureExecution::Accepted { server_run_id }) => Reply::result(
@@ -300,20 +308,20 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
             };
             match command.action {
                 GetRun => {
-                    match pure_application::observe(client, &config, &request_id, &tenant).await {
+                    match pure_application::observe(client, &config, &request_id, &tenant, policy).await {
                         Ok(result) => Reply::result(command, Status::Observed, result),
                         Err(error) => Reply::application(command, error),
                     }
                 }
                 CancelRun => {
-                    match pure_application::cancel(client, &config, &request_id, &tenant).await {
+                    match pure_application::cancel(client, &config, &request_id, &tenant, policy).await {
                         Ok(result) => Reply::result(command, Status::CancelRequested, result),
                         Err(error) => Reply::application(command, error),
                     }
                 }
                 CompareRuns => {
                     let (first, second) = comparison.expect("checked comparison");
-                    match pure_application::compare(client, &config, &first, &second, &tenant).await
+                    match pure_application::compare(client, &config, &first, &second, &tenant, policy).await
                     {
                         Ok(result) => Reply::result(command, Status::Available, result),
                         Err(error) => Reply::application(command, error),
@@ -343,7 +351,7 @@ async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, 
             Json(json!({"error": "invalid_signed_native_command"})),
         );
     };
-    let reply = dispatch(&command).await;
+    let reply = dispatch(&command, config.policy.as_ref()).await;
     let reply = match serde_json::to_vec(&reply) {
         Ok(bytes) if bytes.len() <= MAX_REPLY_BYTES => reply,
         _ => Reply::error(
@@ -404,6 +412,7 @@ pub(super) async fn serve() -> Result<()> {
         issuer: env::var("SITE_ARCHITECT_NATIVE_MCP_ISSUER")?,
         resource: env::var("SITE_ARCHITECT_NATIVE_MCP_RESOURCE")?,
         subject: env::var("SITE_ARCHITECT_NATIVE_MCP_SUBJECT")?,
+        policy: NativePolicy::load()?,
     };
     ensure!(
         config.issuer.starts_with("https://")
@@ -464,7 +473,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_and_authority_fields_refused_before_any_dependency() {
         for payload in [r#"{"tenant":"foreign"}"#, r#"{"x":1,"x":2}"#, "[]"] {
-            let result = dispatch(&command(NativeMcpAction::ListOperations, payload)).await;
+            let result = dispatch(&command(NativeMcpAction::ListOperations, payload), None).await;
             assert_eq!(result.status, Status::Invalid);
             let wire = serde_json::to_value(result).unwrap();
             assert!(wire.get("result").is_none());
@@ -493,6 +502,7 @@ mod tests {
             issuer: "https://issuer.example".into(),
             resource: "https://mcp.example/mcp".into(),
             subject: "subject".into(),
+            policy: None,
         };
         let (status, _) = handle(State(Arc::new(config)), Bytes::from_static(b"{}")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);

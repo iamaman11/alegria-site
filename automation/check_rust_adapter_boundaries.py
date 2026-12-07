@@ -470,7 +470,12 @@ def default_generic_parent_feature_failures(manifest: dict) -> list[str]:
             and isinstance(site_application, dict)
             and site_application.get("optional") is True
             and features.get("legacy-workflows") == ["dep:seo_application"]
-            and features.get("default", []) == []):
+            and features.get("default", []) == []
+            and manifest.get("dependencies", {}).get("sqlx") == {"workspace": True, "optional": True}
+            and features.get("native-policy") == ["dep:sqlx"]
+            and all("sqlx" not in values and "dep:sqlx" not in values
+                    and "native-policy" not in values
+                    for feature, values in features.items() if feature != "native-policy")):
         return []
     return [
         "default generic Temporal parent must be provider-neutral (default = []) "

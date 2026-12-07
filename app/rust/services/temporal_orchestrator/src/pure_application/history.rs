@@ -29,6 +29,7 @@ use temporalio_common::protos::temporal::api::{
 use tokio::time::timeout;
 
 use super::{PureApplicationError, TemporalConfig};
+use crate::native_policy::NativePolicy;
 
 const MAX_HISTORY_EVENTS: usize = 10_000;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -149,8 +150,10 @@ fn decode_parent_start(
         "server Start plan hash is not its independently calculated canonical hash"
     );
     ensure!(
-        matches_pure_scope(&run.plan, request_id, tenant),
-        "native parent Start does not match the installed pure tenant/run scope"
+        run.plan.scope.run_id == request_id
+            && run.plan.scope.tenant_id == tenant
+            && !run.plan.nodes.is_empty(),
+        "native parent Start does not match the installed tenant/run scope"
     );
     Ok(run)
 }
@@ -383,6 +386,7 @@ pub(crate) async fn observe(
     config: &TemporalConfig,
     request_id: &str,
     tenant: &str,
+    policy: Option<&NativePolicy>,
 ) -> Result<PureRunObservation> {
     let workflow_id = operation_dag_parent_workflow_id_v2(request_id);
     let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
@@ -420,6 +424,17 @@ pub(crate) async fn observe(
         .first()
         .context("native parent Start History not observed")?;
     let run = decode_parent_start(started, request_id, tenant)?;
+    if !matches_pure_scope(&run.plan, request_id, tenant) {
+        let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = &started.attributes
+        else {
+            anyhow::bail!("native parent Start History missing");
+        };
+        let bytes = &start.input.as_ref().context("missing Start input")?.payloads[0].data;
+        policy
+            .ok_or(PureApplicationError::PolicyUnavailable)?
+            .verify_start(request_id, bytes)
+            .await?;
+    }
     let validation_only = matches!(
         &started.attributes,
         Some(Attributes::WorkflowExecutionStartedEventAttributes(start))

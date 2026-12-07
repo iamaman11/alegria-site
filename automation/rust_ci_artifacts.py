@@ -36,7 +36,7 @@ KINDS = {
     "temporal_harness": ("integration_temporal_e2e_test",),
     "pg_app_harness": ("integration_pg_app_e2e_test",),
     "legacy": ("temporal_worker", "outbox_worker"),
-    "v3": ("temporal_orchestrator", "temporal_pg_effects"),
+    "v3": ("temporal_orchestrator", "temporal_pg_effects", "temporal_orchestrator_native_policy"),
     # The historical Qdrant V1 parent is a separately built *feature-enabled*
     # Temporal binary. Keep its exact-source executable physically distinct
     # from the provider-free default generic DAG parent, while preserving the

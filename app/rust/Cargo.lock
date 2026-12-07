@@ -5618,6 +5618,7 @@ dependencies = [
  "seo_application",
  "serde",
  "serde_json",
+ "sqlx",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",

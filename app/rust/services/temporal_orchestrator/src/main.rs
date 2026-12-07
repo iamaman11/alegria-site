@@ -25,6 +25,7 @@ use temporalio_common as _;
 use trusted_owner_catalog as owner_catalog;
 mod direct_pure;
 mod native_mcp;
+mod native_policy;
 mod pure_application;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
@@ -192,6 +193,10 @@ async fn main() -> Result<()> {
         }
         anyhow::bail!("unexpected temporal_orchestrator argument: {argument:?}");
     }
+    anyhow::ensure!(
+        !cfg!(feature = "native-policy"),
+        "native-policy executable is a client only; use the default worker binary"
+    );
     let config = checked_live_config(|name| env::var(name).ok())?;
     if matches!(
         config.mode,

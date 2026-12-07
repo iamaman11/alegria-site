@@ -144,6 +144,33 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_site_architect_local_run_v1(UUID,TEXT,TEXT,BYTEA) FROM PUBLIC;
 
+-- Read/cancel/compare may inspect only the exact recorded Start for the
+-- same authenticated installation. Revocation blocks effects, not historical
+-- reconciliation. This function confers no execution authority.
+CREATE FUNCTION pipeline.verify_site_architect_local_start_v1(
+    p_run UUID,p_context TEXT,p_principal TEXT,p_start BYTEA)
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $
+    SELECT pipeline.one_step_is_separate_login_v1()
+      AND NOT has_any_column_privilege(session_user,
+          'pipeline.operation_dag_business_runs_v1','INSERT')
+      AND NOT has_any_column_privilege(session_user,
+          'pipeline.operation_dag_business_runs_v1','UPDATE')
+      AND EXISTS(
+          SELECT 1 FROM pipeline.operation_dag_business_runs_v1 b
+          JOIN pipeline.site_architect_execution_policies_v1 p
+            ON p.start_role=b.issued_by AND p.context_key=b.context_key
+           AND p.tenant_id=b.tenant_id AND p.principal_id=b.policy_principal_id
+          JOIN pipeline.tenant_context_ownership o
+            ON o.context_key=b.context_key AND o.tenant_id=b.tenant_id
+          WHERE b.run_id=p_run AND b.issued_by=session_user
+            AND b.tenant_id=pipeline.current_session_tenant_v1()
+            AND b.context_key=p_context AND b.policy_principal_id=p_principal
+            AND b.policy_start_sha256=encode(public.digest(p_start,'sha256'),'hex')
+      );
+$;
+REVOKE ALL ON FUNCTION pipeline.verify_site_architect_local_start_v1(UUID,TEXT,TEXT,BYTEA) FROM PUBLIC;
+
 -- Invoked only inside a function-only owner, after independent actual
 -- Temporal parent/child History attestation. Bind its server Run ID once
 -- in the existing governance evidence table, in the same SQL transaction.

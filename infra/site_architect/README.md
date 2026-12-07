@@ -132,13 +132,23 @@ scope, idempotency, revocation and revision checks remain mandatory.
 The first migrated owner is Knowledge Schema Commit/Read. Its SQL path no longer
 consults one-step approvals or grants, even if a historical grant exists. The native
 PostgreSQL CI fixture exercises both operations under the installed policy. The
-private authenticated MCP Start adapter must still be wired to the function-only
-policy login before deployment; effectful MCP Start remains disabled.
+native MCP and CLI Start share an automatic policy admission path in the
+client-only `native-policy` build. The default Temporal worker is built without
+this optional SQL dependency. Configure the function-only Start DSN via
+`SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE`, the installed context via
+`SITE_ARCHITECT_NATIVE_POLICY_CONTEXT` and the authenticated subject via
+`SITE_ARCHITECT_NATIVE_MCP_SUBJECT`. Grant only EXECUTE on
+`authorize_site_architect_local_run_v1(uuid,text,text,bytea)` and
+`verify_site_architect_local_start_v1(uuid,text,text,bytea)` plus schema USAGE.
+No policy credentials or context-selection fields enter MCP commands.
+The existing CI fixture starts a real four-node DAG via the native CLI
+and checks exact History, duplicate refusal and foreign-context refusal.
+Production release packaging and physical MCP acceptance remain open.
 The typed PostgreSQL `installed_execution_policy::authorize_local_run` adapter
 returns `NewlyAuthorized`, `AlreadyRecorded` (exact identity only), or a typed
 failure. `AlreadyRecorded` and uncertain SQL outcomes require original run
 reconciliation, never a new Start; a changed payload with the same run ID is
-denied. This adapter does not replace catalog preflight or perform Temporal Start. The initial
+denied. The SQL function is the sole policy authority; neither transport replaces owner preflight. The initial
 gate supports only the two migrated Knowledge Schema effects, not other local
 effects, provider spend or publication. The owner supplies the exact node
 identity from independently attested History; SQL binds that node to its input.
@@ -174,7 +184,7 @@ deferred. A rejected DTO fails that validation run without business execution.
 The successful validation report is neither business output nor effect
 admission and does not authorize later execution; an execution still runs
 its own owner validation against its immutable plan.
-`execute` / `execute_dag` are asynchronous pure-only Starts, and any uncertain
+`execute` / `execute_dag` are asynchronous Starts (Pure without SQL, migrated effects under installed policy in the client build), and any uncertain
 Start (including owner validation) must be reconciled via the original
 request UUID with `get_run`. Use a new UUID for a later execution.
 An observed parent receipt does not independently attest its owner.

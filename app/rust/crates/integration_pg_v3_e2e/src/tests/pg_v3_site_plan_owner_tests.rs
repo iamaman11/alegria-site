@@ -446,7 +446,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
-         GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};"
+         GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
+         GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
@@ -588,11 +589,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         &format!("postgres://{reader}:{password}@"),1,
     );
     struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,schema_writer_dsn:PathBuf,
-        schema_reader_dsn:PathBuf,source:PathBuf,history:PathBuf}
+        schema_reader_dsn:PathBuf,policy_dsn:PathBuf,source:PathBuf,history:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.policy_dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
         }
     }
     let files=Files {
@@ -601,6 +602,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-observation-{marker}.dsn")),
         schema_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-write-{marker}.dsn")),
         schema_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-read-{marker}.dsn")),
+        policy_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-policy-{marker}.dsn")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
         history:env::temp_dir().join(format!("ci-site-plan-{marker}.history")),
     };
@@ -611,7 +613,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
-    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn)] {
+    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(policy_start,&files.policy_dsn)] {
         let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{role}:{password}@"),1);
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
@@ -1253,7 +1255,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         use operation_protocol::{
             compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
         };
-        use postgres_store::installed_execution_policy::{authorize_local_run, LocalRunAdmission};
         let run_id=Uuid::new_v4();
         let mut next_schema=schema_v2.clone();
         next_schema.revision=3;
@@ -1263,38 +1264,72 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             InlinePureRecipeStep {
                 id:"commit".into(),operation:CommitKnowledgeSchema::contract().reference,
                 inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
-                    payload:schema_commit(next_schema.clone()),
+                    payload:serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&schema_commit(next_schema.clone())).unwrap()).unwrap(),
                 })]),after:BTreeSet::new(),
             },
             InlinePureRecipeStep {
                 id:"commit_again".into(),operation:CommitKnowledgeSchema::contract().reference,
                 inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
-                    payload:schema_commit(final_schema.clone()),
+                    payload:serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&schema_commit(final_schema.clone())).unwrap()).unwrap(),
                 })]),after:BTreeSet::from(["commit".into()]),
             },
             InlinePureRecipeStep {
                 id:"read".into(),operation:ReadKnowledgeSchema::contract().reference,
                 inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
-                    payload:schema_read(KnowledgeSchemaVersionV1::Current),
+                    payload:serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&schema_read(KnowledgeSchemaVersionV1::Current)).unwrap()).unwrap(),
                 })]),after:BTreeSet::from(["commit_again".into()]),
             },
             InlinePureRecipeStep {
                 id:"read_again".into(),operation:ReadKnowledgeSchema::contract().reference,
                 inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
-                    payload:schema_read(KnowledgeSchemaVersionV1::Current),
+                    payload:serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&schema_read(KnowledgeSchemaVersionV1::Current)).unwrap()).unwrap(),
                 })]),after:BTreeSet::from(["read".into()]),
             },
         ]};
         let (run,_)=compile_unadmitted_inline_recipe(&routes,tenant,&run_id.to_string(),&recipe).unwrap();
         assert_eq!(run.plan.nodes.len(),4);
         assert_eq!(run.plan.allowed_effects.len(),2);
-        assert_eq!(authorize_local_run(&policy_start_pg,topic.context_key(),
-            "ci-native-principal",&run).await.unwrap(),LocalRunAdmission::NewlyAuthorized);
+        let native_bin=parent_bin.with_file_name("temporal_orchestrator_native_policy");
+        let native_command=|| {
+            let mut command=Command::new(&native_bin);
+            command.env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE","true")
+                .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID",tenant)
+                .env("SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID",run_id.to_string())
+                .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT","ci-native-principal")
+                .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT",topic.context_key())
+                .env("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE",&files.policy_dsn)
+                .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+                .env("TEMPORAL_URL",&temporal.temporal_url)
+                .env("TEMPORAL_NAMESPACE",&temporal.namespace)
+                .env_remove("DATABASE_URL");
+            command
+        };
+        let steps:Vec<_>=recipe.steps.iter().map(|step| {
+            let inputs:BTreeMap<_,_>=step.inputs.iter().map(|(port,source)| {
+                let InlinePureSource::Literal {payload}=source else {panic!("fixture requires literal")};
+                (port.as_str(),serde_json::json!({"kind":"literal",
+                    "value":serde_json::from_slice::<serde_json::Value>(payload).unwrap()}))
+            }).collect();
+            serde_json::json!({"id":step.id,"operation":step.operation,"inputs":inputs,"after":step.after})
+        }).collect();
+        let command_bytes=serde_json::to_vec(&serde_json::json!({"steps":steps})).unwrap();
+        let start=|| {
+            let mut child=native_command().arg("--start-pure-recipe")
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&command_bytes).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let started=start();
+        assert!(started.status.success(),"native installed-policy Start failed: {}",String::from_utf8_lossy(&started.stderr));
+        let reply:serde_json::Value=serde_json::from_slice(&started.stdout).unwrap();
+        assert_eq!(reply["status"],"accepted");
+        let repeated=start();
+        assert!(!repeated.status.success());
+        assert!(String::from_utf8_lossy(&repeated.stderr).contains("request_already_recorded"));
         let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
-        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
-            RawValue::from_value(&run,&PayloadConverter::serde_json()),
-            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build())
-            .await.unwrap();
+        let handle=client.get_workflow_handle::<UntypedWorkflow>(parent);
+        assert_eq!(reply["parent_workflow_id"],operation_dag_parent_workflow_id_v2(&run_id.to_string()));
         let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.unwrap().unwrap();
@@ -1326,7 +1361,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         // A replay of the first committed node returns its original revision,
         // even though the next node has already advanced the schema.
-        let first_bytes=schema_commit(next_schema.clone());
+        let first_bytes=serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&schema_commit(next_schema.clone())).unwrap()).unwrap();
         let first_input:KnowledgeSchemaCommitRequestV1=serde_json::from_slice(&first_bytes).unwrap();
         let schema_run=|instance| postgres_store::knowledge_schema_store::KnowledgeSchemaRun {
             run_id,instance,parent_run:&parent_run,parent_start:parent_bytes,
@@ -1345,6 +1380,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(total,2);
         assert_eq!(counts,(2,0,0));
+        let status=native_command().arg("--read-pure-run").output().unwrap();
+        assert!(status.status.success(),"native policy History read failed: {}",String::from_utf8_lossy(&status.stderr));
+        let observation:serde_json::Value=serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(observation["history_receipt_plan_consistency_verified"],true);
+        let foreign=native_command().env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT",foreign_topic.context_key())
+            .arg("--read-pure-run").output().unwrap();
+        assert!(!foreign.status.success());
+        eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
         eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;

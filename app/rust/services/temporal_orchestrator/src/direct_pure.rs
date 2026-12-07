@@ -13,6 +13,7 @@ use std::{
     path::Path,
 };
 
+use crate::native_policy::NativePolicy;
 use crate::pure_application::{
     self, PureApplication, PureApplicationError, PureExecution, PureRequest, RequestId,
     TemporalConfig, TenantId,
@@ -299,6 +300,7 @@ fn required_request_id() -> Result<RequestId> {
 struct InstalledRunContext {
     tenant: TenantId,
     temporal: TemporalConfig,
+    policy: Option<NativePolicy>,
 }
 
 impl InstalledRunContext {
@@ -306,6 +308,7 @@ impl InstalledRunContext {
         Ok(Self {
             tenant: installed_tenant()?,
             temporal: installed_temporal_config()?,
+            policy: NativePolicy::load().map_err(report_application_error)?,
         })
     }
 }
@@ -329,7 +332,13 @@ pub(super) async fn read_run_from_env() -> Result<()> {
         .await
         .map_err(report_application_error)?;
     let observation =
-        pure_application::observe(client, &context.temporal, &request_id, &context.tenant)
+        pure_application::observe(
+            client,
+            &context.temporal,
+            &request_id,
+            &context.tenant,
+            context.policy.as_ref(),
+        )
             .await
             .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&observation)?);
@@ -348,7 +357,13 @@ pub(super) async fn cancel_run_from_env() -> Result<()> {
         .await
         .map_err(report_application_error)?;
     let cancellation =
-        pure_application::cancel(client, &context.temporal, &request_id, &context.tenant)
+        pure_application::cancel(
+            client,
+            &context.temporal,
+            &request_id,
+            &context.tenant,
+            context.policy.as_ref(),
+        )
             .await
             .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&cancellation)?);
@@ -375,7 +390,13 @@ pub(super) async fn compare_runs_from_stdin() -> Result<()> {
         .await
         .map_err(report_application_error)?;
     let comparison =
-        pure_application::compare(client, &context.temporal, &first, &second, &context.tenant)
+        pure_application::compare(
+            client,
+            &context.temporal,
+            &first, &second,
+            &context.tenant,
+            context.policy.as_ref(),
+        )
             .await
             .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&comparison)?);
@@ -389,8 +410,9 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
     // Correlation is immutable and printed before any uncertain Start.
     let request_id = request_id_from_env()?;
     let run = application
-        .prepare(&request_id, &request)
+        .prepare_execution(&request_id, &request)
         .map_err(report_application_error)?;
+    let policy = NativePolicy::load().map_err(report_application_error)?;
     let client = installed_temporal_config()?
         .connect()
         .await
@@ -407,7 +429,7 @@ pub(super) async fn run_from_stdin(recipe_mode: bool, await_result: bool) -> Res
         })?
     );
     // The operator does not retry an uncertain Start. Read the original History.
-    let result = match pure_application::execute(&client, &run, await_result)
+    let result = match pure_application::execute(&client, &run, await_result, policy.as_ref())
         .await
         .map_err(report_application_error)?
     {

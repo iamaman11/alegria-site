@@ -6,13 +6,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::native_policy::NativePolicy;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, compile_unadmitted_inline_recipe,
-    compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
-    InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1, OperationDagRunV6,
-    OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, IdempotencyPolicy,
+    InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
+    OperationDagRunV6, OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -188,6 +190,16 @@ impl PureApplication {
         request_id: &RequestId,
         request: &PureRequest,
     ) -> Result<PureValidation, PureApplicationError> {
+        Ok(PureValidation::from_run(
+            &self.compile_structure(request_id, request)?,
+        ))
+    }
+
+    fn compile_structure(
+        &self,
+        request_id: &RequestId,
+        request: &PureRequest,
+    ) -> Result<OperationDagRunV6, PureApplicationError> {
         let (run, _) = match request {
             PureRequest::Single { operation, input } => compile_unadmitted_inline_step_v1(
                 &self.catalog.routes,
@@ -203,14 +215,36 @@ impl PureApplication {
                 recipe,
             )?,
         };
-        Ok(PureValidation::from_run(&run))
+        Ok(run)
+    }
+
+    /// The compiled run is not an authorization. The shared execute()
+    /// applies the installed policy automatically when effects are required.
+    pub(super) fn prepare_execution(
+        &self,
+        request_id: &RequestId,
+        request: &PureRequest,
+    ) -> Result<PreparedRun, PureApplicationError> {
+        let run = self.compile_structure(request_id, request)?;
+        for node in &run.plan.nodes {
+            let contract = self
+                .catalog
+                .routes
+                .catalog()
+                .contract(&node.operation)
+                .ok_or(PureApplicationError::OperationNotInstalled)?;
+            if contract.effects.is_empty() && contract.idempotency != IdempotencyPolicy::Pure {
+                return Err(PureApplicationError::PolicyDenied);
+            }
+        }
+        Ok(PreparedRun(run))
     }
 
     pub(super) fn prepare(
         &self,
         request_id: &RequestId,
         request: &PureRequest,
-    ) -> Result<PreparedPureRun, PureApplicationError> {
+    ) -> Result<PreparedRun, PureApplicationError> {
         let (run, _) = match request {
             PureRequest::Single { operation, input } => compile_inline_pure_step_v1(
                 &self.catalog.routes,
@@ -226,7 +260,7 @@ impl PureApplication {
                 recipe,
             )?,
         };
-        Ok(PreparedPureRun(run))
+        Ok(PreparedRun(run))
     }
 }
 
@@ -309,10 +343,15 @@ pub(super) async fn observe(
     config: &TemporalConfig,
     request_id: &RequestId,
     tenant: &TenantId,
+    policy: Option<&NativePolicy>,
 ) -> Result<history::PureRunObservation, PureApplicationError> {
-    history::observe(client, config, request_id.as_str(), tenant.as_str())
+    history::observe(client, config, request_id.as_str(), tenant.as_str(), policy)
         .await
-        .map_err(PureApplicationError::HistoryUnavailable)
+        .map_err(|error| {
+            error
+                .downcast::<PureApplicationError>()
+                .unwrap_or_else(PureApplicationError::HistoryUnavailable)
+        })
 }
 
 pub(super) async fn cancel(
@@ -320,8 +359,9 @@ pub(super) async fn cancel(
     config: &TemporalConfig,
     request_id: &RequestId,
     tenant: &TenantId,
+    policy: Option<&NativePolicy>,
 ) -> Result<history::PureCancelRequested, PureApplicationError> {
-    let observation = observe(client.clone(), config, request_id, tenant).await?;
+    let observation = observe(client.clone(), config, request_id, tenant, policy).await?;
     history::cancel_observed(client, config, observation).await
 }
 
@@ -331,13 +371,14 @@ pub(super) async fn compare(
     first: &RequestId,
     second: &RequestId,
     tenant: &TenantId,
+    policy: Option<&NativePolicy>,
 ) -> Result<history::PureRunComparison, PureApplicationError> {
     if first.as_str() == second.as_str() {
         return Err(PureApplicationError::InvalidRunComparison);
     }
     let (first, second) = tokio::try_join!(
-        observe(client.clone(), config, first, tenant),
-        observe(client, config, second, tenant),
+        observe(client.clone(), config, first, tenant, policy),
+        observe(client, config, second, tenant, policy),
     )?;
     history::compare_observed(first, second)
 }
@@ -352,10 +393,10 @@ pub(super) enum PureRequest {
     Recipe(InlinePureRecipe),
 }
 
-/// Only successful checked compilation can construct an executable pure plan.
-pub(super) struct PreparedPureRun(OperationDagRunV6);
+/// A compiled plan, not an effect authorization.
+pub(super) struct PreparedRun(OperationDagRunV6);
 
-impl PreparedPureRun {
+impl PreparedRun {
     pub(super) fn workflow_id(&self) -> String {
         operation_dag_parent_workflow_id_v2(&self.0.plan.scope.run_id)
     }
@@ -445,6 +486,14 @@ pub(super) enum PureApplicationError {
     RunsNotBothCompleted,
     #[error("operation is absent from the installed catalog")]
     OperationNotInstalled,
+    #[error("installed effect policy unavailable")]
+    PolicyUnavailable,
+    #[error("installed effect policy denied this operation or request identity")]
+    PolicyDenied,
+    #[error("effect request already recorded; inspect original run before retry")]
+    PolicyAlreadyRecorded,
+    #[error("policy recording outcome unknown; inspect original run before retry")]
+    PolicyOutcomeUnknown,
     #[error("Temporal Start outcome unknown; inspect the original History before retrying")]
     StartOutcomeUnknown(#[source] anyhow::Error),
     #[error("missing server-issued Run ID after Start; inspect the original History")]
@@ -556,6 +605,22 @@ impl PureApplicationError {
                 "operation_not_installed",
                 "inspect_installed_catalog",
             ),
+            Self::PolicyUnavailable => (
+                "policy",
+                "effect_policy_not_installed",
+                "inspect_installation_diagnostics",
+            ),
+            Self::PolicyDenied => ("policy", "effect_policy_denied", "inspect_installed_policy"),
+            Self::PolicyAlreadyRecorded => (
+                "policy",
+                "request_already_recorded",
+                "inspect_original_run_before_retry",
+            ),
+            Self::PolicyOutcomeUnknown => (
+                "policy",
+                "policy_recording_outcome_unknown",
+                "inspect_original_run_before_retry",
+            ),
             Self::StartOutcomeUnknown(_) | Self::MissingServerRunId => (
                 "start",
                 "start_outcome_unknown",
@@ -596,16 +661,26 @@ pub(super) enum PureExecution {
 /// Both asynchronous Start and the blocking CLI use the same SDK call.
 pub(super) async fn execute(
     client: &Client,
-    prepared: &PreparedPureRun,
+    prepared: &PreparedRun,
     await_result: bool,
+    policy: Option<&NativePolicy>,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
+    if !prepared.0.plan.allowed_effects.is_empty() {
+        policy
+            .ok_or(PureApplicationError::PolicyUnavailable)?
+            .authorize(&prepared.0)
+            .await?;
+    }
     start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
 }
 
 pub(super) async fn start_owner_validation(
     client: &Client,
-    prepared: &PreparedPureRun,
+    prepared: &PreparedRun,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
+    if !prepared.0.plan.allowed_effects.is_empty() {
+        return Err(PureApplicationError::PolicyDenied);
+    }
     start_prepared(
         client,
         prepared,
@@ -617,7 +692,7 @@ pub(super) async fn start_owner_validation(
 
 async fn start_prepared(
     client: &Client,
-    prepared: &PreparedPureRun,
+    prepared: &PreparedRun,
     workflow_type: &'static str,
     await_result: bool,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
