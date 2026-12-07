@@ -105,8 +105,8 @@ non-inheriting LOGIN identities in the existing protected PG secret volume:
 `knowledge-schema-writer.dsn` and `knowledge-schema-reader.dsn`. Each identity
 requires USAGE on pipeline and EXECUTE on its own exact function only:
 
-- writer: `pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text)`
-- reader: `pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)`
+- writer: `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
+- reader: `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
 
 Neither identity may have application table privileges or another owner's
 SECURITY DEFINER capability. The generic effect LOGIN remains separate. These
@@ -139,11 +139,13 @@ failure. `AlreadyRecorded` and uncertain SQL outcomes require original run
 reconciliation, never a new Start; a changed payload with the same run ID is
 denied. This adapter does not replace catalog preflight or perform Temporal Start. The initial
 gate supports only the two migrated Knowledge Schema effects, not other local
-effects, provider spend or publication. The owner selects the unique exact
-external-input node inside the attested parent; commit followed by read is
-covered by an actual Temporal DAG fixture. Produced inputs and multiple commits
-per run remain explicitly unsupported pending per-dispatch receipts and
-producer attestation, not a fallback to the legacy admission system.
+effects, provider spend or publication. The owner supplies the exact node
+identity from independently attested History; SQL binds that node to its input.
+Commit receipts are keyed by run and instance, not the entire run. Repeated
+commits and identical read inputs are covered by an actual Temporal DAG fixture.
+Produced inputs remain unsupported pending producer attestation, not a fallback
+to legacy admission. The superseded run-wide SQL interfaces are removed; existing
+receipt rows retain their dispatch keys.
 Other owners retain their existing fences until their sequential cutover. No fallback
 to old approvals is permitted for migrated owners; keep historical audit rows.
 

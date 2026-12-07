@@ -112,8 +112,6 @@ BEGIN
        -- prefix alone is not proof that a legacy owner has been migrated.
        OR EXISTS(SELECT 1 FROM unnest(v_effects) e WHERE e NOT IN
            ('postgres.knowledge.schema.commit','postgres.knowledge.schema.read'))
-       OR (SELECT count(*) FROM jsonb_array_elements(v_plan->'nodes') n
-           WHERE n->'operation'=jsonb_build_object('id','knowledge.schema.commit','revision',1))>1
        OR v_effects IS DISTINCT FROM ARRAY(SELECT e FROM
          jsonb_array_elements_text(v_plan->'allowed_effects') e ORDER BY e)
        OR EXISTS(SELECT 1 FROM jsonb_each(v_start->'admitted') a
@@ -203,18 +201,28 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.require_site_architect_policy_start_v1(UUID,TEXT,BYTEA,TEXT,TEXT) FROM PUBLIC;
 
--- First actual owner cutover: unchanged public function signatures, DTOs
--- and receipts; no one-step approval/grant check or fallback.
-CREATE OR REPLACE FUNCTION pipeline.knowledge_schema_request_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_operation TEXT)
+-- Replace the former run-wide receipt identity with one receipt per node.
+-- Historical receipts remain intact, with their original dispatch key.
+ALTER TABLE pipeline.knowledge_schema_commit_receipts_v1
+    ADD COLUMN instance TEXT NOT NULL DEFAULT 'legacy'
+        CHECK(octet_length(instance) BETWEEN 1 AND 128);
+ALTER TABLE pipeline.knowledge_schema_commit_receipts_v1
+    DROP CONSTRAINT knowledge_schema_commit_receipts_v1_pkey,
+    ADD PRIMARY KEY(run_id,instance),
+    ALTER COLUMN instance DROP DEFAULT;
+
+-- The installed owner supplies the exact History-attested node identity.
+-- No user grant, payload-based node discovery or legacy fallback.
+CREATE FUNCTION pipeline.knowledge_schema_request_v2(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_operation TEXT,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_scope JSONB;v_source JSONB;v_context TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_parent JSONB;v_node JSONB;v_instance TEXT;v_artifact TEXT;v_effect TEXT;v_schema TEXT;
-    v_matches INTEGER;
 BEGIN
-    IF p_operation IS NULL OR p_operation NOT IN ('knowledge.schema.commit','knowledge.schema.read')
+    IF p_instance IS NULL OR octet_length(p_instance) NOT BETWEEN 1 AND 128
+       OR p_operation IS NULL OR p_operation NOT IN ('knowledge.schema.commit','knowledge.schema.read')
        OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
        OR p_parent IS NULL OR octet_length(p_parent) NOT BETWEEN 1 AND 8388608
     THEN RAISE EXCEPTION 'Knowledge schema request denied' USING ERRCODE='AV001'; END IF;
@@ -239,22 +247,13 @@ BEGIN
     THEN RAISE EXCEPTION 'Knowledge schema exact parent denied' USING ERRCODE='AV001'; END IF;
     SELECT jsonb_agg(get_byte(p_input,idx) ORDER BY idx) INTO v_source
         FROM generate_series(0,octet_length(p_input)-1) AS bytes(idx);
-    -- This first migrated owner accepts an exact external input of one
-    -- independently attested child within a larger plan. Do not select an
-    -- arbitrary first node, or confuse equal inputs of two distinct nodes.
-    SELECT count(*) INTO v_matches
+    SELECT n INTO v_node
       FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
-      WHERE n->'operation'=jsonb_build_object('id',p_operation,'revision',1)
-        AND n#>>'{inputs,input,source}'='external'
-        AND v_parent->'admitted'->(n#>>'{inputs,input,artifact}')->'payload'=v_source;
-    IF v_matches<>1 THEN
-        RAISE EXCEPTION 'Knowledge schema node identity ambiguous or absent' USING ERRCODE='AV001';
+      WHERE n->>'instance'=p_instance;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Knowledge schema node absent' USING ERRCODE='AV001';
     END IF;
-    SELECT n INTO v_node FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
-      WHERE n->'operation'=jsonb_build_object('id',p_operation,'revision',1)
-        AND n#>>'{inputs,input,source}'='external'
-        AND v_parent->'admitted'->(n#>>'{inputs,input,artifact}')->'payload'=v_source;
-    v_instance:=v_node->>'instance';
+    v_instance:=p_instance;
     v_artifact:=v_node#>>'{inputs,input,artifact}';
     IF v_instance IS NULL OR octet_length(v_instance) NOT BETWEEN 1 AND 128 OR v_artifact IS NULL
        OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
@@ -264,11 +263,6 @@ BEGIN
        OR v_parent->'owner_commands'->v_instance->>'owner' IS DISTINCT FROM 'postgres_store'
        OR v_parent->'owner_commands'->v_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->v_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       -- Commit receipts are currently keyed by canonical run. Fail closed
-       -- until the per-dispatch receipt migration; reads may be composed.
-       OR (p_operation='knowledge.schema.commit' AND
-           (SELECT count(*) FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
-            WHERE n->'operation'=jsonb_build_object('id',p_operation,'revision',1))<>1)
        OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',v_schema,'revision',1)
        OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_source
@@ -278,5 +272,101 @@ BEGIN
     RETURN v_req;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.knowledge_schema_request_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.knowledge_schema_request_v2(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.commit_knowledge_schema_v2(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $
+DECLARE v_req JSONB;v_schema JSONB;v_context TEXT;v_key TEXT;
+    v_expected BIGINT;v_revision BIGINT;v_current BIGINT;v_sha TEXT;v_stored JSONB;
+    v_old pipeline.knowledge_schema_commit_receipts_v1%ROWTYPE;
+BEGIN
+    v_req:=pipeline.knowledge_schema_request_v2(
+        p_run,p_parent_run,p_parent,p_input,'knowledge.schema.commit',p_instance);
+    v_schema:=v_req->'schema';v_key:=v_schema->>'schema_key';
+    v_context:='topic|'||(v_schema#>>'{scope,site_key}')||'|'||(v_schema#>>'{scope,topic_key}');
+    IF p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}
+
+       OR coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}
+
+       OR coalesce(v_req->>'expected_revision','') !~ '^[0-9]+
+
+       OR coalesce(v_schema->>'revision','') !~ '^[0-9]+
+
+       OR jsonb_typeof(v_req->'expected_revision') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(v_schema->'revision') IS DISTINCT FROM 'number'
+       OR (v_req->>'expected_revision')::numeric>=9223372036854775807
+       OR (v_schema->>'revision')::numeric>9223372036854775807
+    THEN RAISE EXCEPTION 'Knowledge schema input denied' USING ERRCODE='AV003'; END IF;
+    v_expected:=(v_req->>'expected_revision')::bigint;
+    v_revision:=(v_schema->>'revision')::bigint;
+    IF v_revision<>v_expected+1
+    THEN RAISE EXCEPTION 'Knowledge schema revision invalid' USING ERRCODE='AV003'; END IF;
+    v_sha:=encode(public.digest(p_input,'sha256'),'hex');
+    SELECT * INTO v_old FROM pipeline.knowledge_schema_commit_receipts_v1 r WHERE r.run_id=p_run AND r.instance=p_instance;
+    IF FOUND THEN
+        IF v_old.dispatch_key IS DISTINCT FROM p_dispatch OR v_old.input_sha256 IS DISTINCT FROM v_sha
+           OR v_old.context_key IS DISTINCT FROM v_context OR v_old.schema_key IS DISTINCT FROM v_key
+           OR v_old.revision IS DISTINCT FROM v_revision
+        THEN RAISE EXCEPTION 'Knowledge schema receipt conflict' USING ERRCODE='AV005'; END IF;
+    ELSE
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            'knowledge-schema|'||v_context||'|'||v_key,0));
+        SELECT coalesce(max(r.revision),0) INTO v_current FROM kb.knowledge_schema_revisions_v1 r
+            WHERE r.context_key=v_context AND r.schema_key=v_key;
+        IF v_current<>v_expected
+        THEN RAISE EXCEPTION 'Knowledge schema revision conflict' USING ERRCODE='AV005'; END IF;
+        INSERT INTO kb.knowledge_schema_revisions_v1(context_key,schema_key,revision,schema_doc)
+            VALUES(v_context,v_key,v_revision,v_schema);
+        INSERT INTO pipeline.knowledge_schema_commit_receipts_v1(
+            run_id,instance,dispatch_key,input_sha256,context_key,schema_key,revision)
+            VALUES(p_run,p_instance,p_dispatch,v_sha,v_context,v_key,v_revision);
+    END IF;
+    SELECT r.schema_doc INTO v_stored FROM kb.knowledge_schema_revisions_v1 r
+        WHERE r.context_key=v_context AND r.schema_key=v_key AND r.revision=v_revision;
+    IF v_stored IS DISTINCT FROM v_schema
+    THEN RAISE EXCEPTION 'Knowledge schema receipt readback mismatch' USING ERRCODE='AV003'; END IF;
+    RETURN jsonb_build_object('schema',v_stored,'dispatch_key',p_dispatch,
+        'previous_revision',v_expected);
+END;
+$;
+REVOKE ALL ON FUNCTION pipeline.commit_knowledge_schema_v2(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.read_knowledge_schema_v2(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $
+DECLARE v_req JSONB;v_context TEXT;v_key TEXT;v_kind TEXT;v_revision BIGINT;v_schema JSONB;
+BEGIN
+    v_req:=pipeline.knowledge_schema_request_v2(
+        p_run,p_parent_run,p_parent,p_input,'knowledge.schema.read',p_instance);
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    v_key:=v_req->>'schema_key';v_kind:=v_req#>>'{version,kind}';
+    IF coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}
+
+       OR coalesce(v_kind,'') NOT IN ('current','exact')
+    THEN RAISE EXCEPTION 'Knowledge schema lookup denied' USING ERRCODE='AV003'; END IF;
+    IF v_kind='exact' THEN
+        IF coalesce(v_req#>>'{version,revision}','') !~ '^[0-9]+
+
+           OR jsonb_typeof(v_req#>'{version,revision}') IS DISTINCT FROM 'number'
+           OR (v_req#>>'{version,revision}')::numeric NOT BETWEEN 1 AND 9223372036854775807
+        THEN RAISE EXCEPTION 'Knowledge schema lookup revision invalid' USING ERRCODE='AV003'; END IF;
+        v_revision:=(v_req#>>'{version,revision}')::bigint;
+    END IF;
+    SELECT r.schema_doc INTO v_schema FROM kb.knowledge_schema_revisions_v1 r
+        WHERE r.context_key=v_context AND r.schema_key=v_key
+          AND (v_revision IS NULL OR r.revision=v_revision)
+        ORDER BY r.revision DESC LIMIT 1;
+    IF NOT FOUND THEN RETURN jsonb_build_object('kind','not_found'); END IF;
+    RETURN jsonb_build_object('kind','found','schema',v_schema);
+END;
+$;
+REVOKE ALL ON FUNCTION pipeline.read_knowledge_schema_v2(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
+-- Retire the superseded run-wide function interfaces.
+DROP FUNCTION pipeline.commit_knowledge_schema_v1(UUID,TEXT,BYTEA,BYTEA,TEXT);
+DROP FUNCTION pipeline.read_knowledge_schema_v1(UUID,TEXT,BYTEA,BYTEA);
+DROP FUNCTION pipeline.knowledge_schema_request_v1(UUID,TEXT,BYTEA,BYTEA,TEXT);
 COMMIT;

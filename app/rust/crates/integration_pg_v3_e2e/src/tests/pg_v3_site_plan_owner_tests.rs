@@ -444,13 +444,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text) TO {schema_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea) TO {schema_reader},{schema_foreign};
+        "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read'],524288,2,600)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read'],524288,4,600)")
         .bind(policy_start).bind(topic.context_key()).bind(tenant).execute(&pg.pool).await.unwrap();
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
         .execute(&policy_start_pg).await.is_err());
@@ -1117,7 +1117,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         };
         if is_schema {
             let schema_run=|input_bytes| postgres_store::knowledge_schema_store::KnowledgeSchemaRun {
-                run_id,parent_run:&parent_run,parent_start:parent_bytes,input_bytes,tenant_id:tenant,
+                run_id,instance:"read",parent_run:&parent_run,parent_start:parent_bytes,input_bytes,tenant_id:tenant,
             };
             if case.starts_with("schema_commit_") {
                 let input:KnowledgeSchemaCommitRequestV1=serde_json::from_slice(&bytes).unwrap();
@@ -1247,9 +1247,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE context_key=$1)")
         .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(count,(2,2));
-    // One installed policy, one actual Temporal DAG, two owner effects.
-    // The input of each child is independently pinned in the parent, and
-    // the read executes after the commit without any one-use permission.
+    // One policy, repeated commit and identical read DTOs in one actual DAG.
+    // Every child has its own identity and no one-use permission.
     {
         use operation_protocol::{
             compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
@@ -1258,6 +1257,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let run_id=Uuid::new_v4();
         let mut next_schema=schema_v2.clone();
         next_schema.revision=3;
+        let mut final_schema=next_schema.clone();
+        final_schema.revision=4;
         let recipe=InlinePureRecipe {steps:vec![
             InlinePureRecipeStep {
                 id:"commit".into(),operation:CommitKnowledgeSchema::contract().reference,
@@ -1266,14 +1267,26 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 })]),after:BTreeSet::new(),
             },
             InlinePureRecipeStep {
+                id:"commit_again".into(),operation:CommitKnowledgeSchema::contract().reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
+                    payload:schema_commit(final_schema.clone()),
+                })]),after:BTreeSet::from(["commit".into()]),
+            },
+            InlinePureRecipeStep {
                 id:"read".into(),operation:ReadKnowledgeSchema::contract().reference,
                 inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
                     payload:schema_read(KnowledgeSchemaVersionV1::Current),
-                })]),after:BTreeSet::from(["commit".into()]),
+                })]),after:BTreeSet::from(["commit_again".into()]),
+            },
+            InlinePureRecipeStep {
+                id:"read_again".into(),operation:ReadKnowledgeSchema::contract().reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
+                    payload:schema_read(KnowledgeSchemaVersionV1::Current),
+                })]),after:BTreeSet::from(["read".into()]),
             },
         ]};
         let (run,_)=compile_unadmitted_inline_recipe(&routes,tenant,&run_id.to_string(),&recipe).unwrap();
-        assert_eq!(run.plan.nodes.len(),2);
+        assert_eq!(run.plan.nodes.len(),4);
         assert_eq!(run.plan.allowed_effects.len(),2);
         assert_eq!(authorize_local_run(&policy_start_pg,topic.context_key(),
             "ci-native-principal",&run).await.unwrap(),LocalRunAdmission::NewlyAuthorized);
@@ -1285,17 +1298,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.unwrap().unwrap();
         let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
-        assert_eq!(receipt.order,vec!["commit".into(),"read".into()]);
-        let output=&receipt.artifacts[&"produced:read:output".into()];
-        let observed:KnowledgeSchemaReadResultV1=serde_json::from_slice(&output.payload).unwrap();
-        assert_eq!(observed,KnowledgeSchemaReadResultV1::Found {schema:next_schema});
+        assert_eq!(receipt.order,vec!["commit".into(),"commit_again".into(),"read".into(),"read_again".into()]);
+        for id in ["produced:read:output","produced:read_again:output"] {
+            let output=&receipt.artifacts[&id.into()];
+            let observed:KnowledgeSchemaReadResultV1=serde_json::from_slice(&output.payload).unwrap();
+            assert_eq!(observed,KnowledgeSchemaReadResultV1::Found {schema:final_schema.clone()});
+        }
+        let stored:Vec<(String,String,i64)>=sqlx::query_as(
+            "SELECT instance,dispatch_key,revision FROM pipeline.knowledge_schema_commit_receipts_v1
+             WHERE run_id=$1 ORDER BY revision")
+            .bind(run_id).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(stored,vec![
+            ("commit".into(),receipt.owner_results[&"commit".into()].dispatch_execution_key.clone(),3),
+            ("commit_again".into(),receipt.owner_results[&"commit_again".into()].dispatch_execution_key.clone(),4),
+        ]);
         let counts:(i64,i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(1,0,0));
-        eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS commit_then_read no_approval_no_grant");
+        assert_eq!(counts,(2,0,0));
+        eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }
@@ -1396,7 +1419,7 @@ async fn verify_authored_schema_storage_constraints(pool: &sqlx::PgPool, tenant:
         .is_err());
     let allowed: bool = sqlx::query_scalar(
         "SELECT has_function_privilege($1,
-          'pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)','EXECUTE')",
+          'pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)','EXECUTE')",
     )
     .bind(reader)
     .fetch_one(pool)

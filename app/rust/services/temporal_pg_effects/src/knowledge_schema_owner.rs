@@ -229,13 +229,13 @@ impl KnowledgeSchemaOwner {
         let writer = super::function_role::connect_exact_role(
             effect_pool,
             "PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",
-            "pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text)",
+            "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",
         )
         .await?;
         let reader = super::function_role::connect_exact_role(
             effect_pool,
             "PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",
-            "pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)",
+            "pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",
         )
         .await?;
         if writer.is_none() && reader.is_none() {
@@ -314,6 +314,7 @@ impl KnowledgeSchemaOwner {
         let run = KnowledgeSchemaRun {
             run_id: Uuid::parse_str(&checked.scope.run_id)
                 .map_err(|_| terminal(Failure::InvalidInput))?,
+            instance: checked.instance.as_str(),
             parent_run: &invocation.parent.run_id,
             parent_start: proof.parent_start_bytes(),
             input_bytes: bytes,
