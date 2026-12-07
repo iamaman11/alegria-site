@@ -110,8 +110,7 @@ fn recommendation_for_pair(
     {
         return None;
     }
-    let (role, anchor_strategy, required, base_score) =
-        link_kind(source, target);
+    let (role, anchor_strategy, required, base_score) = link_kind(source, target);
     let semantic = semantic_adjacency(&source.url_path, &target.url_path);
     let journey_bonus = if source.parent_key == target.key || target.parent_key == source.key {
         0.08
@@ -291,11 +290,7 @@ mod tests {
         other_scope.scope = "other_scope".into();
         let mut detail = page("detail", "detail");
         detail.parent_key = hub.key.clone();
-        let result = recommend_links(
-            &[hub.clone(), detail, other_scope],
-            &BTreeMap::new(),
-            1,
-        );
+        let result = recommend_links(&[hub.clone(), detail, other_scope], &BTreeMap::new(), 1);
         assert_eq!(
             result
                 .iter()
@@ -349,9 +344,9 @@ mod tests {
         let pages = vec![furniture, repair, faq];
         let mandatory = recommend_required_links(&pages, &BTreeMap::new());
         assert_eq!(mandatory.len(), 2);
-        assert!(mandatory.iter().all(|link| {
-            link.source_key != "repair" && link.target_key != "repair"
-        }));
+        assert!(mandatory
+            .iter()
+            .all(|link| { link.source_key != "repair" && link.target_key != "repair" }));
         assert!(mandatory.iter().all(|link| link.required));
     }
 
