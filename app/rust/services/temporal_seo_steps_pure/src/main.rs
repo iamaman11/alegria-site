@@ -588,8 +588,12 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn sample_operations() -> [(OperationRef, &'static [u8]); 15] {
+    fn sample_operations() -> [(OperationRef, &'static [u8]); 16] {
         [
+            (
+                seo_steps::monitoring_series::CompareMonitoringSeries::contract().reference,
+                br#"{"baseline":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":100,"end_utc_seconds":200,"samples":[{"observed_at_utc_seconds":110,"value":100.0},{"observed_at_utc_seconds":120,"value":200.0}]},"current":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":200,"end_utc_seconds":300,"samples":[{"observed_at_utc_seconds":210,"value":300.0}]}}"#,
+            ),
             (
                 seo_steps::quality_audit::AuditTechnicalQuality::contract().reference,
                 br#"{"url":"https://example.test/","html":"","content_hash":"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262","http_status":null,"x_robots_tag":null}"#,

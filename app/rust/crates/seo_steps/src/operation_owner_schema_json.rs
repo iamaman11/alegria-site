@@ -23,6 +23,7 @@ use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
     SubmitManualEditorialDraftInputV1,
 };
+use crate::monitoring_series::{CompareMonitoringSeries, MonitoringSeriesFailureV1};
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
@@ -66,6 +67,9 @@ pub fn execute_seo_steps_pure(
 ) -> Result<Vec<u8>, SeoStepsPureWireError> {
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    if operation == &CompareMonitoringSeries::contract().reference {
+        return evaluate::<CompareMonitoringSeries>(payload);
     }
     if operation == &AuditTechnicalQuality::contract().reference {
         return evaluate::<AuditTechnicalQuality>(payload);
@@ -403,6 +407,13 @@ pub use planning_contracts::operation_owner_schema_json::decode_site_plan_change
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
+        owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
+            &ArtifactSchema {
+                id: ArtifactTypeId::from("monitoring.series.compare_failure"),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?)?,
         owner_schema::<AuditTechnicalQuality>(descriptor::<QualityFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("quality.audit.failure"),
@@ -714,9 +725,10 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 19);
+        assert_eq!(schemas.len(), 20);
         for (operation, entry) in &schemas {
             let contract = [
+                CompareMonitoringSeries::contract(),
                 AuditTechnicalQuality::contract(),
                 AuditBrowserQuality::contract(),
                 ValidateDesignSiteSpec::contract(),

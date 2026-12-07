@@ -12,6 +12,7 @@ pub mod global_site_reconcile_step;
 pub mod hitl_operator_surface_step;
 pub mod ia_build_step;
 pub mod link_recommend_step;
+pub mod monitoring_series;
 pub mod operation_owner_schema_json;
 pub mod opportunity_build_step;
 pub mod outbox_builder;

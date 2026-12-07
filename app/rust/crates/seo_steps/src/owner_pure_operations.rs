@@ -49,6 +49,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<crate::design_spec::ValidateDesignSiteSpec>()?;
     catalog.register::<crate::quality_audit::AuditTechnicalQuality>()?;
     catalog.register::<crate::quality_audit::AuditBrowserQuality>()?;
+    catalog.register::<crate::monitoring_series::CompareMonitoringSeries>()?;
     catalog.register::<ExtractProceduralRules>()?;
     catalog.register::<NormalizeSerpQueries>()?;
     catalog.register::<BuildSeoOpportunities>()?;

@@ -141,7 +141,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 19);
+    assert_eq!(schemas.len(), 20);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -231,6 +231,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     use seo_steps::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, BrowserAssessmentV1, BrowserIssueV1, TechnicalAssessmentV1, TechnicalAuditInputV1, TechnicalIssueV1};
     let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
     let technical = TechnicalAuditInputV1 { url: "https://example.test/guide".into(), html: html.into(), content_hash: owner_content_hash(html.as_bytes()), http_status: None, x_robots_tag: None };
+    use seo_steps::monitoring_series::{CompareMonitoringSeries, MonitoringSeriesAssessmentV1};
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -303,6 +304,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_case(AuditTechnicalQuality::contract(), serde_json::to_vec(&technical).unwrap(), &build_id),
         seo_steps_native_v2_case(AuditBrowserQuality::contract(), br#"{"observation":{"source":{"kind":"caller_supplied"},"url":"https://example.test/","viewport_width_css_px":360,"viewport_height_css_px":800,"document_scroll_width_css_px":400,"document_client_width_css_px":360,"http_status":200,"dom_content_loaded_ms":100,"load_event_ms":200,"largest_contentful_paint_ms":null,"cumulative_layout_shift_millionths":null,"console_error_count":0,"request_failure_count":2,"images_missing_alt":null}}"#.to_vec(), &build_id),
+        seo_steps_native_v2_case(CompareMonitoringSeries::contract(), br#"{"baseline":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":100,"end_utc_seconds":200,"samples":[{"observed_at_utc_seconds":110,"value":100.0},{"observed_at_utc_seconds":120,"value":200.0}]},"current":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":200,"end_utc_seconds":300,"samples":[{"observed_at_utc_seconds":210,"value":300.0}]}}"#.to_vec(), &build_id),
     ];
     let entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
@@ -509,6 +511,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 let output: BrowserAssessmentV1 = serde_json::from_slice(payload).unwrap();
                 assert_eq!(output.horizontal_overflow_css_px, Some(40));
                 assert!(output.issues.contains(&BrowserIssueV1::RequestFailures));
+            },
+            19 => {
+                let output: MonitoringSeriesAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.baseline.sample_count, 2);
+                assert_eq!(output.current.sample_count, 1);
+                assert_eq!(output.absolute_change, 150.0);
+                assert_eq!(output.relative_change_ratio, Some(1.0));
             },
             _ => unreachable!(),
         }
@@ -719,6 +728,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         (ValidateDesignSiteSpec::contract(), b"null".as_slice()),
         (AuditTechnicalQuality::contract(), b"null".as_slice()),
         (AuditBrowserQuality::contract(), b"null".as_slice()),
+        (CompareMonitoringSeries::contract(), b"null".as_slice()),
     ].into_iter().map(|(contract,payload)| seo_steps_native_v2_case(contract,payload.to_vec(),&build_id))
         .collect::<Vec<_>>();
     let mut invalid_reconcile = reconcile_input.clone();
