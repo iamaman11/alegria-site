@@ -403,6 +403,15 @@ async fn run_canonical_manual_editorial(run_mode: &str, block_review: bool) {
                 )
                 .fetch_one(&infra.postgres.pool)
                 .await;
+                let candidate_states: Result<Vec<(String, String, i64)>, sqlx::Error> =
+                    sqlx::query_as(
+                        "SELECT role,epistemic_status,count(*)::bigint
+                         FROM extracted.rule_candidates WHERE context_key=$1
+                         GROUP BY role,epistemic_status ORDER BY role,epistemic_status",
+                    )
+                    .bind(&input.context_key)
+                    .fetch_all(&infra.postgres.pool)
+                    .await;
                 let jobs = sqlx::query(
                     "SELECT operation, job_status, count(*)::bigint AS total
                      FROM pipeline.manual_llm_jobs
@@ -444,7 +453,7 @@ async fn run_canonical_manual_editorial(run_mode: &str, block_review: bool) {
                      run_id={run_id}; execution_run={run_status:?}; \
                      workflow={temporal}; truth_driver_finished={}; \
                      verified_facts={verified_facts:?}; verified_vectors={verified_vectors:?}; \
-                     manual_jobs={jobs:?}; outbox_process={outbox_process}; \
+                     candidate_states={candidate_states:?}; manual_jobs={jobs:?}; outbox_process={outbox_process}; \
                      graph_outbox={graph_outbox:?}; last_steps=\n{steps}",
                     truth_driver.is_finished(),
                 );

@@ -196,6 +196,7 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
         && has_clause(&[
             "passport required",
             "passport is required",
+            "passport is required for the visa application",
             "must provide passport",
             "паспорт обязателен",
             "необходимо предоставить паспорт",
@@ -271,6 +272,24 @@ mod tests {
         assert!(keys.contains(&"consular_fee"));
         assert!(keys.contains(&"processing_time"));
         assert!(keys.contains(&"passport_required"));
+    }
+
+    #[test]
+    fn explicit_fixture_requirements_survive_real_mention_detection() {
+        let raw_text = "Passport is required for the visa application. Mandatory consular fee is 80 EUR. Processing time is 15 days.";
+        let mentions = seo_domain::extraction::entity_spans::execute(
+            &seo_domain::extraction::entity_spans::EntitySpanInput {
+                section_id: "section".into(),
+                raw_text: raw_text.into(),
+            },
+        )
+        .mentions;
+        let output = execute(&ProceduralExtractionInput {
+            section_id: "section".into(),
+            raw_text: raw_text.into(),
+            mentions,
+        });
+        assert_eq!(output.rules.len(), 3);
     }
 
     #[test]
