@@ -1,4 +1,5 @@
 //! Extract editorial questions, pain points and audience profiles.
+use primitives::lexical::LexicalText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -30,10 +31,10 @@ fn to_key(s: &str) -> String {
 }
 
 pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
-    let lowered = input.raw_text.to_lowercase();
+    let text = LexicalText::new(&input.raw_text);
     let mut topics = Vec::new();
 
-    if lowered.contains("как ") || lowered.contains("почему") || lowered.contains("что делать")
+    if text.has("как") || text.has("почему") || text.has("что делать") || text.has("how") || text.has("why")
     {
         topics.push(EditorialTopic {
             topic_type: "faq_topic".to_string(),
@@ -41,15 +42,19 @@ pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
             confidence: 0.82,
         });
     }
-    if lowered.contains("ошибк") || lowered.contains("отказ") || lowered.contains("проблем")
+    if text.has_prefix("ошибк") || text.has_prefix("отказ") || text.has_prefix("проблем") || text.has("problem") || text.has("problems") || text.has("error") || text.has("errors")
     {
         topics.push(EditorialTopic {
             topic_type: "pain_point".to_string(),
-            topic_key_candidate: to_key("visa_refusal_pain_point"),
+            topic_key_candidate: to_key(if text.has_prefix("виз") || text.has("visa") {
+                "visa_refusal_pain_point"
+            } else {
+                "user_problem_pain_point"
+            }),
             confidence: 0.86,
         });
     }
-    if lowered.contains("ип") || lowered.contains("self-employed") || lowered.contains("самозанят")
+    if text.has("ип") || text.has("self-employed") || text.has_prefix("самозанят")
     {
         topics.push(EditorialTopic {
             topic_type: "profile_topic".to_string(),
