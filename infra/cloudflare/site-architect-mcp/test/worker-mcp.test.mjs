@@ -19,84 +19,85 @@ export default {
   fetch(request, env, ctx) {
     const aud = request.headers.get("X-Fixture-Audience");
     if (!aud) return worker.fetch(request, env, ctx);
-    const admissionMode = request.headers.get("X-Fixture-Admission");
-    const fixtureEnv = ["reserved", "execute", "status", "catalog", "preview"].includes(admissionMode) ? {
+    const mode = request.headers.get("X-Fixture-Admission");
+    const fixtureEnv = mode ? {
       ...env,
-      ADMISSION_SIGNING_KEY_HEX: "ab".repeat(32),
-      ONE_STEP_ADMISSION: {
-        async fetch(admission) {
-          const proof = await admission.json();
-          const { request_id } = proof;
-          const path = new URL(admission.url).pathname;
-          if (admissionMode === "catalog") {
-            if (path !== "/v1/one-step/catalog" || proof.scope !== "site_architect.catalog") {
-              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
-            }
-            return Response.json({
-              schema_revision: 1, status: "available", operations: [{
-                operation: { id: "semantic.entity_spans", revision: 1 },
-                input_schema: { id: "semantic.entity_span_input", revision: 1 },
-                output_schema: { id: "semantic.entity_span_output", revision: 1 },
-                owner: "semantic_extraction", effect_policy: "zero_effect",
-              }],
-            });
-          }
-          if (admissionMode === "preview") {
-            if (path !== "/v1/one-step/preview" || proof.scope !== "site_architect.preview_pure") {
-              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
-            }
-            if (proof.operation.id !== "semantic.entity_spans" || proof.operation.revision !== 1
-              || JSON.parse(proof.input_json).section_id !== "s1") {
-              return Response.json({ code: "invalid_preview_input" }, { status: 403 });
-            }
-            return Response.json({
-              schema_revision: 1, status: "candidate_only", request_id,
-              operation: proof.operation,
-              input_schema: { id: "semantic.entity_span_input", revision: 1 },
-              input_sha256_hex: proof.input_sha256_hex,
-              plan_hash: "f".repeat(64), owner_validation: "not_performed",
-              sql_grant: "not_issued", execution: "not_started",
-            });
-          }
-          if (admissionMode === "execute") {
-            if (path !== "/v1/one-step/execute" || proof.scope !== "site_architect.execute_pure") {
-              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
-            }
-            if (proof.operation.id !== "semantic.entity_spans" || proof.operation.revision !== 1
-              || JSON.parse(proof.input_json).section_id !== "s1") {
-              return Response.json({ code: "invalid_execution_input" }, { status: 403 });
-            }
-            return Response.json({
-              schema_revision: 1, request_id, status: "request_reserved",
-              code: "one_use_reserved_execution_unverified",
-            });
-          }
-          if (admissionMode === "status") {
-            if (path !== "/v1/one-step/status" || proof.scope !== "site_architect.status_one") {
-              return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
-            }
-            return Response.json({
-              schema_revision: 1,
-              operation: "site_architect_read_granted_single_v1",
-              status: "grant_reserved_outcome_unverified",
-              request_id,
-              canonical_run_id: "d1d8d3cf-1473-42be-9c8d-d065425e97b3",
-              parent_workflow_id: "alegria-operation-dag-v2-d1d8d3cf-1473-42be-9c8d-d065425e97b3",
-              grant_state: "reserved",
-              authorization_currently_active: false,
-              temporal_start_history_attestation: "unavailable_or_unverified",
-              execution: "not_confirmed",
-              owner_admission: "not_issued_by_status",
-              next_action: "Inspect native Temporal history independently",
-            });
-          }
-          if (path !== "/v1/one-step" || proof.scope !== "site_architect.run_one") {
+      NATIVE_MCP_SIGNING_KEY_HEX: "ab".repeat(32),
+      NATIVE_COMMAND: {
+        async fetch(native) {
+          const proof = await native.json();
+          const { request_id, action } = proof;
+          if (new URL(native.url).pathname !== "/v1/site-architect/command"
+            || proof.subject !== "32085907-1ada-4de0-89da-642cb58cbcba") {
             return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
           }
-          return Response.json({
-            schema_revision: 1, request_id, status: "request_reserved",
-            code: "one_use_reserved_execution_unverified",
-          });
+          if (mode === "lost") throw new Error("fixture transport lost");
+          const payload = JSON.parse(proof.payload_json);
+          const op = { id: "semantic.entity_spans", revision: 1 };
+          const artifact = { id: "semantic.entity_span_input", revision: 1 };
+          const fingerprint = "f".repeat(64);
+          const declaration = {
+            contract: { reference: op, owner: "semantic_extraction", inputs: { input: artifact },
+              outputs: { output: artifact }, effects: [], idempotency: "pure" },
+            contract_hash: fingerprint, owner_schema_hash: fingerprint, runtime_proof: "not_assessed",
+          };
+          const readiness = { operation: op };
+          const descriptor = { schema_id: artifact.id, revision: 1, format: "json_schema2020_12",
+            json_schema: { type: "object" } };
+          const base = { schema_revision: 1, action, request_id };
+          let status = "available";
+          let result;
+          switch (action) {
+            case "list_operations":
+              result = { operations: [declaration], operation_readiness: [readiness],
+                readiness: "declarations_only; live_temporal_owner_and_history_not_assessed" };
+              break;
+            case "get_operation":
+              result = { operation: declaration, operation_readiness: readiness,
+                owner_schema: { fingerprint, inputs: { input: descriptor }, outputs: { output: descriptor },
+                  failure: { ...descriptor, json_schema: false } },
+                readiness: "declaration_only; runtime_not_attested" };
+              break;
+            case "validate":
+              status = "structurally_valid";
+              result = { validation_level: "installed_pure_contract_and_dag_structure_only",
+                step_count: payload.steps.length, plan_hash: fingerprint, owner_dto_validated: false,
+                owner_validation: "not_performed", execution_started: false, domain_outcome: "not_evaluated" };
+              if (mode === "false_validation") result.owner_dto_validated = true;
+              break;
+            case "execute":
+            case "execute_dag":
+              status = "accepted";
+              result = { status, request_id, step_count: action === "execute" ? 1 : payload.steps.length,
+                parent_workflow_id: "parent-" + request_id, parent_workflow_run_id: "server-run" };
+              break;
+            case "get_run":
+              status = "observed";
+              result = { request_id, parent_workflow_id: "parent-" + request_id,
+                parent_workflow_run_id: "server-run", history_event_count: 7,
+                validation_children_started: 1, execution_children_started: 0,
+                status: "temporal_failed", receipt: null,
+                history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
+              break;
+            case "cancel_run":
+              status = "cancel_requested";
+              result = { status, request_id, cancellation_observed: false };
+              break;
+            case "diagnostics":
+              result = { catalog: "verified", temporal_configuration: "verified",
+                temporal_namespace_read: "verified", owner_runtime: "not_assessed",
+                owner_history: "not_assessed", user_acceptance: "not_assessed" };
+              break;
+            case "compare_runs":
+              result = { ...payload, same_exact_plan_hash: false,
+                same_observed_output_bytes_and_schemas: true, owner_receipt_independently_verified: false,
+                comparison_level: "temporal_history_and_unverified_owner_receipts" };
+              break;
+            default:
+              return Response.json({ code: "wrong_action" }, { status: 403 });
+          }
+          if (mode === "wrong_request") base.request_id = "11111111-1111-4111-8111-111111111111";
+          return Response.json({ ...base, status, result });
         },
       },
     } : env;
@@ -184,113 +185,57 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal((await send("/mcp", undefined, protocol, "tools/list")).status, 403);
       assert.equal((await send("/mcp", "other-app", protocol, "tools/list")).status, 403);
       const listed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/list"));
-      assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["site_architect_execute_one", "site_architect_list_operations", "site_architect_prepare_one", "site_architect_request_status", "site_architect_run_one"]);
+      const actions = ["cancel_run", "compare_runs", "diagnostics", "execute", "execute_dag",
+        "get_operation", "get_run", "list_operations", "validate"];
+      assert.deepEqual(listed.tools.map(tool => tool.name).sort(), actions.map(action => "site_architect_" + action));
       for (const tool of listed.tools) {
         assert.equal(tool.outputSchema.type, "object");
         assert.deepEqual(tool.outputSchema.required, ["schema_revision", "result"]);
       }
-      const missingCatalog = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_list_operations", arguments: {},
-      }));
-      assert.equal(missingCatalog.isError, true);
-      assert.equal(missingCatalog.structuredContent.result.code, "private_admission_not_configured");
-      const installed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_list_operations", arguments: {},
-      }, "catalog"));
-      assert.notEqual(installed.isError, true);
-      assert.equal(installed.structuredContent.result.status, "available");
-      assert.equal(installed.structuredContent.result.operations[0].operation.id, "semantic.entity_spans");
-      const prepareArgs = {
-        operation: { id: "semantic.entity_spans", revision: 1 },
-        input: { section_id: "s1", raw_text: "текст без поставщика" },
-      };
-      const noPreview = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_prepare_one", arguments: prepareArgs,
-      }));
-      assert.equal(noPreview.isError, true);
-      assert.equal(noPreview.structuredContent.result.code, "private_admission_not_configured");
-      const prepared = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_prepare_one", arguments: prepareArgs,
-      }, "preview"));
-      assert.notEqual(prepared.isError, true, JSON.stringify(prepared));
-      assert.equal(prepared.structuredContent.result.status, "candidate_only");
-      assert.deepEqual(prepared.structuredContent.result.operation, prepareArgs.operation);
-      assert.equal(prepared.structuredContent.result.owner_validation, "not_performed");
-      assert.equal(prepared.structuredContent.result.sql_grant, "not_issued");
-      assert.equal(prepared.structuredContent.result.execution, "not_started");
-      const called = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_run_one",
-        arguments: { request_id: "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca" },
-      }));
-      assert.equal(JSON.parse(called.content[0].text).code, "private_admission_not_configured");
-      assert.deepEqual(called.structuredContent, {
-        schema_revision: 1,
-        result: JSON.parse(called.content[0].text),
-      });
-      const requestId = "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca";
-      const executeArgs = { request_id: requestId, ...prepareArgs };
-      const unconfiguredExecute = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_execute_one", arguments: executeArgs,
-      }));
-      assert.equal(unconfiguredExecute.isError, true);
-      assert.equal(unconfiguredExecute.structuredContent.result.code, "private_admission_not_configured");
-      const executed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_execute_one", arguments: executeArgs,
-      }, "execute"));
-      assert.notEqual(executed.isError, true, JSON.stringify(executed));
-      assert.deepEqual(executed.structuredContent, {
-        schema_revision: 1, result: {
-          request_id: requestId, status: "request_reserved", code: "one_use_reserved_execution_unverified",
-        },
-      });
-      const crossScopeExecute = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_execute_one", arguments: executeArgs,
-      }, "reserved"));
-      assert.equal(crossScopeExecute.isError, true);
-      assert.equal(crossScopeExecute.structuredContent.result.status, "start_outcome_unknown");
-      const reserved = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_run_one",
-        arguments: { request_id: requestId },
-      }, true));
-      assert.notEqual(reserved.isError, true, JSON.stringify(reserved));
-      assert.deepEqual(reserved.structuredContent, {
-        schema_revision: 1,
-        result: {
-          request_id: requestId,
-          status: "request_reserved",
-          code: "one_use_reserved_execution_unverified",
-        },
-      });
-      const unavailable = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_request_status",
-        arguments: { request_id: requestId },
-      }));
-      assert.equal(unavailable.isError, true);
-      assert.deepEqual(unavailable.structuredContent, {
-        schema_revision: 1,
-        result: {
-          request_id: requestId,
-          status: "status_unavailable",
-          code: "private_admission_not_configured",
-        },
-      });
-      const observed = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_request_status",
-        arguments: { request_id: requestId },
-      }, "status"));
-      assert.notEqual(observed.isError, true, JSON.stringify(observed));
-      assert.equal(observed.structuredContent.schema_revision, 1);
-      assert.equal(observed.structuredContent.result.status, "observed");
-      assert.equal(observed.structuredContent.result.request_id, requestId);
-      assert.equal(observed.structuredContent.result.observation.status, "grant_reserved_outcome_unverified");
-      assert.equal(observed.structuredContent.result.observation.execution, "not_confirmed");
-      assert.equal(observed.structuredContent.result.observation.owner_admission, "not_issued_by_status");
-      const crossScopeRefused = await rpcResult(await send("/mcp", allowedAudience, protocol, "tools/call", {
-        name: "site_architect_request_status",
-        arguments: { request_id: requestId },
-      }, "reserved"));
-      assert.equal(crossScopeRefused.isError, true);
-      assert.equal(crossScopeRefused.structuredContent.result.status, "status_unavailable");
+      const call = (action, args, mode) => send("/mcp", allowedAudience, protocol, "tools/call",
+        { name: "site_architect_" + action, arguments: args }, mode).then(rpcResult);
+      const missing = await call("list_operations", {});
+      assert.equal(missing.isError, true);
+      assert.equal(missing.structuredContent.result.code, "private_native_route_not_configured");
+      const operation = { id: "semantic.entity_spans", revision: 1 };
+      const request_id = "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca";
+      const second_request_id = "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d";
+      const input = { section_id: "s1", raw_text: "текст без поставщика" };
+      const steps = [{ id: "one", operation, inputs: { input: { kind: "literal", value: input } } }];
+      const cases = [
+        ["list_operations", {}, "available"],
+        ["get_operation", { operation }, "available"],
+        ["validate", { steps }, "structurally_valid"],
+        ["execute", { request_id, operation, input }, "accepted"],
+        ["execute_dag", { request_id, steps }, "accepted"],
+        ["get_run", { request_id }, "observed"],
+        ["cancel_run", { request_id }, "cancel_requested"],
+        ["diagnostics", {}, "available"],
+        ["compare_runs", { first_request_id: request_id, second_request_id }, "available"],
+      ];
+      for (const [action, args, status] of cases) {
+        const response = await call(action, args, "native");
+        assert.notEqual(response.isError, true, JSON.stringify(response));
+        assert.equal(response.structuredContent.result.status, status);
+        const result = response.structuredContent.result.result;
+        if (action === "get_operation") assert.equal(result.owner_schema.failure.json_schema, false);
+        if (action === "validate") {
+          assert.equal(result.owner_validation, "not_performed");
+          assert.equal(result.domain_outcome, "not_evaluated");
+          assert.equal(result.execution_started, false);
+        }
+        if (action === "get_run") assert.equal(result.status, "temporal_failed");
+        if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
+      }
+      const lost = await call("execute", { request_id, operation, input }, "lost");
+      assert.equal(lost.isError, true);
+      assert.equal(lost.structuredContent.result.status, "start_outcome_unknown");
+      assert.equal(lost.structuredContent.result.request_id, request_id);
+      const wrong = await call("execute_dag", { request_id, steps }, "wrong_request");
+      assert.equal(wrong.structuredContent.result.status, "start_outcome_unknown");
+      const invalid = await call("validate", { steps }, "false_validation");
+      assert.equal(invalid.isError, true);
+      assert.equal(invalid.structuredContent.result.code, "native_reply_unattested");
     }
   } finally {
     await runtime.dispose();
