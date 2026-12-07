@@ -39,7 +39,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async ({ operation }) => invoke("get_operation", newReadId(), { operation }));
 
   server.registerTool("site_architect_validate", {
-    description: "Validate installed pure plan structure (default), or start owner-only validation with mode=owners and a caller-generated request UUID. Owner validation runs only ValidateOnly Children; Produced inputs remain deferred. Read the report with get_run. Never executes business operations.",
+    description: "Validate installed plan structure and declared effects (default), or start pure owner-only validation with mode=owners and a caller-generated request UUID. Owner validation runs only ValidateOnly Children; Produced inputs remain deferred. Read the report with get_run. Never executes business operations.",
     inputSchema: nativePayloadSchemas.validate.extend({ request_id: nativeRequestIdSchema.optional() })
       .refine(args => args.mode !== "owners" || args.request_id !== undefined,
         "owner validation requires a stable request UUID"),

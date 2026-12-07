@@ -9,7 +9,8 @@ use std::{
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
-    compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
+    compile_inline_pure_recipe, compile_inline_pure_step_v1, compile_unadmitted_inline_recipe,
+    operation_dag_parent_workflow_id_v2,
     InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
     OperationDagRunV6, OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2,
     OPERATION_DAG_PARENT_TYPE_V2,
@@ -110,6 +111,28 @@ pub(super) struct PureValidation {
     owner_validation: &'static str,
     execution_started: bool,
     domain_outcome: &'static str,
+    required_effects: std::collections::BTreeSet<operation_protocol::EffectId>,
+    effect_policy: &'static str,
+}
+
+impl PureValidation {
+    fn from_run(run: &OperationDagRunV6) -> Self {
+        Self {
+            validation_level: "installed_contract_and_dag_structure_only",
+            step_count: run.plan.nodes.len(),
+            plan_hash: run.plan.hash.clone(),
+            owner_dto_validated: false,
+            owner_validation: "not_performed",
+            execution_started: false,
+            domain_outcome: "not_evaluated",
+            required_effects: run.plan.allowed_effects.clone(),
+            effect_policy: if run.plan.allowed_effects.is_empty() {
+                "not_required"
+            } else {
+                "not_evaluated"
+            },
+        }
+    }
 }
 
 impl PureApplication {
@@ -158,6 +181,21 @@ impl PureApplication {
                 .map_err(PureApplicationError::CatalogUnavailable)?,
             readiness: "declaration_only; runtime_not_attested",
         })
+    }
+
+    /// Inspect any installed recipe without creating an executable capability.
+    pub(super) fn validate_structure(
+        &self,
+        request_id: &RequestId,
+        recipe: &InlinePureRecipe,
+    ) -> Result<PureValidation, PureApplicationError> {
+        let (run, _) = compile_unadmitted_inline_recipe(
+            &self.catalog.routes,
+            self.tenant.as_str(),
+            request_id.as_str(),
+            recipe,
+        )?;
+        Ok(PureValidation::from_run(&run))
     }
 
     pub(super) fn prepare(
@@ -319,15 +357,7 @@ impl PreparedPureRun {
     }
 
     pub(super) fn validation(&self) -> PureValidation {
-        PureValidation {
-            validation_level: "installed_pure_contract_and_dag_structure_only",
-            step_count: self.step_count(),
-            plan_hash: self.0.plan.hash.clone(),
-            owner_dto_validated: false,
-            owner_validation: "not_performed",
-            execution_started: false,
-            domain_outcome: "not_evaluated",
-        }
+        PureValidation::from_run(&self.0)
     }
 }
 

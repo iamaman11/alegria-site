@@ -179,12 +179,16 @@ function nativeResultMatchesAction(
           && Array.isArray(payload.steps) && accepted.data.step_count === payload.steps.length;
       }
       const parsed = z.object({
-        validation_level: z.literal("installed_pure_contract_and_dag_structure_only"),
+        validation_level: z.literal("installed_contract_and_dag_structure_only"),
+        required_effects: z.array(z.string().min(1)),
+        effect_policy: z.enum(["not_required", "not_evaluated"]),
         step_count: z.number().int().min(1).max(64), plan_hash: fingerprint,
         owner_dto_validated: z.literal(false), owner_validation: z.literal("not_performed"),
         execution_started: z.literal(false), domain_outcome: z.literal("not_evaluated"),
       }).safeParse(result);
-      return parsed.success && Array.isArray(payload.steps) && parsed.data.step_count === payload.steps.length;
+      return parsed.success && Array.isArray(payload.steps) && parsed.data.step_count === payload.steps.length
+        && new Set(parsed.data.required_effects).size === parsed.data.required_effects.length
+        && parsed.data.effect_policy === (parsed.data.required_effects.length === 0 ? "not_required" : "not_evaluated");
     }
     case "execute":
     case "execute_dag": {

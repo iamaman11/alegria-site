@@ -221,17 +221,19 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                     let Ok(request) = direct_pure::decode_request(&recipe_bytes, recipe) else {
                         return invalid();
                     };
+                    if command.action == Validate && mode == ValidationMode::Structure {
+                        let pure_application::PureRequest::Recipe(recipe) = &request else {
+                            return invalid();
+                        };
+                        return match application.validate_structure(&request_id, recipe) {
+                            Ok(result) => Reply::result(command, Status::StructurallyValid, result),
+                            Err(error) => Reply::application(command, error),
+                        };
+                    }
                     let prepared = match application.prepare(&request_id, &request) {
                         Ok(run) => run,
                         Err(error) => return Reply::application(command, error),
                     };
-                    if command.action == Validate && mode == ValidationMode::Structure {
-                        return Reply::result(
-                            command,
-                            Status::StructurallyValid,
-                            prepared.validation(),
-                        );
-                    }
                     let Ok(config) = direct_pure::installed_temporal_config() else {
                         return not_ready();
                     };

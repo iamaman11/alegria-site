@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::{
     inline_pure_recipe::{
-        compile_inline_pure_recipe_inner, valid_scope, InlinePureLayout, InlinePureRecipe,
+        compile_inline_pure_recipe_inner, valid_scope, AuthoringMode, InlinePureLayout, InlinePureRecipe,
         InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, MAX_TOTAL_LITERAL_BYTES,
     },
     IdempotencyPolicy, OperationDagRunV6, OperationRef, SiteArchitectExpectedStartV1,
@@ -93,6 +93,7 @@ pub fn compile_inline_pure_step_v1(
         run_id,
         &recipe,
         InlinePureLayout::SingleV1,
+        AuthoringMode::PureOnly,
     )
     .map_err(|error| match error {
         InlinePureRecipeError::InvalidScope => InlinePureStepV1Error::InvalidScope,

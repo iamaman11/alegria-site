@@ -54,8 +54,8 @@ pub use independent_user_identity_v1::{
     MAX_OAUTH_ACCESS_TOKEN_LIFETIME_SECONDS_V1, SITE_ARCHITECT_ONE_STEP_OAUTH_SCOPE_V1,
 };
 pub use inline_pure_recipe::{
-    compile_inline_pure_recipe, InlinePureRecipe, InlinePureRecipeError, InlinePureRecipeStep,
-    InlinePureSource,
+    compile_inline_pure_recipe, compile_unadmitted_inline_recipe, InlinePureRecipe,
+    InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource,
 };
 pub use inline_pure_step_v1::{compile_inline_pure_step_v1, InlinePureStepV1Error};
 pub use json_budget::{

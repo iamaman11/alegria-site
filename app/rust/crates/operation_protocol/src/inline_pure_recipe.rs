@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::{
     owner_content_hash, preflight_unadmitted_site_architect_v2_start, AdmittedArtifactV1,
-    ArtifactBinding, ArtifactId, ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
+    ArtifactBinding, ArtifactId, EffectId, ExecutionPlan, ExternalArtifact, IdempotencyPolicy,
     OperationContract, OperationDagRunV6, OperationInstanceId, OperationNode, OperationRef,
     OwnerCommandWireV1, PlanHash, PortId, RunScope, SiteArchitectExpectedStartV1,
     TrustedRouteCatalog, DAG_MAX_NODES, OPERATION_DAG_RUN_SCHEMA_REVISION_V6, PLAN_SCHEMA_REVISION,
@@ -140,7 +140,33 @@ pub fn compile_inline_pure_recipe(
         run_id,
         recipe,
         InlinePureLayout::Recipe,
+        AuthoringMode::PureOnly,
     )
+}
+
+/// Structural authoring of any installed contract, including effects.
+/// Its output is NOT permission to start execution. The caller cannot
+/// specify effects: the exact installed contract is the only source.
+pub fn compile_unadmitted_inline_recipe(
+    installed: &TrustedRouteCatalog,
+    tenant_id: &str,
+    run_id: &str,
+    recipe: &InlinePureRecipe,
+) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureRecipeError> {
+    compile_inline_pure_recipe_inner(
+        installed,
+        tenant_id,
+        run_id,
+        recipe,
+        InlinePureLayout::Recipe,
+        AuthoringMode::StructuralOnly,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthoringMode {
+    PureOnly,
+    StructuralOnly,
 }
 
 pub(crate) fn compile_inline_pure_recipe_inner(
@@ -149,6 +175,7 @@ pub(crate) fn compile_inline_pure_recipe_inner(
     run_id: &str,
     recipe: &InlinePureRecipe,
     layout: InlinePureLayout,
+    mode: AuthoringMode,
 ) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureRecipeError> {
     if !valid_scope(tenant_id, run_id) {
         return Err(InlinePureRecipeError::InvalidScope);
@@ -182,7 +209,9 @@ pub(crate) fn compile_inline_pure_recipe_inner(
             .catalog()
             .contract(&step.operation)
             .ok_or(InlinePureRecipeError::OperationNotEligible)?;
-        if contract.idempotency != IdempotencyPolicy::Pure || !contract.effects.is_empty() {
+        if mode == AuthoringMode::PureOnly
+            && (contract.idempotency != IdempotencyPolicy::Pure || !contract.effects.is_empty())
+        {
             return Err(InlinePureRecipeError::OperationNotEligible);
         }
         if matches!(layout, InlinePureLayout::SingleV1) && contract.outputs.len() != 1 {
@@ -207,6 +236,7 @@ pub(crate) fn compile_inline_pure_recipe_inner(
     let mut owner_commands = BTreeMap::new();
     let mut nodes = Vec::with_capacity(recipe.steps.len());
     let mut total_bytes = 0_usize;
+    let mut allowed_effects = BTreeSet::<EffectId>::new();
 
     for step in &recipe.steps {
         let contract = &contracts[&step.id];
@@ -270,13 +300,14 @@ pub(crate) fn compile_inline_pure_recipe_inner(
             .keys()
             .map(|port| (port.clone(), layout.result_artifact(&step.id, port)))
             .collect();
+        allowed_effects.extend(contract.effects.iter().cloned());
         nodes.push(OperationNode {
             instance: step.id.clone(),
             operation: step.operation.clone(),
             inputs,
             outputs,
             after: step.after.clone(),
-            permitted_effects: BTreeSet::new(),
+            permitted_effects: contract.effects.clone(),
         });
         owner_commands.insert(
             step.id.clone(),
@@ -294,7 +325,7 @@ pub(crate) fn compile_inline_pure_recipe_inner(
     let plan = ExecutionPlan {
         schema_revision: PLAN_SCHEMA_REVISION,
         scope,
-        allowed_effects: BTreeSet::new(),
+        allowed_effects,
         external_artifacts,
         pinned_contracts: Vec::new(),
         nodes,
@@ -458,6 +489,40 @@ mod tests {
             ArtifactBinding::Produced { producer, port, .. }
                 if producer.as_str() == "extract" && port.as_str() == "output"
         ));
+    }
+
+    #[test]
+    fn structural_authoring_derives_effects_but_pure_execution_compiler_refuses_them() {
+        let baseline = installed();
+        let recipe = example_recipe();
+        let mut routes = TrustedRouteCatalog::default();
+        for step in &recipe.steps {
+            let mut contract = baseline.catalog().contract(&step.operation).unwrap().clone();
+            let mut route = baseline
+                .trusted_snapshot_for([&step.operation])
+                .unwrap()
+                .remove(0);
+            if step.id.as_str() == "normalize" {
+                contract.effects.insert("example.write".into());
+                contract.idempotency = IdempotencyPolicy::AtMostOnce;
+                route.contract_hash = contract.fingerprint().unwrap();
+            }
+            routes.register(contract, route).unwrap();
+        }
+        let id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        let (run, expected) =
+            compile_unadmitted_inline_recipe(&routes, "tenant", id, &recipe).unwrap();
+        assert_eq!(run.plan.allowed_effects, BTreeSet::from(["example.write".into()]));
+        assert!(run.plan.nodes[0].permitted_effects.is_empty());
+        assert_eq!(run.plan.nodes[1].permitted_effects, run.plan.allowed_effects);
+        let report =
+            preflight_unadmitted_site_architect_v2_start(&run, &routes, &expected).unwrap();
+        assert_eq!(report.owner_admission, "not_issued");
+        assert_eq!(report.execution, "not_started");
+        assert_eq!(
+            compile_inline_pure_recipe(&routes, "tenant", id, &recipe).unwrap_err(),
+            InlinePureRecipeError::OperationNotEligible
+        );
     }
 
     #[test]

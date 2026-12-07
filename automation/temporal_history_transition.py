@@ -66,6 +66,7 @@ WORKFLOW_TYPES = (
     # Both are inventoried for future drain/replay; production replay acceptance
     # still requires captured server Histories and independent operator gates.
     "AlegriaOperationDagV2Workflow",
+    "AlegriaOwnerValidationParentV1Workflow",
     "AlegriaOwnerValidateV1Workflow",
 )
 # Historical name retained for compatibility with the local safety tests.

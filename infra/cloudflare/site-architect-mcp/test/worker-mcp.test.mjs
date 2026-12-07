@@ -66,7 +66,8 @@ export default {
                 break;
               }
               status = "structurally_valid";
-              result = { validation_level: "installed_pure_contract_and_dag_structure_only",
+              result = { validation_level: "installed_contract_and_dag_structure_only",
+                required_effects: [], effect_policy: "not_required",
                 step_count: payload.steps.length, plan_hash: fingerprint, owner_dto_validated: false,
                 owner_validation: "not_performed", execution_started: false, domain_outcome: "not_evaluated" };
               if (mode === "false_validation") result.owner_dto_validated = true;
