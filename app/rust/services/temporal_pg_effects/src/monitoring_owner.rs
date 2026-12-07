@@ -372,7 +372,7 @@ impl MonitoringOwner {
     }
 }
 
-async fn connect_role(effect_pool: &PgPool, env: &str, function: &str) -> Result<Option<PgPool>> {
+pub(crate) async fn connect_role(effect_pool: &PgPool, env: &str, function: &str) -> Result<Option<PgPool>> {
     let Some(path) = std::env::var_os(env) else {
         return Ok(None);
     };
