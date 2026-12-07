@@ -3614,6 +3614,7 @@ jobs:
           expected = {
               "web.public_page.fetch@1": "public_https_native_child_sql_receipt_both_replays",
               "web.site.crawl@1": "public_https_native_child_sql_receipt_both_replays",
+              "monitoring.availability.observe@1": "public_https_native_child_sql_receipt_both_replays",
               "evidence.raw_source.register@1": "verified_archive_registration_sql_receipt_both_replays",
           }
           observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
@@ -3630,7 +3631,7 @@ jobs:
           Path("automation/reports/public_web_acceptance.json").write_text(
               json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
           )
-          print("CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=3 deployed_user_acceptance=false")
+          print("CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=4 deployed_user_acceptance=false")
           PY
       - name: Preserve exact-source public Web acceptance evidence
         uses: actions/upload-artifact@v7

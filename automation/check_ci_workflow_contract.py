@@ -550,6 +550,8 @@ def check() -> None:
     assert "github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha" in public_web
     assert '["git", "rev-parse", "HEAD^{tree}"]' in public_web
     assert 'pr_head_sha=os.environ["PR_HEAD_SHA"] or None' in public_web
+    assert '"monitoring.availability.observe@1": "public_https_native_child_sql_receipt_both_replays"' in public_web
+    assert "CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=4 deployed_user_acceptance=false" in public_web
     assert "public-web-acceptance" not in OWNERS
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web

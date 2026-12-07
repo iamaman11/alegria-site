@@ -712,19 +712,26 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     if !live_capture {
         return;
     }
-    // Real public HTTPS positive acceptance. Page fetch, site crawl and
+    // Real public HTTPS positive acceptance. All three Web operations and
     // raw registration use separate one-node runs with independent authority.
     // No fabricated response, History, robots decision or archive.
     let web_contract=WebPublicPageFetchV1::contract();
     let crawl_contract=WebSiteCrawlV1::contract();
-    sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
-        (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
-         timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
-        VALUES($1::name,$2,'web.public_page.fetch',ARRAY['example.org'],65536,1,15,1,0,65536,30,
-          clock_timestamp()+interval '10 minutes'),
-          ($1::name,$2,'web.site.crawl',ARRAY['example.org'],65536,1,15,2,1,131072,30,
-          clock_timestamp()+interval '10 minutes')")
+    let availability_contract=ObserveAvailabilityV1::contract();
+    // The SQL fixture above already created these exact policy identities.
+    // Reprovision their budgets as DBA; do not INSERT duplicate primary keys.
+    // Previously issued attempt policy snapshots remain immutable.
+    let updated=sqlx::query("UPDATE pipeline.web_owner_policies_v1
+        SET allowed_hosts=ARRAY['example.org'],max_response_bytes=65536,
+          max_redirects=1,timeout_seconds=15,
+          max_pages=CASE WHEN operation_id='web.site.crawl' THEN 2 ELSE 1 END,
+          max_depth=CASE WHEN operation_id='web.site.crawl' THEN 1 ELSE 0 END,
+          max_total_bytes=CASE WHEN operation_id='web.site.crawl' THEN 131072 ELSE 65536 END,
+          max_total_seconds=30,expires_at=clock_timestamp()+interval '10 minutes'
+        WHERE role_name=$1::name AND tenant_id=$2
+          AND operation_id IN ('web.public_page.fetch','web.site.crawl','monitoring.availability.observe')")
         .bind(&role).bind(&tenant).execute(&pg.pool).await.unwrap();
+    assert_eq!(updated.rows_affected(),3);
 
     let execute_admitted=async |contract:OperationContract,route:PinnedOwnerRouteV1,
         source_bytes:Vec<u8>| -> (Uuid,OperationDagReceiptV1,String,Vec<u8>) {
@@ -831,13 +838,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     let live_cases=[
         (web_contract.clone(),serde_json::to_vec(&capture_request).unwrap()),
         (crawl_contract.clone(),serde_json::to_vec(&crawl_request).unwrap()),
+        (availability_contract.clone(),serde_json::to_vec(&AvailabilityRequestV1{probe:capture_request.clone()}).unwrap()),
     ];
     let mut capture_runs=BTreeSet::new();
     let mut registration_runs=BTreeSet::new();
     for (contract,request_bytes) in live_cases {
         let operation=contract.reference.id.as_str().to_owned();
+        let archive_before=fs::read_dir(&files.archive).unwrap().count();
         let (capture_run,captured,_,_)=execute_admitted(
-            contract.clone(),routes[&contract.reference].clone(),request_bytes).await;
+            contract.clone(),routes[&contract.reference].clone(),request_bytes.clone()).await;
         assert!(capture_runs.insert(capture_run));
         let payload=&captured.artifacts[&"result".into()].payload;
         let capture_dispatch=captured.owner_results[&"one_step".into()].dispatch_execution_key.clone();
@@ -868,6 +877,19 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(replay.status.success(),"successful {operation} SDK replay failed: {}",
             String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"));
+        if operation=="monitoring.availability.observe" {
+            let input:AvailabilityRequestV1=serde_json::from_slice(&request_bytes).unwrap();
+            let observation:AvailabilityObservationV1=serde_json::from_slice(payload).unwrap();
+            observation.validate(&input).unwrap();
+            assert_eq!(observation.status,AvailabilityStatusV1::HttpSuccess);
+            assert!((200..=299).contains(&observation.http_status));
+            assert_eq!(observation.final_url,"https://example.org/");
+            assert_eq!(fs::read_dir(&files.archive).unwrap().count(),archive_before,
+                "availability probe must not materialize an HTML archive");
+            gate_a_pg_evidence(&contract.reference,"public_https_native_child_sql_receipt_both_replays");
+            eprintln!("LIVE_TEMPORAL_WEB_OPERATION=PASS operation={operation}");
+            continue;
+        }
         let (source_url,final_url,content_hash,body_bytes,captured_utc,captured_millis)=
             if operation=="web.public_page.fetch" {
                 let snapshot:WebPageSnapshotV1=serde_json::from_slice(payload).unwrap();
@@ -947,7 +969,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         gate_a_pg_evidence(&raw_contract.reference,"verified_archive_registration_sql_receipt_both_replays");
         eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS source={operation}");
     }
-    assert_eq!(capture_runs.len(),2);
+    assert_eq!(capture_runs.len(),3);
     assert_eq!(registration_runs.len(),2);
     assert!(capture_runs.is_disjoint(&registration_runs));
 }
