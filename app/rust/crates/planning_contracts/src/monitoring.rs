@@ -1,6 +1,8 @@
 //! Shared typed measurement vocabulary for the existing PostgreSQL and
 //! pure SEO Steps owners. No SQL, provider SDK or Temporal dependency.
-use operation_protocol::{ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef};
+use operation_protocol::{
+    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,7 +68,6 @@ pub struct MonitoringSampleV1 {
     pub value: f64,
 }
 
-
 fn valid_label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
@@ -92,7 +93,10 @@ impl MonitoringMeasurementV1 {
     pub fn valid_for(&self, identity: &MonitoringSeriesIdentityV1) -> bool {
         self.sample.observed_at_utc_seconds > 0
             && identity.metric.accepts(self.sample.value)
-            && self.declared_source_reference.as_deref().is_none_or(valid_label)
+            && self
+                .declared_source_reference
+                .as_deref()
+                .is_none_or(valid_label)
     }
 }
 
@@ -117,7 +121,10 @@ impl MonitoringPersistRequestV1 {
             || !self.identity.valid()
             || self.measurements.is_empty()
             || self.measurements.len() > usize::from(MAX_OBSERVATION_ROWS)
-            || self.measurements.iter().any(|row| !row.valid_for(&self.identity))
+            || self
+                .measurements
+                .iter()
+                .any(|row| !row.valid_for(&self.identity))
             || self.measurements.windows(2).any(|pair| {
                 pair[0].sample.observed_at_utc_seconds >= pair[1].sample.observed_at_utc_seconds
             })
@@ -139,7 +146,9 @@ pub struct MonitoringStoredObservationV1 {
 
 fn hash(value: &str) -> bool {
     value.len() == 64
-        && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl MonitoringStoredObservationV1 {
@@ -171,10 +180,18 @@ impl MonitoringPersistReceiptV1 {
             || !hash(dispatch_key)
             || self.observations.len() != request.measurements.len()
             || usize::from(self.newly_inserted)
-                != self.observations.iter().filter(|row| row.first_dispatch_key == dispatch_key).count()
-            || self.observations.iter().zip(&request.measurements).any(|(stored, input)| {
-                &stored.measurement != input || !stored.valid_for(&request.identity)
-            })
+                != self
+                    .observations
+                    .iter()
+                    .filter(|row| row.first_dispatch_key == dispatch_key)
+                    .count()
+            || self
+                .observations
+                .iter()
+                .zip(&request.measurements)
+                .any(|(stored, input)| {
+                    &stored.measurement != input || !stored.valid_for(&request.identity)
+                })
         {
             return Err(MonitoringFailureV1::EvidenceInvalid);
         }
@@ -227,7 +244,10 @@ pub struct MonitoringObservationPageV1 {
 }
 
 impl MonitoringObservationPageV1 {
-    pub fn validate_for(&self, request: &MonitoringQueryRequestV1) -> Result<(), MonitoringFailureV1> {
+    pub fn validate_for(
+        &self,
+        request: &MonitoringQueryRequestV1,
+    ) -> Result<(), MonitoringFailureV1> {
         request.validate(&request.scope.tenant_id)?;
         if &self.request != request
             || self.observed_at_utc_seconds <= 0
@@ -300,8 +320,20 @@ fn contract(operation: &str, input: &str, output: &str, effect: &str) -> Operati
             revision: 1,
         },
         owner: "postgres_store".into(),
-        inputs: BTreeMap::from([("input".into(), ArtifactSchema { id: input.into(), revision: 1 })]),
-        outputs: BTreeMap::from([("output".into(), ArtifactSchema { id: output.into(), revision: 1 })]),
+        inputs: BTreeMap::from([(
+            "input".into(),
+            ArtifactSchema {
+                id: input.into(),
+                revision: 1,
+            },
+        )]),
+        outputs: BTreeMap::from([(
+            "output".into(),
+            ArtifactSchema {
+                id: output.into(),
+                revision: 1,
+            },
+        )]),
         invalidates: BTreeSet::new(),
         effects: BTreeSet::from([effect.into()]),
         idempotency: IdempotencyPolicy::AtMostOnce,
@@ -358,7 +390,10 @@ mod tests {
                 metric: MonitoringMetricV1::SearchConsolePosition,
             },
             measurements: vec![MonitoringMeasurementV1 {
-                sample: MonitoringSampleV1 { observed_at_utc_seconds: 100, value: 3.5 },
+                sample: MonitoringSampleV1 {
+                    observed_at_utc_seconds: 100,
+                    value: 3.5,
+                },
                 declared_source_reference: None,
             }],
         }
@@ -404,7 +439,10 @@ mod tests {
             identity: input.identity,
             start_utc_seconds: 1,
             end_utc_seconds: 200,
-            page: MonitoringPageRequestV1 { after_utc_seconds: None, limit: 1 },
+            page: MonitoringPageRequestV1 {
+                after_utc_seconds: None,
+                limit: 1,
+            },
         };
         let mut page = MonitoringObservationPageV1 {
             request: query.clone(),

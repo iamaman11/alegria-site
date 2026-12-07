@@ -21,17 +21,16 @@ pub async fn persist(
 ) -> Result<MonitoringPersistReceiptV1, Failure> {
     request.validate(&request.scope.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let result: Json<MonitoringPersistReceiptV1> = sqlx::query_scalar(
-        "SELECT pipeline.persist_monitoring_observations_v1($1,$2,$3,$4,$5)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(run.dispatch_key)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let result: Json<MonitoringPersistReceiptV1> =
+        sqlx::query_scalar("SELECT pipeline.persist_monitoring_observations_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.dispatch_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
     result.0.validate_for(request, run.dispatch_key)?;
     tx.commit().await.map_err(db_error)?;
     Ok(result.0)
@@ -43,17 +42,16 @@ pub async fn query(
     run: MonitoringRun<'_>,
 ) -> Result<MonitoringObservationPageV1, Failure> {
     request.validate(&request.scope.tenant_id)?;
-    let result: Json<MonitoringObservationPageV1> = sqlx::query_scalar(
-        "SELECT pipeline.query_monitoring_observations_v1($1,$2,$3,$4,$5)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(run.dispatch_key)
-    .fetch_one(pool)
-    .await
-    .map_err(db_error)?;
+    let result: Json<MonitoringObservationPageV1> =
+        sqlx::query_scalar("SELECT pipeline.query_monitoring_observations_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.dispatch_key)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
     result.0.validate_for(request)?;
     Ok(result.0)
 }

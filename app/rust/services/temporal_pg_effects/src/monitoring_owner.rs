@@ -141,7 +141,8 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
     }
     let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
     if operation.id.as_str() == PERSIST_ID {
-        let request = MonitoringPersistRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        let request =
+            MonitoringPersistRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::Persist(request))
     } else {
@@ -227,17 +228,32 @@ impl MonitoringOwner {
         client: Client,
         namespace: &str,
     ) -> Result<Option<Self>> {
-        let writer = connect_role(effect_pool, "PG_MONITORING_WRITER_DATABASE_URL_FILE",
-            "pipeline.persist_monitoring_observations_v1(uuid,text,bytea,bytea,text)").await?;
-        let reader = connect_role(effect_pool, "PG_MONITORING_READER_DATABASE_URL_FILE",
-            "pipeline.query_monitoring_observations_v1(uuid,text,bytea,bytea,text)").await?;
+        let writer = connect_role(
+            effect_pool,
+            "PG_MONITORING_WRITER_DATABASE_URL_FILE",
+            "pipeline.persist_monitoring_observations_v1(uuid,text,bytea,bytea,text)",
+        )
+        .await?;
+        let reader = connect_role(
+            effect_pool,
+            "PG_MONITORING_READER_DATABASE_URL_FILE",
+            "pipeline.query_monitoring_observations_v1(uuid,text,bytea,bytea,text)",
+        )
+        .await?;
         if writer.is_none() && reader.is_none() {
             return Ok(None);
         }
         if let (Some(writer), Some(reader)) = (&writer, &reader) {
-            let w: String = sqlx::query_scalar("SELECT session_user::text").fetch_one(writer).await?;
-            let r: String = sqlx::query_scalar("SELECT session_user::text").fetch_one(reader).await?;
-            ensure!(w != r, "Monitoring reader and writer require separate LOGINs");
+            let w: String = sqlx::query_scalar("SELECT session_user::text")
+                .fetch_one(writer)
+                .await?;
+            let r: String = sqlx::query_scalar("SELECT session_user::text")
+                .fetch_one(reader)
+                .await?;
+            ensure!(
+                w != r,
+                "Monitoring reader and writer require separate LOGINs"
+            );
         }
         let build = std::env::var("WORKER_BUILD_ID")?;
         let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
@@ -307,12 +323,18 @@ impl MonitoringOwner {
         };
         let payload = match request {
             Request::Persist(input) => {
-                let pool = self.writer.as_ref().ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let pool = self
+                    .writer
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = persist(pool, &input, run).await.map_err(activity_failure)?;
                 serde_json::to_vec(&output)
             }
             Request::Query(input) => {
-                let pool = self.reader.as_ref().ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let pool = self
+                    .reader
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = query(pool, &input, run).await.map_err(activity_failure)?;
                 serde_json::to_vec(&output)
             }
@@ -355,16 +377,25 @@ async fn connect_role(effect_pool: &PgPool, env: &str, function: &str) -> Result
         return Ok(None);
     };
     let bytes = super::operator_dag_governance::read_private_operator_file(
-        Path::new(&path), "Monitoring DSN",
+        Path::new(&path),
+        "Monitoring DSN",
     )?;
     let url = String::from_utf8(bytes)?;
     let url = url.trim_end_matches(['\r', '\n']);
-    ensure!(!url.is_empty() && url.trim() == url && !url.contains(['\r','\n']),
-        "Monitoring DSN malformed");
-    let pool = PgPool::connect(url).await.map_err(|_| anyhow::anyhow!("Monitoring database unavailable"))?;
+    ensure!(
+        !url.is_empty() && url.trim() == url && !url.contains(['\r', '\n']),
+        "Monitoring DSN malformed"
+    );
+    let pool = PgPool::connect(url)
+        .await
+        .map_err(|_| anyhow::anyhow!("Monitoring database unavailable"))?;
     assert_unprivileged_pg_effect_role(&pool).await?;
-    let login: String = sqlx::query_scalar("SELECT session_user::text").fetch_one(&pool).await?;
-    let effect_login: String = sqlx::query_scalar("SELECT session_user::text").fetch_one(effect_pool).await?;
+    let login: String = sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(&pool)
+        .await?;
+    let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(effect_pool)
+        .await?;
     ensure!(login != effect_login, "Monitoring requires separate LOGIN");
     let rights: bool = sqlx::query_scalar(
         "SELECT has_function_privilege(current_user,$1,'EXECUTE')
@@ -383,7 +414,10 @@ async fn connect_role(effect_pool: &PgPool, env: &str, function: &str) -> Result
                AND p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')
                AND p.oid NOT IN ('pipeline.current_session_tenant_v1()'::regprocedure,
                    to_regprocedure($1)))",
-    ).bind(function).fetch_one(&pool).await?;
+    )
+    .bind(function)
+    .fetch_one(&pool)
+    .await?;
     ensure!(rights, "Monitoring requires exact function-only capability");
     Ok(Some(pool))
 }

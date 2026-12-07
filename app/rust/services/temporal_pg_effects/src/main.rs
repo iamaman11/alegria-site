@@ -46,6 +46,7 @@ use url::Url;
 
 mod cms_review_owner;
 mod manual_editorial_owner;
+mod monitoring_owner;
 mod operator;
 mod operator_business_run_v1;
 mod operator_dag_governance;
@@ -59,7 +60,6 @@ mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
 mod raw_source_owner;
 mod scoped_observation_owner;
-mod monitoring_owner;
 mod serp_snapshot_owner;
 mod site_plan_owner;
 mod truth_review_request_owner;

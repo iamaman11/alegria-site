@@ -261,6 +261,9 @@ impl NativeBrowserResourceSessionV1 {
             WebResponseKindV1::BrowserResource => {
                 drive_owner_browser_resource_v1(&request, &self.operator, &mut native)?
             }
+            WebResponseKindV1::AvailabilityProbe => {
+                return Err(RuntimeWebFetchError::NotResourceSuccess);
+            }
         };
         let observed = u32::try_from(native.total_body_bytes)
             .map_err(|_| RuntimeWebFetchError::RuntimeBudgetExceeded)?;
