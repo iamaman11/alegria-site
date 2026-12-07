@@ -96,7 +96,7 @@ jobs:
           python3 automation/check_site_architect_product_version.py
           python3 automation/test_site_architect_product_version.py
 
-      - name: Validate all 52 siteArchitect action decisions and legacy phase coverage
+      - name: Validate canonical siteArchitect action decisions and legacy phase coverage
         run: |
           mkdir -p automation/reports
           python3 automation/check_site_architect_action_matrix.py --coverage-json > automation/reports/site_architect_operation_coverage.json

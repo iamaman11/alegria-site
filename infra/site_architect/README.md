@@ -44,7 +44,7 @@ deterministic cache identified by release SHA and GitHub run ID. It checks
 the exact GitHub run and fourteen executable identities, verifies archive checksum
 and the **exact workflow signer** for three GitHub attestations: the Docker archive,
 the signed schema-v3 manifest binding all fourteen IDs to its digest, and the
-complete V3 owner catalog (79 routes). All three attestations are required
+complete V3 owner catalog (exact versioned product matrix plus internal routes). All three attestations are required
 before any `docker image load`; after import, image IDs, SHA labels,
 entrypoints and the immutable catalog bytes are read back.
 A verified, unchanged import skips image load; a corrupt or interrupted cache
@@ -70,6 +70,30 @@ and preserve their current volumes, networks, identity binding, and secrets;
 then replace only exact pilot containers with these attested images. Do not
 remove live images or declare the MCP E2E/SQL grant accepted merely because
 an image import succeeded.
+
+## Knowledge schema owner in the release profile
+
+The existing PostgreSQL owner exports `knowledge.schema.commit@1` and
+`knowledge.schema.read@1`; no additional service or queue is needed. Apply
+canonical migrations `20261207_0009_authored_knowledge_schema.sql` and
+`20261207_0010_knowledge_schema_start_admission.sql` in order with the standard
+database migration owner before activation. Configure separate tenant-bound,
+non-inheriting LOGIN identities in the existing protected PG secret volume:
+`knowledge-schema-writer.dsn` and `knowledge-schema-reader.dsn`. Each identity
+requires USAGE on pipeline and EXECUTE on its own exact function only:
+
+- writer: `pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text)`
+- reader: `pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)`
+
+Neither identity may have application table privileges or another owner's
+SECURITY DEFINER capability. The generic effect LOGIN remains separate. These
+are administrator-provisioned identities, not request-supplied credentials.
+CI verifies exact independent Start, immutable revisions, SQL/child readback,
+conflict, scope and both child History replays using disposable roles. Catalog
+export and the release Compose configuration do not provision real roles,
+start a Workflow or prove installed MCP access. The current effect admission
+is the existing independently authorized one-step path; generalized policy
+admission and multi-node effects remain subject to #150.
 
 ## Windows B: repeatable **transport-only** pilot lifecycle
 

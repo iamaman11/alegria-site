@@ -124,6 +124,8 @@ services:
       PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE: /run/alegria/pg/scoped-observation.dsn
       PG_MONITORING_WRITER_DATABASE_URL_FILE: /run/alegria/pg/monitoring-writer.dsn
       PG_MONITORING_READER_DATABASE_URL_FILE: /run/alegria/pg/monitoring-reader.dsn
+      PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-schema-writer.dsn
+      PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-schema-reader.dsn
       PG_CMS_REVIEW_DATABASE_URL_FILE: /run/alegria/pg/cms-review.dsn
 
   web:

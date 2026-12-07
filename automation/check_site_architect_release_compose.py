@@ -82,7 +82,20 @@ def check() -> None:
     pg = services["pg"]
     assert pg["environment"]["ALEGRIA_ENABLE_PG_OWNER_V1"] == "true"
     dsns = [value for key, value in pg["environment"].items() if key.endswith("_DATABASE_URL_FILE")]
-    assert len(dsns) == len(set(dsns)) == 15
+    assert len(dsns) == len(set(dsns))
+    assert set(dsns) == {f"/run/alegria/pg/{name}.dsn" for name in (
+        "effect", "truth-source", "manual-editorial", "truth-review-request",
+        "truth-review-submit", "raw-source", "verified-truth-commit",
+        "verified-truth-reader", "serp-snapshot", "site-plan", "verified-support",
+        "scoped-observation", "monitoring-writer", "monitoring-reader",
+        "cms-review", "knowledge-schema-writer", "knowledge-schema-reader",
+    )}
+    assert pg["environment"]["PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE"] == (
+        "/run/alegria/pg/knowledge-schema-writer.dsn"
+    )
+    assert pg["environment"]["PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE"] == (
+        "/run/alegria/pg/knowledge-schema-reader.dsn"
+    )
     assert all(value.startswith("/run/alegria/pg/") for value in dsns)
     assert "DATABASE_URL" not in pg["environment"]
     assert {row["target"]: row for row in pg["volumes"]}["/var/lib/alegria/web"]["read_only"]
