@@ -3,6 +3,7 @@
 //! Acquisition owns the input classification. Temporal activities orchestrate
 //! these pure policies and retain their existing wire/activity names.
 
+use primitives::lexical::LexicalText;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -31,28 +32,44 @@ pub struct PageUtilityClassifierOutput {
 }
 
 pub fn classify_page(input: &PageUtilityClassifierInput) -> PageUtilityClassifierOutput {
-    let text = format!("{}\n{}\n{}", input.url, input.title, input.raw_text).to_lowercase();
-    let page_mode = if text.contains("sitemap")
-        || text.contains("all countries")
-        || text.contains("каталог")
-        || text.contains("directory")
-    {
+    // Page purpose must be supported by its identity or a complete short
+    // label, not a keyword mentioned in the main content or footer.
+    let title = LexicalText::new(&input.title);
+    let body = LexicalText::new(&input.raw_text);
+    let leaf = url::Url::parse(&input.url)
+        .ok()
+        .and_then(|url| {
+            url.path_segments()?
+                .rfind(|segment| !segment.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let path = LexicalText::new(&leaf);
+    let label = |values: &[&str]| {
+        values
+            .iter()
+            .any(|value| title.is_label(value) || path.is_label(value) || body.is_label(value))
+    };
+    let page_mode = if label(&["sitemap", "all countries", "directory", "каталог", "katalog"]) {
         PageMode::DirectoryPage
-    } else if text.contains("menu") || text.contains("навигац") || text.contains("breadcrumb")
-    {
+    } else if label(&["menu", "navigation", "breadcrumb", "breadcrumbs", "навигация"]) {
         PageMode::MenuPage
-    } else if text.contains("login")
-        || text.contains("signin")
-        || text.contains("privacy")
-        || text.contains("cookie")
-        || text.contains("utility")
-    {
+    } else if label(&[
+        "login",
+        "sign in",
+        "signin",
+        "privacy",
+        "privacy policy",
+        "cookie",
+        "cookies",
+        "cookie settings",
+        "privacy and cookies",
+        "utility",
+        "политика конфиденциальности",
+        "polityka prywatności",
+    ]) {
         PageMode::UtilityPage
-    } else if text.contains("landing")
-        || text.contains("hero")
-        || text.contains("book now")
-        || text.contains("consultation")
-    {
+    } else if label(&["landing", "hero", "hero consultation", "book now", "consultation"]) {
         PageMode::LandingPage
     } else {
         PageMode::ContentPage
@@ -128,26 +145,23 @@ pub fn block_role_for_section(section_type: &str, heading: &str) -> BlockRole {
 pub fn score_dom_blocks(blocks: &[DomBlockInput]) -> DomBlockRelevanceOutput {
     let mut decisions = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let text = block.text.to_lowercase();
-        let mut score: f32 = match block.block_role {
-            BlockRole::ContentMain => 0.85,
-            BlockRole::RelatedLinks => 0.2,
-            BlockRole::Toc | BlockRole::Breadcrumbs => 0.1,
-            BlockRole::Navigation
-            | BlockRole::Footer
-            | BlockRole::Header
-            | BlockRole::Sidebar
-            | BlockRole::Promo
-            | BlockRole::Form => 0.05,
+        // Role is a caller-supplied structural observation. Visa/currency
+        // terms do not make a block more structurally relevant.
+        let score = if block.text.trim().is_empty() {
+            0.0
+        } else {
+            match block.block_role {
+                BlockRole::ContentMain => 0.85,
+                BlockRole::RelatedLinks => 0.2,
+                BlockRole::Toc | BlockRole::Breadcrumbs => 0.1,
+                BlockRole::Navigation
+                | BlockRole::Footer
+                | BlockRole::Header
+                | BlockRole::Sidebar
+                | BlockRole::Promo
+                | BlockRole::Form => 0.05,
+            }
         };
-
-        if text.contains("visa") || text.contains("виза") || text.contains("документ") {
-            score += 0.1;
-        }
-        if text.contains("fee") || text.contains("eur") || text.contains("€") {
-            score += 0.05;
-        }
-        score = score.clamp(0.0, 1.0);
 
         let allow_extraction = matches!(block.block_role, BlockRole::ContentMain) && score >= 0.5;
         decisions.push(DomBlockDecision {
@@ -224,6 +238,31 @@ mod tests {
         assert_eq!(utility.page_mode, PageMode::UtilityPage);
         assert!(!utility.allow_structural_extraction);
         assert!(!utility.allow_editorial_extraction);
+    }
+
+    #[test]
+    fn article_mentions_do_not_change_page_purpose() {
+        let mut input = page("Compare cookie recipes, privacy tools and directory services.");
+        input.url = "https://menu.example.org/articles?next=/login".into();
+        input.title = "Choosing a consultation service".into();
+        assert_eq!(classify_page(&input).page_mode, PageMode::ContentPage);
+        input.url = "https://example.org/privacy-policy".into();
+        assert_eq!(classify_page(&input).page_mode, PageMode::UtilityPage);
+    }
+
+    #[test]
+    fn structural_scores_are_subject_neutral_and_blank_content_is_rejected() {
+        let output = score_dom_blocks(&[
+            block(BlockRole::ContentMain, "Visa fee EUR 25"),
+            block(BlockRole::ContentMain, "Wooden table assembly"),
+            block(BlockRole::ContentMain, "  "),
+        ]);
+        assert_eq!(
+            output.blocks[0].content_relevance_score,
+            output.blocks[1].content_relevance_score
+        );
+        assert!(output.blocks[1].allow_extraction);
+        assert!(!output.blocks[2].allow_extraction);
     }
 
     #[test]
