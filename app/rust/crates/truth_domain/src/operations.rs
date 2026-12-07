@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationId, OperationOwnerId,
-    OperationRef, PortId,
+    ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef,
+    PortId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,30 +27,21 @@ pub trait PureTruthOperation: Operation<Failure = Infallible> {
 }
 
 fn pure_contract(id: &str, input_type: &str, output_type: &str) -> OperationContract {
-    OperationContract {
-        reference: OperationRef {
+    OperationContract::pure_single_port(
+        OperationRef {
             id: OperationId::from(id),
             revision: 1,
         },
-        owner: OperationOwnerId::from(TRUTH_PURE_OWNER),
-        inputs: BTreeMap::from([(
-            PortId::from("input"),
-            ArtifactSchema {
-                id: input_type.into(),
-                revision: 1,
-            },
-        )]),
-        outputs: BTreeMap::from([(
-            PortId::from("output"),
-            ArtifactSchema {
-                id: output_type.into(),
-                revision: 1,
-            },
-        )]),
-        invalidates: BTreeSet::new(),
-        effects: BTreeSet::new(),
-        idempotency: IdempotencyPolicy::Pure,
-    }
+        OperationOwnerId::from(TRUTH_PURE_OWNER),
+        ArtifactSchema {
+            id: input_type.into(),
+            revision: 1,
+        },
+        ArtifactSchema {
+            id: output_type.into(),
+            revision: 1,
+        },
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

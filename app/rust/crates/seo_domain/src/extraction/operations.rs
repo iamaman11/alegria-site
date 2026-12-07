@@ -3,12 +3,10 @@
 //! These contracts describe existing domain algorithms. Their implementations
 //! remain here, independent of Temporal DTOs, SQLx and provider adapters.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationId, OperationOwnerId,
-    OperationRef, PortId,
+    ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef,
 };
 
 use super::{editorial_topics, entity_spans, layer_routing, operational_entities};
@@ -29,21 +27,15 @@ fn artifact_v1(id: &str) -> ArtifactSchema {
 }
 
 fn pure_contract(id: &str, input: ArtifactSchema, output_type: &str) -> OperationContract {
-    OperationContract {
-        reference: OperationRef {
+    OperationContract::pure_single_port(
+        OperationRef {
             id: OperationId::from(id),
             revision: 1,
         },
-        owner: OperationOwnerId::from("semantic_extraction"),
-        inputs: BTreeMap::from([(PortId::from("input"), input)]),
-        outputs: BTreeMap::from([(PortId::from("output"), artifact_v1(output_type))]),
-        // These semantic transformations do not alter an authoritative Truth
-        // revision; no previously admitted artifact becomes stale by running
-        // a pure extraction operation.
-        invalidates: BTreeSet::new(),
-        effects: BTreeSet::new(),
-        idempotency: IdempotencyPolicy::Pure,
-    }
+        OperationOwnerId::from("semantic_extraction"),
+        input,
+        artifact_v1(output_type),
+    )
 }
 
 pub struct LayerRoute;

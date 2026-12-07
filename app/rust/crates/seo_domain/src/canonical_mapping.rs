@@ -52,6 +52,11 @@ fn normalized(s: &str) -> String {
     s.trim().to_lowercase().replace('ё', "е")
 }
 
+/// Identity of a symbolic unresolved mention, not a canonical entity key.
+pub(crate) fn unresolved_candidate_key(raw_text: &str) -> String {
+    format!("candidate:{}", normalized(raw_text).replace(' ', "_"))
+}
+
 fn alias_lookup(s: &str) -> Option<&'static str> {
     match s {
         "паспорт" | "загранпаспорт" => Some("passport"),
@@ -173,11 +178,9 @@ pub fn map_mentions(mentions: &[MentionForMapping]) -> CanonicalMappingOutput {
         }
 
         // Symbolic path is exhausted; runtime must resolve through real vector retrieval.
-        let normalized_candidate = norm.replace(' ', "_");
-
         out.push(MappingResult {
             raw_text: m.raw_text.clone(),
-            canonical_key: Some(format!("candidate:{normalized_candidate}")),
+            canonical_key: Some(unresolved_candidate_key(&m.raw_text)),
             mapping_type: "vector_required".to_string(),
             match_method: "vector_qdrant_required".to_string(),
             matching_stage: MatchingStage::VectorQdrant,

@@ -68,6 +68,17 @@ pub struct MonitoringSampleV1 {
     pub value: f64,
 }
 
+impl MonitoringSampleV1 {
+    pub fn valid_for(&self, metric: MonitoringMetricV1) -> bool {
+        self.observed_at_utc_seconds > 0 && metric.accepts(self.value)
+    }
+}
+
+/// A half-open observation interval on the same UTC axis as stored samples.
+pub fn valid_observation_window(start_utc_seconds: i64, end_utc_seconds: i64) -> bool {
+    start_utc_seconds > 0 && start_utc_seconds < end_utc_seconds
+}
+
 fn valid_label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
@@ -91,8 +102,7 @@ pub struct MonitoringMeasurementV1 {
 
 impl MonitoringMeasurementV1 {
     pub fn valid_for(&self, identity: &MonitoringSeriesIdentityV1) -> bool {
-        self.sample.observed_at_utc_seconds > 0
-            && identity.metric.accepts(self.sample.value)
+        self.sample.valid_for(identity.metric)
             && self
                 .declared_source_reference
                 .as_deref()
@@ -221,8 +231,7 @@ impl MonitoringQueryRequestV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), MonitoringFailureV1> {
         if !self.scope.valid_for(tenant)
             || !self.identity.valid()
-            || self.start_utc_seconds <= 0
-            || self.start_utc_seconds >= self.end_utc_seconds
+            || !valid_observation_window(self.start_utc_seconds, self.end_utc_seconds)
             || !(1..=MAX_OBSERVATION_ROWS).contains(&self.page.limit)
             || self.page.after_utc_seconds.is_some_and(|after| {
                 !(self.start_utc_seconds..self.end_utc_seconds).contains(&after)
@@ -413,6 +422,21 @@ mod tests {
             PersistMonitoringObservationsV1::contract().effects,
             QueryMonitoringObservationsV1::contract().effects,
         );
+    }
+
+    #[test]
+    fn sample_and_window_share_positive_utc_invariant() {
+        let mut input = request();
+        for timestamp in [-1, 0] {
+            input.measurements[0].sample.observed_at_utc_seconds = timestamp;
+            assert!(!input.measurements[0]
+                .sample
+                .valid_for(input.identity.metric));
+            assert!(input.validate("tenant").is_err());
+            assert!(!valid_observation_window(timestamp, 200));
+        }
+        assert!(!valid_observation_window(200, 200));
+        assert!(valid_observation_window(1, 200));
     }
 
     #[test]

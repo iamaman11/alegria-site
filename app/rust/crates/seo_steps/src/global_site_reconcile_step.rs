@@ -34,6 +34,44 @@ mod tests {
     };
 
     #[test]
+    fn reconcile_preserves_arbitrary_explicit_site_branches() {
+        let page = |key: &str, parent: &str, depth| PageNodeState {
+            page_node_key: key.into(),
+            scope_signature: "shop".into(),
+            page_type_key: "detail_page".into(),
+            lifecycle_state: "planned".into(),
+            canonical_slug: key.into(),
+            canonical_url_path: format!("/{key}/"),
+            parent_page_node_key: parent.into(),
+            hierarchy_depth: depth,
+            ..Default::default()
+        };
+        let mut input = GlobalSiteReconcileInputPayload {
+            page_nodes: vec![
+                page("furniture", "", 1),
+                page("warranty", "furniture", 2),
+                page("hardware", "warranty", 3),
+                page("delivery", "", 1),
+            ],
+            ..Default::default()
+        };
+        let result = execute(&input).unwrap();
+        for (before, after) in input.page_nodes.iter().zip(&result.page_nodes) {
+            assert_eq!(before.parent_page_node_key, after.parent_page_node_key);
+            assert_eq!(before.hierarchy_depth, after.hierarchy_depth);
+            assert_eq!(after.menu_group, "site");
+        }
+        assert_eq!(result.updated_link_count, 4);
+        assert!(result.link_recommendations.iter().all(|link| {
+            link.required_flag
+                && link.source_page_key != "delivery"
+                && link.target_page_key != "delivery"
+        }));
+        input.page_nodes[0].parent_page_node_key = "hardware".into();
+        assert!(execute(&input).is_err());
+    }
+
+    #[test]
     fn structural_links_have_one_domain_key_and_reconcile_respects_needs_rebuild() {
         let page = |key: &str, page_type: &str, state: &str| PageNodeState {
             page_node_key: key.into(),
@@ -46,7 +84,10 @@ mod tests {
         };
         let pages = vec![
             page("hub", "hub_page", "planned"),
-            page("detail", "detail_page", "planned"),
+            PageNodeState {
+                parent_page_node_key: "hub".into(),
+                ..page("detail", "detail_page", "planned")
+            },
         ];
         let recommendations = crate::link_recommend_step::execute(&LinkRecommendInputPayload {
             page_nodes: pages.clone(),

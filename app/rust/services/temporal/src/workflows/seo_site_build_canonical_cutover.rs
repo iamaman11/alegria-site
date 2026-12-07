@@ -844,7 +844,7 @@ impl SeoSiteBuildCanonicalCutoverWorkflow {
         ctx.state_mut(|s| s.phase = "done:seo_site_build_canonical_cutover".to_string());
 
         Ok(format!(
-            "seo_site_build_canonical_cutover_ok run_id={} preflight_status={} support_bundle={} raw_pages={} semantic_pages={} page_utility_sections={} dom_blocked={} sections={} sectioning_blocked={} cas_blocked={} evidence_sections={} raw_evidence_barrier_status={} layer_router_hitl={} subspan_split={} entity_mentions={} canonical_mapping_hitl={} ontology_gate_hitl={} procedural_rules={} operational_entities={} editorial_topics={} seo_signals={} commercial_signals={} schema_invalid={} candidate_hitl={} triples={} completeness_hitl={} resolution_hitl={} contradiction_conflicts={} truth_verified={} truth_hitl={} verified_writes={} graph_gate_blocked={} retrieval_gate_blocked={} semantic_projection_barrier_blocked={} neo4j_failed={} qdrant_failed={} serp_patterns={} opportunity_clusters={} ia_pages={} link_recommendations={} global_reconcile_pages={} global_reconcile_links={} planning_projection_barrier_blocked={} published_pages={} publish_projection_barrier_blocked={} rebuild_verdict={}",
+            "seo_site_build_canonical_cutover_ok run_id={} preflight_status={} support_bundle={} raw_pages={} semantic_pages={} page_utility_sections={} dom_blocked={} sections={} sectioning_blocked={} cas_blocked={} evidence_sections={} raw_evidence_barrier_status={} layer_router_hitl={} subspan_split={} entity_mentions={} canonical_mapping_hitl={} ontology_gate_hitl={} procedural_rules={} operational_entities={} editorial_topics={} seo_signals={} commercial_signals={} schema_invalid={} candidate_hitl={} triples={} completeness_hitl={} resolution_hitl={} contradiction_conflicts={} truth_verified={} truth_hitl={} truth_review_sections={} truth_review_without_candidate_decisions={} verified_writes={} graph_gate_blocked={} retrieval_gate_blocked={} semantic_projection_barrier_blocked={} neo4j_failed={} qdrant_failed={} serp_patterns={} opportunity_clusters={} ia_pages={} link_recommendations={} global_reconcile_pages={} global_reconcile_links={} planning_projection_barrier_blocked={} published_pages={} publish_projection_barrier_blocked={} rebuild_verdict={}",
             run_id,
             preflight.status,
             support_bundle.len(),
@@ -875,6 +875,8 @@ impl SeoSiteBuildCanonicalCutoverWorkflow {
             contradiction.conflict_count,
             truth_adjudication.verified_count,
             truth_adjudication.needs_hitl_count,
+            truth_adjudication.review_section_count(),
+            truth_adjudication.review_sections_without_candidate_decisions(),
             verified_truth_write.verified_rule_count,
             graph_gate.blocked_events,
             retrieval_gate.blocked_events,

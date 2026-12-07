@@ -56,6 +56,30 @@ pub struct TruthAdjudicationSweepOutput {
     pub sections: Vec<TruthAdjudicationSectionState>,
 }
 
+impl TruthAdjudicationSweepOutput {
+    /// Count unresolved sections independently from the number of factual candidates.
+    pub fn review_section_count(&self) -> usize {
+        self.sections
+            .iter()
+            .filter(|section| section.status == "needs_hitl")
+            .count()
+    }
+
+    /// The existing step result retains these sections even when there is no
+    /// valid candidate identity for the candidate-review queue.
+    pub fn review_sections_without_candidate_decisions(&self) -> usize {
+        self.sections
+            .iter()
+            .filter(|section| {
+                section.status == "needs_hitl"
+                    && section.verified_count == 0
+                    && section.needs_hitl_count == 0
+                    && section.rejected_count == 0
+            })
+            .count()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifiedTruthWriteInput {
     pub run_id: String,

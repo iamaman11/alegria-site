@@ -4,6 +4,7 @@
 //! This operation cannot access PostgreSQL, authorize a crawler or perform
 //! provider I/O. It mirrors the existing SEO signal policy of EX-07.
 
+use primitives::lexical::LexicalText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -31,16 +32,16 @@ pub struct SeoSignalOutput {
 /// Deterministic, side-effect-free SEO language classifier.
 /// No source is made authoritative by these lexical signals.
 pub fn execute(input: &SeoSignalInput) -> SeoSignalOutput {
-    let lowered = input.raw_text.to_lowercase();
+    let text = LexicalText::new(&input.raw_text);
     let mut signals = Vec::new();
-    if lowered.contains("seo") || lowered.contains("serp") {
+    if text.has("seo") || text.has("serp") {
         signals.push(SeoSignal {
             signal_type: "ranking_signal".to_owned(),
             value: "seo_or_serp_mentioned".to_owned(),
             confidence: 0.82,
         });
     }
-    if lowered.contains("keyword") || lowered.contains("ключев") {
+    if text.has("keyword") || text.has("keywords") || text.has_prefix("ключев") {
         signals.push(SeoSignal {
             signal_type: "keyword_signal".to_owned(),
             value: "keyword_language_present".to_owned(),
@@ -69,8 +70,12 @@ mod tests {
 
     #[test]
     fn no_signals_for_unrelated_or_empty_text() {
-        for raw_text in ["", "порядок оплаты услуг", "очередь клиентов"]
-        {
+        for raw_text in [
+            "",
+            "порядок оплаты услуг",
+            "очередь клиентов",
+            "Museo serpent",
+        ] {
             let result = execute(&SeoSignalInput {
                 section_id: "s2".to_owned(),
                 raw_text: raw_text.to_owned(),

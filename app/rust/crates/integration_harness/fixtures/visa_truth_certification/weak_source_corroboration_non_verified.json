@@ -41,7 +41,7 @@
           {
             "role": "FEE_ITEM",
             "concept_canonical_key": "consular_fee",
-            "raw_mention": "Agency summary says fee is 80 EUR.",
+            "raw_mention": "Mandatory consular fee is 80 EUR.",
             "params": {
               "amount": 80,
               "currency": "EUR"
@@ -59,9 +59,9 @@
             "is_incomplete": false,
             "confidence": 0.91,
             "evidence_section_id": 0,
-            "evidence_quote": "Agency summary says fee is 80 EUR.",
+            "evidence_quote": "Mandatory consular fee is 80 EUR.",
             "span_start": 0,
-            "span_end": 34,
+            "span_end": 33,
             "uncertainty_flags": []
           }
         ]
@@ -71,7 +71,7 @@
           {
             "role": "FEE_ITEM",
             "concept_canonical_key": "consular_fee",
-            "raw_mention": "Second agency summary says fee is 80 EUR.",
+            "raw_mention": "Mandatory consular fee is 80 EUR.",
             "params": {
               "amount": 80,
               "currency": "EUR"
@@ -89,9 +89,9 @@
             "is_incomplete": false,
             "confidence": 0.9,
             "evidence_section_id": 0,
-            "evidence_quote": "Second agency summary says fee is 80 EUR.",
+            "evidence_quote": "Mandatory consular fee is 80 EUR.",
             "span_start": 0,
-            "span_end": 41,
+            "span_end": 33,
             "uncertainty_flags": []
           }
         ]

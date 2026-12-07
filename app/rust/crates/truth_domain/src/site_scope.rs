@@ -44,6 +44,40 @@ pub fn scope_signature(parts: &[(&str, &str)]) -> String {
     blake3_hex(canonical_scope_tuple(parts).as_bytes())
 }
 
+/// A canonical non-visa subject identity, not a site scope or a grant.
+/// The same key grammar is enforced by tenant_context_ownership.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicContextIdentity {
+    key: String,
+}
+
+impl TopicContextIdentity {
+    pub fn new(site_key: &str, topic_key: &str) -> Result<Self, SiteScopeError> {
+        fn valid_component(value: &str) -> bool {
+            (1..=64).contains(&value.len())
+                && value
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-')
+                })
+        }
+        if !valid_component(site_key) || !valid_component(topic_key) {
+            return Err(validation_failure("invalid canonical site or topic key"));
+        }
+        Ok(Self {
+            key: format!("topic|{site_key}|{topic_key}"),
+        })
+    }
+
+    pub fn context_key(&self) -> &str {
+        &self.key
+    }
+}
+
 const ALLOWED_APPLICANT_PROFILES: &[&str] = &["standard", "minor", "student", "family"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +161,21 @@ pub fn derive_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topic_context_identity_is_explicit_and_unambiguous() {
+        let identity = TopicContextIdentity::new("furniture-shop", "warranty").unwrap();
+        assert_eq!(identity.context_key(), "topic|furniture-shop|warranty");
+        assert_ne!(
+            identity,
+            TopicContextIdentity::new("another-shop", "warranty").unwrap()
+        );
+        for invalid in ["", "Furniture", "a|b", " a", "../a", "-a", "мебель"] {
+            assert!(TopicContextIdentity::new(invalid, "warranty").is_err());
+            assert!(TopicContextIdentity::new("shop", invalid).is_err());
+        }
+        assert!(TopicContextIdentity::new("shop", &"a".repeat(65)).is_err());
+    }
 
     #[test]
     fn site_identity_is_canonical_and_stable_across_callers() {

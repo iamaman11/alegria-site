@@ -1,12 +1,10 @@
 //! Native PostgreSQL owner for the exact admitted planning change set.
-use contracts::generated::alegria::temporal::v1::{
-    IaBuildInputPayload, LinkRecommendInputPayload, SeoScopePayload,
-};
+use contracts::generated::alegria::temporal::v1::{IaBuildInputPayload, LinkRecommendInputPayload};
 use primitives::errors::DomainError;
 use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
 
-use crate::planning_navigation::persist_global_navigation_from_active_pages_in_tx;
+use crate::planning_navigation::persist_scope_navigation_from_active_pages_in_tx;
 use crate::planning_write::{
     persist_ia_build_output_in_tx, persist_link_recommend_output_in_tx,
     retire_opaque_unpublished_plans_in_tx,
@@ -35,11 +33,26 @@ async fn load_site_plan_snapshot_in_tx(
         sqlx::query_scalar(
             r#"
             SELECT jsonb_build_object(
-                'scope',jsonb_build_object(
+                'scope',CASE WHEN s.subject_kind='topic' THEN jsonb_build_object(
+                    'market',s.market,'locale',s.locale,
+                    'site_key',s.site_key,'topic_key',s.topic_key)
+                ELSE jsonb_build_object(
                     'market',s.market,'locale',s.locale,
                     'country_code',s.country_code,'visa_type',s.visa_type,
-                    'applicant_profile',s.applicant_profile),
+                    'applicant_profile',s.applicant_profile) END,
                 'tree',jsonb_build_object(
+                    'keyword_clusters',COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'cluster_key',k.cluster_key,'scope_signature',k.scope_signature,
+                            'seed_keyword',k.seed_keyword,'dominant_intent',k.dominant_intent,
+                            'status',k.status,'cluster_version',k.cluster_version,
+                            'reason_code',COALESCE(k.reason_payload->>'reason_code',''),
+                            'topic_keys',COALESCE(k.reason_payload->'topic_keys','[]'::jsonb),
+                            'triple_refs',COALESCE(k.reason_payload->'triple_refs','[]'::jsonb),
+                            'graph_confidence',COALESCE(k.reason_payload->'graph_confidence','0'::jsonb),
+                            'support_refs',COALESCE(k.reason_payload->'support_refs','[]'::jsonb)
+                        ) ORDER BY k.cluster_key) FROM site.keyword_clusters k
+                        WHERE k.scope_signature=s.scope_signature),'[]'::jsonb),
                     'page_nodes',COALESCE((
                         SELECT jsonb_agg(jsonb_build_object(
                             'page_node_key',p.page_node_key,'scope_signature',p.scope_signature,
@@ -242,10 +255,13 @@ pub async fn commit_site_plan_typed(
     use planning_contracts::reconcile::{prepare_site_plan_write, SitePlanReceiptV1};
 
     let changes = decode_site_plan_changes(changes_bytes)?;
-    let scope = planning_contracts::scope::derive_scope_from_payload(&SeoScopePayload::from(
-        &changes.source.current.scope,
-    ))
-    .map_err(|_| Failure::InvalidChanges)?;
+    let scope = changes
+        .source
+        .current
+        .scope
+        .normalized()
+        .map_err(|_| Failure::InvalidChanges)?;
+    let signature = scope.signature().map_err(|_| Failure::InvalidChanges)?;
     // Reject a forged pure change set before taking database write locks.
     prepare_site_plan_write(&changes, &changes.source.current)?;
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
@@ -267,7 +283,7 @@ pub async fn commit_site_plan_typed(
             .bind(parent_run)
             .bind(parent_bytes)
             .bind(changes_bytes)
-            .bind(&scope.scope_signature)
+            .bind(&signature)
             .fetch_one(&mut *tx)
             .await
             .map_err(SitePlanCommitError::from_sqlx)?;
@@ -284,7 +300,7 @@ pub async fn commit_site_plan_typed(
         tx.commit().await.map_err(classify_sqlx)?;
         return Ok(SitePlanReceiptV1 {
             receipt_id: receipt_id.to_string(),
-            scope_signature: scope.scope_signature,
+            scope_signature: signature,
             changes_sha256,
             page_count: u32::try_from(pages)
                 .map_err(|_| contract_violation("negative page count"))?,
@@ -295,10 +311,49 @@ pub async fn commit_site_plan_typed(
             diagnostic_conflict_keys: diagnostics,
         });
     }
-    let current = load_site_plan_snapshot_in_tx(&mut tx, &scope.scope_signature).await?;
+    let current = load_site_plan_snapshot_in_tx(&mut tx, &signature).await?;
     let mut prepared = prepare_site_plan_write(&changes, &current)?;
-    let shared =
-        check_site_plan_write_identities_in_tx(&mut tx, &scope.scope_signature, &changes).await?;
+    // Persist only explicitly desired cluster rows. The current snapshot is
+    // authoritative for existing rows; no hidden scope or unapproved data.
+    let fields = match &scope {
+        planning_contracts::PlanningScopeV1::Visa(value) => {
+            crate::planning_projection::KeywordClusterScopeFields {
+                market: &value.market,
+                locale: &value.locale,
+                country_code: Some(&value.country_code),
+                visa_type: Some(&value.visa_type),
+                applicant_profile: Some(&value.applicant_profile),
+            }
+        }
+        planning_contracts::PlanningScopeV1::Topic(value) => {
+            crate::planning_projection::KeywordClusterScopeFields {
+                market: &value.market,
+                locale: &value.locale,
+                country_code: None,
+                visa_type: None,
+                applicant_profile: None,
+            }
+        }
+    };
+    let mut events = Vec::new();
+    for cluster in &changes.source.tree.keyword_clusters {
+        events.extend(
+            crate::planning_projection::persist_keyword_cluster_in_tx(
+                &mut tx,
+                &run_id.to_string(),
+                &fields,
+                cluster,
+            )
+            .await?,
+        );
+    }
+    crate::planning_projection::emit_projection_events_for_run_in_tx(
+        &mut tx,
+        &run_id.to_string(),
+        events,
+    )
+    .await?;
+    let shared = check_site_plan_write_identities_in_tx(&mut tx, &signature, &changes).await?;
     prepared
         .ia
         .page_blueprints
@@ -307,7 +362,7 @@ pub async fn commit_site_plan_typed(
     let run = run_id.to_string();
     let input = IaBuildInputPayload {
         run_id: run.clone(),
-        scope: Some(SeoScopePayload::from(&changes.source.current.scope)),
+        // The canonical writer uses run_id only; no fabricated visa wire scope.
         ..Default::default()
     };
     persist_ia_build_output_in_tx(&mut tx, &input, &prepared.ia).await?;
@@ -322,13 +377,12 @@ pub async fn commit_site_plan_typed(
         .iter()
         .map(|page| page.page_node_key.clone())
         .collect::<Vec<_>>();
-    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &scope.scope_signature, &page_keys)
-        .await?;
+    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &signature, &page_keys).await?;
     let retired_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM site.page_nodes
          WHERE scope_signature=$1 AND page_node_key=ANY($2) AND lifecycle_state='deprecated'",
     )
-    .bind(&scope.scope_signature)
+    .bind(&signature)
     .bind(&prepared.retired_page_keys)
     .fetch_one(&mut *tx)
     .await
@@ -336,10 +390,8 @@ pub async fn commit_site_plan_typed(
     if retired_count as usize != prepared.retired_page_keys.len() {
         return Err(contract_violation("site plan retirement result mismatch").into());
     }
-    // The existing market/locale-wide navigation owner runs in this same
-    // transaction only after the SQL capability has checked its whole scope.
-    persist_global_navigation_from_active_pages_in_tx(&mut tx, &scope.market, &scope.locale)
-        .await?;
+    // The same admitted scope owns its menu and retirement projection.
+    persist_scope_navigation_from_active_pages_in_tx(&mut tx, &signature).await?;
     let pages = i32::try_from(prepared.ia.page_nodes.len())
         .map_err(|_| contract_violation("site plan page count overflow"))?;
     let links = i32::try_from(prepared.links.link_recommendations.len())
@@ -363,7 +415,7 @@ pub async fn commit_site_plan_typed(
     tx.commit().await.map_err(classify_sqlx)?;
     Ok(SitePlanReceiptV1 {
         receipt_id: receipt_id.to_string(),
-        scope_signature: scope.scope_signature,
+        scope_signature: signature,
         changes_sha256,
         page_count: pages as u32,
         link_count: links as u32,

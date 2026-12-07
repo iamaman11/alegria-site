@@ -200,8 +200,27 @@ mod tests {
         assert!(fee
             .markdown
             .contains("https://eur-lex.europa.eu/legal-content/EN/TXT/"));
-        assert!(fee.markdown.contains("Консульский сбор"));
+        assert!(fee.markdown.contains("Сведения о стоимости из источников"));
+        assert!(!fee.markdown.contains("зависит от категории"));
+        assert!(candidate
+            .body_markdown
+            .starts_with("# Редакционный черновик\n"));
+        assert!(!candidate.schema_markup_json.contains("travel visa guide"));
     }
+    #[test]
+    fn neutral_editorial_heading_does_not_invent_a_subject() {
+        for (locale, title) in [
+            ("en-gb", "Editorial draft for review"),
+            ("ru-RU", "Редакционный черновик"),
+            ("pl", "Szkic redakcyjny"),
+        ] {
+            assert_eq!(
+                seo_steps::editorial_renderer::draft_review_heading(locale),
+                title
+            );
+        }
+    }
+
     #[tokio::test]
     async fn deterministic_fallback_is_used_when_no_provider_is_configured() {
         // Ensure no external provider is considered configured for this fallback test

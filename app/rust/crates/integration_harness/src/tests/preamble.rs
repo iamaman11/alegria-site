@@ -161,6 +161,8 @@
 
     #[derive(Debug, Clone, serde::Deserialize)]
     struct TruthCertificationExpectedOutcomes {
+        #[serde(default)]
+        section_review: Option<ExpectedSectionReview>,
         verified_rule_set: Vec<String>,
         needs_hitl_set: Vec<String>,
         rejected_set: Vec<String>,
@@ -170,6 +172,13 @@
         publish_verdict: String,
         projection_verdict: String,
         rebuild_impact_emitted: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum ExpectedSectionReview {
+        Required,
+        WithoutCandidate,
     }
 
     #[derive(Debug, Clone, serde::Deserialize)]
@@ -185,6 +194,8 @@
         run_id: String,
         context_key: String,
         scope_signature: String,
+        review_section_ids: Vec<i64>,
+        review_sections_without_candidate_ids: Vec<i64>,
         verified_rule_set: Vec<String>,
         needs_hitl_set: Vec<String>,
         rejected_set: Vec<String>,

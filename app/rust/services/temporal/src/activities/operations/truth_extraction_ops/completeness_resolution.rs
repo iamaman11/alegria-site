@@ -1,3 +1,47 @@
+fn procedural_review_gaps(
+    raw: &str,
+    reviews: &[seo_steps::procedural_extraction_step::ProceduralReviewV1],
+    run_id: &str,
+    section_id: i64,
+) -> Result<Vec<truth_domain::completeness::MissingElement>, DomainError> {
+    use seo_steps::procedural_extraction_step::ProceduralReviewReasonV1 as Reason;
+    let mut seen = BTreeSet::new();
+    let mut gaps = Vec::new();
+    for review in reviews {
+        // EX-04 V1 reports the entire assessed section, not a factual span.
+        if review.source_byte_start != 0
+            || review.source_byte_end != raw.len()
+            || !seen.insert(review.reason)
+        {
+            return Err(DomainError::ContractViolation {
+                message: format!(
+                    "completeness_judge run_id={run_id} section_id={section_id}: invalid or duplicate procedural review range/reason"
+                ),
+            });
+        }
+        let (reason, action) = match review.reason {
+            Reason::AmbiguousApplicability => ("ambiguous_applicability", "review_applicability"),
+            Reason::UnsupportedScalarStatement => {
+                ("unsupported_scalar_statement", "review_scalar_statement")
+            }
+            Reason::CompetingScalarValues => ("competing_scalar_values", "review_competing_values"),
+            Reason::MissingOrMismatchedMention => {
+                ("missing_or_mismatched_mention", "review_source_mention")
+            }
+            Reason::UnmodeledDocumentMention => {
+                ("unmodeled_document_mention", "review_document_mention")
+            }
+        };
+        gaps.push(truth_domain::completeness::MissingElement {
+            loss_type: "procedural_extraction_review".to_string(),
+            raw_fragment: raw.to_string(),
+            reason: reason.to_string(),
+            action: action.to_string(),
+        });
+    }
+    Ok(gaps)
+}
+
 pub(crate) async fn completeness_judge_sweep_impl(
     acts: &AlegriaActivities,
     input: &CompletenessJudgeSweepInput,
@@ -16,9 +60,22 @@ pub(crate) async fn completeness_judge_sweep_impl(
         .map(|section| (section.section_id, section))
         .collect();
     let mut sections = Vec::with_capacity(input.procedural.sections.len());
+    let manual_selected = infrastructure::adapters::manual_llm_queue::truth_manual_selected();
     for section in &input.procedural.sections {
-        let raw = raw_by_section.get(&section.section_id).copied().unwrap();
-        let entity = entity_by_section.get(&section.section_id).copied().unwrap();
+        let raw = required_section(
+            &raw_by_section,
+            &input.run_id,
+            section.section_id,
+            "completeness_judge",
+            "raw source",
+        )?;
+        let entity = required_section(
+            &entity_by_section,
+            &input.run_id,
+            section.section_id,
+            "completeness_judge",
+            "entity mentions",
+        )?;
         let numeric_tokens: BTreeSet<String> = section
             .rules
             .iter()
@@ -32,7 +89,17 @@ pub(crate) async fn completeness_judge_sweep_impl(
                 normalize_numeric_token_fragments(std::slice::from_ref(&mention.raw_text))
             })
             .collect();
-        let output = truth_domain::completeness::execute(
+        let review_gaps = if section.blocked_by_gate || section.skipped || manual_selected {
+            Vec::new()
+        } else {
+            procedural_review_gaps(
+                &raw.content_md,
+                &section.review_required,
+                &input.run_id,
+                section.section_id,
+            )?
+        };
+        let output = truth_domain::completeness::execute_with_review_gaps(
             &truth_domain::completeness::CompletenessJudgeInput {
                 section_id: section.section_id.to_string(),
                 raw_text: raw.content_md.clone(),
@@ -44,6 +111,7 @@ pub(crate) async fn completeness_judge_sweep_impl(
                     .map(|rule| rule.rule_key.clone())
                     .collect(),
             },
+            review_gaps,
         );
         let mut retrieval_collection_used = None;
         let mut retrieval_evidence_refs = Vec::new();
@@ -116,11 +184,20 @@ pub(crate) async fn resolution_loop_impl(
         .collect();
     let mut sections = Vec::with_capacity(input.completeness.sections.len());
     for section in &input.completeness.sections {
-        let ontology = ontology_by_section
-            .get(&section.section_id)
-            .copied()
-            .unwrap();
-        let schema = schema_by_section.get(&section.section_id).copied().unwrap();
+        let ontology = required_section(
+            &ontology_by_section,
+            &input.run_id,
+            section.section_id,
+            "resolution_loop",
+            "ontology",
+        )?;
+        let schema = required_section(
+            &schema_by_section,
+            &input.run_id,
+            section.section_id,
+            "resolution_loop",
+            "schema validation",
+        )?;
         let decision = if section.blocked_by_gate {
             "drop_with_reason"
         } else if section.output.needs_hitl || ontology.needs_hitl {
@@ -211,3 +288,57 @@ pub(crate) async fn resolution_loop_impl(
     })
 }
 
+
+#[cfg(test)]
+mod procedural_review_gap_tests {
+    use super::*;
+    use seo_steps::procedural_extraction_step::{
+        ProceduralReviewReasonV1 as Reason, ProceduralReviewV1,
+    };
+
+    #[test]
+    fn all_abstention_reasons_become_review_gaps_not_facts() {
+        let raw = "Паспорт при условии.";
+        let cases = [
+            (Reason::AmbiguousApplicability, "review_applicability"),
+            (Reason::UnsupportedScalarStatement, "review_scalar_statement"),
+            (Reason::CompetingScalarValues, "review_competing_values"),
+            (Reason::MissingOrMismatchedMention, "review_source_mention"),
+            (Reason::UnmodeledDocumentMention, "review_document_mention"),
+        ];
+        for (reason, action) in cases {
+            let gaps = procedural_review_gaps(
+                raw,
+                &[ProceduralReviewV1 {
+                    reason,
+                    source_byte_start: 0,
+                    source_byte_end: raw.len(),
+                }],
+                "review-run",
+                17,
+            )
+            .unwrap();
+            assert_eq!(gaps.len(), 1);
+            assert_eq!(gaps[0].raw_fragment, raw);
+            assert_eq!(gaps[0].action, action);
+        }
+    }
+
+    #[test]
+    fn invalid_or_duplicate_review_range_is_a_traced_contract_error() {
+        let raw = "Паспорт";
+        let review = ProceduralReviewV1 {
+            reason: Reason::UnmodeledDocumentMention,
+            source_byte_start: 0,
+            source_byte_end: raw.len(),
+        };
+        let mut invalid = review.clone();
+        invalid.source_byte_end = 1;
+        for reviews in [vec![invalid], vec![review.clone(), review]] {
+            let error = procedural_review_gaps(raw, &reviews, "review-run", 17).unwrap_err();
+            assert!(matches!(error, DomainError::ContractViolation { .. }));
+            assert!(error.to_string().contains("run_id=review-run"));
+            assert!(error.to_string().contains("section_id=17"));
+        }
+    }
+}

@@ -143,7 +143,7 @@
           {
             "role": "FEE_ITEM",
             "concept_canonical_key": "consular_fee",
-            "raw_mention": "Consular fee is 80 EUR.",
+            "raw_mention": "Mandatory consular fee is 80 EUR.",
             "params": {
               "amount": 80,
               "currency": "EUR"
@@ -161,9 +161,9 @@
             "is_incomplete": false,
             "confidence": 0.95,
             "evidence_section_id": 0,
-            "evidence_quote": "Consular fee is 80 EUR.",
+            "evidence_quote": "Mandatory consular fee is 80 EUR.",
             "span_start": 0,
-            "span_end": 23,
+            "span_end": 33,
             "uncertainty_flags": []
           }
         ]
@@ -199,7 +199,7 @@
           {
             "role": "FEE_ITEM",
             "concept_canonical_key": "consular_fee",
-            "raw_mention": "Consular fee is 80 EUR.",
+            "raw_mention": "Mandatory consular fee is 80 EUR.",
             "params": {
               "amount": 80,
               "currency": "EUR"
@@ -217,9 +217,9 @@
             "is_incomplete": false,
             "confidence": 0.95,
             "evidence_section_id": 0,
-            "evidence_quote": "Consular fee is 80 EUR.",
+            "evidence_quote": "Mandatory consular fee is 80 EUR.",
             "span_start": 0,
-            "span_end": 23,
+            "span_end": 33,
             "uncertainty_flags": []
           }
         ]
@@ -227,7 +227,7 @@
     ],
     "editorial_response": {
       "sections": {
-        "overview": "Passport is required. Consular fee is 80 EUR."
+        "overview": "Passport is required. Mandatory consular fee is 80 EUR."
       }
     }
   },

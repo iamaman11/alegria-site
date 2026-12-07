@@ -5,12 +5,10 @@
 //! owner identities and Temporal task queues; a compiled route alone is not
 //! evidence that either worker is deployed or available to users.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationId, OperationOwnerId,
-    OperationRef, PortId,
+    ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef,
 };
 
 use super::{commercial_signals, operations::PureExtractionOperation, seo_signals};
@@ -21,30 +19,21 @@ fn pure_signal_contract(
     input_artifact: &str,
     output_artifact: &str,
 ) -> OperationContract {
-    OperationContract {
-        reference: OperationRef {
+    OperationContract::pure_single_port(
+        OperationRef {
             id: OperationId::from(id),
             revision: 1,
         },
-        owner: OperationOwnerId::from(owner),
-        inputs: BTreeMap::from([(
-            PortId::from("input"),
-            ArtifactSchema {
-                id: input_artifact.into(),
-                revision: 1,
-            },
-        )]),
-        outputs: BTreeMap::from([(
-            PortId::from("output"),
-            ArtifactSchema {
-                id: output_artifact.into(),
-                revision: 1,
-            },
-        )]),
-        invalidates: BTreeSet::new(),
-        effects: BTreeSet::new(),
-        idempotency: IdempotencyPolicy::Pure,
-    }
+        OperationOwnerId::from(owner),
+        ArtifactSchema {
+            id: input_artifact.into(),
+            revision: 1,
+        },
+        ArtifactSchema {
+            id: output_artifact.into(),
+            revision: 1,
+        },
+    )
 }
 
 /// SEO ranking/keyword signals; intentionally distinct from commercial policy.
@@ -98,6 +87,7 @@ impl PureExtractionOperation for ExtractCommercialSignals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use operation_protocol::{IdempotencyPolicy, PortId};
 
     fn assert_infallible<O: Operation<Failure = Infallible>>() {}
 

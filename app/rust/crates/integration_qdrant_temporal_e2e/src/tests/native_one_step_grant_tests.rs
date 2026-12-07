@@ -84,8 +84,8 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let tenant = "ci-native-acquisition-owner";
     let context = format!("one-step-grant-{}", Uuid::new_v4().simple());
     let record_id = Uuid::new_v4();
-    let source_url = "https://ci-native-source.example.test/approved-directory";
-    let raw_html = "<html><head><title>Approved directory</title></head><body><main><p>Locations and requirements</p></main></body></html>";
+    let source_url = "https://ci-native-source.example.test/directory";
+    let raw_html = "<html><head><title>Directory</title></head><body><main><p>Locations and requirements</p></main></body></html>";
     let raw_hash = owner_content_hash(raw_html.as_bytes());
 
     let pg = PostgresHarness::start().await.expect("disposable authenticated PG roles");
@@ -126,7 +126,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         content_hash: Some(raw_hash),
     }).expect("only pinned captured HTML may derive the typed Acquisition DTO");
     let strict: ClassifySourcePageInput = serde_json::from_slice(&transformed.payload).unwrap();
-    assert_eq!(strict.title, "Approved directory");
+    assert_eq!(strict.title, "Directory");
     let (mut run, routes) = acquisition_native_v2_case(
         ClassifySourcePage::contract(), transformed.payload, &build_id,
     );
@@ -218,7 +218,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
     let mut pure_cases = vec![
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
-            br#"{"section_id":"section-1","raw_text":"unverified context","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9}]}"#.to_vec(),
+            br#"{"section_id":"section-1","raw_text":"Mandatory visa fee is 80 EUR.","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9}]}"#.to_vec(),
             &build_id,
         ),
         seo_steps_native_v2_case(
@@ -228,7 +228,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         ),
         seo_steps_native_v2_case(
             BuildSeoOpportunities::contract(),
-            br#"{"serp_patterns":[{"serp_pattern_key":"p1","query_batch_key":"q1","scope_signature":"","query":"spain visa fee","pattern_type":"query_intent","dominant_intent":"informational","reliability_score":0.75,"evidence_ref":"q1","status":"active"}]}"#.to_vec(),
+            br#"{"serp_patterns":[{"serp_pattern_key":"p1","query_batch_key":"q1","scope_signature":"fixture","query":"spain visa fee","pattern_type":"query_intent","dominant_intent":"informational","reliability_score":0.75,"evidence_ref":"q1","status":"active"}]}"#.to_vec(),
             &build_id,
         ),
         truth_native_v2_case(
@@ -596,7 +596,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
         "type-correct forged title under the same sealed plan and page ID must not produce a source attestation");
     // The same .test content captured for another tenant remains foreign,
     // even if the caller knows that page's ID and has a valid plan hash.
-    let foreign_url = format!("https://ci-foreign-{request_id}.example.test/approved-directory");
+    let foreign_url = format!("https://ci-foreign-{request_id}.example.test/directory");
     let foreign_page_id: i64 = sqlx::query_scalar(
         "INSERT INTO raw.pages
             (url,final_url,domain,dtype,tenant_id,status_code,content_type,

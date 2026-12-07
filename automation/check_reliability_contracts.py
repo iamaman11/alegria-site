@@ -661,8 +661,23 @@ def operation_freshness_contract_failures(
     for kind in ("StaleArtifact", "UnorderedArtifactHazard", "UnorderedInvalidations"):
         if f"PlanError::{kind}" not in protocol_tests:
             failures.append(f"generic operation freshness Rust tests missing `{kind}` rejection")
-    if "invalidates: BTreeSet::new()" not in semantic_owner:
-        failures.append("five real pure semantic operations must declare no Truth invalidation")
+    # The canonical constructor is provider-free; inspect its own body rather
+    # than accepting an unrelated empty invalidation set elsewhere.
+    pure_constructor = protocol.partition("pub fn pure_single_port(")[2].partition(
+        "/// Canonical owner-contract fingerprint"
+    )[0]
+    semantic_constructor = semantic_owner.partition("fn pure_contract(")[2].partition(
+        "pub struct LayerRoute;"
+    )[0]
+    if (
+        "invalidates: BTreeSet::new()" not in pure_constructor
+        or "effects: BTreeSet::new()" not in pure_constructor
+        or "idempotency: IdempotencyPolicy::Pure" not in pure_constructor
+        or "OperationContract::pure_single_port(" not in semantic_constructor
+        or "invalidates" in semantic_constructor
+        or semantic_owner.count("        pure_contract(") != 5
+    ):
+        failures.append("five real pure semantic operations must use canonical no-invalidation contract")
     if "invalidates: BTreeSet::new()" not in postgres_owner:
         failures.append("PostgreSQL outbox lease maintenance cannot claim Truth invalidation")
     for needle in (

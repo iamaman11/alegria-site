@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use contracts::generated::alegria::temporal::v1::{
     CannibalizationConflictState, GlobalSiteReconcileInputPayload, GraphPlanningContextState,
     IaBuildOutputPayload, LinkRecommendOutputPayload, LinkRecommendationState, PageBlueprintState,
-    PageNodeState, SeoScopePayload,
+    PageNodeState,
 };
 use operation_protocol::{
     ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef,
@@ -14,7 +14,9 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{IaBuildOutputV1, LinkPlanOutputV1, PlannedLinkV1, PlannedPageV1, PlanningScopeV1};
+use crate::{
+    IaBuildOutputV1, LinkPlanOutputV1, OpportunityKeywordClusterV1, PlannedLinkV1, PlannedPageV1,
+};
 
 pub use crate::{SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
 
@@ -76,6 +78,16 @@ fn identity(value: &str) -> bool {
 }
 
 fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcileFailureV1> {
+    let mut cluster_keys = BTreeSet::new();
+    let mut natural_keys = BTreeSet::new();
+    for cluster in &tree.keyword_clusters {
+        if !cluster.valid_for(scope)
+            || !cluster_keys.insert(cluster.cluster_key.as_str())
+            || !natural_keys.insert((cluster.seed_keyword.as_str(), cluster.cluster_version))
+        {
+            return Err(SiteReconcileFailureV1::InvalidTree);
+        }
+    }
     let mut keys = BTreeSet::new();
     let mut paths = BTreeSet::new();
     let mut blueprints = BTreeSet::new();
@@ -97,6 +109,8 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
             || !keys.insert(page.page_node_key.as_str())
             || !paths.insert(page.canonical_url_path.as_str())
             || (!page.blueprint_key.is_empty() && !blueprints.contains(page.blueprint_key.as_str()))
+            || (!page.keyword_cluster_key.is_empty()
+                && !cluster_keys.contains(page.keyword_cluster_key.as_str()))
             || !matches!(
                 page.lifecycle_state.as_str(),
                 "candidate"
@@ -114,28 +128,19 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
             return Err(SiteReconcileFailureV1::InvalidTree);
         }
     }
-    let parents: BTreeMap<_, _> = tree
-        .page_nodes
-        .iter()
-        .map(|page| {
-            (
-                page.page_node_key.as_str(),
-                page.parent_page_node_key.as_str(),
-            )
-        })
-        .collect();
-    for mut key in parents.keys().copied() {
-        let mut visited = BTreeSet::new();
-        while !key.is_empty() {
-            if !visited.insert(key) {
-                return Err(SiteReconcileFailureV1::InvalidTree);
-            }
-            key = parents
-                .get(key)
-                .copied()
-                .ok_or(SiteReconcileFailureV1::InvalidTree)?;
-        }
-    }
+    planning_domain::hierarchy::depths(
+        &tree
+            .page_nodes
+            .iter()
+            .map(|page| planning_domain::hierarchy::HierarchyNode {
+                key: &page.page_node_key,
+                scope: &page.scope_signature,
+                parent: &page.parent_page_node_key,
+                root_depth: page.hierarchy_depth,
+            })
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| SiteReconcileFailureV1::InvalidTree)?;
     let mut conflicts = BTreeSet::new();
     for conflict in &tree.cannibalization_conflicts {
         if conflict.scope_signature != scope
@@ -244,13 +249,33 @@ impl OwnerPureOperation for ReconcileSite {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
         use SiteReconcileFailureV1 as F;
 
-        let wire_scope = SeoScopePayload::from(&input.current.scope);
-        let scope = crate::scope::scope_signature_from_payload(Some(&wire_scope))
+        let scope = input
+            .current
+            .scope
+            .signature()
             .map_err(|_| F::InvalidScope)?;
         validate_tree(&input.tree, &scope)?;
         validate_tree(&input.current.tree, &scope)?;
         validate_links(&input.links, &input.tree, &scope)?;
         validate_links(&input.current.links, &input.current.tree, &scope)?;
+        // Preserve the actual inventory; a missing desired cluster is not
+        // authority to delete it. Existing cluster identity cannot be rebound.
+        let mut clusters: BTreeMap<_, OpportunityKeywordClusterV1> = input
+            .current
+            .tree
+            .keyword_clusters
+            .iter()
+            .map(|cluster| (cluster.cluster_key.clone(), cluster.clone()))
+            .collect();
+        for cluster in &input.tree.keyword_clusters {
+            if clusters
+                .get(&cluster.cluster_key)
+                .is_some_and(|old| !old.same_identity(cluster))
+            {
+                return Err(F::InvalidTree);
+            }
+            clusters.insert(cluster.cluster_key.clone(), cluster.clone());
+        }
         let prior: BTreeMap<_, _> = input
             .current
             .tree
@@ -317,9 +342,8 @@ impl OwnerPureOperation for ReconcileSite {
         // editorial readiness or generate factual coverage decisions.
         let mut pages = input.tree.page_nodes.clone();
         pages.sort_by(|left, right| left.page_node_key.cmp(&right.page_node_key));
-        let result = crate::global_reconcile::execute(
+        let result = crate::global_reconcile::execute_scoped(
             &GlobalSiteReconcileInputPayload {
-                scope: Some(wire_scope),
                 page_nodes: pages.iter().map(wire_page).collect(),
                 link_recommendations: input.links.links.iter().map(wire_link).collect(),
                 graph_context: Some(GraphPlanningContextState {
@@ -329,9 +353,11 @@ impl OwnerPureOperation for ReconcileSite {
                 ..Default::default()
             },
             None,
+            scope.clone(),
         )
         .map_err(|_| F::ReconcileRejected)?;
         let tree = IaBuildOutputV1 {
+            keyword_clusters: clusters.into_values().collect(),
             page_nodes: result
                 .page_nodes
                 .into_iter()
@@ -402,18 +428,15 @@ pub struct PreparedSitePlanV1 {
 fn normalized_snapshot(
     snapshot: &SiteSnapshotV1,
 ) -> Result<SiteSnapshotV1, SitePlanCommitFailureV1> {
-    let scope = crate::scope::derive_scope_from_payload(&SeoScopePayload::from(&snapshot.scope))
-        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
     let mut snapshot = snapshot.clone();
-    snapshot.scope = PlanningScopeV1 {
-        market: scope.market,
-        locale: scope.locale,
-        country_code: scope.country_code,
-        visa_type: scope.visa_type,
-        applicant_profile: scope.applicant_profile,
-        raw_scope_tuple: Some(scope.raw_scope_tuple),
-        scope_signature: Some(scope.scope_signature),
-    };
+    snapshot.scope = snapshot
+        .scope
+        .normalized()
+        .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
+    snapshot
+        .tree
+        .keyword_clusters
+        .sort_by(|a, b| a.cluster_key.cmp(&b.cluster_key));
     snapshot
         .tree
         .page_nodes
@@ -506,7 +529,7 @@ pub fn prepare_site_plan_write(
     }
     diagnostic_conflict_keys.sort();
     Ok(PreparedSitePlanV1 {
-        scope_signature: actual.scope.scope_signature.ok_or(F::InvalidChanges)?,
+        scope_signature: actual.scope.signature().map_err(|_| F::InvalidChanges)?,
         ia: IaBuildOutputPayload {
             page_nodes: ordered,
             page_blueprints: changes

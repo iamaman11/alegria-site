@@ -4,8 +4,7 @@ use std::error::Error;
 use std::fmt;
 
 use operation_protocol::{
-    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationId, OperationOwnerId,
-    OperationRef, PortId,
+    ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,30 +12,21 @@ use serde::{Deserialize, Serialize};
 pub use operation_protocol::OwnerPureOperation;
 
 pub fn pure_contract(id: &str, input: &str, output: &str) -> OperationContract {
-    OperationContract {
-        reference: OperationRef {
+    OperationContract::pure_single_port(
+        OperationRef {
             id: OperationId::from(id),
             revision: 1,
         },
-        owner: OperationOwnerId::from("seo_steps"),
-        inputs: BTreeMap::from([(
-            PortId::from("input"),
-            ArtifactSchema {
-                id: input.into(),
-                revision: 1,
-            },
-        )]),
-        outputs: BTreeMap::from([(
-            PortId::from("output"),
-            ArtifactSchema {
-                id: output.into(),
-                revision: 1,
-            },
-        )]),
-        invalidates: BTreeSet::new(),
-        effects: BTreeSet::new(),
-        idempotency: IdempotencyPolicy::Pure,
-    }
+        OperationOwnerId::from("seo_steps"),
+        ArtifactSchema {
+            id: input.into(),
+            revision: 1,
+        },
+        ArtifactSchema {
+            id: output.into(),
+            revision: 1,
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

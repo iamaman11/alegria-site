@@ -11,16 +11,28 @@ pub mod site_state;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use contracts::generated::alegria::temporal::v1::{PageNodeState, SeoScopePayload};
+use contracts::generated::alegria::temporal::v1::{
+    KeywordClusterState, PageNodeState, SeoScopePayload,
+};
 use operation_protocol::{
     ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// A single planning scope with mutually exclusive subject shapes.
+/// Visa payloads retain their exact historical field names. A topic scope
+/// cannot contain visa fields, even as empty placeholders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PlanningScopeV1 {
+    Visa(VisaPlanningScopeV1),
+    Topic(TopicPlanningScopeV1),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PlanningScopeV1 {
+pub struct VisaPlanningScopeV1 {
     pub market: String,
     pub locale: String,
     pub country_code: String,
@@ -32,8 +44,8 @@ pub struct PlanningScopeV1 {
     pub scope_signature: Option<String>,
 }
 
-impl From<&PlanningScopeV1> for SeoScopePayload {
-    fn from(scope: &PlanningScopeV1) -> Self {
+impl From<&VisaPlanningScopeV1> for SeoScopePayload {
+    fn from(scope: &VisaPlanningScopeV1) -> Self {
         Self {
             market: scope.market.clone(),
             locale: scope.locale.clone(),
@@ -44,6 +56,19 @@ impl From<&PlanningScopeV1> for SeoScopePayload {
             scope_signature: scope.scope_signature.clone().unwrap_or_default(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicPlanningScopeV1 {
+    pub market: String,
+    pub locale: String,
+    pub site_key: String,
+    pub topic_key: String,
+    #[serde(default)]
+    pub raw_scope_tuple: Option<String>,
+    #[serde(default)]
+    pub scope_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -114,7 +139,70 @@ pub struct PlanningConflictV1 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct OpportunityKeywordClusterV1 {
+    pub cluster_key: String,
+    pub scope_signature: String,
+    pub seed_keyword: String,
+    pub dominant_intent: String,
+    pub status: String,
+    pub cluster_version: u32,
+    pub reason_code: String,
+    pub topic_keys: Vec<String>,
+    pub triple_refs: Vec<String>,
+    pub graph_confidence: f64,
+    pub support_refs: Vec<String>,
+}
+
+impl From<KeywordClusterState> for OpportunityKeywordClusterV1 {
+    fn from(cluster: KeywordClusterState) -> Self {
+        Self {
+            cluster_key: cluster.cluster_key,
+            scope_signature: cluster.scope_signature,
+            seed_keyword: cluster.seed_keyword,
+            dominant_intent: cluster.dominant_intent,
+            status: cluster.status,
+            cluster_version: cluster.cluster_version,
+            reason_code: cluster.reason_code,
+            topic_keys: cluster.topic_keys,
+            triple_refs: cluster.triple_refs,
+            graph_confidence: cluster.graph_confidence,
+            support_refs: cluster.support_refs,
+        }
+    }
+}
+
+impl OpportunityKeywordClusterV1 {
+    pub fn valid_for(&self, scope: &str) -> bool {
+        let identity = |value: &str| {
+            !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+        };
+        self.scope_signature == scope
+            && identity(scope)
+            && identity(&self.cluster_key)
+            && identity(&self.seed_keyword)
+            && identity(&self.dominant_intent)
+            && (1..=i32::MAX as u32).contains(&self.cluster_version)
+            && (0.0..=1.0).contains(&self.graph_confidence)
+            && matches!(
+                self.status.as_str(),
+                "candidate" | "accepted" | "rejected" | "deprecated"
+            )
+    }
+
+    pub fn same_identity(&self, other: &Self) -> bool {
+        self.cluster_key == other.cluster_key
+            && self.scope_signature == other.scope_signature
+            && self.seed_keyword == other.seed_keyword
+            && self.cluster_version == other.cluster_version
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IaBuildOutputV1 {
+    /// Explicit candidate inventory. An authored tree can have no search demand.
+    #[serde(default)]
+    pub keyword_clusters: Vec<OpportunityKeywordClusterV1>,
     pub page_nodes: Vec<PlannedPageV1>,
     pub page_blueprints: Vec<PlannedBlueprintV1>,
     pub cannibalization_conflicts: Vec<PlanningConflictV1>,
@@ -267,7 +355,7 @@ mod tests {
 
     #[test]
     fn scope_wire_conversion_keeps_explicit_identity_and_optional_fields() {
-        let scope = PlanningScopeV1 {
+        let scope = PlanningScopeV1::Visa(VisaPlanningScopeV1 {
             market: "alegria-site".into(),
             locale: "ru-RU".into(),
             country_code: "ES".into(),
@@ -275,8 +363,8 @@ mod tests {
             applicant_profile: "standard".into(),
             raw_scope_tuple: None,
             scope_signature: Some("exact-scope".into()),
-        };
-        let wire = SeoScopePayload::from(&scope);
+        });
+        let wire = scope.visa_payload().unwrap();
         assert!(wire.raw_scope_tuple.is_empty());
         assert_eq!(wire.scope_signature, "exact-scope");
         assert_eq!(wire.country_code, "ES");

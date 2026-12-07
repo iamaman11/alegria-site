@@ -117,18 +117,64 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_words_and_metadata_do_not_create_semantic_evidence() {
+        let text = "Микрочип. Museo serpent. Microservice, priceless, enclosed.";
+        let routed = layer_routing::execute(&layer_routing::LayerRouterInput {
+            section_id: "unrelated".into(),
+            heading_text: String::new(),
+            raw_text: text.into(),
+            source_tier: "fee eur must passport".into(),
+            block_type: "seo keyword serp".into(),
+        });
+        assert!(routed.needs_hitl);
+        assert_eq!(routed.confidence, 0.15);
+        assert!(routed.secondary_layers.is_empty());
+        assert!(entity_spans::execute(&entity_spans::EntitySpanInput {
+            section_id: "unrelated".into(),
+            raw_text: text.into(),
+        })
+        .mentions
+        .is_empty());
+        assert!(
+            editorial_topics::execute(&editorial_topics::EditorialExtractionInput {
+                section_id: "unrelated".into(),
+                raw_text: text.into(),
+            })
+            .topics
+            .is_empty()
+        );
+        assert!(
+            operational_entities::execute(&operational_entities::OperationalExtractionInput {
+                section_id: "unrelated".into(),
+                raw_text: text.into(),
+            })
+            .entities
+            .is_empty()
+        );
+        let topics = editorial_topics::execute(&editorial_topics::EditorialExtractionInput {
+            section_id: "furniture".into(),
+            raw_text: "How to fix a furniture assembly problem?".into(),
+        });
+        assert!(topics
+            .topics
+            .iter()
+            .any(|topic| { topic.topic_key_candidate == "user_problem_pain_point" }));
+    }
+
+    #[test]
     fn high_signal_text_retains_ranked_secondary_lanes() {
         let routed = layer_routing::execute(&layer_routing::LayerRouterInput {
             section_id: "mixed".into(),
             heading_text: "документ паспорт сбор fee eur must".into(),
             raw_text: concat!(
                 "schedule график выходные holiday ",
-                "faq как почему совет ошибка pain"
+                "faq как почему совет ошибка pain ",
+                "ключев seo serp ранжир интент ",
+                "услуга стоимость услуги под ключ консультация заказать"
             )
             .into(),
-            source_tier: "ключев seo serp ранжир интент".into(),
-            block_type: concat!("услуга стоимость услуги под ключ ", "консультация заказать")
-                .into(),
+            source_tier: "official".into(),
+            block_type: "content".into(),
         });
         assert_eq!(routed.primary_layer, "procedural");
         assert!(routed.confidence > 0.80);

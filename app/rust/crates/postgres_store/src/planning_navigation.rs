@@ -25,11 +25,6 @@ struct ActivePageForNavigation {
     canonical_url_path: String,
     hierarchy_depth: i32,
     menu_group: String,
-    market: String,
-    locale: String,
-    country_code: Option<String>,
-    visa_type: Option<String>,
-    applicant_profile: Option<String>,
 }
 
 pub const NAVIGATION_NOTIFY_CHANNEL: &str = "alegria_navigation_changed";
@@ -101,56 +96,52 @@ pub async fn upsert_site_scope_identity_in_tx(
     Ok(())
 }
 
-pub async fn persist_global_navigation_from_active_pages(
+pub async fn persist_scope_navigation_from_active_pages(
     pool: &PgPool,
-    market: &str,
-    locale: &str,
+    scope_signature: &str,
 ) -> Result<GlobalNavigationReport, DomainError> {
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
-    let report = persist_global_navigation_from_active_pages_in_tx(&mut tx, market, locale).await?;
+    let report = persist_scope_navigation_from_active_pages_in_tx(&mut tx, scope_signature).await?;
     tx.commit().await.map_err(classify_sqlx)?;
     Ok(report)
 }
 
 /// Compose navigation with the surrounding Global Reconcile transaction.
 /// Its page snapshot sees IA, Link and retirement changes in that same tx.
-pub async fn persist_global_navigation_from_active_pages_in_tx(
+pub async fn persist_scope_navigation_from_active_pages_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    market: &str,
-    locale: &str,
+    scope_signature: &str,
 ) -> Result<GlobalNavigationReport, DomainError> {
-    let market = if market.trim().is_empty() {
-        "global"
-    } else {
-        market.trim()
-    };
-    let locale = if locale.trim().is_empty() {
-        "und"
-    } else {
-        locale.trim()
-    };
-    let navigation_tree_key = planning_domain::identity::seo_artifact_key(
-        "navigation_tree",
-        &[market, locale, "navigation_policy@1"],
-    );
-    // Lock the release's tree BEFORE reading its page snapshot. Otherwise
-    // two Global Reconciles for distinct scopes of one market can both read
-    // stale snapshots, then sequentially overwrite one another's menu.
-    sqlx::query(
+    if scope_signature.trim().is_empty() {
+        return Err(DomainError::ValidationFailure {
+            message: "missing navigation scope".into(),
+        });
+    }
+    let navigation_tree_key = format!("navigation_scope:{scope_signature}");
+    // Serialize the same exact tree that Publishing locks. Scope metadata
+    // comes from the authoritative row, never ambient caller defaults.
+    let locked = sqlx::query(
         r#"
         INSERT INTO site.navigation_trees
-            (navigation_tree_key, market, locale, tree_version, policy_version, status, generated_at)
-        VALUES ($1, $2, $3, 1, 'navigation_policy@1', 'active', now())
+            (navigation_tree_key,scope_signature,market,locale,tree_version,policy_version,status,generated_at)
+        SELECT $1,s.scope_signature,s.market,s.locale,1,'navigation_policy@1','active',now()
+        FROM site.site_scopes s WHERE s.scope_signature=$2
         ON CONFLICT (navigation_tree_key) DO UPDATE
-        SET status = 'active', generated_at = now(), updated_at = now()
+        SET status='active',generated_at=now(),updated_at=now()
+        WHERE navigation_trees.scope_signature=EXCLUDED.scope_signature
+          AND navigation_trees.market=EXCLUDED.market AND navigation_trees.locale=EXCLUDED.locale
         "#,
     )
     .bind(&navigation_tree_key)
-    .bind(market)
-    .bind(locale)
+    .bind(scope_signature)
     .execute(&mut **tx)
     .await
     .map_err(classify_sqlx)?;
+    if locked.rows_affected() != 1 {
+        return Err(DomainError::ContractViolation {
+            message: "navigation scope missing or identity changed".into(),
+        });
+    }
     let previous_navigation = navigation_projection_in_tx(tx, &navigation_tree_key).await?;
     let rows = sqlx::query(
         r#"
@@ -162,22 +153,15 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
             p.canonical_slug,
             p.canonical_url_path,
             p.hierarchy_depth,
-            p.menu_group,
-            s.market,
-            s.locale,
-            COALESCE(s.country_code, k.country_code) AS country_code,
-            COALESCE(s.visa_type, k.visa_type) AS visa_type,
-            COALESCE(s.applicant_profile, k.applicant_profile) AS applicant_profile
+            p.menu_group
         FROM site.page_nodes p
         JOIN site.site_scopes s ON s.scope_signature = p.scope_signature
-        LEFT JOIN site.keyword_clusters k ON k.cluster_key = p.keyword_cluster_key
         WHERE p.lifecycle_state NOT IN ('blocked', 'deprecated')
-          AND s.market = $1 AND s.locale = $2
+          AND s.scope_signature = $1
         ORDER BY p.scope_signature, p.hierarchy_depth, p.canonical_url_path, p.page_node_key
         "#,
     )
-    .bind(market)
-    .bind(locale)
+    .bind(scope_signature)
     .fetch_all(&mut **tx)
     .await
     .map_err(classify_sqlx)?;
@@ -192,110 +176,68 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
             canonical_url_path: row.get("canonical_url_path"),
             hierarchy_depth: row.get("hierarchy_depth"),
             menu_group: row.get("menu_group"),
-            market: row.get("market"),
-            locale: row.get("locale"),
-            country_code: row.get("country_code"),
-            visa_type: row.get("visa_type"),
-            applicant_profile: row.get("applicant_profile"),
         })
         .collect::<Vec<_>>();
+    // A foreign parent is a corrupt subject edge, not an implicit root.
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM site.page_nodes p JOIN site.page_nodes parent
+         ON parent.page_node_key=p.parent_page_node_key
+         WHERE p.scope_signature=$1 AND p.lifecycle_state NOT IN ('blocked','deprecated')
+           AND parent.scope_signature IS DISTINCT FROM p.scope_signature)",
+    )
+    .bind(scope_signature)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(classify_sqlx)?
+    {
+        return Err(DomainError::ContractViolation {
+            message: "navigation page has foreign-scope parent".into(),
+        });
+    }
     // Zero active pages is itself a valid revision. Reconcile an empty tree
     // instead of leaving the previous menu visible after all pages retire.
 
     let mut scope_page_counts = BTreeMap::<String, i32>::new();
-    let mut scope_fields_by_signature = BTreeMap::<
-        String,
-        (
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ),
-    >::new();
     for page in &pages {
         *scope_page_counts
             .entry(page.scope_signature.clone())
             .or_default() += 1;
-        scope_fields_by_signature
-            .entry(page.scope_signature.clone())
-            .or_insert_with(|| {
-                (
-                    if page.market.trim().is_empty() {
-                        market.to_string()
-                    } else {
-                        page.market.clone()
-                    },
-                    if page.locale.trim().is_empty() {
-                        locale.to_string()
-                    } else {
-                        page.locale.clone()
-                    },
-                    page.country_code.clone(),
-                    page.visa_type.clone(),
-                    page.applicant_profile.clone(),
-                )
-            });
     }
 
-    // The reconciled tree is one result: readers must never observe the tree
-    // after its old items were deleted but before its replacement is complete.
-    // This also rolls back scope counts and silo groups if a late write fails.
-    let mut scope_count = 0u64;
-    for (
-        scope_signature,
-        (scope_market, scope_locale, country_code, visa_type, applicant_profile),
-    ) in &scope_fields_by_signature
-    {
-        sqlx::query(
+    // The snapshot already joins the authoritative scope row. Navigation
+    // owns derived counts and status, not its subject/context identity.
+    let scope_count = scope_page_counts.len() as u64;
+    for (signature, count) in &scope_page_counts {
+        let updated = sqlx::query(
             r#"
-            INSERT INTO site.site_scopes
-                (scope_signature, market, locale, country_code, visa_type, applicant_profile,
-                 page_count, status, last_reconciled_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', now())
-            ON CONFLICT (scope_signature) DO UPDATE
-            SET market = EXCLUDED.market,
-                locale = EXCLUDED.locale,
-                country_code = EXCLUDED.country_code,
-                visa_type = EXCLUDED.visa_type,
-                applicant_profile = EXCLUDED.applicant_profile,
-                page_count = EXCLUDED.page_count,
-                status = 'active',
-                last_reconciled_at = now(),
-                updated_at = now()
+            UPDATE site.site_scopes
+            SET page_count=$2,status='active',last_reconciled_at=now(),updated_at=now()
+            WHERE scope_signature=$1
             "#,
         )
-        .bind(scope_signature)
-        .bind(scope_market)
-        .bind(scope_locale)
-        .bind(country_code)
-        .bind(visa_type)
-        .bind(applicant_profile)
-        .bind(*scope_page_counts.get(scope_signature).unwrap_or(&0))
+        .bind(signature)
+        .bind(count)
         .execute(&mut **tx)
         .await
         .map_err(classify_sqlx)?;
-        scope_count += 1;
+        if updated.rows_affected() != 1 {
+            return Err(DomainError::ContractViolation {
+                message: "navigation scope disappeared during reconciliation".into(),
+            });
+        }
     }
-    // An empty snapshot is a real revision: retire only scopes of this
-    // market/locale whose last active page disappeared, preserving all other
-    // markets (and their dispatch metadata).
-    let active_scope_keys = scope_fields_by_signature
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
+    let active_scope_keys = scope_page_counts.keys().cloned().collect::<Vec<_>>();
     sqlx::query(
         r#"
         UPDATE site.site_scopes
         SET page_count = 0, status = 'deprecated',
             last_reconciled_at = now(), updated_at = now()
-        WHERE market = $1 AND locale = $2
-          AND NOT (scope_signature = ANY($3))
+        WHERE scope_signature = $1
+          AND NOT (scope_signature = ANY($2))
           AND (status <> 'deprecated' OR page_count <> 0)
         "#,
     )
-    .bind(market)
-    .bind(locale)
+    .bind(scope_signature)
     .bind(&active_scope_keys)
     .execute(&mut **tx)
     .await
@@ -322,27 +264,24 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
         if silo_group_by_menu.contains_key(&menu_group) {
             continue;
         }
-        let silo_group_key =
-            planning_domain::identity::seo_artifact_key("silo_group", &[&menu_group]);
-        sqlx::query(
+        let proposed_key = planning_domain::identity::seo_artifact_key(
+            "silo_group",
+            &[scope_signature, &menu_group],
+        );
+        let silo_group_key: String = sqlx::query_scalar(
             r#"
             INSERT INTO site.silo_groups
                 (silo_group_key, scope_signature, group_type, label, canonical_url_path, sort_order, status)
             VALUES ($1, $2, 'directory', $3, '', 1000, 'active')
-            ON CONFLICT (silo_group_key) DO UPDATE
-            SET scope_signature = NULL,
-                label = EXCLUDED.label,
-                status = 'active',
-                updated_at = now()
+            ON CONFLICT (scope_signature,group_type,label,canonical_url_path) DO UPDATE
+            SET status = 'active', updated_at = now()
+            RETURNING silo_group_key
             "#,
         )
-        .bind(&silo_group_key)
-        // A menu-group label is a shared dictionary entry. Its owner is the
-        // per-market navigation tree/item, not the first arbitrary scope
-        // that happened to insert the same group in this global table.
-        .bind(Option::<&str>::None)
+        .bind(&proposed_key)
+        .bind(scope_signature)
         .bind(planning_domain::navigation::label_from_slug(&menu_group.replace(':', "-")))
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(classify_sqlx)?;
         silo_group_by_menu.insert(menu_group, silo_group_key);
@@ -426,15 +365,14 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
         page_item_count += 1;
     }
 
-    // Shared menu labels are a dictionary. Retire only groups affected by
-    // this tree's replacement; unrelated markets must not cause global
-    // scans or change state during a scoped rebuild.
+    // Retire only this scope's groups after its menu replacement.
     if !previous_groups.is_empty() {
         sqlx::query(
             r#"
             UPDATE site.silo_groups g
             SET status = 'deprecated', updated_at = now()
             WHERE g.silo_group_key = ANY($1) AND g.status = 'active'
+              AND g.scope_signature=$2
               AND NOT EXISTS (
                   SELECT 1 FROM site.navigation_items i
                   JOIN site.navigation_trees t ON t.navigation_tree_key = i.navigation_tree_key
@@ -444,6 +382,7 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
             "#,
         )
         .bind(&previous_groups)
+        .bind(scope_signature)
         .execute(&mut **tx)
         .await
         .map_err(classify_sqlx)?;

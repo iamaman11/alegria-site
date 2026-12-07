@@ -125,7 +125,7 @@ def main() -> int:
         "run_expert_extraction_core(",
         "mixed_layer_section_produces_rich_stage_records",
         "unresolved_mapping_and_loss_require_hitl",
-        "conflicting_high_confidence_values_are_rejected",
+        "competing_source_amounts_cannot_become_verified_rules",
     ]:
         if needle not in expert_core:
             failures.append(f"expert core missing `{needle}`")

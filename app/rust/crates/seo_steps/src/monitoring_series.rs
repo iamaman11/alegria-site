@@ -7,6 +7,7 @@ use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use planning_contracts::monitoring::valid_observation_window;
 pub use planning_contracts::monitoring::{
     MonitoringMetricV1, MonitoringSampleV1, MonitoringSeriesIdentityV1,
 };
@@ -84,7 +85,7 @@ pub struct MonitoringSeriesAssessmentV1 {
 type Failure = MonitoringSeriesFailureV1;
 
 fn summarize(window: &MonitoringSeriesWindowV1) -> Result<MonitoringWindowSummaryV1, Failure> {
-    if window.start_utc_seconds >= window.end_utc_seconds {
+    if !valid_observation_window(window.start_utc_seconds, window.end_utc_seconds) {
         return Err(Failure::InvalidWindow);
     }
     let first = window.samples.first().ok_or(Failure::NoSamples)?;
@@ -95,7 +96,7 @@ fn summarize(window: &MonitoringSeriesWindowV1) -> Result<MonitoringWindowSummar
     for (index, sample) in window.samples.iter().enumerate() {
         let timestamp = sample.observed_at_utc_seconds;
         if !(window.start_utc_seconds..window.end_utc_seconds).contains(&timestamp)
-            || !window.identity.metric.accepts(sample.value)
+            || !sample.valid_for(window.identity.metric)
         {
             return Err(Failure::InvalidSample);
         }
@@ -271,6 +272,25 @@ mod tests {
             CompareMonitoringSeries::evaluate(&request),
             Err(Failure::InvalidSample)
         );
+    }
+
+    #[test]
+    fn comparison_rejects_nonpositive_utc_windows_and_samples() {
+        for timestamp in [-1, 0] {
+            let mut request = input();
+            request.baseline.start_utc_seconds = timestamp;
+            request.baseline.samples[0].observed_at_utc_seconds = timestamp;
+            assert_eq!(
+                CompareMonitoringSeries::evaluate(&request),
+                Err(Failure::InvalidWindow)
+            );
+            let mut request = input();
+            request.baseline.samples[0].observed_at_utc_seconds = timestamp;
+            assert_eq!(
+                CompareMonitoringSeries::evaluate(&request),
+                Err(Failure::InvalidSample)
+            );
+        }
     }
 
     #[test]

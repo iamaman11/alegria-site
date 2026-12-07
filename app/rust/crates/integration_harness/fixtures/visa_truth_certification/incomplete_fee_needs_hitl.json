@@ -70,15 +70,19 @@
   "expected_outcomes": {
     "verified_rule_set": [],
     "needs_hitl_set": [
-      "processing_time|{\"days\":15}|single_source_requires_corroboration; source_tiers=government; authority_classes=primary_authority"
+      "processing_time|{\"days\":15}|resolution_loop_requires_hitl"
     ],
     "rejected_set": [],
     "contradiction_groups": [],
-    "completeness_failures": [],
+    "completeness_failures": [
+      "number|80|add_numeric_fact",
+      "source_inventory_gap|80|review_source_numeric_inventory"
+    ],
     "draft_verdict": "blocked",
     "publish_verdict": "not_attempted",
     "projection_verdict": "blocked",
-    "rebuild_impact_emitted": false
+    "rebuild_impact_emitted": false,
+    "section_review": "required"
   },
   "invariants": {
     "no_truth_promotion_from_retrieval_or_graph": true,

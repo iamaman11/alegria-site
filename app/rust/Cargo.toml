@@ -82,7 +82,7 @@ version = "0.1.0"
 anyhow = "1.0.96"
 thiserror = "2.0.11"
 serde = { version = "1.0.218", features = ["derive"] }
-serde_json = "1.0.140"
+serde_json = "1.0.157"
 blake3 = "1.6.1"
 idna = "1.0.3"
 url = "2.5.4"

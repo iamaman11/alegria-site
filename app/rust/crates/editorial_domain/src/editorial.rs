@@ -34,10 +34,10 @@ pub fn heading_for_role_locale(role: &str, locale: &str) -> &'static str {
         "overview" => "Обзор",
         "who_fits" => "Кому подходит",
         "documents" => "Документы",
-        "process" => "Порядок оформления",
-        "fees" => "Консульский сбор",
+        "process" => "Порядок действий",
+        "fees" => "Стоимость и сборы",
         "timing" => "Сроки",
-        "where_to_apply" => "Куда подавать заявление",
+        "where_to_apply" => "Куда обращаться",
         "faq" => "Вопросы и ответы",
         "related_pages" => "Источники и связанные страницы",
         "cta_disclaimer" => "Что делать дальше",
@@ -461,7 +461,7 @@ mod tests {
             locale_from_canonical_path("/ru/gardening/plant-care/"),
             "ru"
         );
-        assert_eq!(heading_for_role_locale("fees", "ru"), "Консульский сбор");
+        assert_eq!(heading_for_role_locale("fees", "ru"), "Стоимость и сборы");
         assert_eq!(heading_for_role_locale("unknown", "ru"), "Section");
         assert_eq!(block_type_for_role("documents"), "documents_checklist");
     }

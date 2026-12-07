@@ -33,13 +33,13 @@ fn mixed_pure_native_v2_case(
             "acquisition",
             ClassifySourcePage::contract(),
             "alegria-acquisition-pure-owner-v1",
-            br#"{"url":"https://ci-user-input.example.test","title":"Unverified directory","raw_text":"Unverified page text"}"#.to_vec(),
+            br#"{"url":"https://ci-user-input.example.test/directory","title":"Directory","raw_text":"Unverified page text"}"#.to_vec(),
         ),
         (
             "seo",
             ExtractProceduralRules::contract(),
             "alegria-seo-steps-pure-owner-v1",
-            br#"{"section_id":"section-1","raw_text":"user-supplied EUR 80","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9}]}"#.to_vec(),
+            br#"{"section_id":"section-1","raw_text":"Mandatory visa fee is 80 EUR.","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9}]}"#.to_vec(),
         ),
         (
             "truth",

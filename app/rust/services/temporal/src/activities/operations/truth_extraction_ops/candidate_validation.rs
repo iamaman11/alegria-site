@@ -132,7 +132,16 @@ pub(crate) async fn candidate_validation_impl(
             .iter()
             .enumerate()
         {
-            let (role, concept_key) = role_and_concept_for_rule(&rule.rule_key);
+            let invalid_rule = |reason: &str| DomainError::ValidationFailure {
+                message: format!(
+                    "procedural candidate section={} rule={}: {reason}",
+                    section.section_id, rule.rule_key
+                ),
+            };
+            let (role, concept_key) =
+                role_and_concept_for_rule(&rule.rule_key).map_err(invalid_rule)?;
+            let params = params_for_rule(&rule.rule_key, &rule.numeric_tokens)
+                .map_err(invalid_rule)?;
             // The FIRST numeric token determines rule parameters; never
             // cite a different amount or duration merely because it appears
             // elsewhere in this raw section.
@@ -160,7 +169,7 @@ pub(crate) async fn candidate_validation_impl(
                 role: role.to_string(),
                 concept_canonical_key: concept_key.clone(),
                 raw_mention: evidence_quote.clone(),
-                params: params_for_rule(&rule.rule_key, &rule.numeric_tokens),
+                params,
                 scope: TruthParamValue::object(Vec::<(String, TruthParamValue)>::new()),
                 unresolved_applicability: false,
                 severity: "mandatory".to_string(),
@@ -366,7 +375,9 @@ pub(crate) async fn candidate_validation_impl(
             .count();
         let status = if section.blocked_by_gate {
             "blocked"
-        } else if needs_hitl_count > 0 {
+        } else if needs_hitl_count > 0
+            || (!manual_enabled && !section.skipped && !section.review_required.is_empty())
+        {
             "needs_hitl"
         } else if rejected_count > 0 && accepted_count == 0 {
             "rejected"

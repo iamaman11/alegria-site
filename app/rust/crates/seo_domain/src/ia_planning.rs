@@ -4,6 +4,8 @@
 //! classification, publishable paths, section requirements and disposition
 //! belong here, with no knowledge of protobuf, runtime storage or SDKs.
 
+use primitives::lexical::LexicalText;
+
 use crate::artifact_identity::canonical_slug;
 use crate::editorial::default_section_roles;
 
@@ -78,33 +80,46 @@ pub fn scope_paths(scope: Option<IaScope<'_>>) -> IaScopePaths {
     }
 }
 
+fn requirement_signal(text: &LexicalText) -> bool {
+    ["document", "documents", "requirement", "requirements"]
+        .iter()
+        .any(|word| text.has(word))
+        || text.has_prefix("документ")
+}
+
+fn fee_signal(text: &LexicalText) -> bool {
+    ["cost", "fee", "fees", "price", "prices"]
+        .iter()
+        .any(|word| text.has(word))
+        || text.has_prefix("стоим")
+}
+
+fn timing_signal(text: &LexicalText) -> bool {
+    text.has("time") || text.has("processing") || text.has_prefix("срок")
+}
+
 fn multi_section_demand(seed: &str) -> bool {
-    let text = seed.to_lowercase();
+    let text = LexicalText::new(seed);
     [
-        ["document", "requirement", "документ"],
-        ["cost", "fee", "стоим"],
-        ["time", "processing", "срок"],
+        requirement_signal(&text),
+        fee_signal(&text),
+        timing_signal(&text),
     ]
-    .iter()
-    .filter(|terms| terms.iter().any(|term| text.contains(*term)))
+    .into_iter()
+    .filter(|matched| *matched)
     .count()
         > 1
 }
 
 fn page_type_for_keyword(seed_keyword: &str) -> &'static str {
-    let query = seed_keyword.to_lowercase();
-    if query.contains("document") || query.contains("requirements") || query.contains("документ")
-    {
+    let text = LexicalText::new(seed_keyword);
+    if requirement_signal(&text) {
         "requirement_page"
-    } else if query.contains("cost")
-        || query.contains("fee")
-        || query.contains("price")
-        || query.contains("стоим")
-    {
+    } else if fee_signal(&text) {
         "fee_page"
-    } else if query.contains("time") || query.contains("processing") || query.contains("срок") {
+    } else if timing_signal(&text) {
         "timeline_page"
-    } else if query.contains("faq") || query.contains("вопрос") {
+    } else if text.has("faq") || text.has_prefix("вопрос") {
         "faq_page"
     } else {
         "detail_page"
@@ -152,6 +167,18 @@ pub fn required_sections_for_page_type(page_type: &str) -> Vec<String> {
         ],
         "faq_page" => &["overview", "faq", "related_pages", "cta_disclaimer"],
         _ => default_section_roles(),
+    };
+    roles.iter().map(|role| (*role).to_string()).collect()
+}
+
+/// A topic blueprint makes only generic structural requirements. A topic
+/// owner must supply actual factual requirements before editorial admission;
+/// do not infer visa documents, consular steps or applicant eligibility.
+pub fn topic_required_sections(page_type: &str) -> Vec<String> {
+    let roles: &[&str] = if page_type == "hub_page" {
+        &["overview", "related_pages"]
+    } else {
+        &["overview", "faq", "related_pages"]
     };
     roles.iter().map(|role| (*role).to_string()).collect()
 }
@@ -220,7 +247,10 @@ pub fn plan_cluster(candidate: &IaClusterCandidate<'_>) -> IaClusterDisposition 
     let topic_family_key = if candidate.topic_keys.is_empty() {
         candidate.seed_keyword.to_string()
     } else {
-        candidate.topic_keys.join("|")
+        let mut keys = candidate.topic_keys.to_vec();
+        keys.sort();
+        keys.dedup();
+        keys.join("|")
     };
     let canonical_slug = candidate
         .semantic_keyword
@@ -309,6 +339,15 @@ mod tests {
             required_sections_for_page_type(&plan.page_type_key),
             vec!["overview", "fees", "faq", "related_pages", "cta_disclaimer"]
         );
+    }
+
+    #[test]
+    fn unrelated_word_fragments_are_not_specialized_page_signals() {
+        for query in ["coffee machine", "runtime overview", "priceless collection"] {
+            assert_eq!(page_type_for_keyword(query), "detail_page");
+        }
+        assert_eq!(page_type_for_keyword("visa fees"), "fee_page");
+        assert_eq!(page_type_for_keyword("visa documents"), "requirement_page");
     }
 
     #[test]

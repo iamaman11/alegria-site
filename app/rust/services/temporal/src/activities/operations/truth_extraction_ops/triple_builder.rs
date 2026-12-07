@@ -132,6 +132,7 @@ mod triple_builder_join_tests {
                     section_id: 17,
                     page_id: 4,
                     rules: vec![],
+                    review_required: vec![],
                     blocked_by_gate: false,
                     skipped: false,
                     decision: "pass".into(),

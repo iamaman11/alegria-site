@@ -18,7 +18,7 @@ FORBIDDEN_TOKENS = [
     "sqlx_seo_adapter::persist_opportunity_build_output(",
     "sqlx_seo_adapter::persist_ia_build_output(",
     "sqlx_seo_adapter::persist_link_recommend_output(",
-    "sqlx_seo_adapter::persist_global_navigation_from_active_pages(",
+    "sqlx_seo_adapter::persist_scope_navigation_from_active_pages(",
     "sqlx_serp_adapter::",
     "dataforseo_serp_adapter",
     "semantic_search_adapter",

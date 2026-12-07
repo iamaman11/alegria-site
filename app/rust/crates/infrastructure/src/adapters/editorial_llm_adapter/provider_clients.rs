@@ -25,7 +25,7 @@ impl EditorialLlmClient for OpenAiEditorialClient {
                 "messages": [
                     {
                         "role": "system",
-                        "content": "You write concise expert travel-visa editorial prose. Never invent facts. Use only provided support snippets. Return JSON only."
+                        "content": seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION
                     },
                     {
                         "role": "user",
@@ -80,7 +80,7 @@ impl EditorialLlmClient for AnthropicEditorialClient {
                 "model": self.model_key(),
                 "max_tokens": 1800,
                 "temperature": 0.2,
-                "system": "You write concise expert travel-visa editorial prose. Never invent facts. Use only provided support snippets. Return JSON only.",
+                "system": seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
                 "messages": [
                     {
                         "role": "user",
@@ -137,7 +137,8 @@ impl EditorialLlmClient for VertexGeminiEditorialClient {
                         "parts": [
                             {
                                 "text": format!(
-                                    "You write concise expert travel-visa editorial prose. Never invent facts. Use only provided support snippets. Return JSON only.\n\n{}",
+                                    "{}\n\n{}",
+                                    seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
                                     prompt
                                 )
                             }
@@ -204,7 +205,8 @@ impl EditorialLlmClient for GeminiEditorialClient {
                         "parts": [
                             {
                                 "text": format!(
-                                    "You write concise expert travel-visa editorial prose. Never invent facts. Use only provided support snippets. Return JSON only.\n\n{}",
+                                    "{}\n\n{}",
+                                    seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
                                     prompt
                                 )
                             }
@@ -273,7 +275,7 @@ impl EditorialLlmClient for LocalCompatibleEditorialClient {
                 "messages": [
                     {
                         "role": "system",
-                        "content": "You write concise expert travel-visa editorial prose. Never invent facts. Use only provided support snippets. Return JSON only."
+                        "content": seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION
                     },
                     {
                         "role": "user",

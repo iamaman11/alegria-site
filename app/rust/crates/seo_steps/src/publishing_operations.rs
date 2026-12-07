@@ -30,6 +30,7 @@ pub use operation_protocol::owner_content_hash as publishing_content_hash;
 #[cfg(test)]
 use operation_protocol::owner_content_hash;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
+use scraper::{Html, Selector};
 use seo_domain::render_preview::{validate_render_preview, RenderedPage};
 
 const MAX_KEYS: usize = 4096;
@@ -63,6 +64,20 @@ impl OwnerPureOperation for ValidatePublishingPreview {
             .collect::<BTreeMap<_, _>>();
         let mut pages = Vec::new();
         let mut canonical_mismatch = false;
+        let mut missing_dom_marker = false;
+        let canonical_selector = Selector::parse("head link[rel]").expect("static selector");
+        let links_selector =
+            Selector::parse("body a[href], body area[href]").expect("static selector");
+        let breadcrumb_selector = Selector::parse("body nav.breadcrumbs").expect("static selector");
+        let schema_selector =
+            Selector::parse("script[type='application/ld+json']").expect("static selector");
+        let markers = [
+            "html[lang]",
+            "head title",
+            "head meta[name='description'][content]",
+            "body h1",
+        ]
+        .map(|value| Selector::parse(value).expect("static selector"));
         for page in &candidate.pages {
             let html = files
                 .get(page.relative_path.as_str())
@@ -72,19 +87,35 @@ impl OwnerPureOperation for ValidatePublishingPreview {
             } else {
                 page.canonical_url_path.trim_end_matches('/')
             };
-            let canonical_url =
-                format!("{}{}", candidate.base_url, canonical).replace('&', "&amp;");
-            canonical_mismatch |=
-                !html.contains(&format!("<link rel=\"canonical\" href=\"{canonical_url}\""));
+            let canonical_url = format!("{}{}", candidate.base_url, canonical);
+            let doc = Html::parse_document(html);
+            let canonicals = doc
+                .select(&canonical_selector)
+                .filter(|element| {
+                    element.value().attr("rel").is_some_and(|rel| {
+                        rel.split_ascii_whitespace()
+                            .any(|token| token.eq_ignore_ascii_case("canonical"))
+                    })
+                })
+                .collect::<Vec<_>>();
+            canonical_mismatch |= canonicals.len() != 1
+                || canonicals[0].value().attr("href") != Some(canonical_url.as_str());
+            missing_dom_marker |= markers
+                .iter()
+                .any(|marker| doc.select(marker).next().is_none());
+            let actual_links = doc
+                .select(&links_selector)
+                .filter_map(|element| element.value().attr("href"))
+                .collect::<BTreeSet<_>>();
             let required = &page.required_link_paths;
             let observed_links = required
                 .iter()
-                .filter(|path| html.contains(&format!("href=\"{}\"", path.replace('&', "&amp;"))))
+                .filter(|path| actual_links.contains(path.as_str()))
                 .count();
             pages.push(RenderedPage {
                 rendered_html: html,
-                has_breadcrumbs: html.contains("<nav class=\"breadcrumbs\""),
-                has_schema_markup: html.contains("<script type=\"application/ld+json\">"),
+                has_breadcrumbs: doc.select(&breadcrumb_selector).next().is_some(),
+                has_schema_markup: doc.select(&schema_selector).next().is_some(),
                 required_link_count: required.len() as u32,
                 rendered_link_count: observed_links as u32,
             });
@@ -101,8 +132,16 @@ impl OwnerPureOperation for ValidatePublishingPreview {
                 code: "canonical_url_mismatch".into(),
                 next_action: "Render the exact canonical URL for the preview page.".into(),
             });
-            diagnostics.sort_by(|a, b| a.code.cmp(&b.code));
         }
+        if missing_dom_marker {
+            let blocker = seo_domain::render_preview::RenderBlocker::MissingRequiredMarker;
+            diagnostics.push(PreviewDiagnosticV1 {
+                code: blocker.reason_code().into(),
+                next_action: blocker.required_next_action().into(),
+            });
+        }
+        diagnostics.sort_by(|a, b| a.code.cmp(&b.code));
+        diagnostics.dedup_by(|a, b| a.code == b.code);
         Ok(PreviewAssessmentV1 {
             candidate_hash: input.candidate_hash.clone(),
             materialization_key: input.materialization_key.clone(),
@@ -258,6 +297,49 @@ mod tests {
             ValidatePublishingPreview::evaluate(&forged),
             Err(PublishingFailureV1::ContentMismatch)
         );
+    }
+
+    #[test]
+    fn comments_and_non_links_cannot_satisfy_preview_evidence() {
+        let html = r#"<!doctype html><html lang="en"><head><title>Guide</title><meta name="description" content="Guide"><link rel="canonical" href="https://example.test/guide"><script type="application/ld+json">{}</script></head><body><nav class="breadcrumbs"></nav><h1>Guide</h1><a href="/target">Target</a></body></html>"#;
+        for (replacement, code) in [
+            (
+                html.replace(
+                    r#"<a href="/target">Target</a>"#,
+                    r#"<!-- <a href="/target">Target</a> -->"#,
+                ),
+                "missing_rendered_related_links",
+            ),
+            (
+                html.replace(
+                    r#"<a href="/target">Target</a>"#,
+                    r#"<span href="/target">Target</span>"#,
+                ),
+                "missing_rendered_related_links",
+            ),
+            (
+                html.replace(
+                    r#"<link rel="canonical" href="https://example.test/guide">"#,
+                    r#"<!-- <link rel="canonical" href="https://example.test/guide"> -->"#,
+                ),
+                "canonical_url_mismatch",
+            ),
+            (
+                html.replace(
+                    r#"<link rel="canonical" href="https://example.test/guide">"#,
+                    r#"<link rel="canonical" href="https://example.test/guide"><link rel="canonical" href="https://example.test/other">"#,
+                ),
+                "canonical_url_mismatch",
+            ),
+            (
+                html.replace("<h1>Guide</h1>", "<!-- <h1>Guide</h1> -->"),
+                "missing_required_render_marker",
+            ),
+        ] {
+            let result = ValidatePublishingPreview::evaluate(&artifact(&replacement)).unwrap();
+            assert_eq!(result.status, PreviewStatusV1::Blocked);
+            assert!(result.diagnostics.iter().any(|item| item.code == code));
+        }
     }
 
     #[test]

@@ -168,6 +168,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261207_0001_google_owner_admission.sql"),
         include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
         include_str!("../../../../../db/migrations/20261207_0003_monitoring_observations.sql"),
+        include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -855,7 +856,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             replay_histories.insert(0,validation_history);
         }
         if succeeds {
-            let output:OperationDagReceiptV1=result.expect("native CMS operation").to_value(&PayloadConverter::serde_json());
+            let output:OperationDagReceiptV1=result.unwrap_or_else(|error| panic!("native CMS operation case {case} ({}) failed: {error:?}",contract.reference.id.as_str())).to_value(&PayloadConverter::serde_json());
             assert_eq!(output.order,vec!["one_step".into()]);
             let artifact=&output.artifacts[&"result".into()];
             assert_eq!(artifact.schema,contract.outputs[&output_port]);

@@ -202,6 +202,15 @@ impl SitePlanOwner {
                  'pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[])','EXECUTE')
              AND NOT has_column_privilege(current_user,'site.site_scopes','context_key','UPDATE')
              AND NOT has_column_privilege(current_user,'site.site_scopes','context_key','INSERT')
+             AND has_table_privilege(current_user,'site.keyword_clusters','SELECT')
+             AND has_table_privilege(current_user,'site.keyword_clusters','INSERT')
+             AND NOT EXISTS (
+                 SELECT 1 FROM pg_attribute a
+                 WHERE a.attrelid='site.keyword_clusters'::regclass
+                   AND a.attnum>0 AND NOT a.attisdropped
+                   AND has_column_privilege(current_user,a.attrelid,a.attnum,'UPDATE')
+                     IS DISTINCT FROM
+                       (a.attname IN ('dominant_intent','reason_payload','reason_version','status','updated_at')))
              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                  WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
@@ -210,7 +219,7 @@ impl SitePlanOwner {
                      ((has_any_column_privilege(current_user,c.oid,'INSERT')
                        OR has_any_column_privilege(current_user,c.oid,'UPDATE'))
                       AND (n.nspname||'.'||c.relname) NOT IN (
-                        'site.site_scopes','site.page_blueprints','site.page_nodes',
+                        'site.site_scopes','site.keyword_clusters','site.page_blueprints','site.page_nodes',
                         'site.link_recommendations','site.cannibalization_conflicts',
                         'site.navigation_trees','site.silo_groups','site.navigation_items',
                         'monitoring.seo_rebuild_dependencies','system.sync_outbox'))

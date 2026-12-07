@@ -239,10 +239,9 @@ impl PlanningRepository for SqlxSeoPgRepository<'_> {
             &applicant_profile,
         )
         .await?;
-        sqlx_seo_adapter::persist_global_navigation_from_active_pages_in_tx(
+        sqlx_seo_adapter::persist_scope_navigation_from_active_pages_in_tx(
             &mut tx,
-            &market,
-            &locale,
+            &scope_signature,
         )
         .await?;
         tx.commit()
