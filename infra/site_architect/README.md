@@ -147,6 +147,22 @@ The same fixture exercises signed native HTTP readback of that CLI run and a
 fresh effectful single Start, then verifies duplicate refusal and no legacy
 grants. CI loopback is not a deployed Cloudflare MCP connection.
 Production release packaging and physical MCP acceptance remain open.
+
+### Automatic native effect registration
+The existing immutable V3 owner export carries the typed optional
+`native_effect_admission: "local_policy_v1"` capability for independently
+enforced idempotent local effects. The common catalog loader derives
+native Start eligibility from that field and the registered contract,
+never from a separate operation/effect-name list. Pure routes need no
+capability marker. Unmarked effect routes, schema-only declarations, unknown
+capability versions and at-most-once contracts cannot enter the local
+native Start path. Knowledge Schema emits the capability once for its
+owner-supported catalog and checks it against its installed export at boot.
+Registration is not permission or runtime evidence: SQL evaluates the
+installed principal/context/effect policy and the actual owner still
+verifies the exact Temporal History, domain scope, durable transaction
+and receipt. Paid-provider and publication effects must not claim local
+policy support before their dedicated metering or release fences exist.
 The native command client's single policy adapter records a new request or returns
 typed denial, exact duplicate, or unknown-outcome diagnostics. Exact duplicates
 and uncertain SQL outcomes require original run reconciliation, never a new Start;

@@ -61,9 +61,11 @@ ALTER TABLE pipeline.operation_dag_business_runs_v1
           AND policy_start_sha256 ~ '^[0-9a-f]{64}$'));
 
 -- The native authenticated Start operator calls this once, automatically.
--- For now only local PostgreSQL effects may be admitted here: no unmetered
--- provider calls, publication or destructive effect receives authority.
--- The typed native catalog compiler/owner remain the contract validators.
+-- This function enforces installation-specific effect rights and bounds,
+-- not a hardcoded inventory of operation names. The trusted native catalog
+-- separately requires the owner-declared local-policy capability; the
+-- actual owner must independently enforce its typed effect and receipt.
+-- An effect merely appearing in a caller plan never grants authority.
 CREATE FUNCTION pipeline.authorize_site_architect_local_run_v1(
     p_run UUID,p_context TEXT,p_principal TEXT,p_start BYTEA)
 RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
@@ -108,10 +110,6 @@ BEGIN
       CROSS JOIN LATERAL jsonb_array_elements_text(n->'permitted_effects') e;
     IF v_count NOT BETWEEN 1 AND p.max_effect_dispatches
        OR NOT (v_effects <@ p.allowed_effects)
-       -- Only the migrated contracts may enter this path. A postgres.*
-       -- prefix alone is not proof that a legacy owner has been migrated.
-       OR EXISTS(SELECT 1 FROM unnest(v_effects) e WHERE e NOT IN
-           ('postgres.knowledge.schema.commit','postgres.knowledge.schema.read'))
        OR v_effects IS DISTINCT FROM ARRAY(SELECT e FROM
          jsonb_array_elements_text(v_plan->'allowed_effects') e ORDER BY e)
        OR EXISTS(SELECT 1 FROM jsonb_each(v_start->'admitted') a
@@ -187,7 +185,7 @@ BEGIN
        OR current_setting('transaction_isolation')<>'read committed'
        OR p_run IS NULL OR p_parent_run IS NULL OR octet_length(p_parent_run) NOT BETWEEN 1 AND 128
        OR p_parent IS NULL OR octet_length(p_parent) NOT BETWEEN 1 AND 8388608
-       OR p_effect IS NULL OR p_effect NOT LIKE 'postgres.%'
+       OR p_effect IS NULL OR p_effect COLLATE "C" !~ '^[a-z][a-z0-9._-]{0,127}$'
        OR EXISTS(SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
            WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
            AND t.relkind IN ('r','p','v','m','f')
@@ -196,6 +194,15 @@ BEGIN
              OR has_table_privilege(session_user,t.oid,'DELETE')
              OR has_table_privilege(session_user,t.oid,'TRUNCATE')))
     THEN RAISE EXCEPTION 'Installed policy owner identity denied' USING ERRCODE='AV001'; END IF;
+    -- Verify the exact declared effect in the admitted plan, not a prefix
+    -- or an arbitrary effect name supplied to the function by an owner.
+    IF NOT (convert_from(p_parent,'UTF8')::jsonb#>'{plan,allowed_effects}'
+            @> jsonb_build_array(p_effect))
+       OR NOT EXISTS(
+           SELECT 1 FROM jsonb_array_elements(
+               convert_from(p_parent,'UTF8')::jsonb#>'{plan,nodes}') n
+           WHERE n->'permitted_effects' @> jsonb_build_array(p_effect))
+    THEN RAISE EXCEPTION 'Installed policy planned effect denied' USING ERRCODE='AV001'; END IF;
     v_sha:=encode(public.digest(p_parent,'sha256'),'hex');
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-canonical|'||p_run::text,0));

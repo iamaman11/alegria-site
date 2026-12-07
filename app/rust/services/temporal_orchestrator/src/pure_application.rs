@@ -11,10 +11,9 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, compile_unadmitted_inline_recipe,
-    compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, IdempotencyPolicy,
-    InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
-    OperationDagRunV6, OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2,
-    OPERATION_DAG_PARENT_TYPE_V2,
+    compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
+    InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1, OperationDagRunV6,
+    OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -227,14 +226,13 @@ impl PureApplication {
     ) -> Result<PreparedRun, PureApplicationError> {
         let run = self.compile_structure(request_id, request)?;
         for node in &run.plan.nodes {
-            let contract = self
-                .catalog
-                .routes
-                .catalog()
-                .contract(&node.operation)
-                .ok_or(PureApplicationError::OperationNotInstalled)?;
-            if contract.effects.is_empty() && contract.idempotency != IdempotencyPolicy::Pure {
-                return Err(PureApplicationError::PolicyDenied);
+            use trusted_owner_catalog::NativeStartModeV1;
+            match self.catalog.native_start_mode(&node.operation) {
+                Some(NativeStartModeV1::Pure | NativeStartModeV1::InstalledPolicy) => {}
+                Some(NativeStartModeV1::Unavailable) => {
+                    return Err(PureApplicationError::NativeAdmissionNotInstalled);
+                }
+                None => return Err(PureApplicationError::OperationNotInstalled),
             }
         }
         Ok(PreparedRun(run))
@@ -486,6 +484,8 @@ pub(super) enum PureApplicationError {
     RunsNotBothCompleted,
     #[error("operation is absent from the installed catalog")]
     OperationNotInstalled,
+    #[error("registered operation does not support native execution in this installation")]
+    NativeAdmissionNotInstalled,
     #[error("installed effect policy unavailable")]
     PolicyUnavailable,
     #[error("installed effect policy denied this operation or request identity")]
@@ -606,6 +606,11 @@ impl PureApplicationError {
                 "catalog",
                 "operation_not_installed",
                 "inspect_installed_catalog",
+            ),
+            Self::NativeAdmissionNotInstalled => (
+                "catalog",
+                "native_admission_not_installed",
+                "inspect_installed_operation",
             ),
             Self::PolicyUnavailable => (
                 "policy",

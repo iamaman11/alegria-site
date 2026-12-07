@@ -120,7 +120,8 @@ impl Reply {
             | CatalogUnavailable(_)
             | InvalidTemporalConfig(_)
             | TemporalConnection(_)
-            | PolicyUnavailable => Status::NotReady,
+            | PolicyUnavailable
+            | NativeAdmissionNotInstalled => Status::NotReady,
             _ => Status::Unavailable,
         };
         Self {

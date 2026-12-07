@@ -107,6 +107,24 @@ struct TrustedCatalogFileV1 {
     schema_entries: Vec<TrustedSchemaRegistrationV3>,
 }
 
+/// Execution capability declared by a compiled owner in its existing V3
+/// export. This is not an entitlement, a new operation or a live-readiness
+/// proof. LocalPolicyV1 requires an independently enforced, bounded,
+/// idempotent local effect; paid/at-most-once effects need their own metering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeEffectAdmissionV1 {
+    LocalPolicyV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeStartModeV1 {
+    Pure,
+    InstalledPolicy,
+    Unavailable,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TrustedRegistrationV1 {
@@ -118,6 +136,9 @@ struct TrustedRegistrationV1 {
     /// Required for every effectful route in V3; unavailable to V1/V2.
     #[serde(default)]
     owner_schema: Option<PinnedOwnerOperationSchemaV3>,
+    /// Missing on unmigrated effect routes. No fallback to old grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_effect_admission: Option<NativeEffectAdmissionV1>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +161,9 @@ pub struct TrustedOwnerCatalog {
     /// Exact owner build that published the schema. Runtime deployment must
     /// separately attest that it is the build polling the relevant queue.
     schema_build_ids: BTreeMap<OperationRef, String>,
+    // Derived exclusively from the same immutable owner export entries,
+    // never from a second editable registry or an authoring request.
+    native_policy_operations: BTreeSet<OperationRef>,
 }
 
 /// A catalog entry is a *declaration*, not evidence of a polling worker or a
@@ -453,6 +477,24 @@ pub fn audit_v3_owner_schemas(
 }
 
 impl TrustedOwnerCatalog {
+    /// Classify support from an installed route, not from operation names or
+    /// effect prefixes. This does not evaluate the user's installed policy.
+    pub fn native_start_mode(&self, operation: &OperationRef) -> Option<NativeStartModeV1> {
+        let Some(contract) = self.routes.catalog().contract(operation) else {
+            return self
+                .schema_contracts
+                .contract(operation)
+                .map(|_| NativeStartModeV1::Unavailable);
+        };
+        Some(if contract.effects.is_empty() && contract.idempotency == IdempotencyPolicy::Pure {
+            NativeStartModeV1::Pure
+        } else if self.native_policy_operations.contains(operation) {
+            NativeStartModeV1::InstalledPolicy
+        } else {
+            NativeStartModeV1::Unavailable
+        })
+    }
+
     /// Read one trusted, source-declared operation; `None` means it is absent
     /// from this installation (not that it is absent from the planning matrix).
     /// Neither a declaration nor a structural V3 schema authorizes Start.
@@ -781,8 +823,19 @@ fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
     let mut owner_schemas = BTreeMap::new();
     let mut schema_contracts = ContractCatalog::default();
     let mut schema_build_ids = BTreeMap::new();
+    let mut native_policy_operations = BTreeSet::new();
     for entry in config.entries {
         let operation = entry.contract.reference.clone();
+        if let Some(admission) = entry.native_effect_admission {
+            anyhow::ensure!(
+                config.schema_revision == 3
+                    && admission == NativeEffectAdmissionV1::LocalPolicyV1
+                    && !entry.contract.effects.is_empty()
+                    && entry.contract.idempotency == IdempotencyPolicy::Idempotent,
+                "local native policy requires a V3 routed idempotent effect contract"
+            );
+            native_policy_operations.insert(operation.clone());
+        }
         if config.schema_revision == 1 {
             anyhow::ensure!(
                 entry.parameter_schema.is_none(),
@@ -854,6 +907,7 @@ fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
         owner_schemas,
         schema_contracts,
         schema_build_ids,
+        native_policy_operations,
     })
 }
 
@@ -894,6 +948,7 @@ mod tests {
             route,
             parameter_schema: None,
             owner_schema: None,
+            native_effect_admission: None,
         }
     }
 
@@ -989,6 +1044,66 @@ mod tests {
         }
         .seal(contract)
         .unwrap()
+    }
+
+    #[test]
+    fn native_admission_is_derived_from_registered_contract_not_effect_names() {
+        let mut entry = registered_test_owner();
+        let pure = entry.contract.clone();
+        let export = |entry: &TrustedRegistrationV1, capability: Option<NativeEffectAdmissionV1>| {
+            let mut record = json!({
+                "contract": entry.contract,
+                "route": entry.route,
+                "parameter_schema": {"type": "object"},
+                "owner_schema": pinned_schema(&entry.contract),
+            });
+            if let Some(capability) = capability {
+                record["native_effect_admission"] = json!(capability);
+            }
+            serde_json::to_vec(&json!({"schema_revision": 3, "entries": [record]})).unwrap()
+        };
+        let local = Some(NativeEffectAdmissionV1::LocalPolicyV1);
+        assert!(decode_trusted_catalog(&export(&entry, local)).is_err());
+        assert_eq!(
+            decode_trusted_catalog(&export(&entry, None))
+                .unwrap()
+                .native_start_mode(&pure.reference),
+            Some(NativeStartModeV1::Pure)
+        );
+        // A completely new effect and operation ID needs no generic runner
+        // changes. The owner must declare capability, and separately be
+        // permitted by the installation's policy before any Start.
+        entry.contract.reference.id = "test.owner.new_effect".into();
+        entry.contract.effects.insert("test.new_effect".into());
+        entry.contract.idempotency = IdempotencyPolicy::Idempotent;
+        entry.route.operation = entry.contract.reference.clone();
+        entry.route.contract_hash = entry.contract.fingerprint().unwrap();
+        let operation = entry.contract.reference.clone();
+        assert_eq!(
+            decode_trusted_catalog(&export(&entry, None))
+                .unwrap()
+                .native_start_mode(&operation),
+            Some(NativeStartModeV1::Unavailable)
+        );
+        let bytes = export(&entry, local);
+        let assembled = assemble_v3_owner_catalog(
+            &[bytes],
+            std::slice::from_ref(&operation),
+            &entry.route.build_id,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_trusted_catalog(&assembled)
+                .unwrap()
+                .native_start_mode(&operation),
+            Some(NativeStartModeV1::InstalledPolicy)
+        );
+        let mut unknown: Value = serde_json::from_slice(&assembled).unwrap();
+        unknown["entries"][0]["native_effect_admission"] = json!("unknown_mode");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&unknown).unwrap()).is_err());
+        entry.contract.idempotency = IdempotencyPolicy::AtMostOnce;
+        entry.route.contract_hash = entry.contract.fingerprint().unwrap();
+        assert!(decode_trusted_catalog(&export(&entry, local)).is_err());
     }
 
     #[test]
