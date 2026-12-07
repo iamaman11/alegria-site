@@ -451,7 +451,7 @@ fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
 fn independently_extracts_rules_from_typed_mentions() {
     let output = ExtractProceduralRules::evaluate(&ProceduralRulesInputV1 {
         section_id: "section".into(),
-        raw_text: "unverified context".into(),
+        raw_text: "Mandatory visa fee is 80 EUR.".into(),
         mentions: vec![StrictEntityMentionV1 {
             raw_text: "80 EUR".into(),
             entity_type: "fee".into(),
