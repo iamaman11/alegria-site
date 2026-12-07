@@ -16,7 +16,7 @@ mod search_demand;
 pub use editorial_core::cms_review_contracts::{
     CheckCmsReviewDecision, CmsCheckedDecisionV1, CmsDecisionCheckInputV1,
 };
-use editorial_core::owner_pure_operations::{canonical_editorial_role, pure_contract};
+pub use editorial_core::owner_pure_operations::{
     AssembleEditorialDraft, EditorialAssemblyBlockV1, EditorialAssemblyBriefV1,
     EditorialAssemblyFailureV1, EditorialAssemblyInputV1, EditorialAssemblyOutputV1,
     EditorialAssemblySectionV1, EditorialAssemblyStatusV1, EditorialContractEvidenceV1,
