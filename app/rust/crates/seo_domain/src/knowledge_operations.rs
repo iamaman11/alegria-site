@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::canonical_mapping::{
-    resolve_vector_candidates, CanonicalMappingOutput, CanonicalVectorCandidate, MappingResult,
-    MatchingStage,
+    resolve_vector_candidates, unresolved_candidate_key, CanonicalMappingOutput,
+    CanonicalVectorCandidate, MappingResult, MatchingStage,
 };
 
 use truth_domain::vector_candidates_contract::{
@@ -85,6 +85,8 @@ pub fn unresolved_texts(
                     || mapping.match_method != "vector_qdrant_required"
                     || !mapping.needs_hitl
                     || mapping.confidence != 0.0
+                    || mapping.canonical_key.as_deref()
+                        != Some(unresolved_candidate_key(&mapping.raw_text).as_str())
                 {
                     return Err(KnowledgeFailureV1::InvalidMentions);
                 }
@@ -280,6 +282,18 @@ mod tests {
         scope.applicant_profile = " Standard ".into();
         assert!(scope.validate().is_err());
         assert!(SupportResolutionReasonV1::from_code("unknown_reason").is_err());
+    }
+
+    #[test]
+    fn unresolved_identity_must_match_the_symbolic_stage() {
+        for forged in [None, Some("passport"), Some("candidate:other")] {
+            let mut value = input();
+            value.mentions.mappings[1].canonical_key = forged.map(str::to_owned);
+            assert_eq!(
+                EnrichCanonicalMappings::evaluate(&value).unwrap_err(),
+                KnowledgeFailureV1::InvalidMentions
+            );
+        }
     }
 
     #[test]
