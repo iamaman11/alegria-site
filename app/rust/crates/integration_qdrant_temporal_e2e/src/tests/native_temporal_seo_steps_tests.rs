@@ -235,7 +235,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
-            br#"{"section_id":"section-1","raw_text":"unverified context","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9}]}"#.to_vec(),
+            br#"{"section_id":"section-1","raw_text":"Mandatory visa fee is 80 EUR.","mentions":[{"raw_text":"80 EUR","entity_type":"fee","has_numeric":true,"is_central":true,"confidence":0.9}]}"#.to_vec(),
             &build_id,
         ),
         seo_steps_native_v2_case(
