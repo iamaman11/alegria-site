@@ -400,4 +400,39 @@ $$;
 REVOKE ALL ON FUNCTION pipeline.reserve_operation_dag_one_step_request_v1(
     UUID,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,UUID) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION pipeline.knowledge_schema_request_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_operation TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_auth JSONB;v_req JSONB;v_scope JSONB;v_source JSONB;v_context TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF p_operation NOT IN ('knowledge.schema.commit','knowledge.schema.read')
+       OR p_operation IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Knowledge schema request denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_scope:=CASE WHEN p_operation='knowledge.schema.commit' THEN v_req#>'{schema,scope}'
+        ELSE v_req->'scope' END;
+    v_context:='topic|'||(v_scope->>'site_key')||'|'||(v_scope->>'topic_key');
+    -- Refuse the foreign scope before looking up the run or its reservation.
+    IF v_tenant IS NULL OR v_scope->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership o
+           WHERE o.context_key=v_context AND o.tenant_id=v_tenant)
+    THEN RAISE EXCEPTION 'Knowledge schema scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT jsonb_agg(get_byte(p_input,idx) ORDER BY idx) INTO v_source
+        FROM generate_series(0,octet_length(p_input)-1) AS bytes(idx);
+    v_auth:=pipeline.require_exact_observation_start_v1(
+        p_run,p_parent_run,p_parent,p_operation,jsonb_build_object('input',v_source),'knowledge');
+    IF v_scope->>'tenant_id' IS DISTINCT FROM v_auth->>'tenant_id'
+       OR v_context IS DISTINCT FROM v_auth->>'context_key'
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership o
+           WHERE o.context_key=v_context AND o.tenant_id=v_auth->>'tenant_id')
+    THEN RAISE EXCEPTION 'Knowledge schema scope denied' USING ERRCODE='AV001'; END IF;
+    RETURN v_req;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.knowledge_schema_request_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
 COMMIT;
