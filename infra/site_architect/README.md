@@ -118,6 +118,25 @@ start a Workflow or prove installed MCP access. The current effect admission
 is the existing independently authorized one-step path; generalized policy
 admission and multi-node effects remain subject to #150.
 
+## Installed execution policy (first owner cutover)
+
+Policy is configured by the administrator once per authenticated principal and owned
+context. A function-only Start login calls `authorize_site_architect_local_run_v1`
+automatically for the exact compiled Start bytes. It records the existing business-run
+identity and policy revision; it does not mint a user approval, one-use grant or
+reservation. The independently attested owner binds the real Temporal parent Run ID
+inside its effect transaction in the existing governance evidence table. Exact input,
+scope, idempotency, revocation and revision checks remain mandatory.
+
+The first migrated owner is Knowledge Schema Commit/Read. Its SQL path no longer
+consults one-step approvals or grants, even if a historical grant exists. The native
+PostgreSQL CI fixture exercises both operations under the installed policy. The
+private authenticated MCP Start adapter must still be wired to the function-only
+policy login before deployment; effectful MCP Start remains disabled. The initial
+gate supports only local PostgreSQL effects, not provider spend or publication.
+Other owners retain their existing fences until their sequential cutover. No fallback
+to old approvals is permitted for migrated owners; keep historical audit rows.
+
 ## Unified native MCP (stage 2, source integration)
 
 The current nine-command Worker uses one private `NATIVE_COMMAND` VPC
