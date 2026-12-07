@@ -34,7 +34,11 @@ pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
     let text = LexicalText::new(&input.raw_text);
     let mut topics = Vec::new();
 
-    if text.has("как") || text.has("почему") || text.has("что делать") || text.has("how") || text.has("why")
+    if text.has("как")
+        || text.has("почему")
+        || text.has("что делать")
+        || text.has("how")
+        || text.has("why")
     {
         topics.push(EditorialTopic {
             topic_type: "faq_topic".to_string(),
@@ -42,11 +46,17 @@ pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
             confidence: 0.82,
         });
     }
-    if text.has_prefix("ошибк") || text.has_prefix("отказ") || text.has_prefix("проблем") || text.has("problem") || text.has("problems") || text.has("error") || text.has("errors")
+    if text.has_prefix("ошибк")
+        || text.has_prefix("отказ")
+        || text.has_prefix("проблем")
+        || text.has("problem")
+        || text.has("problems")
+        || text.has("error")
+        || text.has("errors")
     {
         topics.push(EditorialTopic {
             topic_type: "pain_point".to_string(),
-            topic_key_candidate: to_key(if text.has_prefix("виз") || text.has("visa") {
+            topic_key_candidate: to_key(if text.has("виза") || text.has("визе") || text.has("визу") || text.has("визы") || text.has("visa") {
                 "visa_refusal_pain_point"
             } else {
                 "user_problem_pain_point"
