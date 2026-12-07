@@ -162,7 +162,10 @@ pub fn execute(input: &CompletenessJudgeInput) -> CompletenessJudgeOutput {
     let no_assessment_basis = input.raw_text.trim().is_empty()
         || (source_numbers.is_empty()
             && raw_numbers.is_empty()
-            && !input.extracted_rule_keys.iter().any(|key| !key.trim().is_empty()));
+            && !input
+                .extracted_rule_keys
+                .iter()
+                .any(|key| !key.trim().is_empty()));
     if no_assessment_basis {
         missing.push(MissingElement {
             loss_type: "insufficient_evidence".to_string(),
@@ -259,14 +262,18 @@ mod tests {
         let result = execute(&input);
         assert!(result.needs_hitl);
         assert!(result.completeness_score < 1.0);
-        assert!(result.missing_elements.iter().any(|item| {
-            item.loss_type == "source_inventory_gap" && item.raw_fragment == "5"
-        }));
+        assert!(result
+            .missing_elements
+            .iter()
+            .any(|item| { item.loss_type == "source_inventory_gap" && item.raw_fragment == "5" }));
         input.raw_text = "Unassessed source statement.".into();
         let result = execute(&input);
         assert!(result.needs_hitl);
         assert_eq!(result.completeness_score, 0.0);
-        assert_eq!(result.missing_elements[0].loss_type, "insufficient_evidence");
+        assert_eq!(
+            result.missing_elements[0].loss_type,
+            "insufficient_evidence"
+        );
     }
 
     #[test]
@@ -282,7 +289,10 @@ mod tests {
         let result = execute(&input);
         assert!(result.needs_hitl);
         for kind in ["exception", "condition", "negation"] {
-            assert!(result.missing_elements.iter().any(|item| item.loss_type == kind));
+            assert!(result
+                .missing_elements
+                .iter()
+                .any(|item| item.loss_type == kind));
         }
     }
 
