@@ -30,6 +30,61 @@ impl GoogleResult {
         }
     }
 
+    /// Reopen a durable typed observation and bind it to the original input.
+    /// This does not re-fetch the provider or promote fixture evidence.
+    pub fn decode_observation(
+        operation: &OperationRef,
+        exact_input: &[u8],
+        payload: &[u8],
+    ) -> Result<Self, Failure> {
+        let command = GoogleCommand::decode(operation, exact_input)?;
+        macro_rules! read {
+            ($request:expr, $variant:ident, $ty:ty) => {{
+                let observation: $ty = parse(payload)?;
+                if observation.request != $request {
+                    return Err(Failure::InvalidResponse);
+                }
+                Self::$variant(observation)
+            }};
+        }
+        let result = match command {
+            GoogleCommand::SearchPerformance(request) => {
+                read!(request, SearchPerformance, SearchPerformanceObservationV1)
+            }
+            GoogleCommand::InspectUrl(request) => {
+                read!(request, InspectUrl, InspectUrlObservationV1)
+            }
+            GoogleCommand::ListSitemaps(request) => {
+                read!(request, ListSitemaps, ListSitemapsObservationV1)
+            }
+            GoogleCommand::SubmitSitemap(request) => {
+                read!(request, SubmitSitemap, SubmitSitemapReceiptV1)
+            }
+            GoogleCommand::AnalyticsReport(request) => {
+                read!(request, AnalyticsReport, AnalyticsReportObservationV1)
+            }
+            GoogleCommand::PageSpeed(request) => {
+                read!(request, PageSpeed, PageSpeedObservationV1)
+            }
+            GoogleCommand::Crux(request) => read!(request, Crux, CruxObservationV1),
+        };
+        let evidence = result.evidence();
+        if evidence.input_hash != operation_protocol::owner_content_hash(exact_input)
+            || evidence.response_hash.len() != 64
+            || !evidence
+                .response_hash
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            || !(200..300).contains(&evidence.http_status)
+            || !chrono::DateTime::parse_from_rfc3339(&evidence.observed_at_utc)
+                .is_ok_and(|date| date.offset().local_minus_utc() == 0)
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        result.encode()?;
+        Ok(result)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, Failure> {
         fn bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
             operation_protocol::enforce_json_budget(
@@ -842,14 +897,21 @@ mod tests {
         status: u16,
         bytes: &[u8],
     ) -> Result<GoogleResult, Failure> {
-        decode_response(
-            &command.contract().reference,
-            &command.canonical_input().unwrap(),
+        let operation = command.contract().reference;
+        let input = command.canonical_input().unwrap();
+        let result = decode_response(
+            &operation,
+            &input,
             status,
             bytes,
             WHEN,
             ProviderSourceV1::FixtureOnly,
-        )
+        )?;
+        let encoded = result.encode()?;
+        let reopened = GoogleResult::decode_observation(&operation, &input, &encoded)?;
+        assert_eq!(reopened.encode()?, encoded);
+        assert_eq!(reopened.evidence().source, ProviderSourceV1::FixtureOnly);
+        Ok(result)
     }
 
     fn property() -> SearchPropertyV1 {
@@ -863,6 +925,44 @@ mod tests {
             start_date: "2026-10-01".into(),
             end_date: "2026-10-28".into(),
         }
+    }
+
+    #[test]
+    fn stored_receipt_rejects_different_request_and_mismatched_evidence() {
+        let command = GoogleCommand::SubmitSitemap(SubmitSitemapRequestV1 {
+            property: property(),
+            sitemap_url: "https://example.org/sitemap.xml".into(),
+        });
+        let operation = command.contract().reference;
+        let input = command.canonical_input().unwrap();
+        let result = decode_fixture(command, 204, b"").unwrap();
+        let encoded = result.encode().unwrap();
+        let changed = GoogleCommand::SubmitSitemap(SubmitSitemapRequestV1 {
+            property: property(),
+            sitemap_url: "https://example.org/other.xml".into(),
+        })
+        .canonical_input()
+        .unwrap();
+        assert!(matches!(
+            GoogleResult::decode_observation(&operation, &changed, &encoded),
+            Err(Failure::InvalidResponse)
+        ));
+        let GoogleResult::SubmitSitemap(mut receipt) = result else {
+            panic!("wrong result");
+        };
+        receipt.evidence.input_hash = "0".repeat(64);
+        let invalid = serde_json::to_vec(&receipt).unwrap();
+        assert!(matches!(
+            GoogleResult::decode_observation(&operation, &input, &invalid),
+            Err(Failure::InvalidResponse)
+        ));
+        receipt.evidence.input_hash = operation_protocol::owner_content_hash(&input);
+        receipt.evidence.http_status = 403;
+        let invalid = serde_json::to_vec(&receipt).unwrap();
+        assert!(matches!(
+            GoogleResult::decode_observation(&operation, &input, &invalid),
+            Err(Failure::InvalidResponse)
+        ));
     }
 
     #[test]

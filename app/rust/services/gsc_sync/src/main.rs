@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
+use google_contracts::response::GoogleResult;
 use google_contracts::wire::{CredentialClass, GoogleCommand};
 use google_contracts::{
     candidate_contracts, candidate_schemas, CruxTargetV1, GoogleFailureV1 as Failure,
@@ -256,8 +257,18 @@ impl GoogleActivities {
             .outputs
             .get(&PortId::from("output"))
             .ok_or_else(|| terminal(Failure::InvalidResponse))?;
+        let observation = GoogleResult::decode_observation(
+            &invocation.checked_dispatch.operation,
+            source,
+            &payload.payload,
+        )
+        .map_err(terminal)?;
+        let evidence = observation.evidence();
         if receipt.policy_id != authority.policy_id
             || receipt.dispatch_execution_key != invocation.checked_dispatch.execution_key
+            || receipt.response_hash != evidence.response_hash
+            || receipt.input_hash != evidence.input_hash
+            || receipt.source != evidence.source
             || receipt.input_hash != owner_content_hash(source)
             || receipt.output_hash != owner_content_hash(&payload.payload)
             || receipt.source != ProviderSourceV1::GoogleResponse
