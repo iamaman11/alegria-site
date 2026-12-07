@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::generated::alegria::temporal::v1::{
-    ContentGapState, GraphPlanningContextState, GraphPlanningTopicSignalState, KeywordClusterState, SerpPatternState,
-    OpportunityBuildInputPayload, OpportunityBuildOutputPayload,
+    ContentGapState, GraphPlanningContextState, GraphPlanningTopicSignalState, KeywordClusterState,
+    OpportunityBuildInputPayload, OpportunityBuildOutputPayload, SerpPatternState,
 };
 use primitives::errors::DomainError;
 
@@ -36,12 +36,14 @@ fn best_topic_family<'a>(
                 (overlap > 0).then_some((overlap, signal))
             })
             .max_by(|(lhs_overlap, lhs_signal), (rhs_overlap, rhs_signal)| {
-                lhs_overlap.cmp(rhs_overlap).then_with(|| {
-                    lhs_signal
-                        .graph_confidence
-                        .total_cmp(&rhs_signal.graph_confidence)
-                })
-                .then_with(|| rhs_signal.topic_key.cmp(&lhs_signal.topic_key))
+                lhs_overlap
+                    .cmp(rhs_overlap)
+                    .then_with(|| {
+                        lhs_signal
+                            .graph_confidence
+                            .total_cmp(&rhs_signal.graph_confidence)
+                    })
+                    .then_with(|| rhs_signal.topic_key.cmp(&lhs_signal.topic_key))
             })
             .map(|(_, signal)| signal)
     })
