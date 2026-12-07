@@ -70,6 +70,8 @@ TRUTH_PURE_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_truth_pure" / "C
 SEMANTIC_PURE_OWNER_MANIFEST = TEMPORAL_SEMANTIC_PURE_SRC.parent / "Cargo.toml"
 EDITORIAL_PROVIDER_MANIFEST = (RUST_ROOT / "services" / "temporal_editorial_provider" / "Cargo.toml").resolve()
 EDITORIAL_PROVIDER_SOURCE = (EDITORIAL_PROVIDER_MANIFEST.parent / "src" / "main.rs").resolve()
+GOOGLE_OWNER_MANIFEST = (RUST_ROOT / "services" / "gsc_sync" / "Cargo.toml").resolve()
+GOOGLE_OWNER_SOURCE = (GOOGLE_OWNER_MANIFEST.parent / "src" / "main.rs").resolve()
 KNOWLEDGE_VECTOR_MANIFEST = (RUST_ROOT / "services" / "temporal_knowledge_vector" / "Cargo.toml").resolve()
 KNOWLEDGE_VECTOR_SOURCE = (KNOWLEDGE_VECTOR_MANIFEST.parent / "src" / "main.rs").resolve()
 EDITORIAL_PROVIDER_SDKS = frozenset({"sqlx", "temporalio-client", "temporalio-common", "temporalio-macros", "temporalio-sdk"})
@@ -222,6 +224,7 @@ MANIFEST_DEP_EXCEPTIONS = {
     SEMANTIC_PURE_OWNER_MANIFEST.resolve(): ACQUISITION_PURE_OWNER_TEMPORAL_SDKS,
     OWNER_HISTORY_MANIFEST: OWNER_HISTORY_SDKS,
     EDITORIAL_PROVIDER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
+    GOOGLE_OWNER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     KNOWLEDGE_VECTOR_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     WEB_FETCH_OWNER_MANIFEST: WEB_FETCH_OWNER_RUNTIME_SDKS,
     (RUST_ROOT / "crates" / "web_https_transport" / "Cargo.toml").resolve(): {"reqwest"},
@@ -640,7 +643,7 @@ def acquisition_pure_owner_direct_sdk_allowed(file_path: Path, pattern: re.Patte
 
 def new_site_architect_owner_sdk_allowed(file_path: Path, pattern: re.Pattern[str]) -> bool:
     return exact_temporal_sdk_source_allowed(
-        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE, KNOWLEDGE_VECTOR_SOURCE}),
+        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE, KNOWLEDGE_VECTOR_SOURCE, GOOGLE_OWNER_SOURCE}),
         sdk_set=EDITORIAL_PROVIDER_SDKS,
     ) or exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=PURE_OWNER_RUNTIME_SOURCE_FILES,
@@ -825,6 +828,17 @@ def main() -> int:
             "trusted_owner_catalog",
         }):
             violations.append(f"editorial provider owner links unexpected local crate `{dependency}`")
+        google_closure, google_direct = workspace_dependency_closure(GOOGLE_OWNER_MANIFEST)
+        for dependency in sorted(google_closure & (
+            DAG_PROVIDER_CRATES | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"temporal_worker", "temporal_gateway", "temporal_orchestrator", "postgres_store", "editorial_core"}
+        )):
+            violations.append(f"Google owner links unrelated `{dependency}`")
+        if google_direct != {
+            "google_contracts", "http_client", "operation_protocol", "temporal_owner_history",
+            "trusted_owner_catalog",
+        }:
+            violations.append("Google owner must use only its exact narrow local dependencies")
         vector_owner_closure, vector_owner_direct = workspace_dependency_closure(KNOWLEDGE_VECTOR_MANIFEST)
         for dependency in sorted(vector_owner_closure & (
             (DAG_PROVIDER_CRATES - {"knowledge_vector_core", "vector_qdrant"})

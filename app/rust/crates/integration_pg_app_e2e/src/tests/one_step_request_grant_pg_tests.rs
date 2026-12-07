@@ -1547,6 +1547,211 @@ async fn one_step_grant_pg_roles_and_atomic_one_use_lifecycle() {
     vector_worker_pool.close().await;
     eprintln!("CI_PG_KNOWLEDGE_VECTOR_ADMISSION_ONE_SEND_RECEIPT=PASS");
 
+
+    // Exercise every Google operation against the actual immutable SQL send
+    // fence. Synthetic parent bytes test SQL only; no provider request or
+    // genuine Temporal History is claimed by this fixture.
+    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261207_0001_google_owner_admission.sql"))
+        .execute(&pg.pool).await.expect("Google exact admission migration");
+    let google_worker=format!("google_worker_{nonce}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {google_worker} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+         GRANT USAGE ON SCHEMA pipeline TO {google_worker};
+         GRANT EXECUTE ON FUNCTION pipeline.read_google_owner_authority_v1(uuid,text,bytea,text,bytea),
+             pipeline.begin_google_owner_v1(uuid,text,text,text,bytea,text,bytea,jsonb),
+             pipeline.confirm_google_owner_v1(uuid,text,uuid,bytea)
+             TO {google_worker},{foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
+        .bind(&google_worker).bind(&tenant).execute(&pg.pool).await.unwrap();
+    let google_pool=sqlx::PgPool::connect(&as_role(&google_worker)).await.unwrap();
+    let google_limits=serde_json::json!({
+        "max_admitted_source_bytes":65536,"max_effect_dispatches":1,
+        "max_provider_requests":1,"currency_code":"USD","max_charge_minor_units":0
+    });
+    let property=serde_json::json!({"kind":"domain","domain":"example.org"});
+    let dates=serde_json::json!({"start_date":"2026-10-01","end_date":"2026-10-28"});
+    let target=serde_json::json!({"kind":"origin","origin":"https://example.org"});
+    let cases=[
+        ("google.search_console.performance.query","google.search_console.performance.request",
+         "google.search_console.performance.read",property.clone(),serde_json::json!({
+             "property":property,"dates":dates,"search_type":"web","dimensions":["query"],
+             "filters":[],"aggregation":"auto","data_state":"final","start_row":0,"row_limit":10
+         })),
+        ("google.search_console.url_inspection.inspect","google.search_console.url_inspection.request",
+         "google.search_console.url_inspection.read",property.clone(),serde_json::json!({
+             "property":property,"inspection_url":"https://example.org/page","language_code":null
+         })),
+        ("google.search_console.sitemaps.list","google.search_console.sitemaps.request",
+         "google.search_console.sitemaps.read",property.clone(),serde_json::json!({
+             "property":property,"sitemap_index":null
+         })),
+        ("google.search_console.sitemap.submit","google.search_console.sitemap.submit_request",
+         "google.search_console.sitemap.submit",property.clone(),serde_json::json!({
+             "property":property,"sitemap_url":"https://example.org/sitemap.xml"
+         })),
+        ("google.analytics_data.report.query","google.analytics_data.report.request",
+         "google.analytics_data.report.read",serde_json::json!("123"),serde_json::json!({
+             "property_id":"123","dates":dates,"dimensions":["date"],"metrics":["sessions"],
+             "offset":0,"limit":10
+         })),
+        ("google.pagespeed.audit","google.pagespeed.request","google.pagespeed.audit",
+         serde_json::json!("https://example.org/"),serde_json::json!({
+             "url":"https://example.org/","strategy":"mobile","categories":["performance"],"locale":null
+         })),
+        ("google.crux.metrics.query","google.crux.metrics.request","google.crux.metrics.read",
+         target.clone(),serde_json::json!({
+             "target":target,"form_factor":null,"metrics":["largest_contentful_paint"]
+         })),
+    ];
+    let google_read="SELECT pipeline.read_google_owner_authority_v1($1,$2,$3,$4,$5)";
+    let google_begin="SELECT * FROM pipeline.begin_google_owner_v1($1,$2,$3,$4,$5,$6,$7,$8)";
+    let google_confirm="SELECT pipeline.confirm_google_owner_v1($1,$2,$3,$4)";
+    for (operation,schema,effect,resource,input) in cases {
+        let run=Uuid::new_v4();
+        let request=Uuid::new_v4();
+        let approval=Uuid::new_v4();
+        let claim=Uuid::new_v4();
+        let parent_id=format!("alegria-operation-dag-v2-{run}");
+        let parent_run=Uuid::new_v4().to_string();
+        let child_run=Uuid::new_v4().to_string();
+        let plan="a".repeat(64);
+        let scope=serde_json::json!({"tenant_id":tenant,"run_id":run.to_string()});
+        let source=serde_json::to_vec(&input).unwrap();
+        let source_hash=operation_protocol::owner_content_hash(&source);
+        let command_hash=operation_protocol::owner_content_hash(b"{}");
+        let dispatch=operation_protocol::owner_content_hash(run.as_bytes());
+        let op=serde_json::json!({"id":operation,"revision":1});
+        let parent=serde_json::to_vec(&serde_json::json!({
+            "schema_revision":6,"plan":{"hash":plan,"scope":scope,
+              "allowed_effects":[effect],"nodes":[{"instance":"one_step","operation":op,
+                "inputs":{"input":{"source":"external","artifact":"source"}},
+                "permitted_effects":[effect]}]},
+            "admitted":{"source":{"schema":{"id":schema,"revision":1},"scope":scope,"payload":source}},
+            "owner_commands":{"one_step":{"operation":op,"owner":"google","command_bytes":[123,125]}}
+        })).unwrap();
+        let parent_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&parent).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+            VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(&plan).bind(&parent_id)
+            .execute(&business_pool).await.unwrap();
+        let expected=serde_json::json!({"schema_revision":1,"plan_hash":plan,
+            "command_hashes":{"one_step":command_hash},"source_payload_hashes":{"source":source_hash}});
+        for (sql,pool) in [(grant_fields,&approver_pool),(grant_insert,&issuer_pool)] {
+            sqlx::query(sql).bind(approval).bind(request).bind(run).bind(&tenant)
+                .bind("authenticated-ci-principal").bind("ci-bounded-approval-v1").bind(&context)
+                .bind(operation).bind(1_i32).bind(&parent_id).bind(&plan)
+                .bind(expected.to_string()).bind(google_limits.to_string()).execute(pool).await.unwrap();
+        }
+        let read=|pool: &sqlx::PgPool,query: &[u8]| {
+            let pool=pool.clone();
+            let query=query.to_vec();
+            let parent_run=parent_run.clone();
+            let parent=parent.clone();
+            async move {
+                sqlx::query_scalar::<_,serde_json::Value>(google_read)
+                    .bind(run).bind(parent_run).bind(parent).bind(operation).bind(query)
+                    .fetch_one(&pool).await
+            }
+        };
+        assert!(read(&google_pool,&source).await.is_err(),"unconfirmed Start");
+        assert!(sqlx::query_scalar::<_,bool>(reserve)
+            .bind(request).bind(run).bind(&tenant).bind("authenticated-ci-principal")
+            .bind("ci-bounded-approval-v1").bind(&context).bind(&plan).bind(claim)
+            .fetch_one(&operator_pool).await.unwrap(),"Google exact quota admission {operation}");
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
+            .bind(request).bind(claim).fetch_one(&operator_pool).await.unwrap());
+        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+            parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+            VALUES ($1,$2,$3,$4,$5,'AlegriaOperationDagV2Workflow','alegria-operation-dag-v2',
+                $6,$7,clock_timestamp()+interval '2 minutes')")
+            .bind(run).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
+            .bind(&plan).bind(&parent_sha).execute(&governance_pool).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
+            .bind(request).bind(claim).bind(&parent_run).bind(&parent_sha)
+            .fetch_one(&operator_pool).await.unwrap());
+        assert!(read(&google_pool,&source).await.is_err(),"no resource policy");
+        let policy:Uuid=sqlx::query_scalar("INSERT INTO pipeline.google_owner_policies_v1
+            (role_name,tenant_id,operation_id,resource,max_response_bytes,timeout_seconds,expires_at)
+            VALUES ($1::name,$2,$3,$4,65536,5,clock_timestamp()+interval '5 minutes') RETURNING policy_id")
+            .bind(&google_worker).bind(&tenant).bind(operation).bind(&resource)
+            .fetch_one(&pg.pool).await.unwrap();
+        let authority=read(&google_pool,&source).await.unwrap();
+        assert_eq!(authority["policy_id"],serde_json::json!(policy));
+        assert_eq!(authority["resource"],resource);
+        assert!(read(&foreign_pool,&source).await.is_err());
+        assert!(read(&google_pool,b"{}").await.is_err());
+        let acquire=|pool: &sqlx::PgPool,child: &str,proof: &serde_json::Value| {
+            let pool=pool.clone();
+            let child=child.to_owned();
+            let proof=proof.clone();
+            let parent_run=parent_run.clone();
+            let dispatch=dispatch.clone();
+            let parent=parent.clone();
+            let source=source.clone();
+            async move {
+                sqlx::query_as::<_,(Option<Uuid>,Option<Vec<u8>>,Option<String>)>(google_begin)
+                    .bind(run).bind(parent_run).bind(child).bind(dispatch).bind(parent)
+                    .bind(operation).bind(source).bind(proof).fetch_one(&pool).await
+            }
+        };
+        let mut altered=authority.clone();
+        altered["timeout_seconds"]=serde_json::json!(6);
+        assert!(acquire(&google_pool,&child_run,&altered).await.is_err());
+        assert!(acquire(&foreign_pool,&child_run,&authority).await.is_err());
+        let (left,right)=tokio::join!(
+            acquire(&google_pool,&child_run,&authority),acquire(&google_pool,&child_run,&authority)
+        );
+        let (left,right)=(left.unwrap(),right.unwrap());
+        let (first,second)=if left.0.is_some() {(left,right)} else {(right,left)};
+        let permit=first.0.expect("exactly one committed send permit");
+        assert_eq!(second,(None,None,None),"no second send after ambiguous outcome");
+        assert!(acquire(&google_pool,"wrong-child",&authority).await.is_err());
+        assert!(sqlx::query("SELECT * FROM pipeline.google_owner_attempts_v1")
+            .fetch_all(&google_pool).await.is_err());
+        let restarted=sqlx::PgPool::connect(&as_role(&google_worker)).await.unwrap();
+        assert_eq!(acquire(&restarted,&child_run,&authority).await.unwrap(),(None,None,None));
+        // Synthetic SQL envelope only. Do not label it as a provider result.
+        let result=serde_json::to_vec(&serde_json::json!({
+            "dispatch_execution_key":dispatch,"outputs":{"output":{"fixture":true}},
+            "receipt_bytes":[1]
+        })).unwrap();
+        let confirm=|pool: &sqlx::PgPool,nonce:Uuid,bytes:&[u8]| {
+            let pool=pool.clone();
+            let dispatch=dispatch.clone();
+            let bytes=bytes.to_vec();
+            async move {
+                sqlx::query_scalar::<_,String>(google_confirm).bind(run).bind(dispatch)
+                    .bind(nonce).bind(bytes).fetch_one(&pool).await
+            }
+        };
+        assert!(confirm(&google_pool,Uuid::new_v4(),&result).await.is_err());
+        assert!(confirm(&foreign_pool,permit,&result).await.is_err());
+        assert!(confirm(&google_pool,permit,b"{}").await.is_err());
+        let sha=confirm(&google_pool,permit,&result).await.unwrap();
+        assert_eq!(confirm(&restarted,permit,&result).await.unwrap(),sha);
+        let mut different=result.clone();
+        different.push(b' ');
+        assert!(confirm(&google_pool,permit,&different).await.is_err());
+        assert_eq!(acquire(&restarted,&child_run,&authority).await.unwrap(),
+            (None,Some(result),Some(sha)));
+        let count:(i64,i64)=sqlx::query_as("SELECT
+            (SELECT count(*) FROM pipeline.google_owner_attempts_v1 WHERE run_id=$1),
+            (SELECT count(*) FROM pipeline.google_owner_results_v1 WHERE run_id=$1)")
+            .bind(run).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,(1,1));
+        assert!(sqlx::query("DELETE FROM pipeline.google_owner_attempts_v1 WHERE run_id=$1")
+            .bind(run).execute(&pg.pool).await.is_err());
+        assert!(sqlx::query("DELETE FROM pipeline.google_owner_results_v1 WHERE run_id=$1")
+            .bind(run).execute(&pg.pool).await.is_err());
+        restarted.close().await;
+        eprintln!("CI_PG_GOOGLE_SQL_FENCE=PASS operation={operation}");
+    }
+    google_pool.close().await;
+
     governance_pool.close().await;
 
     issuer_pool.close().await;

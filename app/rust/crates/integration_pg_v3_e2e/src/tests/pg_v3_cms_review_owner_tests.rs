@@ -5,6 +5,8 @@
 #[tokio::test]
 #[serial]
 async fn pg_v3_cms_native_independent_review_and_selection() {
+    use google_contracts::{candidate_contracts as google_contracts, candidate_schemas as google_schemas};
+    use google_contracts::wire::GoogleCommand;
     use editorial_core::cms_review_contracts::{
         CheckCmsReviewDecision, CmsApprovedRevisionV1, CmsCheckedDecisionV1,
         CmsDecisionCheckInputV1, CmsDecisionReceiptV1, CmsReviewRequestV1,
@@ -88,6 +90,27 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     }
     let mut combined=document.clone();
     combined["entries"].as_array_mut().unwrap().extend(publishing_entries.iter().cloned());
+    let google_bin=PathBuf::from(env::var_os("INTEGRATION_GOOGLE_OWNER_BIN")
+        .expect("exact-source Google owner binary must be supplied by CI"));
+    let google_export=Command::new(&google_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(google_export.status.success(),"Google catalog export failed: {}",String::from_utf8_lossy(&google_export.stderr));
+    let google_document:serde_json::Value=serde_json::from_slice(&google_export.stdout).unwrap();
+    let google_entries=google_document["entries"].as_array().unwrap();
+    assert_eq!(google_entries.len(),7);
+    let google_schema_list=google_schemas().unwrap();
+    let google_contract_list=google_contracts();
+    for contract in &google_contract_list {
+        let entry=google_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
+        assert_eq!(entry["contract"],serde_json::to_value(contract).unwrap());
+        let schema=google_schema_list.iter().find(|s|s.schema.operation==contract.reference).unwrap();
+        assert_eq!(entry["owner_schema"],serde_json::to_value(schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract.clone(),route).unwrap();
+    }
+    combined["entries"].as_array_mut().unwrap().extend(google_entries.iter().cloned());
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -123,6 +146,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
         include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
         include_str!("../../../../../db/migrations/20261206_0007_browser_live_egress_authority.sql"),
+        include_str!("../../../../../db/migrations/20261207_0001_google_owner_admission.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -151,7 +175,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let issuer = "cms_issuer";
     let reserver = "cms_reserver";
     let publishing_writer = "publishing_writer";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer] {
+    let google_writer = "google_writer";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -180,7 +205,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
              pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
          GRANT EXECUTE ON FUNCTION pipeline.execute_cms_effect_v1(uuid,text,bytea,bytea,bytea,text,text,text) TO {writer},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.begin_publishing_owner_v1(uuid,text,text,text,bytea,text,jsonb),
-             pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publishing_writer};"
+             pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publishing_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_google_owner_authority_v1(uuid,text,bytea,text,bytea),
+             pipeline.begin_google_owner_v1(uuid,text,text,text,bytea,text,bytea,jsonb),
+             pipeline.confirm_google_owner_v1(uuid,text,uuid,bytea) TO {google_writer};"
     ))).execute(&pg.pool).await.unwrap();
     let pool_for = |role: &str| {
         sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
@@ -252,6 +280,13 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         currency_code: "USD".into(),
         max_charge_minor_units: 0,
     }).unwrap();
+    let google_limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
+        max_admitted_source_bytes: 524288,
+        max_effect_dispatches: 1,
+        max_provider_requests: 1,
+        currency_code: "USD".into(),
+        max_charge_minor_units: 0,
+    }).unwrap();
     for (query,role) in [
         ("INSERT INTO pipeline.operation_dag_one_step_principal_policies_v1
           (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
@@ -260,7 +295,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
           (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
           VALUES ($1::name,$2,$3,'ci-cms-editor','cms-reviewer-v1',$4::jsonb)",reserver),
     ] {
-        sqlx::query(query).bind(role).bind(context).bind(tenant).bind(&limits)
+        sqlx::query(query).bind(role).bind(context).bind(tenant).bind(&google_limits)
             .execute(&pg.pool).await.unwrap();
     }
     let marker=Uuid::new_v4().simple().to_string();
@@ -334,6 +369,18 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).spawn().unwrap()};
     let _publication=publishing_worker("publication_runtime");
     let _admission=publishing_worker("postgres_store");
+    let google_url=pg.database_url.replacen("postgres://postgres:postgres_password@",
+        &format!("postgres://{google_writer}:{password}@"),1);
+    // Real release binary; all Google credentials are explicitly absent.
+    let _google=ChildGuard {child:Command::new(&google_bin)
+        .env("ALEGRIA_ENABLE_GOOGLE_OWNER_V1","true")
+        .env("GOOGLE_OWNER_DATABASE_URL",&google_url)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").env_remove("GSC_ACCESS_TOKEN").env_remove("GSC_WRITE_ACCESS_TOKEN")
+        .env_remove("GA4_ACCESS_TOKEN").env_remove("PAGESPEED_API_KEY").env_remove("CRUX_API_KEY")
+        .spawn().unwrap()};
     let client=connect_client(&temporal.temporal_url,format!("ci-cms-review-{marker}"),&temporal.namespace)
         .await.unwrap();
 
@@ -373,9 +420,37 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let public_dynamic_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveDynamicPage{request:public_request.clone()},viewport_width_css_px:360,viewport_height_css_px:800};
     let BrowserObserveSourceV1::LiveStaticPage{request:denied_request}=&live_input.source else {unreachable!()};
     let denied_dynamic_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveDynamicPage{request:denied_request.clone()},viewport_width_css_px:360,viewport_height_css_px:800};
+    let property=serde_json::json!({"kind":"domain","domain":"example.org"});
+    let dates=serde_json::json!({"start_date":"2026-10-01","end_date":"2026-10-28"});
+    let target=serde_json::json!({"kind":"origin","origin":"https://example.org"});
+    let google_cases=[
+        ("google.search_console.performance.query",property.clone(),serde_json::json!({
+            "property":property,"dates":dates,"search_type":"web","dimensions":["query"],
+            "filters":[],"aggregation":"auto","data_state":"final","start_row":0,"row_limit":10
+        })),
+        ("google.search_console.url_inspection.inspect",property.clone(),serde_json::json!({
+            "property":property,"inspection_url":"https://example.org/page","language_code":null
+        })),
+        ("google.search_console.sitemaps.list",property.clone(),serde_json::json!({
+            "property":property,"sitemap_index":null
+        })),
+        ("google.search_console.sitemap.submit",property.clone(),serde_json::json!({
+            "property":property,"sitemap_url":"https://example.org/sitemap.xml"
+        })),
+        ("google.analytics_data.report.query",serde_json::json!("123"),serde_json::json!({
+            "property_id":"123","dates":dates,"dimensions":["date"],"metrics":["sessions"],
+            "offset":0,"limit":10
+        })),
+        ("google.pagespeed.audit",serde_json::json!("https://example.org/"),serde_json::json!({
+            "url":"https://example.org/","strategy":"mobile","categories":["performance"],"locale":null
+        })),
+        ("google.crux.metrics.query",target.clone(),serde_json::json!({
+            "target":target,"form_factor":null,"metrics":["largest_contentful_paint"]
+        })),
+    ];
     for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..35) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -396,7 +471,20 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         }
         let granted = !matches!(case,7|11|13|15|19|21);
         let succeeds = case<6 || matches!(case,17|18|20|24|25|26);
+        let google=case>=28;
+        let admitted_limits=if google {&google_limits} else {&limits};
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            28..=34=>{
+                let (operation,resource,input)=&google_cases[case-28];
+                let contract=google_contract_list.iter().find(|c|c.reference.id.as_str()==*operation).unwrap().clone();
+                let command=GoogleCommand::decode(&contract.reference,&serde_json::to_vec(input).unwrap()).unwrap();
+                sqlx::query("INSERT INTO pipeline.google_owner_policies_v1
+                    (role_name,tenant_id,operation_id,resource,max_response_bytes,timeout_seconds,expires_at)
+                    VALUES($1::name,$2,$3,$4,65536,5,clock_timestamp()+interval '5 minutes')")
+                    .bind(google_writer).bind(tenant).bind(*operation).bind(resource)
+                    .execute(&pg.pool).await.unwrap();
+                (contract,BTreeMap::from([("input".into(),command.canonical_input().unwrap())]))
+            },
             0=>(RequestCmsReview::contract(),BTreeMap::from([
                 ("revision".into(),revision_bytes.clone()),
                 ("assessment".into(),serde_json::to_vec(&assessment).unwrap()),
@@ -609,7 +697,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             ] {
                 sqlx::query(query).bind(event_id).bind(request_id).bind(run_id).bind(tenant)
                     .bind(context).bind(contract.reference.id.as_str()).bind(&parent)
-                    .bind(run.plan.hash.as_str()).bind(&expected).bind(&limits)
+                    .bind(run.plan.hash.as_str()).bind(&expected).bind(admitted_limits)
                     .execute(pool).await.unwrap();
             }
             assert!(sqlx::query_scalar::<_,bool>(
@@ -658,7 +746,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
         let publishing=contract.owner.as_str()=="publication_runtime" || contract.reference.id.as_str().starts_with("publishing.");
-        assert_eq!(scheduled_temporal_activities(&history),vec![if publishing {
+        assert_eq!(scheduled_temporal_activities(&history),vec![if google {
+            "execute_google_owner_v1".to_string()
+        } else if publishing {
             "execute_publishing_owner_v1".to_string()
         } else { "execute_cms_review_owner_v1".to_string() }]);
         if case==16 {
@@ -682,8 +772,18 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let failures=codes.into_iter().filter(|code|history_text.contains(code)).collect::<Vec<_>>();
             eprintln!("CI_TEMPORAL_BROWSER_CHILD_FAILURE={failures:?}");
         }
+        if google {
+            assert!(result.is_err(),"admitted Google operation must refuse missing credentials");
+            assert!(std::str::from_utf8(&history).unwrap().contains("google.credential_unavailable"),
+                "admitted Google operation must reach credential preflight");
+            let counts:(i64,i64)=sqlx::query_as("SELECT
+                (SELECT count(*) FROM pipeline.google_owner_attempts_v1 WHERE run_id=$1),
+                (SELECT count(*) FROM pipeline.google_owner_results_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0),"missing credentials cannot reserve or send");
+        }
         let mut replay_histories=vec![history];
-        if succeeds || publishing {
+        if succeeds || publishing || google {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
             replay_histories.insert(0,validation_history);
         }
@@ -883,20 +983,27 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         }
         for history in replay_histories {
         fs::write(&files.history,history).unwrap();
-        let mut replay_command=Command::new(if publishing {&publishing_bin} else {&worker_bin});
-        if publishing {
+        let mut replay_command=Command::new(if google {&google_bin} else if publishing {&publishing_bin} else {&worker_bin});
+        if google { replay_command.arg("--replay-history"); }
+        else if publishing {
             replay_command.args(["--publishing-owner","--replay-history",contract.owner.as_str()]);
         } else { replay_command.arg("--replay-owner-history"); }
         let replay=replay_command.arg(&files.history)
             .env_remove("PG_CMS_REVIEW_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
             .env_remove("PUBLISHING_AUTHORITY_DATABASE_URL_FILE").env_remove("DATABASE_URL")
+            .env_remove("GOOGLE_OWNER_DATABASE_URL")
             .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
         assert!(replay.status.success(),"native SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
-        assert!(String::from_utf8_lossy(&replay.stdout).contains(if publishing {
+        assert!(String::from_utf8_lossy(&replay.stdout).contains(if google {
+            "CI_TEMPORAL_GOOGLE_OWNER_REPLAY=PASS"
+        } else if publishing {
             "CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"
         } else { "CI_TEMPORAL_PG_OWNER_REPLAY=PASS" }));
         }
-        if succeeds || publishing {
+        if google {
+            eprintln!("CI_TEMPORAL_GOOGLE_ADMITTED_NO_CREDENTIAL_NO_SEND_BOTH_REPLAYS=PASS operation={}",contract.reference.id.as_str());
+        }
+        if succeeds || publishing || google {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
         }
         if succeeds && publishing {

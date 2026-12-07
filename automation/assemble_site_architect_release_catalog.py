@@ -48,7 +48,7 @@ def offline_run() -> list[str]:
 def export_commands(source: str) -> list[tuple[str, list[str]]]:
     commands: list[tuple[str, list[str]]] = []
     for owner in ("acquisition", "seo-steps", "truth", "dataforseo", "web",
-                  "knowledge-vector", "editorial-provider"):
+                  "knowledge-vector", "editorial-provider", "google"):
         tag = f"alegria-site-architect-{owner}:{source}"
         commands.append((owner, offline_run() + [
             "-e", f"WORKER_BUILD_ID={source}", tag, EXPORT,
@@ -79,7 +79,7 @@ def assemble(source: str, destination: Path) -> None:
     # release job. Check every export image against this exact source again.
     images = [f"alegria-site-architect-{owner}:{source}" for owner in (
         "acquisition", "seo-steps", "truth", "dataforseo", "web",
-        "knowledge-vector", "editorial-provider", "semantic", "pg",
+        "knowledge-vector", "editorial-provider", "google", "semantic", "pg",
     )] + [WORKER]
     for image in images:
         label = capture([

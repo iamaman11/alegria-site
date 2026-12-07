@@ -9,18 +9,33 @@ pub fn new_default_client(timeout_sec: u64) -> Result<Client> {
         .build()?)
 }
 
-/// A prepared, non-cloneable JSON POST. A caller must acquire its durable
-/// one-send permission before consuming this value. This transport never
-/// grants execution authority or interprets a provider's response.
-pub struct SingleJsonPost {
+/// A bounded, prepared request. The effect owner must consume its durable
+/// one-send permission before execute. No automatic resend or redirects.
+pub struct SingleProviderRequest {
     client: Client,
     request: reqwest::Request,
     max_response_bytes: usize,
 }
 
-/// No URL, headers, request body, provider error body or credential in
-/// diagnostic strings. Once execute is entered, every error is ambiguous
-/// from the business effect's perspective; callers must not resend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderMethod {
+    Get,
+    Post,
+    Put,
+}
+
+/// The value is owner-local; do not derive Debug or serialize credentials.
+pub enum ProviderCredential<'a> {
+    Bearer(&'a str),
+    GoogleApiKey(&'a str),
+}
+
+pub struct ProviderResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// No URL, headers, request or response body in diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SingleJsonPostError {
     InvalidConfiguration,
@@ -31,35 +46,47 @@ pub enum SingleJsonPostError {
 
 impl std::fmt::Display for SingleJsonPostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "single JSON POST: {self:?}")
+        write!(f, "single provider request: {self:?}")
     }
 }
 
 impl std::error::Error for SingleJsonPostError {}
 
-impl SingleJsonPost {
-    /// The endpoint and bearer key must come from trusted owner config.
-    /// No redirect, ambient proxy, implicit retry or caller-supplied URL.
-    pub fn prepare_bearer(
+impl SingleProviderRequest {
+    /// The endpoint must be fixed by the trusted provider adapter. Query
+    /// parameters may contain encoded target URLs but never credentials.
+    pub fn prepare(
+        method: ProviderMethod,
         endpoint: &str,
-        bearer: &str,
-        exact_body: Vec<u8>,
+        credential: ProviderCredential<'_>,
+        exact_body: Option<Vec<u8>>,
         max_response_bytes: usize,
         timeout: Duration,
     ) -> std::result::Result<Self, SingleJsonPostError> {
         use SingleJsonPostError as Error;
         let url = reqwest::Url::parse(endpoint).map_err(|_| Error::InvalidConfiguration)?;
+        let secret = match &credential {
+            ProviderCredential::Bearer(value) | ProviderCredential::GoogleApiKey(value) => *value,
+        };
         if url.scheme() != "https"
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
-            || url.query().is_some()
+            || url.port().is_some()
             || url.fragment().is_some()
-            || bearer.is_empty()
-            || bearer.len() > 8192
-            || bearer.chars().any(|c| c.is_control() || c.is_whitespace())
-            || exact_body.is_empty()
-            || exact_body.len() > 1_048_576
+            || url.query_pairs().any(|(name, _)| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "key" | "access_token" | "api_key" | "oauth_token"
+                )
+            })
+            || secret.is_empty()
+            || secret.len() > 8192
+            || secret.chars().any(|c| c.is_control() || c.is_whitespace())
+            || exact_body
+                .as_ref()
+                .is_some_and(|body| body.is_empty() || body.len() > 1_048_576)
+            || (method == ProviderMethod::Get && exact_body.is_some())
             || !(1..=4_194_304).contains(&max_response_bytes)
             || timeout.is_zero()
             || timeout > Duration::from_secs(180)
@@ -74,13 +101,28 @@ impl SingleJsonPost {
             .timeout(timeout)
             .build()
             .map_err(|_| Error::InvalidConfiguration)?;
-        let request = client
-            .post(url)
-            .bearer_auth(bearer)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(exact_body)
-            .build()
-            .map_err(|_| Error::InvalidConfiguration)?;
+        let method = match method {
+            ProviderMethod::Get => reqwest::Method::GET,
+            ProviderMethod::Post => reqwest::Method::POST,
+            ProviderMethod::Put => reqwest::Method::PUT,
+        };
+        let request = client.request(method, url);
+        let request = match credential {
+            ProviderCredential::Bearer(value) => request.bearer_auth(value),
+            ProviderCredential::GoogleApiKey(value) => {
+                let mut header = reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| Error::InvalidConfiguration)?;
+                header.set_sensitive(true);
+                request.header("x-goog-api-key", header)
+            }
+        };
+        let request = match exact_body {
+            Some(body) => request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body),
+            None => request,
+        };
+        let request = request.build().map_err(|_| Error::InvalidConfiguration)?;
         Ok(Self {
             client,
             request,
@@ -88,17 +130,24 @@ impl SingleJsonPost {
         })
     }
 
-    /// Consumes the prepared request, with no retry path. A non-2xx
-    /// response is not evidence that the remote effect did not happen.
-    pub async fn execute(self) -> std::result::Result<Vec<u8>, SingleJsonPostError> {
+    /// The status is retained even on a non-success response. Successful
+    /// empty bodies are legitimate (e.g. Sitemap PUT). The provider owner
+    /// interprets the status and response; this layer never grants authority.
+    pub async fn execute(self) -> std::result::Result<ProviderResponse, SingleJsonPostError> {
         use SingleJsonPostError as Error;
         let mut response = self
             .client
             .execute(self.request)
             .await
             .map_err(|_| Error::OutcomeUnknown)?;
-        if !response.status().is_success() {
-            return Err(Error::HttpStatus(response.status().as_u16()));
+        let status = response.status().as_u16();
+        // Non-success bodies are not needed for typed status diagnostics.
+        // Do not leak or retain arbitrary provider error content.
+        if !(200..300).contains(&status) {
+            return Ok(ProviderResponse {
+                status,
+                body: Vec::new(),
+            });
         }
         if response
             .content_length()
@@ -113,16 +162,95 @@ impl SingleJsonPost {
             }
             bytes.extend_from_slice(&chunk);
         }
-        if bytes.is_empty() {
+        Ok(ProviderResponse {
+            status,
+            body: bytes,
+        })
+    }
+}
+
+/// Existing editorial POST contract, using the same single-send transport.
+/// Preserve its nonempty JSON success and typed HTTP failure semantics.
+pub struct SingleJsonPost {
+    inner: SingleProviderRequest,
+}
+
+impl SingleJsonPost {
+    pub fn prepare_bearer(
+        endpoint: &str,
+        bearer: &str,
+        exact_body: Vec<u8>,
+        max_response_bytes: usize,
+        timeout: Duration,
+    ) -> std::result::Result<Self, SingleJsonPostError> {
+        use SingleJsonPostError as Error;
+        let url = reqwest::Url::parse(endpoint).map_err(|_| Error::InvalidConfiguration)?;
+        if url.query().is_some() {
+            return Err(Error::InvalidConfiguration);
+        }
+        Ok(Self {
+            inner: SingleProviderRequest::prepare(
+                ProviderMethod::Post,
+                endpoint,
+                ProviderCredential::Bearer(bearer),
+                Some(exact_body),
+                max_response_bytes,
+                timeout,
+            )?,
+        })
+    }
+
+    pub async fn execute(self) -> std::result::Result<Vec<u8>, SingleJsonPostError> {
+        use SingleJsonPostError as Error;
+        let response = self.inner.execute().await?;
+        if !(200..300).contains(&response.status) {
+            return Err(Error::HttpStatus(response.status));
+        }
+        if response.body.is_empty() {
             return Err(Error::OutcomeUnknown);
         }
-        Ok(bytes)
+        Ok(response.body)
     }
 }
 
 #[cfg(test)]
 mod single_post_tests {
     use super::*;
+
+    #[test]
+    fn put_has_no_body_and_api_key_is_sensitive_header_only() {
+        let prepared = SingleProviderRequest::prepare(
+            ProviderMethod::Put,
+            "https://www.googleapis.com/webmasters/v3/sites/site/sitemaps/file",
+            ProviderCredential::Bearer("disposable-write-fixture"),
+            None,
+            1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(prepared.request.method(), reqwest::Method::PUT);
+        assert!(prepared.request.body().is_none());
+        let prepared = SingleProviderRequest::prepare(
+            ProviderMethod::Get,
+            "https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=https%3A%2F%2Fexample.org",
+            ProviderCredential::GoogleApiKey("disposable-key-fixture"),
+            None,
+            1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(prepared.request.headers()["x-goog-api-key"].is_sensitive());
+        assert!(!prepared.request.url().as_str().contains("disposable"));
+        assert!(SingleProviderRequest::prepare(
+            ProviderMethod::Get,
+            "https://www.googleapis.com/?key=forged",
+            ProviderCredential::GoogleApiKey("disposable-key-fixture"),
+            None,
+            1024,
+            Duration::from_secs(5),
+        )
+        .is_err());
+    }
 
     #[test]
     fn prepared_request_is_exact_and_invalid_config_never_sends() {
@@ -135,9 +263,13 @@ mod single_post_tests {
             Duration::from_secs(5),
         )
         .unwrap();
-        assert_eq!(prepared.request.method(), reqwest::Method::POST);
+        assert_eq!(prepared.inner.request.method(), reqwest::Method::POST);
         assert_eq!(
-            prepared.request.body().and_then(reqwest::Body::as_bytes),
+            prepared
+                .inner
+                .request
+                .body()
+                .and_then(reqwest::Body::as_bytes),
             Some(body.as_slice())
         );
         for invalid in [

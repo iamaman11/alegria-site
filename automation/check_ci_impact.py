@@ -291,14 +291,13 @@ class ImpactFixtures(unittest.TestCase):
             self.assertIn(name, report["selected_ci_jobs"])
             self.assertEqual(report["ci_job_status"][name], "required")
 
-        empty_scoped = self.impact("app/rust/services/gsc_sync/src/main.rs")
-        self.assertEqual(empty_scoped["scope"], "scoped")
-        self.assertFalse(empty_scoped["selected_suites"])
-        self.assertNotIn("rust-scoped-native-e2e", empty_scoped["selected_ci_jobs"])
-        self.assertNotIn("rust-scoped-runtime-compiler", empty_scoped["selected_ci_jobs"])
-        self.assertNotIn("rust-scoped-harness-compiler", empty_scoped["selected_ci_jobs"])
-        self.assertIn("rust-scoped-cargo-tests", empty_scoped["selected_ci_jobs"])
-        self.assertEqual(scoped_native_e2e_suites_for_report(empty_scoped), ["not_applicable"])
+        google_scoped = self.impact("app/rust/services/gsc_sync/src/main.rs")
+        self.assertEqual(google_scoped["scope"], "scoped")
+        self.assertEqual(google_scoped["selected_suites"], ["pg_effect_v3"])
+        for name in ("rust-scoped-native-e2e", "rust-scoped-runtime-compiler",
+                     "rust-scoped-harness-compiler", "rust-scoped-cargo-tests"):
+            self.assertIn(name, google_scoped["selected_ci_jobs"])
+        self.assertEqual(scoped_native_e2e_suites_for_report(google_scoped), ["pg_effect_v3"])
         for source in ("docs/ARCHITECTURE_BOUNDARIES.md", "automation/ci_impact.py"):
             with self.subTest(source=source):
                 other = self.impact(source)
@@ -1006,6 +1005,7 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
             "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
             "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
+            "INTEGRATION_GOOGLE_OWNER_BIN": "gsc_sync",
         })
         self.assertIn("temporal_worker", SUITE_OWNERS["pg_effect_v3"]["prepare"])
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
@@ -1241,11 +1241,14 @@ class ImpactFixtures(unittest.TestCase):
              "--features", "e2e", "--lib"],
         ])
 
-    def test_main_prime_skips_binary_only_change_without_reusable_outputs(self) -> None:
+    def test_main_prime_google_change_selects_only_required_e2e_harness(self) -> None:
         report = self.impact("app/rust/services/gsc_sync/src/main.rs")
         self.assertEqual(report["affected_crates"], ["gsc_sync"])
-        self.assertEqual(report["selected_suites"], [])
-        self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [])
+        self.assertEqual(report["selected_suites"], ["pg_effect_v3"])
+        self.assertEqual(prime_commands_for_report(report, self.cargo_metadata()), [
+            ["cargo", "build", "--locked", "--package", "integration_pg_v3_e2e",
+             "--features", "e2e", "--lib"],
+        ])
 
     def test_main_prime_compiles_e2e_feature_only_for_real_selected_suite(self) -> None:
         report = self.impact("app/rust/services/outbox_worker/src/worker.rs")
@@ -1548,11 +1551,11 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(result["affected_crates"]), set(reverse))
         self.assertEqual(set(result["selected_ci_jobs"]), NONTRUTH_FULL_CI_OWNERS)
 
-    def test_isolated_gsc_does_not_trigger_other_services(self) -> None:
+    def test_isolated_gsc_selects_native_e2e_without_other_service_changes(self) -> None:
         result = self.impact("app/rust/services/gsc_sync/src/main.rs")
         self.assertEqual(result["affected_crates"], ["gsc_sync"])
         self.assertTrue(result["mandatory_full_ci_gate"])
-        self.assertEqual(result["selected_suites"], [])
+        self.assertEqual(result["selected_suites"], ["pg_effect_v3"])
         self.assertEqual(result["selected_images"], [])
 
     def test_acquisition_source_issuer_change_selects_exact_native_temporal_e2e(self) -> None:

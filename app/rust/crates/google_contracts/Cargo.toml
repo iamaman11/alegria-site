@@ -1,0 +1,13 @@
+[package]
+name = "google_contracts"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+operation_protocol = { path = "../operation_protocol", features = ["mcp-schema"] }
+serde = { workspace = true }
+schemars = { version = "1.2.3" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+chrono = { workspace = true }

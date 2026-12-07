@@ -50,7 +50,7 @@ checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
 dependencies = [
  "cipher",
  "cpubits",
- "cpufeatures 0.3.1",
+ "cpufeatures",
 ]
 
 [[package]]
@@ -355,16 +355,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "constant_time_eq 0.4.2",
- "cpufeatures 0.3.1",
-]
-
-[[package]]
-name = "block-buffer"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
-dependencies = [
- "generic-array",
+ "cpufeatures",
 ]
 
 [[package]]
@@ -567,7 +558,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures",
  "rand_core 0.10.1",
 ]
 
@@ -601,7 +592,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
- "crypto-common 0.2.2",
+ "crypto-common",
  "inout",
 ]
 
@@ -776,15 +767,6 @@ checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
@@ -858,16 +840,6 @@ name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
-
-[[package]]
-name = "crypto-common"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
-dependencies = [
- "generic-array",
- "typenum",
-]
 
 [[package]]
 name = "crypto-common"
@@ -1121,23 +1093,13 @@ dependencies = [
 
 [[package]]
 name = "digest"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
-dependencies = [
- "block-buffer 0.10.4",
- "crypto-common 0.1.7",
-]
-
-[[package]]
-name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.1",
+ "block-buffer",
  "const-oid",
- "crypto-common 0.2.2",
+ "crypto-common",
  "ctutils",
 ]
 
@@ -1706,6 +1668,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "google_contracts"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "operation_protocol",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "graph_capability"
 version = "0.1.0"
 dependencies = [
@@ -1727,12 +1702,24 @@ name = "gsc_sync"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
+ "futures",
+ "google_contracts",
  "http_client",
- "oauth2",
+ "operation_protocol",
+ "serde",
  "serde_json",
+ "sqlx",
+ "temporal_owner_history",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-macros",
+ "temporalio-sdk",
+ "temporalio-workflow",
  "tokio",
- "tracing",
- "tracing-subscriber",
+ "trusted_owner_catalog",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1837,7 +1824,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
- "digest 0.11.3",
+ "digest",
 ]
 
 [[package]]
@@ -1899,7 +1886,7 @@ name = "http_client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "reqwest 0.13.5",
+ "reqwest",
 ]
 
 [[package]]
@@ -2212,7 +2199,7 @@ dependencies = [
  "primitives",
  "prost",
  "pulldown-cmark",
- "reqwest 0.13.5",
+ "reqwest",
  "runtime_models",
  "seo_domain",
  "seo_ports",
@@ -2297,7 +2284,7 @@ dependencies = [
  "primitives",
  "projection_delivery",
  "prost",
- "reqwest 0.13.5",
+ "reqwest",
  "runtime_composition",
  "seo_application",
  "seo_domain",
@@ -2353,7 +2340,7 @@ dependencies = [
  "integration_harness",
  "operation_protocol",
  "pg_runtime_ports",
- "reqwest 0.13.5",
+ "reqwest",
  "seo_application",
  "seo_domain",
  "seo_ports",
@@ -2372,6 +2359,7 @@ dependencies = [
  "anyhow",
  "contracts",
  "editorial_core",
+ "google_contracts",
  "operation_protocol",
  "planning_contracts",
  "postgres_store",
@@ -2831,7 +2819,7 @@ dependencies = [
  "rand 0.10.4",
  "rangemap",
  "rayon",
- "sha2 0.11.1",
+ "sha2",
  "stringprep",
  "thiserror 2.0.21",
  "weezl",
@@ -2905,7 +2893,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
- "digest 0.11.3",
+ "digest",
 ]
 
 [[package]]
@@ -3184,26 +3172,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oauth2"
-version = "5.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "getrandom 0.2.17",
- "http",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sha2 0.10.9",
- "thiserror 1.0.69",
- "url",
-]
-
-[[package]]
 name = "objc2-core-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3324,7 +3292,7 @@ dependencies = [
  "bytes",
  "http",
  "opentelemetry",
- "reqwest 0.13.5",
+ "reqwest",
 ]
 
 [[package]]
@@ -3339,7 +3307,7 @@ dependencies = [
  "opentelemetry-proto",
  "opentelemetry_sdk",
  "prost",
- "reqwest 0.13.5",
+ "reqwest",
  "thiserror 2.0.21",
  "tokio",
  "tonic",
@@ -3384,7 +3352,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -3667,6 +3635,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "planning_contracts"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "operation_protocol",
+ "planning_domain",
+ "primitives",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "truth_domain",
+]
+
+[[package]]
+name = "planning_domain"
+version = "0.1.0"
+dependencies = [
+ "primitives",
+]
+
+[[package]]
 name = "playwright-rs"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3711,27 +3700,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "planning_contracts"
-version = "0.1.0"
-dependencies = [
- "contracts",
- "operation_protocol",
- "planning_domain",
- "primitives",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "truth_domain",
-]
-
-[[package]]
-name = "planning_domain"
-version = "0.1.0"
-dependencies = [
- "primitives",
-]
-
-[[package]]
 name = "policies"
 version = "0.1.0"
 dependencies = [
@@ -3772,7 +3740,7 @@ dependencies = [
  "md-5",
  "memchr",
  "rand 0.10.4",
- "sha2 0.11.1",
+ "sha2",
  "stringprep",
 ]
 
@@ -3798,8 +3766,8 @@ dependencies = [
  "planning_contracts",
  "planning_domain",
  "primitives",
- "prost",
  "projection_contracts",
+ "prost",
  "runtime_models",
  "serde",
  "serde_json",
@@ -4115,7 +4083,7 @@ dependencies = [
  "parking_lot",
  "prost",
  "prost-types",
- "reqwest 0.13.5",
+ "reqwest",
  "semver",
  "serde",
  "serde_json",
@@ -4234,8 +4202,6 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
- "libc",
- "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
 
@@ -4245,7 +4211,7 @@ version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha 0.9.0",
+ "rand_chacha",
  "rand_core 0.9.5",
 ]
 
@@ -4258,16 +4224,6 @@ dependencies = [
  "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
-dependencies = [
- "ppv-lite86",
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -4285,9 +4241,6 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
-dependencies = [
- "getrandom 0.2.17",
-]
 
 [[package]]
 name = "rand_core"
@@ -4420,38 +4373,6 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
-name = "reqwest"
-version = "0.12.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "futures-core",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "js-sys",
- "log",
- "percent-encoding",
- "pin-project-lite",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "sync_wrapper",
- "tokio",
- "tower",
- "tower-http",
- "tower-service",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
 
 [[package]]
 name = "reqwest"
@@ -5076,19 +4997,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -5098,8 +5008,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -5275,7 +5185,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "smallvec",
  "thiserror 2.0.21",
  "time",
@@ -5315,7 +5225,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "sqlx-core",
  "sqlx-mysql",
  "sqlx-postgres",
@@ -5337,7 +5247,7 @@ dependencies = [
  "bytes",
  "chrono",
  "crc",
- "digest 0.11.3",
+ "digest",
  "dotenvy",
  "either",
  "futures-core",
@@ -5347,7 +5257,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "sha1",
- "sha2 0.11.1",
+ "sha2",
  "sqlx-core",
  "thiserror 2.0.21",
  "time",
@@ -5382,7 +5292,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -5619,7 +5529,7 @@ dependencies = [
  "dataforseo_contracts",
  "futures",
  "operation_protocol",
- "reqwest 0.13.5",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
@@ -5852,8 +5762,8 @@ dependencies = [
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
- "truth_domain",
  "trusted_owner_catalog",
+ "truth_domain",
  "url",
 ]
 
@@ -5987,7 +5897,7 @@ dependencies = [
  "prometheus",
  "prost",
  "prost-types",
- "reqwest 0.13.5",
+ "reqwest",
  "ringbuf",
  "rustls",
  "serde",
@@ -6122,7 +6032,7 @@ dependencies = [
  "prost",
  "prost-wkt-types",
  "rand 0.10.4",
- "reqwest 0.13.5",
+ "reqwest",
  "serde",
  "serde_json",
  "siphasher",
@@ -6932,7 +6842,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "qdrant-client",
- "reqwest 0.13.5",
+ "reqwest",
  "serde_json",
 ]
 
@@ -6948,7 +6858,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "http_client",
- "reqwest 0.13.5",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
@@ -7155,7 +7065,7 @@ name = "web_https_transport"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "reqwest 0.13.5",
+ "reqwest",
  "url",
  "web_capture_archive",
  "web_fetch_contracts",

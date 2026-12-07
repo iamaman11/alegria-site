@@ -216,16 +216,16 @@ def check() -> None:
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
-    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider)" in site_architect
-    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')" in site_architect
-    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider; do" in site_architect
+    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google)" in site_architect
+    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')" in site_architect
+    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google; do" in site_architect
     assert "semantic:temporal_semantic_pure" in site_architect
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
     assert "-p temporal_semantic_pure" in native_dockerfile
     assert "FROM runtime AS semantic" in native_dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
     image_verify = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
-    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider')" in image_verify
+    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')" in image_verify
     owner_compose = (ROOT / "infra/site_architect/compose.pure-owners-pilot.yml").read_text(encoding="utf-8")
     assert "  semantic:\n" in owner_compose
     assert "alegria_site_architect_semantic_pilot_v1" in owner_compose
@@ -265,6 +265,7 @@ def check() -> None:
         ("web", "temporal_web_fetch"),
         ("knowledge-vector", "temporal_knowledge_vector"),
         ("editorial-provider", "temporal_editorial_provider"),
+        ("google", "gsc_sync"),
     )
     for owner, binary in image_owners:
         assert f"{owner}:{binary}" in site_architect
@@ -722,7 +723,7 @@ def check() -> None:
     pure_owner_job = scoped_job("rust-e2e-pure-owners")
     effect_owner_job = scoped_job("rust-e2e-effect-owners")
     pure_build = 'cargo build --locked -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
-    effect_build = 'cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer --bins'
+    effect_build = 'cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
     assert pure_build in pure_owner_job and effect_build in effect_owner_job
     assert pure_owner_job.count("cargo build --locked") == 1
     assert effect_owner_job.count("cargo build --locked") == 1
@@ -741,6 +742,7 @@ def check() -> None:
                          ("semantic_pure", "semantic-pure"))),
         (effect_owner_job, (("dataforseo_effects", "dataforseo-effects"),
                            ("editorial_provider", "editorial-provider"),
+                           ("google_owner", "google-owner"),
                            ("knowledge_vector", "knowledge-vector"), ("web_owner", "web-owner"),
                            ("acquisition_source_issuer", "acquisition-source-issuer"),
                            ("one_step_request_issuer", "one-step-request-issuer"))),
@@ -794,7 +796,7 @@ def check() -> None:
     # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
     # on the effect shards. Authenticate its bundle before any native owner test.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 9
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 10
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in legacy_job
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in pg_runner
@@ -804,7 +806,7 @@ def check() -> None:
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
     # The browser-only test artifact is built on the existing compiler,
     # authenticated and executed only on the Chromium-provisioned shard.
-    # All eight original native runtime/harness installs remain unconditional.
+    # All nine native runtime/harness installs remain unconditional.
     browser_step = "      - name: Provision exact Playwright browser for native QA observation\n"
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
@@ -859,6 +861,9 @@ def check() -> None:
     assert pg_runner.index(browser_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "name: Authenticate existing exact-source Publishing runtime executable" in pg_runner
     assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
+    assert pg_runner.count('name: rust-e2e-google-owner-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind google_owner --source-sha "$GITHUB_SHA"') == 1
+    assert '--kind google_owner --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
     assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in effect_owner_job

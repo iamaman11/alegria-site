@@ -12,8 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "app" / "rust"
 SERVICE_ALLOWED = {
     "gsc_sync": {
-        "anyhow", "oauth2", "serde_json", "tokio", "tracing",
-        "tracing-subscriber", "http_client",
+        "anyhow", "chrono", "futures", "google_contracts", "http_client", "operation_protocol",
+        "serde", "serde_json", "sqlx", "temporal_owner_history", "temporalio-client",
+        "temporalio-common", "temporalio-macros", "temporalio-sdk",
+        "temporalio-workflow", "tokio", "trusted_owner_catalog", "url", "uuid",
     },
     "analytics_svc": {
         "anyhow", "tokio", "tonic", "tonic-prost", "prost",
@@ -33,6 +35,7 @@ CAPABILITY_FORBIDDEN_DIRECT = {
     "editorial_domain": {"contracts", "infrastructure", "runtime_models", "seo_domain", "seo_steps", "editorial_core"},
     "editorial_core": {"infrastructure", "runtime_models", "seo_domain", "seo_steps", "postgres_store", "temporal_worker"},
     "policies": {"truth_domain"},
+    "google_contracts": {"http_client", "reqwest", "sqlx", "temporalio-sdk", "infrastructure"},
 }
 CAPABILITY_FORBIDDEN_IMPORTS = {
     "acquisition": ("contracts::", "infrastructure::", "truth_domain::", "seo_domain::", "temporalio_sdk::"),
@@ -40,11 +43,13 @@ CAPABILITY_FORBIDDEN_IMPORTS = {
     "seo_domain": ("contracts::", "infrastructure::", "runtime_models::", "sqlx::", "temporalio_sdk::"),
     "editorial_domain": ("contracts::", "infrastructure::", "sqlx::", "temporalio_sdk::"),
     "editorial_core": ("infrastructure::", "sqlx::", "temporalio_sdk::", "seo_domain::", "seo_steps::"),
+    "google_contracts": ("reqwest::", "http_client::", "sqlx::", "temporalio_sdk::"),
 }
 FORBIDDEN_TRANSITIVE = {
     "gsc_sync": {
-        "infrastructure", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk",
-        "playwright-rs", "rig-core", "rig-vertexai",
+        "infrastructure", "neo4rs", "qdrant-client", "postgres_store",
+        "playwright-rs", "rig-core", "rig-vertexai", "editorial_core",
+        "temporal_worker", "temporal_orchestrator",
     },
     "analytics_svc": {
         "infrastructure", "sqlx", "qdrant-client", "temporalio-sdk",
@@ -54,6 +59,7 @@ FORBIDDEN_TRANSITIVE = {
     "seo_domain": {"contracts", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "prost", "tonic"},
     "editorial_domain": {"contracts", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "prost", "tonic"},
     "editorial_core": {"seo_domain", "seo_steps", "infrastructure", "postgres_store", "sqlx", "neo4rs", "qdrant-client", "temporalio-sdk", "reqwest"},
+    "google_contracts": {"http_client", "reqwest", "sqlx", "temporalio-sdk", "infrastructure"},
 }
 
 

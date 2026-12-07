@@ -356,6 +356,15 @@ DATAFORSEO_NATIVE_OWNER_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/integration_pg_app_e2e/src/tests/dataforseo_paid_owner_v2_tests.rs",
 })
 
+# Exact Google provider codecs: typed request/response bytes and the native
+# owner's catalog, SQL authority and receipt envelope. No new domain or
+# sibling module may parse arbitrary JSON.
+GOOGLE_NATIVE_OWNER_JSON_BOUNDARIES = frozenset({
+    "app/rust/crates/google_contracts/src/wire.rs",
+    "app/rust/crates/google_contracts/src/response.rs",
+    "app/rust/services/gsc_sync/src/main.rs",
+})
+
 FORBIDDEN_PATTERNS = {
     "serde_json::Value": re.compile(r"\bserde_json::Value\b"),
     "json! macro": re.compile(r"\bjson!\s*\("),
@@ -379,7 +388,8 @@ def is_allowed_json_boundary(path: Path) -> bool:
                | ACQUISITION_SOURCE_ISSUER_JSON_BOUNDARIES
                | PURE_OWNER_LOCAL_JSON_BOUNDARIES
                | SITE_ARCHITECT_TRUSTED_OWNER_E2E_JSON_BOUNDARIES
-               | DATAFORSEO_NATIVE_OWNER_JSON_BOUNDARIES):
+               | DATAFORSEO_NATIVE_OWNER_JSON_BOUNDARIES
+               | GOOGLE_NATIVE_OWNER_JSON_BOUNDARIES):
         return True
     if rel.startswith("app/rust/crates/runtime_models/src/"):
         return True
@@ -427,8 +437,6 @@ def is_allowed_json_boundary(path: Path) -> bool:
     if rel.startswith("app/rust/crates/telemetry/src/"):
         return True
     if rel.startswith("app/rust/services/outbox_worker/src/"):
-        return True
-    if rel.startswith("app/rust/services/gsc_sync/src/"):
         return True
     if rel.startswith("app/rust/services/cli_tools/src/"):
         return True

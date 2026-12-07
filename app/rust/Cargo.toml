@@ -22,6 +22,7 @@ members = [
   "crates/projection_contracts",
   "crates/qdrant_contracts",
   "crates/dataforseo_contracts",
+  "crates/google_contracts",
   "crates/web_capture_archive",
   "crates/web_fetch_contracts",
   "crates/web_https_transport",
@@ -108,7 +109,6 @@ lopdf = "0.47.0"
 regex = "1.11.1"
 ego-tree = "0.10.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2"] }
-oauth2 = { version = "5.0.0", default-features = false, features = ["reqwest"] }
 hyper = "1.8.1"
 tower = { version = "0.5.3", features = ["util", "timeout", "retry", "limit"] }
 playwright-rs = "0.20.1"

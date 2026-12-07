@@ -47,6 +47,7 @@ KINDS = {
     # Never alias provider code to the provider-neutral parent bundle.
     "dataforseo_effects": ("temporal_dataforseo",),
     "editorial_provider": ("temporal_editorial_provider",),
+    "google_owner": ("gsc_sync",),
     "knowledge_vector": ("temporal_knowledge_vector",),
     "web_owner": ("temporal_web_fetch",),
     # Separate physical producer graphs: pure Temporal Child and SQL issuer.

@@ -39,7 +39,7 @@ HARNESS_KIND_BY_PACKAGE = {
 RUNTIME_KIND_ORDER = (
     "v3", "acquisition_pure", "acquisition_source_issuer", "seo_steps_pure", "truth_pure",
     "semantic_pure", "one_step_request_issuer", "qdrant_effects",
-    "dataforseo_effects", "editorial_provider", "knowledge_vector", "web_owner", "legacy", "legacy_qdrant_parent",
+    "dataforseo_effects", "editorial_provider", "knowledge_vector", "web_owner", "google_owner", "legacy", "legacy_qdrant_parent",
 )
 HARNESS_KIND_ORDER = tuple(HARNESS_KIND_BY_PACKAGE.values())
 RUNTIME_KIND_BY_BINARY = {
@@ -70,6 +70,7 @@ EFFECT_KIND_PACKAGES = {
     "editorial_provider": "temporal_editorial_provider",
     "knowledge_vector": "temporal_knowledge_vector",
     "web_owner": "temporal_web_fetch",
+    "google_owner": "gsc_sync",
 }
 RUNTIME_COMMANDS = {
     "v3": (
@@ -96,6 +97,10 @@ RUNTIME_COMMANDS = {
     "web_owner": (
         "cargo", "build", "--locked", "-p", "temporal_web_fetch",
         "--bin", "temporal_web_fetch",
+    ),
+    "google_owner": (
+        "cargo", "build", "--locked", "-p", "gsc_sync",
+        "--bin", "gsc_sync",
     ),
     "legacy": (
         "cargo", "build", "--locked", "-p", "temporal_worker", "-p", "outbox_worker",

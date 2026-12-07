@@ -27,7 +27,7 @@ RUN cargo build --release --locked --no-default-features \
 RUN cargo build --release --locked --no-default-features \
     --manifest-path /app/app/rust/Cargo.toml \
     -p temporal_dataforseo -p temporal_web_fetch \
-    -p temporal_knowledge_vector -p temporal_editorial_provider --bins
+    -p temporal_knowledge_vector -p temporal_editorial_provider -p gsc_sync --bins
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -93,3 +93,7 @@ ENTRYPOINT ["/usr/local/bin/temporal_knowledge_vector"]
 FROM runtime AS editorial-provider
 COPY --from=builder /app/app/rust/target/release/temporal_editorial_provider /usr/local/bin/temporal_editorial_provider
 ENTRYPOINT ["/usr/local/bin/temporal_editorial_provider"]
+
+FROM runtime AS google
+COPY --from=builder /app/app/rust/target/release/gsc_sync /usr/local/bin/gsc_sync
+ENTRYPOINT ["/usr/local/bin/gsc_sync"]

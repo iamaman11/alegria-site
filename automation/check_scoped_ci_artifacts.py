@@ -77,6 +77,8 @@ class ScopedArtifactPlanTests(unittest.TestCase):
     def test_pg_effect_scoped_artifact_includes_publishing_owner(self) -> None:
         plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
         self.assertIn("legacy", plan["runtime"])
+        self.assertIn("google_owner", plan["runtime"])
+        self.assertEqual(KINDS["google_owner"], ("gsc_sync",))
         self.assertIn("pg_harness", plan["harness"])
         self.assertIn("temporal_worker", KINDS["legacy"])
         self.assertEqual(
