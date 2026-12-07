@@ -25,11 +25,6 @@ struct ActivePageForNavigation {
     canonical_url_path: String,
     hierarchy_depth: i32,
     menu_group: String,
-    market: String,
-    locale: String,
-    country_code: Option<String>,
-    visa_type: Option<String>,
-    applicant_profile: Option<String>,
 }
 
 pub const NAVIGATION_NOTIFY_CHANNEL: &str = "alegria_navigation_changed";
@@ -162,15 +157,9 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
             p.canonical_slug,
             p.canonical_url_path,
             p.hierarchy_depth,
-            p.menu_group,
-            s.market,
-            s.locale,
-            COALESCE(s.country_code, k.country_code) AS country_code,
-            COALESCE(s.visa_type, k.visa_type) AS visa_type,
-            COALESCE(s.applicant_profile, k.applicant_profile) AS applicant_profile
+            p.menu_group
         FROM site.page_nodes p
         JOIN site.site_scopes s ON s.scope_signature = p.scope_signature
-        LEFT JOIN site.keyword_clusters k ON k.cluster_key = p.keyword_cluster_key
         WHERE p.lifecycle_state NOT IN ('blocked', 'deprecated')
           AND s.market = $1 AND s.locale = $2
         ORDER BY p.scope_signature, p.hierarchy_depth, p.canonical_url_path, p.page_node_key
@@ -192,98 +181,41 @@ pub async fn persist_global_navigation_from_active_pages_in_tx(
             canonical_url_path: row.get("canonical_url_path"),
             hierarchy_depth: row.get("hierarchy_depth"),
             menu_group: row.get("menu_group"),
-            market: row.get("market"),
-            locale: row.get("locale"),
-            country_code: row.get("country_code"),
-            visa_type: row.get("visa_type"),
-            applicant_profile: row.get("applicant_profile"),
         })
         .collect::<Vec<_>>();
     // Zero active pages is itself a valid revision. Reconcile an empty tree
     // instead of leaving the previous menu visible after all pages retire.
 
     let mut scope_page_counts = BTreeMap::<String, i32>::new();
-    let mut scope_fields_by_signature = BTreeMap::<
-        String,
-        (
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ),
-    >::new();
     for page in &pages {
         *scope_page_counts
             .entry(page.scope_signature.clone())
             .or_default() += 1;
-        scope_fields_by_signature
-            .entry(page.scope_signature.clone())
-            .or_insert_with(|| {
-                (
-                    if page.market.trim().is_empty() {
-                        market.to_string()
-                    } else {
-                        page.market.clone()
-                    },
-                    if page.locale.trim().is_empty() {
-                        locale.to_string()
-                    } else {
-                        page.locale.clone()
-                    },
-                    page.country_code.clone(),
-                    page.visa_type.clone(),
-                    page.applicant_profile.clone(),
-                )
-            });
     }
 
-    // The reconciled tree is one result: readers must never observe the tree
-    // after its old items were deleted but before its replacement is complete.
-    // This also rolls back scope counts and silo groups if a late write fails.
-    let mut scope_count = 0u64;
-    for (
-        scope_signature,
-        (scope_market, scope_locale, country_code, visa_type, applicant_profile),
-    ) in &scope_fields_by_signature
-    {
-        sqlx::query(
+    // The snapshot already joins the authoritative scope row. Navigation
+    // owns derived counts and status, not its subject/context identity.
+    let scope_count = scope_page_counts.len() as u64;
+    for (signature, count) in &scope_page_counts {
+        let updated = sqlx::query(
             r#"
-            INSERT INTO site.site_scopes
-                (scope_signature, market, locale, country_code, visa_type, applicant_profile,
-                 page_count, status, last_reconciled_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', now())
-            ON CONFLICT (scope_signature) DO UPDATE
-            SET market = EXCLUDED.market,
-                locale = EXCLUDED.locale,
-                country_code = EXCLUDED.country_code,
-                visa_type = EXCLUDED.visa_type,
-                applicant_profile = EXCLUDED.applicant_profile,
-                page_count = EXCLUDED.page_count,
-                status = 'active',
-                last_reconciled_at = now(),
-                updated_at = now()
+            UPDATE site.site_scopes
+            SET page_count=$2,status='active',last_reconciled_at=now(),updated_at=now()
+            WHERE scope_signature=$1
             "#,
         )
-        .bind(scope_signature)
-        .bind(scope_market)
-        .bind(scope_locale)
-        .bind(country_code)
-        .bind(visa_type)
-        .bind(applicant_profile)
-        .bind(*scope_page_counts.get(scope_signature).unwrap_or(&0))
+        .bind(signature)
+        .bind(count)
         .execute(&mut **tx)
         .await
         .map_err(classify_sqlx)?;
-        scope_count += 1;
+        if updated.rows_affected() != 1 {
+            return Err(DomainError::ContractViolation {
+                message: "navigation scope disappeared during reconciliation".into(),
+            });
+        }
     }
-    // An empty snapshot is a real revision: retire only scopes of this
-    // market/locale whose last active page disappeared, preserving all other
-    // markets (and their dispatch metadata).
-    let active_scope_keys = scope_fields_by_signature
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
+    let active_scope_keys = scope_page_counts.keys().cloned().collect::<Vec<_>>();
     sqlx::query(
         r#"
         UPDATE site.site_scopes

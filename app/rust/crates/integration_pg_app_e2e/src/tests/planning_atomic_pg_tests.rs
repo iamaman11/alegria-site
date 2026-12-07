@@ -1003,6 +1003,8 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261207_0004_subject_context_ownership.sql"),
+        include_str!("../../../../../db/migrations/20261207_0005_site_scope_subject_identity.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }

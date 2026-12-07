@@ -33,10 +33,13 @@ async fn load_site_plan_snapshot_in_tx(
         sqlx::query_scalar(
             r#"
             SELECT jsonb_build_object(
-                'scope',jsonb_build_object(
+                'scope',CASE WHEN s.subject_kind='topic' THEN jsonb_build_object(
+                    'market',s.market,'locale',s.locale,
+                    'site_key',s.site_key,'topic_key',s.topic_key)
+                ELSE jsonb_build_object(
                     'market',s.market,'locale',s.locale,
                     'country_code',s.country_code,'visa_type',s.visa_type,
-                    'applicant_profile',s.applicant_profile),
+                    'applicant_profile',s.applicant_profile) END,
                 'tree',jsonb_build_object(
                     'page_nodes',COALESCE((
                         SELECT jsonb_agg(jsonb_build_object(
@@ -240,16 +243,17 @@ pub async fn commit_site_plan_typed(
     use planning_contracts::reconcile::{prepare_site_plan_write, SitePlanReceiptV1};
 
     let changes = decode_site_plan_changes(changes_bytes)?;
-    // Native topic planning is pure until its persisted scope and exact
-    // SQL admission are migrated. Never substitute visa placeholders.
-    let wire_scope = changes
+    let scope = changes
         .source
         .current
         .scope
-        .visa_payload()
-        .map_err(|_| Failure::ScopeDenied)?;
-    let scope = planning_contracts::scope::derive_scope_from_payload(&wire_scope)
+        .normalized()
         .map_err(|_| Failure::InvalidChanges)?;
+    let signature = scope.signature().map_err(|_| Failure::InvalidChanges)?;
+    let (market, locale) = match &scope {
+        planning_contracts::PlanningScopeV1::Visa(value) => (&value.market, &value.locale),
+        planning_contracts::PlanningScopeV1::Topic(value) => (&value.market, &value.locale),
+    };
     // Reject a forged pure change set before taking database write locks.
     prepare_site_plan_write(&changes, &changes.source.current)?;
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
@@ -271,7 +275,7 @@ pub async fn commit_site_plan_typed(
             .bind(parent_run)
             .bind(parent_bytes)
             .bind(changes_bytes)
-            .bind(&scope.scope_signature)
+            .bind(&signature)
             .fetch_one(&mut *tx)
             .await
             .map_err(SitePlanCommitError::from_sqlx)?;
@@ -288,7 +292,7 @@ pub async fn commit_site_plan_typed(
         tx.commit().await.map_err(classify_sqlx)?;
         return Ok(SitePlanReceiptV1 {
             receipt_id: receipt_id.to_string(),
-            scope_signature: scope.scope_signature,
+            scope_signature: signature,
             changes_sha256,
             page_count: u32::try_from(pages)
                 .map_err(|_| contract_violation("negative page count"))?,
@@ -299,10 +303,10 @@ pub async fn commit_site_plan_typed(
             diagnostic_conflict_keys: diagnostics,
         });
     }
-    let current = load_site_plan_snapshot_in_tx(&mut tx, &scope.scope_signature).await?;
+    let current = load_site_plan_snapshot_in_tx(&mut tx, &signature).await?;
     let mut prepared = prepare_site_plan_write(&changes, &current)?;
     let shared =
-        check_site_plan_write_identities_in_tx(&mut tx, &scope.scope_signature, &changes).await?;
+        check_site_plan_write_identities_in_tx(&mut tx, &signature, &changes).await?;
     prepared
         .ia
         .page_blueprints
@@ -311,7 +315,7 @@ pub async fn commit_site_plan_typed(
     let run = run_id.to_string();
     let input = IaBuildInputPayload {
         run_id: run.clone(),
-        scope: Some(wire_scope),
+        // The canonical writer uses run_id only; no fabricated visa wire scope.
         ..Default::default()
     };
     persist_ia_build_output_in_tx(&mut tx, &input, &prepared.ia).await?;
@@ -326,13 +330,13 @@ pub async fn commit_site_plan_typed(
         .iter()
         .map(|page| page.page_node_key.clone())
         .collect::<Vec<_>>();
-    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &scope.scope_signature, &page_keys)
+    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &signature, &page_keys)
         .await?;
     let retired_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM site.page_nodes
          WHERE scope_signature=$1 AND page_node_key=ANY($2) AND lifecycle_state='deprecated'",
     )
-    .bind(&scope.scope_signature)
+    .bind(&signature)
     .bind(&prepared.retired_page_keys)
     .fetch_one(&mut *tx)
     .await
@@ -342,7 +346,7 @@ pub async fn commit_site_plan_typed(
     }
     // The existing market/locale-wide navigation owner runs in this same
     // transaction only after the SQL capability has checked its whole scope.
-    persist_global_navigation_from_active_pages_in_tx(&mut tx, &scope.market, &scope.locale)
+    persist_global_navigation_from_active_pages_in_tx(&mut tx, market, locale)
         .await?;
     let pages = i32::try_from(prepared.ia.page_nodes.len())
         .map_err(|_| contract_violation("site plan page count overflow"))?;
@@ -367,7 +371,7 @@ pub async fn commit_site_plan_typed(
     tx.commit().await.map_err(classify_sqlx)?;
     Ok(SitePlanReceiptV1 {
         receipt_id: receipt_id.to_string(),
-        scope_signature: scope.scope_signature,
+        scope_signature: signature,
         changes_sha256,
         page_count: pages as u32,
         link_count: links as u32,

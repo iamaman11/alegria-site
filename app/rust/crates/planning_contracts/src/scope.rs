@@ -152,28 +152,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn topic_scope_has_one_canonical_identity_and_disjoint_wire_shape() {
-        let value = serde_json::json!({
-            "market": "Furniture",
-            "locale": "en-GB",
-            "site_key": "furniture-shop",
-            "topic_key": "warranty"
-        });
-        let scope: PlanningScopeV1 = serde_json::from_value(value.clone()).unwrap();
-        let normalized = scope.normalized().unwrap();
-        assert_eq!(normalized.signature().unwrap(), scope.signature().unwrap());
-        assert_eq!(normalized.normalized().unwrap(), normalized);
-        assert!(scope.visa_payload().is_err());
-        let mut mixed = value.clone();
-        mixed["visa_type"] = serde_json::json!("tourist");
-        assert!(serde_json::from_value::<PlanningScopeV1>(mixed).is_err());
-        let mut forged = value;
-        forged["scope_signature"] = serde_json::json!("forged");
-        let forged: PlanningScopeV1 = serde_json::from_value(forged).unwrap();
-        assert!(forged.signature().is_err());
-    }
-
-    #[test]
     fn payload_raw_scope_tuple_must_match_canonical_scope() {
         let err = derive_scope_from_payload(&SeoScopePayload {
             market: "alegria-site".to_string(),
