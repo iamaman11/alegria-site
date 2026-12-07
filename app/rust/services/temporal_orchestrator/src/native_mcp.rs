@@ -399,7 +399,11 @@ pub(super) async fn serve() -> Result<()> {
                 == Some("true"),
         "nonloopback bind requires private container opt-in"
     );
-    axum::serve(tokio::net::TcpListener::bind(bind).await?, router(config)).await?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    // The operator and the native fixture observe the actual listener.
+    // Listener availability is not Temporal or owner readiness evidence.
+    println!("NATIVE_MCP_LISTENING={}", listener.local_addr()?);
+    axum::serve(listener, router(config)).await?;
     Ok(())
 }
 

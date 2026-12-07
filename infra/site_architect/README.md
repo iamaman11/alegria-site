@@ -118,6 +118,30 @@ start a Workflow or prove installed MCP access. The current effect admission
 is the existing independently authorized one-step path; generalized policy
 admission and multi-node effects remain subject to #150.
 
+## Unified native MCP (stage 2, source integration)
+
+The current nine-command Worker uses one private `NATIVE_COMMAND` VPC
+binding and the existing orchestrator binary in `--serve-native-mcp` mode.
+The old five-tool SQL-grant pilot is not the new public command surface.
+Native authentication pins Access issuer, resource and subject to one
+installed tenant, with a separate 32-byte HMAC key in a protected file.
+No caller chooses the catalog, tenant, task queue, provider or SQL authority.
+The listener is opt-in and loopback by default; its reported bound address
+is listener evidence only, not owner/Temporal readiness.
+
+`get_operation` returns the actual pinned V3 JSON Schema for input/output/
+failure (or exact hex protobuf descriptor bytes); `validate` is structural
+only and returns owner_validation=not_performed and domain_outcome=not_evaluated.
+`execute` / `execute_dag` are asynchronous pure-only Starts, and an uncertain
+Start must be reconciled via the original request UUID with `get_run`.
+An observed parent receipt does not independently attest its owner.
+
+The native mixed-owner CI fixture also exercises this exact HTTP executable
+against its disposable Temporal namespace and three independent owner workers.
+This is not an installed Cloudflare tunnel or user acceptance. Private release
+topology, effect admission and standalone owner validation remain separate
+work under #150; do not deploy the changed Worker using legacy pilot bindings.
+
 ## Windows B: repeatable **transport-only** pilot lifecycle
 
 Once the attested native image is imported and the operator has verified the
