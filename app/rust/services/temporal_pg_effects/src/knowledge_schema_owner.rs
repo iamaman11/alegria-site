@@ -10,10 +10,6 @@ use operation_protocol::{
     PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
-use truth_domain::knowledge_schema_store::{
-    CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
-    KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, ReadKnowledgeSchema,
-};
 use postgres_store::{
     knowledge_schema_store::{commit, read, KnowledgeSchemaRun},
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
@@ -24,6 +20,10 @@ use temporalio_client::Client;
 use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
+};
+use truth_domain::knowledge_schema_store::{
+    CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
+    KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, ReadKnowledgeSchema,
 };
 use uuid::Uuid;
 
@@ -226,13 +226,13 @@ impl KnowledgeSchemaOwner {
         client: Client,
         namespace: &str,
     ) -> Result<Option<Self>> {
-        let writer = super::monitoring_owner::connect_role(
+        let writer = super::function_role::connect_exact_role(
             effect_pool,
             "PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",
             "pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text)",
         )
         .await?;
-        let reader = super::monitoring_owner::connect_role(
+        let reader = super::function_role::connect_exact_role(
             effect_pool,
             "PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",
             "pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)",
@@ -432,7 +432,10 @@ mod tests {
         assert!(catalog_document("dev").is_err());
         let read = br#"{"scope":{"tenant_id":"tenant","site_key":"catalog","topic_key":"furniture"},"schema_key":"products","version":{"kind":"exact","revision":1}}"#;
         let operation = ReadKnowledgeSchema::contract().reference;
-        assert!(matches!(decode(&operation, read, "tenant"), Ok(Request::Read(_))));
+        assert!(matches!(
+            decode(&operation, read, "tenant"),
+            Ok(Request::Read(_))
+        ));
         assert!(decode(&operation, read, "foreign").is_err());
         let zero = br#"{"scope":{"tenant_id":"tenant","site_key":"catalog","topic_key":"furniture"},"schema_key":"products","version":{"kind":"exact","revision":0}}"#;
         assert!(decode(&operation, zero, "tenant").is_err());

@@ -3,8 +3,8 @@
 
 use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
-use std::fmt;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use crate::knowledge_model::{assess_schema, KnowledgeSchemaV1, KnowledgeScopeV1};
 use crate::site_scope::TopicContextIdentity;
