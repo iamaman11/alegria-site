@@ -424,6 +424,7 @@ fn topic_planning_uses_the_same_operations_without_visa_identity() {
     })
     .unwrap();
     assert_eq!(tree.page_nodes.len(), 3);
+    assert_eq!(tree.keyword_clusters.len(), 2);
     assert!(tree.page_nodes.iter().all(|page| {
         page.scope_signature == signature
             && page
@@ -452,6 +453,7 @@ fn topic_planning_uses_the_same_operations_without_visa_identity() {
             current: planning_contracts::SiteSnapshotV1 {
                 scope,
                 tree: IaBuildOutputV1 {
+                    keyword_clusters: Vec::new(),
                     page_nodes: Vec::new(),
                     page_blueprints: Vec::new(),
                     cannibalization_conflicts: Vec::new(),

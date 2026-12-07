@@ -1005,6 +1005,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
         include_str!("../../../../../db/migrations/20261207_0004_subject_context_ownership.sql"),
         include_str!("../../../../../db/migrations/20261207_0005_site_scope_subject_identity.sql"),
+        include_str!("../../../../../db/migrations/20261207_0006_keyword_cluster_identity.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -1050,6 +1051,9 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
              pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[]) TO {writer},{foreign};
          GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
          GRANT SELECT ON site.site_scopes,site.keyword_clusters,site.cms_pages TO {writer};
+         GRANT INSERT ON site.keyword_clusters TO {writer};
+         GRANT UPDATE(dominant_intent,reason_payload,reason_version,status,updated_at)
+             ON site.keyword_clusters TO {writer};
          GRANT INSERT(scope_signature,market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at)
              ON site.site_scopes TO {writer};
          GRANT UPDATE(market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at,updated_at)
@@ -1123,6 +1127,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         current: SiteSnapshotV1 {
             scope,
             tree: IaBuildOutputV1 {
+                keyword_clusters: Vec::new(),
                 page_nodes: Vec::new(),
                 page_blueprints: Vec::new(),
                 cannibalization_conflicts: Vec::new(),

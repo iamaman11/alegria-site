@@ -322,39 +322,7 @@ impl OwnerPureOperation for PrepareOpportunityInput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OpportunityKeywordClusterV1 {
-    pub cluster_key: String,
-    pub scope_signature: String,
-    pub seed_keyword: String,
-    pub dominant_intent: String,
-    pub status: String,
-    pub cluster_version: u32,
-    pub reason_code: String,
-    pub topic_keys: Vec<String>,
-    pub triple_refs: Vec<String>,
-    pub graph_confidence: f64,
-    pub support_refs: Vec<String>,
-}
-
-impl From<KeywordClusterState> for OpportunityKeywordClusterV1 {
-    fn from(cluster: KeywordClusterState) -> Self {
-        Self {
-            cluster_key: cluster.cluster_key,
-            scope_signature: cluster.scope_signature,
-            seed_keyword: cluster.seed_keyword,
-            dominant_intent: cluster.dominant_intent,
-            status: cluster.status,
-            cluster_version: cluster.cluster_version,
-            reason_code: cluster.reason_code,
-            topic_keys: cluster.topic_keys,
-            triple_refs: cluster.triple_refs,
-            graph_confidence: cluster.graph_confidence,
-            support_refs: cluster.support_refs,
-        }
-    }
-}
+pub use planning_contracts::OpportunityKeywordClusterV1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

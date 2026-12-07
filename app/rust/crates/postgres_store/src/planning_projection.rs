@@ -213,6 +213,87 @@ pub fn graph_reason_payload(
     })
 }
 
+/// Scope projections are derived from the validated subject, never from a cluster.
+pub struct KeywordClusterScopeFields<'a> {
+    pub market: &'a str,
+    pub locale: &'a str,
+    pub country_code: Option<&'a str>,
+    pub visa_type: Option<&'a str>,
+    pub applicant_profile: Option<&'a str>,
+}
+
+/// Single canonical keyword-cluster writer. A repeated key may update
+/// candidate evidence but cannot change its natural identity or scope.
+pub async fn persist_keyword_cluster_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: &str,
+    scope: &KeywordClusterScopeFields<'_>,
+    cluster: &planning_contracts::OpportunityKeywordClusterV1,
+) -> Result<Vec<OutboxEnvelope>, DomainError> {
+    if !cluster.valid_for(&cluster.scope_signature) || cluster.scope_signature.trim().is_empty() {
+        return Err(DomainError::ValidationFailure { message: "invalid keyword cluster".into() });
+    }
+    let updated = sqlx::query(
+        r#"
+        INSERT INTO site.keyword_clusters
+            (cluster_key, scope_signature, market, locale, country_code, visa_type,
+             applicant_profile, seed_keyword, dominant_intent, cluster_version,
+             derivation_version, status, reason_payload, reason_version)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'seo_cluster@1',$11,$12,'graph_planning@1')
+        ON CONFLICT (cluster_key) DO UPDATE
+        SET dominant_intent=EXCLUDED.dominant_intent,
+            reason_payload=EXCLUDED.reason_payload,reason_version=EXCLUDED.reason_version,
+            status=EXCLUDED.status,updated_at=now()
+        WHERE keyword_clusters.scope_signature=EXCLUDED.scope_signature
+          AND keyword_clusters.seed_keyword=EXCLUDED.seed_keyword
+          AND keyword_clusters.cluster_version=EXCLUDED.cluster_version
+          AND keyword_clusters.market=EXCLUDED.market AND keyword_clusters.locale=EXCLUDED.locale
+          AND keyword_clusters.country_code IS NOT DISTINCT FROM EXCLUDED.country_code
+          AND keyword_clusters.visa_type IS NOT DISTINCT FROM EXCLUDED.visa_type
+          AND keyword_clusters.applicant_profile IS NOT DISTINCT FROM EXCLUDED.applicant_profile
+        "#,
+    )
+    .bind(&cluster.cluster_key)
+    .bind(&cluster.scope_signature)
+    .bind(scope.market)
+    .bind(scope.locale)
+    .bind(scope.country_code)
+    .bind(scope.visa_type)
+    .bind(scope.applicant_profile)
+    .bind(&cluster.seed_keyword)
+    .bind(&cluster.dominant_intent)
+    .bind(cluster.cluster_version as i32)
+    .bind(&cluster.status)
+    .bind(sqlx::types::Json(graph_reason_payload(
+        &cluster.reason_code, &cluster.topic_keys, &cluster.triple_refs,
+        &cluster.support_refs, cluster.graph_confidence,
+    )))
+    .execute(&mut **tx).await.map_err(crate::sqlx_error::classify_sqlx)?;
+    if updated.rows_affected() != 1 {
+        return Err(DomainError::ValidationFailure {
+            message: "keyword cluster identity collision".into(),
+        });
+    }
+    Ok(vec![
+        seo_graph_projection_event_with_revision(
+            "keyword_cluster", &cluster.cluster_key, &cluster.scope_signature,
+            &format!("{}|{}|{}|{}", cluster.seed_keyword, cluster.dominant_intent,
+                cluster.status, cluster.cluster_version),
+        ),
+        seo_qdrant_projection_event(
+            run_id, "seo_keyword_clusters_4", "keyword_cluster", &cluster.cluster_key,
+            &cluster.scope_signature,
+            &format!("{} {} {} {}", cluster.seed_keyword, cluster.dominant_intent,
+                cluster.status, cluster.cluster_key),
+            HashMap::from([
+                ("seed_keyword".into(),cluster.seed_keyword.clone()),
+                ("dominant_intent".into(),cluster.dominant_intent.clone()),
+                ("status".into(),cluster.status.clone()),
+            ]),
+        ),
+    ])
+}
+
 #[cfg(test)]
 mod qdrant_projection_identity_tests {
     use super::*;

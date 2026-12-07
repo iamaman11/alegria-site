@@ -30,6 +30,7 @@ mod tests {
             current: SiteSnapshotV1 {
                 scope,
                 tree: IaBuildOutputV1 {
+                    keyword_clusters: Vec::new(),
                     page_nodes: Vec::new(),
                     page_blueprints: Vec::new(),
                     cannibalization_conflicts: Vec::new(),

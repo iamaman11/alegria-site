@@ -152,6 +152,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         current: SiteSnapshotV1 {
             scope: ia_request.scope,
             tree: IaBuildOutputV1 {
+                keyword_clusters: Vec::new(),
                 page_nodes: Vec::new(), page_blueprints: Vec::new(), cannibalization_conflicts: Vec::new(),
             },
             links: LinkPlanOutputV1 { links: Vec::new() },

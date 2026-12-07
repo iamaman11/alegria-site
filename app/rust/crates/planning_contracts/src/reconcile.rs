@@ -14,7 +14,7 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{IaBuildOutputV1, LinkPlanOutputV1, PlannedLinkV1, PlannedPageV1};
+use crate::{IaBuildOutputV1, LinkPlanOutputV1, OpportunityKeywordClusterV1, PlannedLinkV1, PlannedPageV1};
 
 pub use crate::{SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
 
@@ -76,6 +76,16 @@ fn identity(value: &str) -> bool {
 }
 
 fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcileFailureV1> {
+    let mut cluster_keys = BTreeSet::new();
+    let mut natural_keys = BTreeSet::new();
+    for cluster in &tree.keyword_clusters {
+        if !cluster.valid_for(scope)
+            || !cluster_keys.insert(cluster.cluster_key.as_str())
+            || !natural_keys.insert((cluster.seed_keyword.as_str(), cluster.cluster_version))
+        {
+            return Err(SiteReconcileFailureV1::InvalidTree);
+        }
+    }
     let mut keys = BTreeSet::new();
     let mut paths = BTreeSet::new();
     let mut blueprints = BTreeSet::new();
@@ -97,6 +107,8 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
             || !keys.insert(page.page_node_key.as_str())
             || !paths.insert(page.canonical_url_path.as_str())
             || (!page.blueprint_key.is_empty() && !blueprints.contains(page.blueprint_key.as_str()))
+            || (!page.keyword_cluster_key.is_empty()
+                && !cluster_keys.contains(page.keyword_cluster_key.as_str()))
             || !matches!(
                 page.lifecycle_state.as_str(),
                 "candidate"
@@ -244,6 +256,18 @@ impl OwnerPureOperation for ReconcileSite {
         validate_tree(&input.current.tree, &scope)?;
         validate_links(&input.links, &input.tree, &scope)?;
         validate_links(&input.current.links, &input.current.tree, &scope)?;
+        // Preserve the actual inventory; a missing desired cluster is not
+        // authority to delete it. Existing cluster identity cannot be rebound.
+        let mut clusters: BTreeMap<_, OpportunityKeywordClusterV1> = input
+            .current.tree.keyword_clusters.iter()
+            .map(|cluster| (cluster.cluster_key.clone(), cluster.clone()))
+            .collect();
+        for cluster in &input.tree.keyword_clusters {
+            if clusters.get(&cluster.cluster_key).is_some_and(|old| !old.same_identity(cluster)) {
+                return Err(F::InvalidTree);
+            }
+            clusters.insert(cluster.cluster_key.clone(), cluster.clone());
+        }
         let prior: BTreeMap<_, _> = input
             .current
             .tree
@@ -325,6 +349,7 @@ impl OwnerPureOperation for ReconcileSite {
         )
         .map_err(|_| F::ReconcileRejected)?;
         let tree = IaBuildOutputV1 {
+            keyword_clusters: clusters.into_values().collect(),
             page_nodes: result
                 .page_nodes
                 .into_iter()
@@ -400,6 +425,7 @@ fn normalized_snapshot(
         .scope
         .normalized()
         .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
+    snapshot.tree.keyword_clusters.sort_by(|a, b| a.cluster_key.cmp(&b.cluster_key));
     snapshot
         .tree
         .page_nodes

@@ -80,15 +80,15 @@ impl OwnerPureOperation for BuildInformationArchitecture {
             return Err(PlanningFailureV1::InvalidBudget);
         }
         let mut keys = BTreeSet::new();
+        let mut natural_keys = BTreeSet::new();
         let mut clusters = Vec::new();
         for cluster in &input.keyword_clusters {
             if cluster.scope_signature != signature {
                 return Err(PlanningFailureV1::InvalidScope);
             }
-            if cluster.cluster_key.trim().is_empty()
-                || cluster.seed_keyword.trim().is_empty()
-                || !(0.0..=1.0).contains(&cluster.graph_confidence)
+            if !cluster.valid_for(&signature)
                 || !keys.insert(cluster.cluster_key.as_str())
+                || !natural_keys.insert((cluster.seed_keyword.as_str(), cluster.cluster_version))
             {
                 return Err(PlanningFailureV1::InvalidCluster);
             }
@@ -119,7 +119,10 @@ impl OwnerPureOperation for BuildInformationArchitecture {
             }
         }
         .map_err(|_| PlanningFailureV1::InvalidScope)?;
+        let mut keyword_clusters = input.keyword_clusters.clone();
+        keyword_clusters.sort_by(|a, b| a.cluster_key.cmp(&b.cluster_key));
         Ok(IaBuildOutputV1 {
+            keyword_clusters,
             page_nodes: output
                 .page_nodes
                 .into_iter()

@@ -41,6 +41,18 @@ async fn load_site_plan_snapshot_in_tx(
                     'country_code',s.country_code,'visa_type',s.visa_type,
                     'applicant_profile',s.applicant_profile) END,
                 'tree',jsonb_build_object(
+                    'keyword_clusters',COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'cluster_key',k.cluster_key,'scope_signature',k.scope_signature,
+                            'seed_keyword',k.seed_keyword,'dominant_intent',k.dominant_intent,
+                            'status',k.status,'cluster_version',k.cluster_version,
+                            'reason_code',COALESCE(k.reason_payload->>'reason_code',''),
+                            'topic_keys',COALESCE(k.reason_payload->'topic_keys','[]'::jsonb),
+                            'triple_refs',COALESCE(k.reason_payload->'triple_refs','[]'::jsonb),
+                            'graph_confidence',COALESCE(k.reason_payload->'graph_confidence','0'::jsonb),
+                            'support_refs',COALESCE(k.reason_payload->'support_refs','[]'::jsonb)
+                        ) ORDER BY k.cluster_key) FROM site.keyword_clusters k
+                        WHERE k.scope_signature=s.scope_signature),'[]'::jsonb),
                     'page_nodes',COALESCE((
                         SELECT jsonb_agg(jsonb_build_object(
                             'page_node_key',p.page_node_key,'scope_signature',p.scope_signature,
@@ -305,6 +317,27 @@ pub async fn commit_site_plan_typed(
     }
     let current = load_site_plan_snapshot_in_tx(&mut tx, &signature).await?;
     let mut prepared = prepare_site_plan_write(&changes, &current)?;
+    // Persist only explicitly desired cluster rows. The current snapshot is
+    // authoritative for existing rows; no hidden scope or unapproved data.
+    let fields = match &scope {
+        planning_contracts::PlanningScopeV1::Visa(value) => crate::planning_projection::KeywordClusterScopeFields {
+            market: &value.market, locale: &value.locale, country_code: Some(&value.country_code),
+            visa_type: Some(&value.visa_type), applicant_profile: Some(&value.applicant_profile),
+        },
+        planning_contracts::PlanningScopeV1::Topic(value) => crate::planning_projection::KeywordClusterScopeFields {
+            market: &value.market, locale: &value.locale, country_code: None,
+            visa_type: None, applicant_profile: None,
+        },
+    };
+    let mut events = Vec::new();
+    for cluster in &changes.source.tree.keyword_clusters {
+        events.extend(crate::planning_projection::persist_keyword_cluster_in_tx(
+            &mut tx, &run_id.to_string(), &fields, cluster,
+        ).await?);
+    }
+    crate::planning_projection::emit_projection_events_for_run_in_tx(
+        &mut tx, &run_id.to_string(), events,
+    ).await?;
     let shared = check_site_plan_write_identities_in_tx(&mut tx, &signature, &changes).await?;
     prepared
         .ia

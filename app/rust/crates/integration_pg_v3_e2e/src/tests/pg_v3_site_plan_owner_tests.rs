@@ -146,6 +146,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
              TO {reader},{foreign_reader};
          GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
          GRANT SELECT ON site.site_scopes,site.keyword_clusters,site.cms_pages TO {writer};
+         GRANT INSERT ON site.keyword_clusters TO {writer};
+         GRANT UPDATE(dominant_intent,reason_payload,reason_version,status,updated_at)
+             ON site.keyword_clusters TO {writer};
          GRANT INSERT(scope_signature,market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at)
              ON site.site_scopes TO {writer};
          GRANT UPDATE(market,locale,country_code,visa_type,applicant_profile,page_count,status,last_reconciled_at,updated_at)
@@ -301,6 +304,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     .execute(&pg.pool)
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261207_0006_keyword_cluster_identity.sql"
+    ))
+    .execute(&pg.pool)
+    .await
+    .unwrap();
     let topic_scope = PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
         market: "furniture".into(),
         locale: "en-gb".into(),
@@ -400,6 +409,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         breadcrumb_policy:"path_segments".into(),canonical_url_family:family.into(),
     };
     let tree=IaBuildOutputV1 {
+        keyword_clusters: Vec::new(),
         page_nodes:vec![
             page("ci-country","spain","/ru/visas/spain/","country_hub_page","",2,"visa_country_silo"),
             page("ci-visa","tourist","/ru/visas/spain/tourist/","hub_page","ci-country",3,"visa_type_silo"),
@@ -409,6 +419,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let changes=ReconcileSite::evaluate(&SiteReconcileInputV1 {
         tree,links:LinkPlanOutputV1 {links:Vec::new()},
         current:SiteSnapshotV1 {scope,tree:IaBuildOutputV1 {
+            keyword_clusters: Vec::new(),
             page_nodes:Vec::new(),page_blueprints:Vec::new(),cannibalization_conflicts:Vec::new(),
         },links:LinkPlanOutputV1 {links:Vec::new()},published_page_keys:Vec::new()},
     }).unwrap();
@@ -430,10 +441,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         hierarchy_depth:depth,menu_group:"topic:warranty".into(),
         breadcrumb_policy:"path_segments".into(),canonical_url_family:family.into(),
     }).collect();
+    topic_tree.keyword_clusters = vec![planning_contracts::OpportunityKeywordClusterV1 {
+        cluster_key: "ci-topic-warranty-care".into(),
+        scope_signature: topic_signature.clone(),
+        seed_keyword: "furniture care".into(),
+        dominant_intent: "informational".into(),
+        status: "candidate".into(),
+        cluster_version: 1,
+        reason_code: "ci_supplied_candidate".into(),
+        topic_keys: vec!["care".into()],
+        triple_refs: Vec::new(),
+        graph_confidence: 0.6,
+        support_refs: Vec::new(),
+    }];
+    topic_tree.page_nodes[1].keyword_cluster_key = "ci-topic-warranty-care".into();
     let topic_changes = ReconcileSite::evaluate(&SiteReconcileInputV1 {
         tree: topic_tree, links: LinkPlanOutputV1 { links: Vec::new() },
         current: SiteSnapshotV1 {
             scope: topic_scope, tree: IaBuildOutputV1 {
+                keyword_clusters: Vec::new(),
                 page_nodes: Vec::new(), page_blueprints: Vec::new(),
                 cannibalization_conflicts: Vec::new(),
             },
@@ -695,6 +721,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE scope_signature=$1)")
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(topic_counts,(2,2,1));
+    let cluster:(String,String,Option<String>,String)=sqlx::query_as(
+        "SELECT k.scope_signature,k.seed_keyword,k.visa_type,p.keyword_cluster_key
+         FROM site.keyword_clusters k JOIN site.page_nodes p ON p.keyword_cluster_key=k.cluster_key
+         WHERE k.cluster_key='ci-topic-warranty-care'")
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(cluster,(topic_signature.clone(),"furniture care".into(),None,"ci-topic-warranty-care".into()));
+    assert_eq!(sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM site.keyword_clusters WHERE scope_signature=$1")
+        .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap(),1);
     let topic_identity:(String,String,String,Option<String>,i32)=sqlx::query_as(
         "SELECT subject_kind,site_key,topic_key,country_code,page_count FROM site.site_scopes WHERE scope_signature=$1")
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();

@@ -11,7 +11,7 @@ pub mod site_state;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use contracts::generated::alegria::temporal::v1::{PageNodeState, SeoScopePayload};
+use contracts::generated::alegria::temporal::v1::{KeywordClusterState, PageNodeState, SeoScopePayload};
 use operation_protocol::{
     ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
 };
@@ -137,7 +137,66 @@ pub struct PlanningConflictV1 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct OpportunityKeywordClusterV1 {
+    pub cluster_key: String,
+    pub scope_signature: String,
+    pub seed_keyword: String,
+    pub dominant_intent: String,
+    pub status: String,
+    pub cluster_version: u32,
+    pub reason_code: String,
+    pub topic_keys: Vec<String>,
+    pub triple_refs: Vec<String>,
+    pub graph_confidence: f64,
+    pub support_refs: Vec<String>,
+}
+
+impl From<KeywordClusterState> for OpportunityKeywordClusterV1 {
+    fn from(cluster: KeywordClusterState) -> Self {
+        Self {
+            cluster_key: cluster.cluster_key,
+            scope_signature: cluster.scope_signature,
+            seed_keyword: cluster.seed_keyword,
+            dominant_intent: cluster.dominant_intent,
+            status: cluster.status,
+            cluster_version: cluster.cluster_version,
+            reason_code: cluster.reason_code,
+            topic_keys: cluster.topic_keys,
+            triple_refs: cluster.triple_refs,
+            graph_confidence: cluster.graph_confidence,
+            support_refs: cluster.support_refs,
+        }
+    }
+}
+
+impl OpportunityKeywordClusterV1 {
+    pub fn valid_for(&self, scope: &str) -> bool {
+        let identity = |value: &str| {
+            !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+        };
+        self.scope_signature == scope
+            && identity(&self.cluster_key)
+            && identity(&self.seed_keyword)
+            && identity(&self.dominant_intent)
+            && (1..=i32::MAX as u32).contains(&self.cluster_version)
+            && (0.0..=1.0).contains(&self.graph_confidence)
+            && matches!(self.status.as_str(), "candidate" | "accepted" | "rejected" | "deprecated")
+    }
+
+    pub fn same_identity(&self, other: &Self) -> bool {
+        self.cluster_key == other.cluster_key
+            && self.scope_signature == other.scope_signature
+            && self.seed_keyword == other.seed_keyword
+            && self.cluster_version == other.cluster_version
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IaBuildOutputV1 {
+    /// Explicit candidate inventory. An authored tree can have no search demand.
+    #[serde(default)]
+    pub keyword_clusters: Vec<OpportunityKeywordClusterV1>,
     pub page_nodes: Vec<PlannedPageV1>,
     pub page_blueprints: Vec<PlannedBlueprintV1>,
     pub cannibalization_conflicts: Vec<PlanningConflictV1>,

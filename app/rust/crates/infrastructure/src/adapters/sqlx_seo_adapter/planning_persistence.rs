@@ -384,19 +384,15 @@ pub async fn persist_opportunity_build_output_in_tx(
         let existing: Vec<String> = sqlx::query_scalar(
             r#"
             SELECT cluster_key FROM site.keyword_clusters
-            WHERE market = $1 AND locale = $2
-              AND country_code IS NOT DISTINCT FROM $3
-              AND visa_type IS NOT DISTINCT FROM $4
-              AND applicant_profile IS NOT DISTINCT FROM $5
-              AND seed_keyword = $6 AND cluster_version = $7
+            WHERE scope_signature = $1 AND seed_keyword = $2 AND cluster_version = $3
             ORDER BY cluster_key LIMIT 2
             "#,
         )
-        .bind(&scope.market)
-        .bind(&scope.locale)
-        .bind(&scope.country_code)
-        .bind(&scope.visa_type)
-        .bind(&scope.applicant_profile)
+        .bind(if cluster.scope_signature.trim().is_empty() {
+            &scope.scope_signature
+        } else {
+            &cluster.scope_signature
+        })
         .bind(&cluster.seed_keyword)
         .bind(cluster.cluster_version as i32)
         .fetch_all(&mut **tx)
@@ -413,90 +409,21 @@ pub async fn persist_opportunity_build_output_in_tx(
     }
 
     let mut projection_events = Vec::new();
+    let fields = postgres_store::planning_projection::KeywordClusterScopeFields {
+        market: &scope.market,
+        locale: &scope.locale,
+        country_code: scope.country_code.as_deref(),
+        visa_type: scope.visa_type.as_deref(),
+        applicant_profile: scope.applicant_profile.as_deref(),
+    };
     for cluster in &canonical.keyword_clusters {
-        non_empty(&cluster.cluster_key, "cluster_key")?;
-        non_empty(&cluster.seed_keyword, "seed_keyword")?;
-        let cluster_scope = if cluster.scope_signature.trim().is_empty() {
-            &scope.scope_signature
-        } else {
-            &cluster.scope_signature
-        };
-        sqlx::query(
-            r#"
-            INSERT INTO site.keyword_clusters
-                (cluster_key, scope_signature, market, locale, country_code, visa_type,
-                 applicant_profile, seed_keyword, dominant_intent, cluster_version,
-                 derivation_version, status, reason_payload, reason_version)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'seo_cluster@1', $11, $12, 'graph_planning@1')
-            ON CONFLICT (cluster_key) DO UPDATE
-            SET scope_signature   = EXCLUDED.scope_signature,
-                market            = EXCLUDED.market,
-                locale            = EXCLUDED.locale,
-                country_code      = EXCLUDED.country_code,
-                visa_type         = EXCLUDED.visa_type,
-                applicant_profile = EXCLUDED.applicant_profile,
-                seed_keyword      = EXCLUDED.seed_keyword,
-                dominant_intent   = EXCLUDED.dominant_intent,
-                cluster_version   = EXCLUDED.cluster_version,
-                reason_payload    = EXCLUDED.reason_payload,
-                reason_version    = EXCLUDED.reason_version,
-                status            = EXCLUDED.status,
-                updated_at        = now()
-            "#,
-        )
-        .bind(&cluster.cluster_key)
-        .bind(cluster_scope)
-        .bind(&scope.market)
-        .bind(&scope.locale)
-        .bind(&scope.country_code)
-        .bind(&scope.visa_type)
-        .bind(&scope.applicant_profile)
-        .bind(&cluster.seed_keyword)
-        .bind(&cluster.dominant_intent)
-        .bind(cluster.cluster_version as i32)
-        .bind(&cluster.status)
-        .bind(Json(graph_reason_payload(
-            &cluster.reason_code,
-            &cluster.topic_keys,
-            &cluster.triple_refs,
-            &cluster.support_refs,
-            cluster.graph_confidence,
-        )))
-        .execute(&mut **tx)
-        .await
-        .map_err(classify_sqlx)?;
-
-        projection_events.push(seo_graph_projection_event_with_revision(
-            "keyword_cluster",
-            &cluster.cluster_key,
-            cluster_scope,
-            &format!(
-                "{}|{}|{}|{}",
-                cluster.seed_keyword,
-                cluster.dominant_intent,
-                cluster.status,
-                cluster.cluster_version
-            ),
-        ));
-        projection_events.push(seo_qdrant_projection_event(
-            &input.run_id,
-            "seo_keyword_clusters_4",
-            "keyword_cluster",
-            &cluster.cluster_key,
-            cluster_scope,
-            &format!(
-                "{} {} {} {}",
-                cluster.seed_keyword, cluster.dominant_intent, cluster.status, cluster.cluster_key
-            ),
-            HashMap::from([
-                ("seed_keyword".to_string(), cluster.seed_keyword.clone()),
-                (
-                    "dominant_intent".to_string(),
-                    cluster.dominant_intent.clone(),
-                ),
-                ("status".to_string(), cluster.status.clone()),
-            ]),
-        ));
+        let mut cluster = seo_steps::owner_pure_operations::OpportunityKeywordClusterV1::from(cluster.clone());
+        if cluster.scope_signature.trim().is_empty() {
+            cluster.scope_signature = scope.scope_signature.clone();
+        }
+        projection_events.extend(postgres_store::planning_projection::persist_keyword_cluster_in_tx(
+            tx, &input.run_id, &fields, &cluster,
+        ).await?);
     }
 
     for pattern in &input.serp_patterns {
