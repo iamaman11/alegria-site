@@ -110,14 +110,17 @@ impl Reply {
     fn application(command: &SignedNativeMcpCommandV1, error: PureApplicationError) -> Self {
         use PureApplicationError::*;
         let status = match &error {
-            StartOutcomeUnknown(_) | MissingServerRunId | PolicyAlreadyRecorded
+            StartOutcomeUnknown(_)
+            | MissingServerRunId
+            | PolicyAlreadyRecorded
             | PolicyOutcomeUnknown => Status::StartOutcomeUnknown,
             InvalidRequestId | SingleCompile(_) | RecipeCompile(_) | InvalidRunComparison
             | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => Status::Invalid,
             InvalidTenant
             | CatalogUnavailable(_)
             | InvalidTemporalConfig(_)
-            | TemporalConnection(_) | PolicyUnavailable => Status::NotReady,
+            | TemporalConnection(_)
+            | PolicyUnavailable => Status::NotReady,
             _ => Status::Unavailable,
         };
         Self {
@@ -308,20 +311,27 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
             };
             match command.action {
                 GetRun => {
-                    match pure_application::observe(client, &config, &request_id, &tenant, policy).await {
+                    match pure_application::observe(client, &config, &request_id, &tenant, policy)
+                        .await
+                    {
                         Ok(result) => Reply::result(command, Status::Observed, result),
                         Err(error) => Reply::application(command, error),
                     }
                 }
                 CancelRun => {
-                    match pure_application::cancel(client, &config, &request_id, &tenant, policy).await {
+                    match pure_application::cancel(client, &config, &request_id, &tenant, policy)
+                        .await
+                    {
                         Ok(result) => Reply::result(command, Status::CancelRequested, result),
                         Err(error) => Reply::application(command, error),
                     }
                 }
                 CompareRuns => {
                     let (first, second) = comparison.expect("checked comparison");
-                    match pure_application::compare(client, &config, &first, &second, &tenant, policy).await
+                    match pure_application::compare(
+                        client, &config, &first, &second, &tenant, policy,
+                    )
+                    .await
                     {
                         Ok(result) => Reply::result(command, Status::Available, result),
                         Err(error) => Reply::application(command, error),

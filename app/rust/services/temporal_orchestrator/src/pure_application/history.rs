@@ -429,7 +429,12 @@ pub(crate) async fn observe(
         else {
             anyhow::bail!("native parent Start History missing");
         };
-        let bytes = &start.input.as_ref().context("missing Start input")?.payloads[0].data;
+        let bytes = &start
+            .input
+            .as_ref()
+            .context("missing Start input")?
+            .payloads[0]
+            .data;
         policy
             .ok_or(PureApplicationError::PolicyUnavailable)?
             .verify_start(request_id, bytes)

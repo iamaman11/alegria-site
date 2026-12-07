@@ -490,8 +490,10 @@ pub(super) enum PureApplicationError {
     PolicyUnavailable,
     #[error("installed effect policy denied this operation or request identity")]
     PolicyDenied,
+    #[cfg_attr(not(feature = "native-policy"), allow(dead_code))]
     #[error("effect request already recorded; inspect original run before retry")]
     PolicyAlreadyRecorded,
+    #[cfg_attr(not(feature = "native-policy"), allow(dead_code))]
     #[error("policy recording outcome unknown; inspect original run before retry")]
     PolicyOutcomeUnknown,
     #[error("Temporal Start outcome unknown; inspect the original History before retrying")]

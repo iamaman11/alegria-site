@@ -27,7 +27,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   const resultOutput = z.strictObject({ schema_revision: z.literal(1), result: nativeResponseSchema });
 
   server.registerTool("site_architect_list_operations", {
-    description: "List versioned operations from the installed catalog, with structural contract/readiness evidence only. Effects may be discoverable but not runnable by the pure path.",
+    description: "List versioned operations from the installed catalog, with structural contract/readiness evidence only. Execution uses installed contracts and, for migrated effects, the installed policy; catalog discovery itself grants nothing.",
     inputSchema: nativePayloadSchemas.list_operations, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async () => invoke("list_operations", newReadId(), {}));
@@ -49,13 +49,13 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     mode === undefined ? { steps } : { steps, mode }));
 
   server.registerTool("site_architect_execute", {
-    description: "Asynchronously start one installed pure operation through Temporal; returns a stable request UUID and Start outcome, never waits for the owner result. Reconcile uncertain outcomes with get_run; do not retry Start blindly.",
+    description: "Asynchronously start one installed operation through Temporal. Pure operations need no policy call; migrated effects use the installed policy automatically. Returns a stable request UUID and Start outcome without waiting for the owner result. Reconcile uncertain outcomes with get_run; do not retry Start blindly.",
     inputSchema: nativePayloadSchemas.execute.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
   }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));
 
   server.registerTool("site_architect_execute_dag", {
-    description: "Asynchronously start a strict 1-64-node pure Temporal DAG with typed Produced port links, returning an immutable request UUID. Requires installed zero-effect owners; no SQL approval or grant.",
+    description: "Asynchronously start a strict 1-64-node Temporal DAG with typed Produced port links, returning an immutable request UUID. Installed policy is applied automatically for supported effects; no manual approval or grant. Owner-specific port availability is described by the installed contracts.",
     inputSchema: nativePayloadSchemas.execute_dag.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
   }, async ({ request_id, steps }) => invoke("execute_dag", request_id, { steps }));

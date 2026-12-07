@@ -76,7 +76,10 @@ impl NativePolicy {
         }
     }
 
-    pub(super) async fn authorize(&self, run: &OperationDagRunV6) -> Result<(), PureApplicationError> {
+    pub(super) async fn authorize(
+        &self,
+        run: &OperationDagRunV6,
+    ) -> Result<(), PureApplicationError> {
         #[cfg(not(feature = "native-policy"))]
         {
             let _ = run;
@@ -87,27 +90,28 @@ impl NativePolicy {
             let run_id = uuid::Uuid::parse_str(&run.plan.scope.run_id)
                 .map_err(|_| PureApplicationError::InvalidRequestId)?;
             let bytes = serde_json::to_vec(run).map_err(|_| PureApplicationError::PolicyDenied)?;
-            let admitted: bool =
-                sqlx::query_scalar("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                    .bind(run_id)
-                    .bind(&self.context)
-                    .bind(&self.principal)
-                    .bind(bytes)
-                    .fetch_one(&self.pool)
-                    .await
-                    .map_err(|error| {
-                        if matches!(
-                            error
-                                .as_database_error()
-                                .and_then(|db| db.code())
-                                .as_deref(),
-                            Some("AV001" | "42501")
-                        ) {
-                            PureApplicationError::PolicyDenied
-                        } else {
-                            PureApplicationError::PolicyOutcomeUnknown
-                        }
-                    })?;
+            let admitted: bool = sqlx::query_scalar(
+                "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)",
+            )
+            .bind(run_id)
+            .bind(&self.context)
+            .bind(&self.principal)
+            .bind(bytes)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| {
+                if matches!(
+                    error
+                        .as_database_error()
+                        .and_then(|db| db.code())
+                        .as_deref(),
+                    Some("AV001" | "42501")
+                ) {
+                    PureApplicationError::PolicyDenied
+                } else {
+                    PureApplicationError::PolicyOutcomeUnknown
+                }
+            })?;
             if !admitted {
                 return Err(PureApplicationError::PolicyAlreadyRecorded);
             }
@@ -129,15 +133,16 @@ impl NativePolicy {
         {
             let run_id = uuid::Uuid::parse_str(request_id)
                 .map_err(|_| PureApplicationError::InvalidRequestId)?;
-            let verified: bool =
-                sqlx::query_scalar("SELECT pipeline.verify_site_architect_local_start_v1($1,$2,$3,$4)")
-                    .bind(run_id)
-                    .bind(&self.context)
-                    .bind(&self.principal)
-                    .bind(bytes)
-                    .fetch_one(&self.pool)
-                    .await
-                    .map_err(|_| PureApplicationError::PolicyUnavailable)?;
+            let verified: bool = sqlx::query_scalar(
+                "SELECT pipeline.verify_site_architect_local_start_v1($1,$2,$3,$4)",
+            )
+            .bind(run_id)
+            .bind(&self.context)
+            .bind(&self.principal)
+            .bind(bytes)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| PureApplicationError::PolicyUnavailable)?;
             if !verified {
                 return Err(PureApplicationError::PolicyDenied);
             }

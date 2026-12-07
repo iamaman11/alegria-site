@@ -331,16 +331,15 @@ pub(super) async fn read_run_from_env() -> Result<()> {
         .connect()
         .await
         .map_err(report_application_error)?;
-    let observation =
-        pure_application::observe(
-            client,
-            &context.temporal,
-            &request_id,
-            &context.tenant,
-            context.policy.as_ref(),
-        )
-            .await
-            .map_err(report_application_error)?;
+    let observation = pure_application::observe(
+        client,
+        &context.temporal,
+        &request_id,
+        &context.tenant,
+        context.policy.as_ref(),
+    )
+    .await
+    .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&observation)?);
     Ok(())
 }
@@ -356,16 +355,15 @@ pub(super) async fn cancel_run_from_env() -> Result<()> {
         .connect()
         .await
         .map_err(report_application_error)?;
-    let cancellation =
-        pure_application::cancel(
-            client,
-            &context.temporal,
-            &request_id,
-            &context.tenant,
-            context.policy.as_ref(),
-        )
-            .await
-            .map_err(report_application_error)?;
+    let cancellation = pure_application::cancel(
+        client,
+        &context.temporal,
+        &request_id,
+        &context.tenant,
+        context.policy.as_ref(),
+    )
+    .await
+    .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&cancellation)?);
     Ok(())
 }
@@ -389,16 +387,16 @@ pub(super) async fn compare_runs_from_stdin() -> Result<()> {
         .connect()
         .await
         .map_err(report_application_error)?;
-    let comparison =
-        pure_application::compare(
-            client,
-            &context.temporal,
-            &first, &second,
-            &context.tenant,
-            context.policy.as_ref(),
-        )
-            .await
-            .map_err(report_application_error)?;
+    let comparison = pure_application::compare(
+        client,
+        &context.temporal,
+        &first,
+        &second,
+        &context.tenant,
+        context.policy.as_ref(),
+    )
+    .await
+    .map_err(report_application_error)?;
     println!("{}", serde_json::to_string(&comparison)?);
     Ok(())
 }
