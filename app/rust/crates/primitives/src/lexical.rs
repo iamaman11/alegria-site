@@ -29,7 +29,7 @@ impl LexicalText {
     /// Callers own the vocabulary and its language limitations.
     pub fn has_prefix(&self, prefix: &str) -> bool {
         let prefix = prefix.to_lowercase().replace('ё', "е");
-        !prefix.is_empty() && self.tokens.iter().any(|token| token.starts_with(&prefix))
+        !prefix.is_empty() && self.tokens.iter().any(|token| token.starts_with(prefix.as_str()))
     }
 
     /// The complete text is the label (allowing separators and case variants).
