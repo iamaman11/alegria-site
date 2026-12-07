@@ -104,3 +104,32 @@
 - Последующая предметная проверка: разграничить dense/rerank score и heuristic confidence; проверить точное значение и актуальность scope, причины исключённых knowledge rows, stop reason crawl и качество полученного HTML. Не заменять реальные provider observations синтетическими PASS.
 
 Итого первичный разбор 38/76 операций. Не утверждать полный аудит вложенных алгоритмов или внешних эффектов; остаются 38 операций и ранее найденные ограничения.
+
+## Четвёртый предметный срез: Editorial, CMS, Publishing
+
+Первичный разбор 16 дополнительных публичных операций. Разные уровни результата нельзя подменять друг другом: план материала, черновик, проверенная структура, решение редактора, актуальный CMS approval, артефакт, разрешение на delivery, подтверждённое публичное состояние. Ни один промежуточный успех не равен публикации.
+
+| Операция | Фактический алгоритм, ответственность и пределы |
+| --- | --- |
+| `editorial.draft.assemble@1` | `editorial_core/owner_pure_operations.rs::AssembleEditorialDraft`: проверяет brief/roles/links/support IDs, исключает неактуальную и нерелевантную support, строит planned blocks и missing required roles. Это план, не готовая статья; CallerSupplied, не аутентификация источников. |
+| `editorial.draft.normalize@1` | `NormalizeEditorialDraft`: нормализует переносы, block type по role, проверяет однозначность roles и совпадение section/block/body, BLAKE3 тела. Не дополняет факты и не меняет цитаты. Body hash не равен full-revision identity. |
+| `editorial.draft.generate@1` | `temporal_editorial_provider/src/main.rs` → `editorial_core/generation.rs`: exact prompt, source snapshot, model/quote, one-use SQL permit, OpenAI transport, typed response renderer, проверка billable usage и receipts. Не гарантия достоверного текста. Не повторяет неоднозначный send. |
+| `editorial.draft.submit_manual@1` | `temporal_pg_effects/manual_editorial_owner.rs`: проверяет History и issued task, восстанавливает canonical request, типизированно принимает manual response и сохраняет completion receipt через ограниченные SQL functions. Не вызывает LLM; ручной ответ не является approval. |
+| `cms.review.request@1` | `cms_review_contracts::prepare_review_candidate` и `temporal_pg_effects/cms_review_owner.rs`: повторная нормализация, условная пригодность, точная revision identity, current scoped data и SQL receipt. Не выдаёт одобрение. |
+| `cms.review.decision.check@1` | `CheckCmsReviewDecision`: совпадение request/candidate, допустимые identity/role/source/reason, проверка human-review policy. Pure, не аутентифицирует actor и не меняет БД. |
+| `cms.review.decision.commit@1` | `cms_review_owner.rs`: реальная History и отдельная SQL authority; проверяет request/current revision и actor authorization, durable decision receipt. Может отозвать approval; проверенная DTO не является полномочием. |
+| `cms.approved_revision.select@1` | `validate_selection` + тот же PG owner: exact full revision hash, approved decision, проверка latest stored decision и текущей пригодности. Не гарантирует неизменность approval в будущем. |
+| `publishing.render_candidate@1` | `temporal/src/publishing_owner.rs` → infrastructure `publishing_owner_adapter` → `native_publishing_executor` и static_site_builder_adapter: читает canonical approved revision и актуальный scope, строит файлы/pages/identity/hashes. Не upload. |
+| `publishing.artifact.materialize@1` | `materialize_current_native_candidate_in_tx`: заново получает CMS receipt и рендерит текущий candidate, проверяет полное равенство, immutable file write/readback. Подмена HTML не принимается даже с корректным digest; не activation. |
+| `publishing.preview.validate@1` | `seo_steps/publishing_operations.rs` и `seo_domain/render_preview.rs`: проверка artifact/hash, HTML markers, canonical, links, blockers, deterministic diagnostic codes. В этом срезе canonical и ссылки проверяются по DOM, а не наличию текста; остаётся условная статическая проверка, не browser/security certificate. |
+| `publishing.release.check@1` | `publishing_contracts::validate_release_check` + `execute_native_publishing_admission_in_tx` / `publication_release.rs`: связывает актуальную approval, candidate/materialization, preview, реальное immutable storage, записывает admission. Отдельная PG-owned очередь; не deployment. |
+| `publishing.release.deliver@1` | `publication_release.rs::deliver_native_publishing_release` через `NativeCloudflareStaticDelivery`: exact release, проверка допуска, journal, ограниченный upload-only deployment, delivery receipt. Не считать acknowledgement доказательством публичной страницы. |
+| `publishing.release.verify@1` | `verify_and_finalize_native_publishing_release`, `observe_live_release`: независимое публичное HTTPS readback всех ожидаемых файлов/байтов, HTTP status, hash и scoped finalization. Только подтверждённая доставка и readback допускают published state. |
+| `publishing.release.rollback@1` | `rollback_native_publishing_release`: явный санкционированный business effect с exact previous verified release, scope/identity, journal и независимым readback. Не скрытый автоматический retry/fallback, не механизм обновления приложения. |
+| `publishing.rebuild_impact.detect@1` | `DetectPublishingRebuildImpact`: пересечение changed dependency keys с предоставленной page lineage, trigger classification/priority, стабильный порядок. Не обнаруживает отсутствующие зависимости сам; CallerSupplied. |
+
+### Исправление проверяемого дефекта
+
+`ValidatePublishingPreview` раньше считал совпадение текста href или canonical достаточным. HTML comment или span с href могли имитировать реальные ссылки. Используется уже имеющийся scraper: единственный canonical link в head с точным href, реальные a/area в body, nav.breadcrumbs, JSON-LD script и DOM markers. Существующий render policy остаётся дополнительной проверкой; коды диагностики, DTO, contract и registry не расширены. Негативные тесты на comment, non-link href, duplicate canonical и commented H1. Это не полноценный HTML sanitizer, JS/browser audit или проверка содержания JSON-LD.
+
+Первичный разбор 54/76; остаются 22 операции (Truth writes 3, Planning 2, Design/Media/Quality 6, Google 7, Monitoring 4). Не считать первичное чтение окончательной проверкой всех внутренних алгоритмов.
