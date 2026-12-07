@@ -166,7 +166,7 @@ pub(crate) fn prepare_invocation(
     let contract = contract_for(&checked.operation)?;
     let bytes = invocation
         .single_external_payload(&contract, b"{}")
-        .map_err(|_| Failure::AdmissionDenied)?;
+        .map_err(|_| Failure::ReadDenied)?;
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,

@@ -780,17 +780,23 @@ mod produced_completion_tests {
         assert_eq!(result.outputs[&port].schema, schema);
         assert_eq!(result.outputs[&port].payload, payload);
         assert_eq!(result.outputs[&port].scope, checked.scope);
-        let receipt: serde_json::Value = serde_json::from_slice(&result.receipt_bytes).unwrap();
-        assert_eq!(
-            receipt,
-            serde_json::json!({
-                "schema_revision": 1,
-                "operation": checked.operation,
-                "dispatch_execution_key": checked.execution_key,
-                "plan_hash": checked.plan_hash,
-                "payload_hash": owner_content_hash(&payload),
-            })
-        );
+        // Independently pin the former receipt field order and wire types.
+        #[derive(Serialize)]
+        struct ExpectedReceipt<'a> {
+            schema_revision: u16,
+            operation: &'a OperationRef,
+            dispatch_execution_key: &'a str,
+            plan_hash: &'a str,
+            payload_hash: String,
+        }
+        let expected = ExpectedReceipt {
+            schema_revision: 1,
+            operation: &checked.operation,
+            dispatch_execution_key: &checked.execution_key,
+            plan_hash: checked.plan_hash.as_str(),
+            payload_hash: owner_content_hash(&payload),
+        };
+        assert_eq!(result.receipt_bytes, serde_json::to_vec(&expected).unwrap());
         let observed = OwnerResultV1::from_single_payload(
             checked,
             &catalog,
@@ -799,8 +805,24 @@ mod produced_completion_tests {
             Some("2026-12-08T00:00:00Z"),
         )
         .unwrap();
-        let receipt: serde_json::Value = serde_json::from_slice(&observed.receipt_bytes).unwrap();
-        assert_eq!(receipt["observed_at"], "2026-12-08T00:00:00Z");
+        #[derive(Serialize)]
+        struct ExpectedObservedReceipt<'a> {
+            schema_revision: u16,
+            operation: &'a OperationRef,
+            dispatch_execution_key: &'a str,
+            plan_hash: &'a str,
+            observed_at: &'a str,
+            payload_hash: String,
+        }
+        let expected = ExpectedObservedReceipt {
+            schema_revision: 1,
+            operation: &checked.operation,
+            dispatch_execution_key: &checked.execution_key,
+            plan_hash: checked.plan_hash.as_str(),
+            observed_at: "2026-12-08T00:00:00Z",
+            payload_hash: owner_content_hash(&payload),
+        };
+        assert_eq!(observed.receipt_bytes, serde_json::to_vec(&expected).unwrap());
         let mut foreign = checked.clone();
         foreign.owner = "foreign".into();
         assert!(matches!(
