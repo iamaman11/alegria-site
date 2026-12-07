@@ -565,15 +565,15 @@ or staging mutation was performed in this source cut.
 
 ### Gate A — complete immutable native image inventory
 
-The accepted-main-only `site-architect-images` package now covers twelve
+The accepted-main-only `site-architect-images` package now covers thirteen
 separate exact-source executable images: PG, Orchestrator, Acquisition,
 Semantic, request issuer, source issuer, SEO Steps, Truth, DataForSEO,
-Web, Knowledge Vector and Editorial provider. Manifest revision 3 requires
-the entire ordered inventory, exact source SHA, twelve distinct immutable
+Web, Knowledge Vector, Editorial provider and Google (`gsc_sync`). Manifest revision 3 requires
+the entire ordered inventory, exact source SHA, thirteen distinct immutable
 image IDs, archive digest and both GitHub attestations. The old six-image
 manifest is not a complete release and the new importer rejects it. Existing
 installed images/containers are not removed or modified by this source cut.
-The six new images do not advertise unimplemented healthcheck capabilities.
+The expanded inventory does not advertise unimplemented healthcheck capabilities.
 Publishing continues to use the existing accepted-main `worker-image`
 package (`temporal_worker --publishing-owner`) with its real Cloudflare CLI,
 not a second Publishing implementation. Outbox remains separately packaged.
@@ -586,8 +586,8 @@ require physical acceptance. No image release or deployment is claimed.
 Use the existing native CLI `cli_tools site-architect catalog-assemble
 --source-sha <accepted-sha> --export-file <native-export.json> ...` with
 all native owner exports from the same accepted release. It derives the
-55 product operation references from the bundled matrix and requires the
-three existing internal owner routes separately (58 total). Duplicate,
+76 product operation references from the bundled matrix and requires the
+three existing internal owner routes separately (79 total). Duplicate,
 missing, foreign, schema-only, legacy and mismatched-build entries are
 rejected. The same V3 typed loader verifies contract/schema fingerprints,
 descriptors, routes and the existing catalog size limit. Output is sorted
@@ -604,9 +604,62 @@ The existing accepted-main `site-architect-images` dispatch now also invokes
 its existing canonical Worker package job, then verifies and loads that
 same-run attested archive for Publishing and CLI catalog export. No second
 Publishing runtime or compiler build is introduced. The release runs the
-21 native export commands in network-disabled read-only containers, including
-all three Semantic modes and ten PG subcommands. The native CLI assembles and
-audits the real 58-route candidate before the release can be uploaded. It
+24 native export commands in network-disabled read-only containers, including
+all three Semantic modes, twelve PG subcommands and the Google owner. The native CLI assembles and
+audits the real 79-route candidate before the release can be uploaded. It
 attests `trusted-owner-catalog.json` separately and preserves the audit report
 and exact byte count/hash. These are structural release evidence, not an
 installed or authorized runtime. The physical installation remains separate.
+
+### Current technical inventory — 2026-12-07
+
+Accepted source: [main 4d54a3b](https://github.com/iamaman11/alegria-site/commit/4d54a3b9fa40ecf55062d5b918c64646c43f7d28), including Monitoring #187.
+[CI #1443](https://github.com/iamaman11/alegria-site/actions/runs/47728763867) on the accepted PR head
+`38433cb4bb5bf0eaa4d5a75ad35b3f8e5675fb11` completed 48 successful / 15 skipped / 0 failed.
+Elapsed 470 seconds; 180-second CI objective is still open.
+
+Exact operation IDs in the source matrix and individual `CI_GATE_A_OPERATION`
+markers in the completed run were reconciled: **76/76 public IDs, zero missing
+and zero foreign** (excluding the internal SEO helper). This is evidence coverage,
+not the number of installed or live-accepted operations. The 37 public pure
+operations have independent positive result/child readback/both replay evidence
+and negative ValidateOnly evidence. Another 19 public operations have individual
+positive typed native results, including local PG, filesystem and offline browser
+fixtures. The remaining 20 have narrower evidence:
+
+| Operations | Verified CI scope | Still required |
+|---|---|---|
+| `web.public_page.fetch@1`, `web.site.crawl@1`, `monitoring.availability.observe@1` | ValidateOnly, refused unadmitted execution, replay; MON-01 SQL fixture permit/receipt | Positive real admitted public HTTPS execution and receipt |
+| `evidence.raw_source.register@1` | Forged capture refused, no receipt, replay | Independent valid capture registration and durable readback |
+| `knowledge.vector_candidates.search@1` | Admitted missing transport refusal, zero provider sends, replay | Approved real provider and Qdrant result |
+| `editorial.draft.generate@1` | Admitted missing transport refusal, SQL admission and response fixtures | Approved real model response and durable typed result |
+| `dataforseo.google_organic.search@1` | Stub fixture, restart, ambiguous POST and paid budget denial | Approved real provider response |
+| `dataforseo.keyword_ideas.discover@1`, `dataforseo.keyword_metrics.query@1` | Paid budget denial, native History and both replays, no provider call | Approved real provider responses |
+| `seo.serp_snapshot.persist@1` | SQL fixture receipt and forged/discovery denial, replay | Independent valid admitted discovery input and actual owner result |
+| `publishing.release.deliver@1`, `publishing.release.verify@1`, `publishing.release.rollback@1` | Typed refusal, local native SQL/files/loopback HTTP; delivery unavailable before external attempt | Authorized staging release lifecycle and independent owner receipts |
+| All seven `google.*@1` operations | Admitted credential-unavailable refusal, no send, both replays; typed provider response fixtures and SQL fence | Actual authorized Google API requests; sitemap submission is a separate mutation |
+
+Evidence jobs from CI #1443: [semantic](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558316),
+[truth](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558317),
+[acquisition](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558388),
+[SEO Steps](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558447),
+[PG sources](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334633395),
+[PG CMS/planning](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334633398),
+[PG editorial](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334633489),
+[PG app truth](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558147),
+[DataForSEO](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558383),
+[PG app delivery](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558208).
+
+The current Windows control/pilot helpers are not a full production installer
+for the expanded 13-image inventory. Image import and catalog assembly alone
+do not activate owners, provision their separate roles, grant approved effects
+or configure credentials. Before claiming install-ready, verify the existing
+release workflow, complete catalog artifact and least-privilege owner activation
+against the exact accepted build; use the existing native control mechanisms.
+Monitoring PG uses separate `PG_MONITORING_WRITER_DATABASE_URL_FILE` and
+`PG_MONITORING_READER_DATABASE_URL_FILE`; the Google owner requires its own
+credential configuration and role. Do not copy secrets into catalog, source or
+logs. No external effect or production deployment is authorized by this audit.
+Follow #150: complete the individual technical gaps, then installed individual
+acceptance 76/76, then arbitrary type-compatible composition. No new operations,
+workers, alternative executor or forced subject workflow.
