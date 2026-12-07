@@ -68,9 +68,9 @@ fn ambiguous_section(raw: &str) -> bool {
         ]
         .iter()
         .any(|marker| text.has(marker))
-        || clauses(raw).iter().any(|clause| {
-            clause.starts_with("for ") || clause.starts_with("для ")
-        })
+        || clauses(raw)
+            .iter()
+            .any(|clause| clause.starts_with("for ") || clause.starts_with("для "))
 }
 
 fn clauses(raw: &str) -> Vec<String> {
