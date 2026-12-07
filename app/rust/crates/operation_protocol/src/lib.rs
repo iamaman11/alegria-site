@@ -88,8 +88,8 @@ pub use owner_schema_v3::{
     MAX_OWNER_OPERATION_DESCRIPTORS_BYTES_V3, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 pub use owner_validation::{
-    owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationRequestV1,
-    OwnerValidationReportV1, OwnerValidationResultV1, OwnerValidationStepV1,
+    owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationReportV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, OwnerValidationStepV1,
     OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_PARENT_TYPE_V1,
     OWNER_VALIDATION_SCHEMA_REVISION_V1,
 };

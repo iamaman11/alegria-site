@@ -200,7 +200,11 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                 Validate | Execute | ExecuteDag => {
                     let recipe = command.action != Execute;
                     let mode = if command.action == Validate {
-                        match payload.as_object_mut().expect("checked object").remove("mode") {
+                        match payload
+                            .as_object_mut()
+                            .expect("checked object")
+                            .remove("mode")
+                        {
                             None => ValidationMode::Structure,
                             Some(value) => match serde_json::from_value::<ValidationMode>(value) {
                                 Ok(mode) => mode,

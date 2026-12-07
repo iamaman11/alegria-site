@@ -276,7 +276,6 @@ impl OwnerValidationResultV1 {
     }
 }
 
-
 /// A report contains only exact accepted validation decisions. Produced
 /// ports remain deferred until an actual upstream payload exists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

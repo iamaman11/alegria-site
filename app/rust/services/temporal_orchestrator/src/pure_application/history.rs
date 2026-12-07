@@ -118,13 +118,10 @@ fn decode_parent_start(
     };
     ensure!(
         started.event_id == 1
-            && start
-                .workflow_type
-                .as_ref()
-                .is_some_and(|kind| {
-                    kind.name == OPERATION_DAG_PARENT_TYPE_V2
-                        || kind.name == OWNER_VALIDATION_PARENT_TYPE_V1
-                })
+            && start.workflow_type.as_ref().is_some_and(|kind| {
+                kind.name == OPERATION_DAG_PARENT_TYPE_V2
+                    || kind.name == OWNER_VALIDATION_PARENT_TYPE_V1
+            })
             && start
                 .task_queue
                 .as_ref()
@@ -297,7 +294,10 @@ fn read_owner_validation_report(
         match &event.attributes {
             Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
                 ensure!(
-                    child.workflow_type.as_ref().is_some_and(|kind| kind.name == OWNER_VALIDATION_CHILD_TYPE_V1),
+                    child
+                        .workflow_type
+                        .as_ref()
+                        .is_some_and(|kind| kind.name == OWNER_VALIDATION_CHILD_TYPE_V1),
                     "validation-only History contains another Child type"
                 );
                 let request: OwnerValidationRequestV1 =
@@ -305,35 +305,52 @@ fn read_owner_validation_report(
                 request.verify_against_run(run)?;
                 ensure!(
                     &request.parent == parent
-                        && child.workflow_id == operation_protocol::owner_validation_child_workflow_id_v1(
-                            parent, &request.plan_hash, &request.instance
-                        )
+                        && child.workflow_id
+                            == operation_protocol::owner_validation_child_workflow_id_v1(
+                                parent,
+                                &request.plan_hash,
+                                &request.instance
+                            )
                         && run.pinned_routes.iter().any(|route| {
                             route.operation == request.operation
-                                && child.task_queue.as_ref().is_some_and(|queue| queue.name == route.task_queue)
+                                && child
+                                    .task_queue
+                                    .as_ref()
+                                    .is_some_and(|queue| queue.name == route.task_queue)
                         }),
                     "validation Child identity or queue differs from sealed plan"
                 );
                 ensure!(
-                    requests.insert(event.event_id, (child.workflow_id.clone(), request)).is_none(),
+                    requests
+                        .insert(event.event_id, (child.workflow_id.clone(), request))
+                        .is_none(),
                     "duplicate validation initiation"
                 );
             }
             Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(child)) => {
-                let (workflow_id, _) = requests.get(&child.initiated_event_id)
+                let (workflow_id, _) = requests
+                    .get(&child.initiated_event_id)
                     .context("unbound validation start")?;
-                let identity = child.workflow_execution.as_ref().context("missing validation execution")?;
+                let identity = child
+                    .workflow_execution
+                    .as_ref()
+                    .context("missing validation execution")?;
                 ensure!(
                     event.event_id > child.initiated_event_id
-                        && identity.workflow_id == *workflow_id && !identity.run_id.is_empty()
-                        && started.insert(child.initiated_event_id, (event.event_id, identity.clone())).is_none(),
+                        && identity.workflow_id == *workflow_id
+                        && !identity.run_id.is_empty()
+                        && started
+                            .insert(child.initiated_event_id, (event.event_id, identity.clone()))
+                            .is_none(),
                     "validation started identity mismatch"
                 );
             }
             Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(child)) => {
-                let (_, request) = requests.remove(&child.initiated_event_id)
+                let (_, request) = requests
+                    .remove(&child.initiated_event_id)
                     .context("unbound validation completion")?;
-                let (started_event, identity) = started.remove(&child.initiated_event_id)
+                let (started_event, identity) = started
+                    .remove(&child.initiated_event_id)
                     .context("validation completion without start")?;
                 ensure!(
                     child.started_event_id == started_event
@@ -348,9 +365,15 @@ fn read_owner_validation_report(
             _ => {}
         }
     }
-    ensure!(requests.is_empty() && started.is_empty(), "incomplete validation Child History");
+    ensure!(
+        requests.is_empty() && started.is_empty(),
+        "incomplete validation Child History"
+    );
     let reconstructed = OwnerValidationReportV1::from_observed(run, parent, &observations)?;
-    ensure!(reported == reconstructed, "validation report differs from actual Child History");
+    ensure!(
+        reported == reconstructed,
+        "validation report differs from actual Child History"
+    );
     Ok(reconstructed)
 }
 
@@ -408,10 +431,13 @@ pub(crate) async fn observe(
             children.execution_initiated == 0
                 && children.execution_started == 0
                 && events.iter().all(|event| match &event.attributes {
-                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
-                        child.workflow_type.as_ref().is_some_and(|kind| {
-                            kind.name == OWNER_VALIDATION_CHILD_TYPE_V1
-                        })
+                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
+                        child,
+                    )) => {
+                        child
+                            .workflow_type
+                            .as_ref()
+                            .is_some_and(|kind| kind.name == OWNER_VALIDATION_CHILD_TYPE_V1)
                     }
                     _ => true,
                 }),
@@ -465,7 +491,12 @@ pub(crate) async fn observe(
             workflow_id: workflow_id.clone(),
             run_id: server_run_id.clone(),
         };
-        Some(read_owner_validation_report(&run, &parent, &events, completed_payload)?)
+        Some(read_owner_validation_report(
+            &run,
+            &parent,
+            &events,
+            completed_payload,
+        )?)
     } else {
         None
     };
@@ -483,7 +514,11 @@ pub(crate) async fn observe(
         owner_receipt_independently_verified: false,
         receipt,
         owner_validation_report,
-        run_kind: if validation_only { "owner_validation" } else { "execution" },
+        run_kind: if validation_only {
+            "owner_validation"
+        } else {
+            "execution"
+        },
     })
 }
 

@@ -510,13 +510,18 @@ impl AlegriaOwnerValidationParentV1Workflow {
         if !run.plan.allowed_effects.is_empty()
             || run.plan.nodes.iter().any(|node| {
                 !node.permitted_effects.is_empty()
-                    || routes.catalog().contract(&node.operation).is_none_or(|contract| {
-                        contract.idempotency != operation_protocol::IdempotencyPolicy::Pure
-                            || !contract.effects.is_empty()
-                    })
+                    || routes
+                        .catalog()
+                        .contract(&node.operation)
+                        .is_none_or(|contract| {
+                            contract.idempotency != operation_protocol::IdempotencyPolicy::Pure
+                                || !contract.effects.is_empty()
+                        })
             })
         {
-            return Err(workflow_failure("validation-only parent requires pure contracts"));
+            return Err(workflow_failure(
+                "validation-only parent requires pure contracts",
+            ));
         }
         let parent = TemporalExecutionIdentityV4 {
             workflow_id: ctx.info().workflow_id().to_string(),

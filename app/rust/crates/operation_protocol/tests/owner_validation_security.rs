@@ -163,7 +163,6 @@ fn validation_child_identity_is_scoped_to_actual_temporal_parent_run() {
     );
 }
 
-
 #[test]
 fn validation_report_preserves_deferred_ports_and_rejects_partial_or_forged_decisions() {
     use operation_protocol::{
@@ -235,12 +234,9 @@ fn validation_report_preserves_deferred_ports_and_rejects_partial_or_forged_deci
         workflow_id: operation_dag_parent_workflow_id_v2(run_id),
         run_id: "server-parent-run".into(),
     };
-    let machine = OperationDagMachine::new_v2_with_owner_validation(
-        &parent.workflow_id,
-        run.clone(),
-        routes,
-    )
-    .unwrap();
+    let machine =
+        OperationDagMachine::new_v2_with_owner_validation(&parent.workflow_id, run.clone(), routes)
+            .unwrap();
     let observations = machine
         .v2_owner_validation_requests(parent.clone())
         .unwrap()
