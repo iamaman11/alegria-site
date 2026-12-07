@@ -41,7 +41,7 @@ impl Area {
             "ACQ" => Some(Self::Acquisition),
             "EX" => Some(Self::Extraction),
             "TR" => Some(Self::Truth),
-            "KN" => Some(Self::Knowledge),
+            "KN" | "KGEN" => Some(Self::Knowledge),
             "PL" => Some(Self::Planning),
             "ED" => Some(Self::Editorial),
             "CMS" => Some(Self::CmsReview),

@@ -138,7 +138,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
 GATE_A_PURE_SUITE_COUNTS = {
     "acquisition_native_v2": 4,
     "semantic_pure_native_v2": 8,
-    "truth_native_v2": 6,
+    "truth_native_v2": 9,
     "seo_steps_native_v2": 20,
 }
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
@@ -174,7 +174,15 @@ def gate_a_fixture_observations(
     if successful and required is not None:
         positive = {op for op, evidence in observations.items() if GATE_A_POSITIVE_PURE in evidence}
         negative = {op for op, evidence in observations.items() if GATE_A_NEGATIVE_PURE in evidence}
-        if positive != negative or len(positive) != required:
+        expected_truth = {
+            op for op, path in matrix["declared_rust_contracts"].items()
+            if path in {
+                "app/rust/crates/truth_domain/src/operations.rs",
+                "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+            }
+        } if suite == "truth_native_v2" else None
+        if (positive != negative or len(positive) != required
+                or (expected_truth is not None and positive != expected_truth)):
             raise ValueError(
                 f"Gate A pure evidence incomplete: {suite} positive={len(positive)} "
                 f"negative={len(negative)} required={required} "

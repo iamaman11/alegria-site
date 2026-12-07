@@ -1740,7 +1740,7 @@ mod site_architect_mcp_tests {
         let tools = tool_call("site_architect_tools", json!({}));
         let actions = tools["result"]["structuredContent"]["matrix"]["actions"]
             .as_array().unwrap();
-        assert_eq!(actions.len(), 76);
+        assert_eq!(actions.len(), 79);
         let mut counts = [0_usize; 3];
         for action in actions {
             let selected = tool_call("site_architect_operation", json!({
