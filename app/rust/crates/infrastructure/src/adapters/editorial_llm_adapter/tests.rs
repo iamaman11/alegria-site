@@ -202,7 +202,9 @@ mod tests {
             .contains("https://eur-lex.europa.eu/legal-content/EN/TXT/"));
         assert!(fee.markdown.contains("Сведения о стоимости из источников"));
         assert!(!fee.markdown.contains("зависит от категории"));
-        assert!(candidate.body_markdown.starts_with("# Редакционный черновик\n"));
+        assert!(candidate
+            .body_markdown
+            .starts_with("# Редакционный черновик\n"));
         assert!(!candidate.schema_markup_json.contains("travel visa guide"));
     }
     #[test]

@@ -48,8 +48,11 @@ pub fn params_for_rule(
             let normalized = number.replace(',', ".");
             let mut pieces = normalized.split('.');
             let whole = pieces.next().unwrap_or_default();
-            if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit())
-                || pieces.next().is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+            if whole.is_empty()
+                || !whole.bytes().all(|b| b.is_ascii_digit())
+                || pieces
+                    .next()
+                    .is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
                 || pieces.next().is_some()
             {
                 return Err("invalid decimal amount");
@@ -64,7 +67,10 @@ pub fn params_for_rule(
             ])
         }
         "processing_time" => {
-            let number = scalar(numeric_tokens, &["day", "days", "день", "дня", "дней", "дн"])?;
+            let number = scalar(
+                numeric_tokens,
+                &["day", "days", "день", "дня", "дней", "дн"],
+            )?;
             if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
                 return Err("duration must be an integer");
             }
@@ -75,11 +81,14 @@ pub fn params_for_rule(
             TruthParamValue::object([
                 (
                     "subtype",
-                    TruthParamValue::Text(if rule_key == "passport_required" {
-                        "passport"
-                    } else {
-                        "medical_insurance"
-                    }.to_string()),
+                    TruthParamValue::Text(
+                        if rule_key == "passport_required" {
+                            "passport"
+                        } else {
+                            "medical_insurance"
+                        }
+                        .to_string(),
+                    ),
                 ),
                 ("severity", TruthParamValue::Text("mandatory".to_string())),
             ])
