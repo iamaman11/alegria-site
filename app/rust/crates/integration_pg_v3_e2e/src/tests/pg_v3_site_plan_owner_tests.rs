@@ -1176,10 +1176,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
         }
         if is_schema {
+            // Emit only the canonical evidence vocabulary, after both SDK
+            // replays and all independent SQL/History assertions succeeded.
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if case=="schema_conflict" {
-                "native_effect_refused_both_replays"
+                "native_effect_refused_execution_replay"
+            } else if case.starts_with("schema_commit_") {
+                "sql_receipt_readback_and_execution_replay"
             } else {
-                "native_schema_sql_readback_and_both_replays"
+                "native_read_scope_and_execution_replay"
             });
             eprintln!("CI_AUTHORED_KNOWLEDGE_SCHEMA_NATIVE=PASS case={case}");
         } else {
