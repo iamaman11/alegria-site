@@ -143,6 +143,9 @@ this optional SQL dependency. Configure the function-only Start DSN via
 No policy credentials or context-selection fields enter MCP commands.
 The existing CI fixture starts a real four-node DAG via the native CLI
 and checks exact History, duplicate refusal and foreign-context refusal.
+The same fixture exercises signed native HTTP readback of that CLI run and a
+fresh effectful single Start, then verifies duplicate refusal and no legacy
+grants. CI loopback is not a deployed Cloudflare MCP connection.
 Production release packaging and physical MCP acceptance remain open.
 The native command client's single policy adapter records a new request or returns
 typed denial, exact duplicate, or unknown-outcome diagnostics. Exact duplicates

@@ -589,11 +589,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         &format!("postgres://{reader}:{password}@"),1,
     );
     struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,schema_writer_dsn:PathBuf,
-        schema_reader_dsn:PathBuf,policy_dsn:PathBuf,source:PathBuf,history:PathBuf}
+        schema_reader_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.policy_dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history] { let _=fs::remove_file(path); }
         }
     }
     let files=Files {
@@ -603,6 +603,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         schema_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-write-{marker}.dsn")),
         schema_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-read-{marker}.dsn")),
         policy_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-policy-{marker}.dsn")),
+        native_key:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-key-{marker}.hex")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
         history:env::temp_dir().join(format!("ci-site-plan-{marker}.history")),
     };
@@ -1391,6 +1392,121 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let foreign=native_command().env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT",foreign_topic.context_key())
             .arg("--read-pure-run").output().unwrap();
         assert!(!foreign.status.success());
+        // Exercise the same policy-enabled executable over the actual signed
+        // native MCP HTTP boundary. Use PostgreSQL's existing pgcrypto only
+        // as an independent test signer; production never calls it for HMAC.
+        {
+            use operation_protocol::signed_native_mcp_v1::{NativeMcpAction,SignedNativeMcpCommandV1};
+            use serde_json::{json,Value};
+            use std::{io::BufRead,process::Stdio};
+
+            let key="ab".repeat(32);
+            fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+                .open(&files.native_key).unwrap().write_all(key.as_bytes()).unwrap();
+            let issuer="https://ci-native-issuer.example.test";
+            let resource="https://ci-native-mcp.example.test/mcp";
+            let subject="ci-native-principal";
+            let mut http=ChildGuard {child:native_command()
+                .arg("--serve-native-mcp")
+                .env("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP","true")
+                .env("SITE_ARCHITECT_NATIVE_MCP_ISSUER",issuer)
+                .env("SITE_ARCHITECT_NATIVE_MCP_RESOURCE",resource)
+                .env("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE",&files.native_key)
+                .env("SITE_ARCHITECT_NATIVE_MCP_BIND","127.0.0.1:0")
+                .stdout(Stdio::piped()).spawn().unwrap()};
+            let stdout=http.child.stdout.take().unwrap();
+            let line=timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move || {
+                let mut line=String::new();
+                std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+                line
+            })).await.unwrap().unwrap();
+            let address:std::net::SocketAddr=line.trim_end()
+                .strip_prefix("NATIVE_MCP_LISTENING=").unwrap().parse().unwrap();
+            assert!(address.ip().is_loopback());
+
+            async fn signed_call(
+                pool:&sqlx::PgPool,address:std::net::SocketAddr,key:&str,
+                action:NativeMcpAction,request_id:&str,payload:Value,
+            )->Value {
+                let issued=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap().as_secs() as i64;
+                let mut command=SignedNativeMcpCommandV1 {
+                    schema_revision:1,request_id:request_id.into(),
+                    issuer:"https://ci-native-issuer.example.test".into(),
+                    resource:"https://ci-native-mcp.example.test/mcp".into(),
+                    subject:"ci-native-principal".into(),action,
+                    issued_at_unix_seconds:issued,expires_at_unix_seconds:issued+30,
+                    nonce:Uuid::new_v4().to_string(),payload_json:payload.to_string(),
+                    payload_sha256_hex:String::new(),signature_hex:String::new(),
+                };
+                command.payload_sha256_hex=sqlx::query_scalar(
+                    "SELECT encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex')")
+                    .bind(&command.payload_json).fetch_one(pool).await.unwrap();
+                let message=format!(
+                    "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+                    command.request_id,command.issuer,command.resource,command.subject,
+                    action.as_str(),issued,issued+30,command.nonce,command.payload_sha256_hex);
+                command.signature_hex=sqlx::query_scalar(
+                    "SELECT encode(public.hmac(convert_to($1,'UTF8'),decode($2,'hex'),'sha256'),'hex')")
+                    .bind(message).bind(key).fetch_one(pool).await.unwrap();
+                let body=serde_json::to_vec(&command).unwrap();
+                let wire=tokio::task::spawn_blocking(move || {
+                    use std::io::{Read,Write};
+                    let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5)).unwrap();
+                    socket.set_read_timeout(Some(Duration::from_secs(50))).unwrap();
+                    socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                    write!(socket,"POST /v1/site-architect/command HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                    socket.write_all(&body).unwrap();
+                    let mut response=Vec::new();
+                    socket.take(2*1024*1024).read_to_end(&mut response).unwrap();
+                    let end=response.windows(4).position(|w|w==b"\r\n\r\n").unwrap();
+                    let headers=std::str::from_utf8(&response[..end]).unwrap();
+                    assert_eq!(headers.lines().next().unwrap().split_whitespace().nth(1),Some("200"));
+                    serde_json::from_slice::<Value>(&response[end+4..]).unwrap()
+                }).await.unwrap();
+                assert_eq!(wire["action"],action.as_str());
+                assert_eq!(wire["request_id"],request_id);
+                wire
+            }
+
+            // CLI and MCP share one request identity and one History.
+            let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                &run_id.to_string(),json!({})).await;
+            assert_eq!(observed["status"],"observed");
+            assert_eq!(observed["result"]["parent_workflow_run_id"],parent_run);
+            assert_eq!(observed["result"]["receipt"],observation["receipt"]);
+            // Exercise a new effectful single operation over signed HTTP.
+            let read_id=Uuid::new_v4().to_string();
+            let request=json!({"operation":ReadKnowledgeSchema::contract().reference,
+                "input":serde_json::from_slice::<Value>(&schema_read(KnowledgeSchemaVersionV1::Current)).unwrap()});
+            let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,
+                &read_id,request.clone()).await;
+            assert_eq!(accepted["status"],"accepted");
+            let duplicate=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,
+                &read_id,request).await;
+            assert_eq!(duplicate["status"],"start_outcome_unknown");
+            assert_eq!(duplicate["diagnostic"]["code"],"request_already_recorded");
+            let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                operation_dag_parent_workflow_id_v2(&read_id));
+            let completed=timeout(Duration::from_secs(90),
+                handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+            let read_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let actual:KnowledgeSchemaReadResultV1=serde_json::from_slice(
+                &read_receipt.artifacts[&"result".into()].payload).unwrap();
+            assert_eq!(actual,KnowledgeSchemaReadResultV1::Found {schema:final_schema});
+            let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                &read_id,json!({})).await;
+            assert_eq!(observed["status"],"observed");
+            assert_eq!(observed["result"]["parent_workflow_run_id"],
+                accepted["result"]["parent_workflow_run_id"]);
+            assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(Uuid::parse_str(&read_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            eprintln!("CI_NATIVE_INSTALLED_POLICY_HTTP=PASS cli_history shared_signed_start duplicate_no_grant");
+        }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
         eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");
     }
