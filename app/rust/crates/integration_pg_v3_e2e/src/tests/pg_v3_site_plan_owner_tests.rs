@@ -175,7 +175,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM extracted.rule_candidates")
         .fetch_one(&reader_pg).await.is_err());
 
-    let scope = PlanningScopeV1 {
+    let scope = PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
         market: "planning-site".into(),
         locale: "ru-RU".into(),
         country_code: "ES".into(),
@@ -183,8 +183,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         applicant_profile: "standard".into(),
         raw_scope_tuple: None,
         scope_signature: None,
-    };
-    let signature = planning_contracts::scope::scope_signature_from_payload(Some(&(&scope).into())).unwrap();
+    });
+    let signature = scope.signature().unwrap();
+    let PlanningScopeV1::Visa(visa) = &scope else { unreachable!() };
     sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES ($1,'ES','tourist','BY')")
         .bind(context).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES ($1,$2)")
@@ -192,8 +193,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::query(
         "INSERT INTO site.site_scopes(scope_signature,market,locale,country_code,visa_type,applicant_profile,context_key)
          VALUES($1,$2,$3,$4,$5,$6,$7)"
-    ).bind(&signature).bind(&scope.market).bind(&scope.locale)
-        .bind(&scope.country_code).bind(&scope.visa_type).bind(&scope.applicant_profile)
+    ).bind(&signature).bind(&visa.market).bind(&visa.locale)
+        .bind(&visa.country_code).bind(&visa.visa_type).bind(&visa.applicant_profile)
         .bind(context).execute(&pg.pool).await.unwrap();
     // Upgrade a real preexisting visa ownership row, not a synthetic empty
     // table. The current native V2 admission must accept an explicitly owned
