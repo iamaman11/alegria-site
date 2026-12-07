@@ -5,8 +5,8 @@ use anyhow::{ensure, Context, Result};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
-    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
+    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
     PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };

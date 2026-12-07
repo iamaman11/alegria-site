@@ -14,8 +14,8 @@ use thiserror::Error;
 
 use crate::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    ArtifactSchema, ContractHash, OperationContract, OperationDagRunV6, OperationInstanceId, OperationOwnerId,
-    OperationRef, PlanHash, PortId, RunScope, TemporalExecutionIdentityV4,
+    ArtifactSchema, ContractHash, OperationContract, OperationDagRunV6, OperationInstanceId,
+    OperationOwnerId, OperationRef, PlanHash, PortId, RunScope, TemporalExecutionIdentityV4,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 
@@ -383,5 +383,80 @@ impl OwnerValidationReportV1 {
             plan_hash: run.plan.hash.clone(),
             steps,
         })
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use crate::{IdempotencyPolicy, OperationContract};
+
+    #[test]
+    fn common_preflight_accepts_registered_contract_and_rejects_changed_envelope() {
+        let mut contract = OperationContract::pure_single_port(
+            OperationRef {
+                id: "fixture.new_operation".into(),
+                revision: 1,
+            },
+            "fixture_owner".into(),
+            ArtifactSchema {
+                id: "fixture.request".into(),
+                revision: 1,
+            },
+            ArtifactSchema {
+                id: "fixture.result".into(),
+                revision: 1,
+            },
+        );
+        contract.effects.insert("fixture.new_effect".into());
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        let scope = RunScope {
+            tenant_id: "fixture".into(),
+            run_id: "fixture-run".into(),
+        };
+        let port = PortId::from("input");
+        let mut request = OwnerValidationRequestV1 {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                run_id: "fixture-parent".into(),
+            },
+            plan_hash: PlanHash("fixture-plan".into()),
+            scope: scope.clone(),
+            instance: "fixture-node".into(),
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            command_bytes: b"{}".to_vec(),
+            input_schemas: contract.inputs.clone(),
+            external_inputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.inputs[&port].clone(),
+                    scope,
+                    provenance: "fixture-input".into(),
+                    payload: b"{}".to_vec(),
+                },
+            )]),
+            produced_input_ports: BTreeSet::new(),
+        };
+        assert_eq!(
+            request.single_external_payload(&contract, b"{}").unwrap(),
+            b"{}"
+        );
+        assert!(request.verify_contract(&contract, b"[]").is_err());
+        let mut changed = contract.clone();
+        changed.reference.revision += 1;
+        assert!(request.verify_contract(&changed, b"{}").is_err());
+        let mut changed = request.clone();
+        changed.external_inputs.get_mut(&port).unwrap().scope.tenant_id = "foreign".into();
+        assert!(changed.verify_contract(&contract, b"{}").is_err());
+
+        // Produced input is structurally compatible, but the external-only
+        // owner must refuse it until its own provenance policy is implemented.
+        request.external_inputs.clear();
+        request.produced_input_ports.insert(port);
+        assert!(request.verify_contract(&contract, b"{}").is_ok());
+        assert!(request.single_external_payload(&contract, b"{}").is_err());
     }
 }
