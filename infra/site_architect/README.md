@@ -1,7 +1,7 @@
 # siteArchitect native owner images — GitHub-only release
 
 The canonical source is `iamaman11/alegria-site`. Windows is an **installer**,
-not a Docker or Rust build host. These six native images are independent
+not a Docker or Rust build host. These fourteen native images are independent
 release images, not an alias for the existing Temporal Worker:
 
 | Owner | Immutable release image |
@@ -12,6 +12,14 @@ release images, not an alias for the existing Temporal Worker:
 | Semantic extraction (EX-02) | `alegria-site-architect-semantic:<full-source-SHA>` |
 | One-step request issuer | `alegria-site-architect-request-issuer:<full-source-SHA>` |
 | Source issuer | `alegria-site-architect-source-issuer:<full-source-SHA>` |
+| SEO Steps | `alegria-site-architect-seo-steps:<full-source-SHA>` |
+| Truth | `alegria-site-architect-truth:<full-source-SHA>` |
+| DataForSEO | `alegria-site-architect-dataforseo:<full-source-SHA>` |
+| Web | `alegria-site-architect-web:<full-source-SHA>` |
+| Knowledge Vector | `alegria-site-architect-knowledge-vector:<full-source-SHA>` |
+| Editorial provider | `alegria-site-architect-editorial-provider:<full-source-SHA>` |
+| Google | `alegria-site-architect-google:<full-source-SHA>` |
+| One-shot access approver | `alegria-site-architect-access-approver:<full-source-SHA>` |
 
 The single `.github/workflows/ci.yml` provides the explicit
 `site-architect-images` operation. It is **main-only**, runs after the existing
@@ -33,11 +41,12 @@ After the source changes have passed PR CI and merged into `main`:
 
 The installer writes downloads only beneath `B:\Alegria\runtime` in a
 deterministic cache identified by release SHA and GitHub run ID. It checks
-the exact GitHub run and six owner identities, verifies archive checksum and
-the **exact workflow signer** for two GitHub attestations: the Docker archive
-and a signed schema-v2 manifest that binds its six image IDs to the exact
-archive SHA256. Both signatures are required before any `docker image load`;
-after import, image IDs, SHA labels and entrypoints are read back.
+the exact GitHub run and fourteen executable identities, verifies archive checksum
+and the **exact workflow signer** for three GitHub attestations: the Docker archive,
+the signed schema-v3 manifest binding all fourteen IDs to its digest, and the
+complete V3 owner catalog (79 routes). All three attestations are required
+before any `docker image load`; after import, image IDs, SHA labels,
+entrypoints and the immutable catalog bytes are read back.
 A verified, unchanged import skips image load; a corrupt or interrupted cache
 is **NO-GO** pending operator inspection, never automatically deleted. Legacy
 unsigned/schema-v1 manifests are rejected for new imports; already installed
@@ -46,7 +55,8 @@ any Docker mutation it rejects alternate Docker contexts/host overrides and
 requires the physically verified Windows B `desktop-linux` named-pipe Linux
 Engine. Docker operations are bounded; an import timeout has an unknown effect
 and must not be retried blindly. It never compiles code,
-creates containers, changes Cloudflare policies or grants a Temporal Start.
+starts application containers, changes Cloudflare policies or grants a Temporal Start.
+A temporary offline helper writes and reads the signed immutable catalog only.
 
 Current Compose pilot services require native `--healthcheck` support on the
 PostgreSQL ingress, Orchestrator, Acquisition and Semantic images. Newly built images

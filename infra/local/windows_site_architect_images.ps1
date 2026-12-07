@@ -96,6 +96,7 @@ $entrypoints = @{
     'knowledge-vector' = 'temporal_knowledge_vector'
     'editorial-provider' = 'temporal_editorial_provider'
     'google' = 'gsc_sync'
+    'access-approver' = 'one_step_access_approver'
 }
 $healthcheckOwners = @('pg', 'orchestrator', 'acquisition', 'semantic')
 $healthcheckCapable = @{}
@@ -249,7 +250,7 @@ foreach ($image in $receipt.Images) {
 }
 if ($alreadyImported -eq $receipt.Images.Count) {
     # Reapplying an exact accepted GitHub release is a strict container-safe
-    # no-op after verifying all thirteen local IDs, labels and entrypoints.
+    # no-op after verifying all fourteen local IDs, labels and entrypoints.
     $capability = Get-HealthcheckCapability
     $imageState = 'UNCHANGED'
 } else {

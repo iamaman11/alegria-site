@@ -4101,7 +4101,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google)
+          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver)
           for owner in "${owners[@]}"; do
             tag="alegria-site-architect-${owner}:${SOURCE_SHA}"
             # All targets share one Rust builder in this runner. Export its
@@ -4120,7 +4120,7 @@ jobs:
             test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' "$tag")" = "$SOURCE_SHA"
           done
 
-      - name: Smoke-test all thirteen immutable runtime entrypoints without network access
+      - name: Smoke-test all fourteen immutable runtime entrypoints without network access
         shell: bash
         run: |
           set -euo pipefail
@@ -4137,7 +4137,8 @@ jobs:
             web:temporal_web_fetch \
             knowledge-vector:temporal_knowledge_vector \
             editorial-provider:temporal_editorial_provider \
-            google:gsc_sync; do
+            google:gsc_sync \
+            access-approver:one_step_access_approver; do
             owner="${pair%%:*}"
             binary="${pair#*:}"
             entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' "alegria-site-architect-${owner}:${SOURCE_SHA}")"
@@ -4193,7 +4194,7 @@ jobs:
 
           source = os.environ['SOURCE_SHA']
           root = Path(os.environ['ARTIFACT_DIR'])
-          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')
+          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')
           images = []
           for owner in owners:
               tag = f'alegria-site-architect-{owner}:{source}'
@@ -4208,7 +4209,7 @@ jobs:
           }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
           PY
           tags=()
-          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google; do
+          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver; do
             tags+=("alegria-site-architect-${owner}:${SOURCE_SHA}")
           done
           docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"

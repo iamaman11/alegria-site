@@ -39,7 +39,7 @@ set +a
 actions on Docker Desktop (Hyper-V, B:). It never compiles an image on Windows.
 The two application Workers are pulled as exact-source GitHub Actions artifacts,
 SHA256 checked, and GitHub-attestation verified **before container deletion**.
-The thirteen siteArchitect native-owner release images are imported independently
+The fourteen siteArchitect native-owner release images are imported independently
 with `windows_site_architect_images.ps1`; importing them is not permission to
 start protected pilot effects or alter Cloudflare policies.
 

@@ -565,11 +565,12 @@ or staging mutation was performed in this source cut.
 
 ### Gate A — complete immutable native image inventory
 
-The accepted-main-only `site-architect-images` package now covers thirteen
+The accepted-main-only `site-architect-images` package now covers fourteen
 separate exact-source executable images: PG, Orchestrator, Acquisition,
 Semantic, request issuer, source issuer, SEO Steps, Truth, DataForSEO,
-Web, Knowledge Vector, Editorial provider and Google (`gsc_sync`). Manifest revision 3 requires
-the entire ordered inventory, exact source SHA, thirteen distinct immutable
+Web, Knowledge Vector, Editorial provider, Google (`gsc_sync`) and the existing
+independent one-shot access approver (`one_step_access_approver`). Manifest revision 3 requires
+the entire ordered inventory, exact source SHA, fourteen distinct immutable
 image IDs, archive digest and both GitHub attestations. The old six-image
 manifest is not a complete release and the new importer rejects it. Existing
 installed images/containers are not removed or modified by this source cut.
@@ -651,7 +652,7 @@ Evidence jobs from CI #1443: [semantic](https://github.com/iamaman11/alegria-sit
 [PG app delivery](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558208).
 
 The current Windows control/pilot helpers are not a full production installer
-for the expanded 13-image inventory. Image import and catalog assembly alone
+for the expanded 14-image inventory. Image import and catalog assembly alone
 do not activate owners, provision their separate roles, grant approved effects
 or configure credentials. Before claiming install-ready, verify the existing
 release workflow, complete catalog artifact and least-privilege owner activation
@@ -687,6 +688,9 @@ SEO Steps, Truth) and eight effect processes (PG, Web, DataForSEO, Knowledge
 Vector, Editorial, Google, two existing Publishing queues). The default group
 does not activate effect profiles. One-shot request/source issuance and
 access approval remain separately authorized commands, not perpetual pollers.
+The access-approver image already has a separate native Docker stage. It is now
+included in the signed inventory, with its own proof, DSN and signing-key
+boundary; it does not contribute a new Temporal route or polling process.
 All mount the same attested immutable V3 catalog. There are no builds,
 automatic pulls, published ports, automatic retries or new operation owners.
 
