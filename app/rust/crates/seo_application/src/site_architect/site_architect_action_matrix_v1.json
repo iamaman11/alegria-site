@@ -584,38 +584,11 @@
     "google.pagespeed.audit@1": "app/rust/crates/google_contracts/src/lib.rs",
     "google.crux.metrics.query@1": "app/rust/crates/google_contracts/src/lib.rs",
     "monitoring.series.compare@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
-    "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs"
+    "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs",
+    "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
+    "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs"
   },
-  "proposed_ports": {
-    "monitoring.observations.persist@1": {
-      "inputs": {
-        "input": {
-          "id": "monitoring.observations.persist_request",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "monitoring.observations.persist_receipt",
-          "revision": 1
-        }
-      }
-    },
-    "monitoring.observations.query@1": {
-      "inputs": {
-        "input": {
-          "id": "monitoring.observations.query_request",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "monitoring.observations.page",
-          "revision": 1
-        }
-      }
-    }
-  },
+  "proposed_ports": {},
   "shared_operation_ids": {
     "knowledge.vector_candidates.search@1": [
       "EX-03",

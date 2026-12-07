@@ -7,64 +7,9 @@ use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Metric identity includes the source and unit, not just a numeric value.
-/// Availability values are individual successful (1) or failed (0) probes.
-/// CTR and Lighthouse scores use ratios, not percentages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MonitoringMetricV1 {
-    HttpProbeAvailability,
-    HttpProbeLatencyMs,
-    SearchConsoleClicks,
-    SearchConsoleImpressions,
-    SearchConsoleCtrRatio,
-    SearchConsolePosition,
-    AnalyticsSessions,
-    AnalyticsUsers,
-    LighthousePerformanceRatio,
-    LighthouseAccessibilityRatio,
-    LighthouseSeoRatio,
-    CruxLcpMs,
-    CruxInpMs,
-    CruxCls,
-}
-
-impl MonitoringMetricV1 {
-    fn accepts(self, value: f64) -> bool {
-        if !value.is_finite() || value < 0.0 {
-            return false;
-        }
-        match self {
-            Self::HttpProbeAvailability => value == 0.0 || value == 1.0,
-            Self::SearchConsoleCtrRatio
-            | Self::LighthousePerformanceRatio
-            | Self::LighthouseAccessibilityRatio
-            | Self::LighthouseSeoRatio => value <= 1.0,
-            Self::SearchConsolePosition => value >= 1.0,
-            Self::SearchConsoleClicks
-            | Self::SearchConsoleImpressions
-            | Self::AnalyticsSessions
-            | Self::AnalyticsUsers => value.fract() == 0.0,
-            _ => true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MonitoringSeriesIdentityV1 {
-    pub subject: String,
-    /// Exact provider dimension/segment identity (including device, when used).
-    pub segment: String,
-    pub metric: MonitoringMetricV1,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MonitoringSampleV1 {
-    pub observed_at_utc_seconds: i64,
-    pub value: f64,
-}
+pub use planning_contracts::monitoring::{
+    MonitoringMetricV1, MonitoringSampleV1, MonitoringSeriesIdentityV1,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -138,10 +83,6 @@ pub struct MonitoringSeriesAssessmentV1 {
 
 type Failure = MonitoringSeriesFailureV1;
 
-fn valid_label(value: &str) -> bool {
-    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
-}
-
 fn summarize(window: &MonitoringSeriesWindowV1) -> Result<MonitoringWindowSummaryV1, Failure> {
     if window.start_utc_seconds >= window.end_utc_seconds {
         return Err(Failure::InvalidWindow);
@@ -204,7 +145,7 @@ impl OwnerPureOperation for CompareMonitoringSeries {
         if identity != &input.current.identity {
             return Err(Failure::IncompatibleSeries);
         }
-        if !valid_label(&identity.subject) || !valid_label(&identity.segment) {
+        if !identity.valid() {
             return Err(Failure::InvalidIdentity);
         }
         let baseline = summarize(&input.baseline)?;

@@ -1,0 +1,419 @@
+//! Shared typed measurement vocabulary for the existing PostgreSQL and
+//! pure SEO Steps owners. No SQL, provider SDK or Temporal dependency.
+use operation_protocol::{ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use truth_domain::observation_contract::{ObservationScopeV1, MAX_OBSERVATION_ROWS};
+
+/// Metric identity includes the source and unit, not just a numeric value.
+/// Availability values are individual successful (1) or failed (0) probes.
+/// CTR and Lighthouse scores use ratios, not percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitoringMetricV1 {
+    HttpProbeAvailability,
+    HttpProbeLatencyMs,
+    SearchConsoleClicks,
+    SearchConsoleImpressions,
+    SearchConsoleCtrRatio,
+    SearchConsolePosition,
+    AnalyticsSessions,
+    AnalyticsUsers,
+    LighthousePerformanceRatio,
+    LighthouseAccessibilityRatio,
+    LighthouseSeoRatio,
+    CruxLcpMs,
+    CruxInpMs,
+    CruxCls,
+}
+
+impl MonitoringMetricV1 {
+    pub fn accepts(self, value: f64) -> bool {
+        if !value.is_finite() || value < 0.0 {
+            return false;
+        }
+        match self {
+            Self::HttpProbeAvailability => value == 0.0 || value == 1.0,
+            Self::SearchConsoleCtrRatio
+            | Self::LighthousePerformanceRatio
+            | Self::LighthouseAccessibilityRatio
+            | Self::LighthouseSeoRatio => value <= 1.0,
+            Self::SearchConsolePosition => value >= 1.0,
+            Self::SearchConsoleClicks
+            | Self::SearchConsoleImpressions
+            | Self::AnalyticsSessions
+            | Self::AnalyticsUsers => value.fract() == 0.0,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringSeriesIdentityV1 {
+    pub subject: String,
+    /// Exact provider dimension/segment identity (including device, when used).
+    pub segment: String,
+    pub metric: MonitoringMetricV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringSampleV1 {
+    pub observed_at_utc_seconds: i64,
+    pub value: f64,
+}
+
+
+fn valid_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 512
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+impl MonitoringSeriesIdentityV1 {
+    pub fn valid(&self) -> bool {
+        valid_label(&self.subject) && valid_label(&self.segment)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringMeasurementV1 {
+    pub sample: MonitoringSampleV1,
+    /// Optional caller assertion; never authenticated provider provenance.
+    pub declared_source_reference: Option<String>,
+}
+
+impl MonitoringMeasurementV1 {
+    pub fn valid_for(&self, identity: &MonitoringSeriesIdentityV1) -> bool {
+        self.sample.observed_at_utc_seconds > 0
+            && identity.metric.accepts(self.sample.value)
+            && self.declared_source_reference.as_deref().is_none_or(valid_label)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitoringEvidenceBasisV1 {
+    CallerSupplied,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringPersistRequestV1 {
+    pub scope: ObservationScopeV1,
+    pub identity: MonitoringSeriesIdentityV1,
+    /// An atomic batch of strictly timestamp-ordered distinct measurements.
+    pub measurements: Vec<MonitoringMeasurementV1>,
+}
+
+impl MonitoringPersistRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), MonitoringFailureV1> {
+        if !self.scope.valid_for(tenant)
+            || !self.identity.valid()
+            || self.measurements.is_empty()
+            || self.measurements.len() > usize::from(MAX_OBSERVATION_ROWS)
+            || self.measurements.iter().any(|row| !row.valid_for(&self.identity))
+            || self.measurements.windows(2).any(|pair| {
+                pair[0].sample.observed_at_utc_seconds >= pair[1].sample.observed_at_utc_seconds
+            })
+        {
+            return Err(MonitoringFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringStoredObservationV1 {
+    pub measurement: MonitoringMeasurementV1,
+    pub evidence_basis: MonitoringEvidenceBasisV1,
+    pub stored_at_utc_seconds: i64,
+    pub first_dispatch_key: String,
+}
+
+fn hash(value: &str) -> bool {
+    value.len() == 64
+        && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+impl MonitoringStoredObservationV1 {
+    fn valid_for(&self, identity: &MonitoringSeriesIdentityV1) -> bool {
+        self.measurement.valid_for(identity)
+            && self.stored_at_utc_seconds > 0
+            && hash(&self.first_dispatch_key)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringPersistReceiptV1 {
+    pub request: MonitoringPersistRequestV1,
+    pub dispatch_key: String,
+    pub newly_inserted: u16,
+    pub observations: Vec<MonitoringStoredObservationV1>,
+}
+
+impl MonitoringPersistReceiptV1 {
+    pub fn validate_for(
+        &self,
+        request: &MonitoringPersistRequestV1,
+        dispatch_key: &str,
+    ) -> Result<(), MonitoringFailureV1> {
+        request.validate(&request.scope.tenant_id)?;
+        if &self.request != request
+            || self.dispatch_key != dispatch_key
+            || !hash(dispatch_key)
+            || self.observations.len() != request.measurements.len()
+            || usize::from(self.newly_inserted)
+                != self.observations.iter().filter(|row| row.first_dispatch_key == dispatch_key).count()
+            || self.observations.iter().zip(&request.measurements).any(|(stored, input)| {
+                &stored.measurement != input || !stored.valid_for(&request.identity)
+            })
+        {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringPageRequestV1 {
+    pub after_utc_seconds: Option<i64>,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringQueryRequestV1 {
+    pub scope: ObservationScopeV1,
+    pub identity: MonitoringSeriesIdentityV1,
+    /// Half-open UTC interval [start, end).
+    pub start_utc_seconds: i64,
+    pub end_utc_seconds: i64,
+    pub page: MonitoringPageRequestV1,
+}
+
+impl MonitoringQueryRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), MonitoringFailureV1> {
+        if !self.scope.valid_for(tenant)
+            || !self.identity.valid()
+            || self.start_utc_seconds <= 0
+            || self.start_utc_seconds >= self.end_utc_seconds
+            || !(1..=MAX_OBSERVATION_ROWS).contains(&self.page.limit)
+            || self.page.after_utc_seconds.is_some_and(|after| {
+                !(self.start_utc_seconds..self.end_utc_seconds).contains(&after)
+            })
+        {
+            return Err(MonitoringFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringObservationPageV1 {
+    pub request: MonitoringQueryRequestV1,
+    pub observed_at_utc_seconds: i64,
+    pub observations: Vec<MonitoringStoredObservationV1>,
+    pub next_after_utc_seconds: Option<i64>,
+}
+
+impl MonitoringObservationPageV1 {
+    pub fn validate_for(&self, request: &MonitoringQueryRequestV1) -> Result<(), MonitoringFailureV1> {
+        request.validate(&request.scope.tenant_id)?;
+        if &self.request != request
+            || self.observed_at_utc_seconds <= 0
+            || self.observations.len() > usize::from(request.page.limit)
+        {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        let mut previous = request.page.after_utc_seconds;
+        for row in &self.observations {
+            let time = row.measurement.sample.observed_at_utc_seconds;
+            if !row.valid_for(&request.identity)
+                || !(request.start_utc_seconds..request.end_utc_seconds).contains(&time)
+                || previous.is_some_and(|last| last >= time)
+            {
+                return Err(MonitoringFailureV1::EvidenceInvalid);
+            }
+            previous = Some(time);
+        }
+        if self.next_after_utc_seconds.is_some_and(|next| {
+            self.observations.len() != usize::from(request.page.limit) || Some(next) != previous
+        }) {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitoringFailureV1 {
+    InvalidInput,
+    WireInvalid,
+    AdmissionDenied,
+    GovernancePending,
+    ConflictingMeasurement,
+    DatabaseUnavailable,
+    EvidenceInvalid,
+    ResultTooLarge,
+    OwnerNotInstalled,
+}
+
+impl MonitoringFailureV1 {
+    pub fn retryable(self) -> bool {
+        matches!(self, Self::GovernancePending | Self::DatabaseUnavailable)
+    }
+}
+
+impl fmt::Display for MonitoringFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidInput => "monitoring.invalid_input",
+            Self::WireInvalid => "monitoring.wire_invalid",
+            Self::AdmissionDenied => "monitoring.admission_denied",
+            Self::GovernancePending => "monitoring.governance_pending",
+            Self::ConflictingMeasurement => "monitoring.conflicting_measurement",
+            Self::DatabaseUnavailable => "monitoring.database_unavailable",
+            Self::EvidenceInvalid => "monitoring.evidence_invalid",
+            Self::ResultTooLarge => "monitoring.result_too_large",
+            Self::OwnerNotInstalled => "monitoring.owner_not_installed",
+        })
+    }
+}
+
+impl std::error::Error for MonitoringFailureV1 {}
+
+fn contract(operation: &str, input: &str, output: &str, effect: &str) -> OperationContract {
+    OperationContract {
+        reference: OperationRef {
+            id: operation.into(),
+            revision: 1,
+        },
+        owner: "postgres_store".into(),
+        inputs: BTreeMap::from([("input".into(), ArtifactSchema { id: input.into(), revision: 1 })]),
+        outputs: BTreeMap::from([("output".into(), ArtifactSchema { id: output.into(), revision: 1 })]),
+        invalidates: BTreeSet::new(),
+        effects: BTreeSet::from([effect.into()]),
+        idempotency: IdempotencyPolicy::AtMostOnce,
+    }
+}
+
+pub struct PersistMonitoringObservationsV1;
+
+impl Operation for PersistMonitoringObservationsV1 {
+    type Input = MonitoringPersistRequestV1;
+    type Output = MonitoringPersistReceiptV1;
+    type Failure = MonitoringFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "monitoring.observations.persist",
+            "monitoring.observations.persist_request",
+            "monitoring.observations.persist_receipt",
+            "postgres.monitoring.persist",
+        )
+    }
+}
+
+pub struct QueryMonitoringObservationsV1;
+
+impl Operation for QueryMonitoringObservationsV1 {
+    type Input = MonitoringQueryRequestV1;
+    type Output = MonitoringObservationPageV1;
+    type Failure = MonitoringFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "monitoring.observations.query",
+            "monitoring.observations.query_request",
+            "monitoring.observations.page",
+            "postgres.monitoring.query",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> MonitoringPersistRequestV1 {
+        MonitoringPersistRequestV1 {
+            scope: ObservationScopeV1 {
+                tenant_id: "tenant".into(),
+                context_key: "context".into(),
+            },
+            identity: MonitoringSeriesIdentityV1 {
+                subject: "https://example.test/".into(),
+                segment: "all".into(),
+                metric: MonitoringMetricV1::SearchConsolePosition,
+            },
+            measurements: vec![MonitoringMeasurementV1 {
+                sample: MonitoringSampleV1 { observed_at_utc_seconds: 100, value: 3.5 },
+                declared_source_reference: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn exact_scope_and_metric_rules_for_storage() {
+        let mut input = request();
+        assert!(input.validate("tenant").is_ok());
+        assert!(input.validate("foreign").is_err());
+        input.measurements[0].sample.value = 0.5;
+        assert!(input.validate("tenant").is_err());
+        input.measurements[0].sample.value = 3.5;
+        input.measurements.push(input.measurements[0].clone());
+        assert!(input.validate("tenant").is_err());
+        assert_ne!(
+            PersistMonitoringObservationsV1::contract().effects,
+            QueryMonitoringObservationsV1::contract().effects,
+        );
+    }
+
+    #[test]
+    fn receipt_and_pagination_reject_forged_records() {
+        let input = request();
+        let key = "a".repeat(64);
+        let row = MonitoringStoredObservationV1 {
+            measurement: input.measurements[0].clone(),
+            evidence_basis: MonitoringEvidenceBasisV1::CallerSupplied,
+            stored_at_utc_seconds: 200,
+            first_dispatch_key: key.clone(),
+        };
+        let mut receipt = MonitoringPersistReceiptV1 {
+            request: input.clone(),
+            dispatch_key: key.clone(),
+            newly_inserted: 1,
+            observations: vec![row.clone()],
+        };
+        assert!(receipt.validate_for(&input, &key).is_ok());
+        receipt.newly_inserted = 0;
+        assert!(receipt.validate_for(&input, &key).is_err());
+        let query = MonitoringQueryRequestV1 {
+            scope: input.scope,
+            identity: input.identity,
+            start_utc_seconds: 1,
+            end_utc_seconds: 200,
+            page: MonitoringPageRequestV1 { after_utc_seconds: None, limit: 1 },
+        };
+        let mut page = MonitoringObservationPageV1 {
+            request: query.clone(),
+            observed_at_utc_seconds: 300,
+            observations: vec![row],
+            next_after_utc_seconds: Some(100),
+        };
+        assert!(page.validate_for(&query).is_ok());
+        page.next_after_utc_seconds = Some(99);
+        assert!(page.validate_for(&query).is_err());
+    }
+}
