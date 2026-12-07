@@ -1,3 +1,4 @@
+use planning_domain::hierarchy::{depths, HierarchyNode};
 use planning_domain::identity::ContentGapDetector;
 use planning_domain::link_recommendation::{linkable_page, recommend_required_links};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,38 +25,25 @@ pub fn execute(
         |page: &PageNodeState| linkable_page(&crate::link_wire::link_page_from_wire(page));
     let fallback_scope = crate::scope::scope_signature_from_payload(input.scope.as_ref())?;
     let mut page_nodes = input.page_nodes.clone();
-    let mut orphan_page_node_keys = Vec::new();
+    let orphan_page_node_keys = Vec::new();
     let mut cannibalization_conflict_keys = Vec::new();
     let mut content_gaps = Vec::new();
     let mut updated_page_count = 0u32;
 
-    let menu_group = page_nodes
-        .iter()
-        .find(|page| !page.menu_group.trim().is_empty())
-        .map(|page| page.menu_group.clone())
-        .or_else(|| {
-            input.scope.as_ref().map(|scope| {
-                format!(
-                    "visa:{}",
-                    if scope.country_code.trim().is_empty() {
-                        "all"
-                    } else {
-                        scope.country_code.trim()
-                    }
-                    .to_ascii_lowercase()
-                )
+    let hierarchy = depths(
+        &page_nodes
+            .iter()
+            .map(|page| HierarchyNode {
+                key: &page.page_node_key,
+                scope: &page.scope_signature,
+                parent: &page.parent_page_node_key,
+                root_depth: page.hierarchy_depth,
             })
-        })
-        .unwrap_or_else(|| "visa:all".to_string());
-
-    let country_hub_key = page_nodes
-        .iter()
-        .find(|page| page.page_type_key == "country_hub_page")
-        .map(|page| page.page_node_key.clone());
-    let hub_key = page_nodes
-        .iter()
-        .find(|page| page.page_type_key == "hub_page")
-        .map(|page| page.page_node_key.clone());
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|error| DomainError::ValidationFailure {
+        message: format!("invalid explicit site hierarchy: {error:?}"),
+    })?;
 
     for page in &mut page_nodes {
         let original = page.clone();
@@ -63,43 +51,19 @@ pub fn execute(
             page.lifecycle_state = "planned".to_string();
         }
         if page.menu_group.trim().is_empty() {
-            page.menu_group = menu_group.clone();
+            page.menu_group = "site".to_string();
         }
         if page.breadcrumb_policy.trim().is_empty() {
             page.breadcrumb_policy = "path_segments".to_string();
         }
-
-        match page.page_type_key.as_str() {
-            "country_hub_page" => {
-                page.parent_page_node_key.clear();
-                page.hierarchy_depth = 2;
-                if page.canonical_url_family.trim().is_empty() {
-                    page.canonical_url_family = "visa_country_silo".to_string();
-                }
-            }
-            "hub_page" => {
-                if let Some(country_hub_key) = &country_hub_key {
-                    page.parent_page_node_key = country_hub_key.clone();
-                } else if page.parent_page_node_key.trim().is_empty() {
-                    orphan_page_node_keys.push(page.page_node_key.clone());
-                }
-                page.hierarchy_depth = 3;
-                if page.canonical_url_family.trim().is_empty() {
-                    page.canonical_url_family = "visa_type_silo".to_string();
-                }
-            }
-            _ => {
-                if let Some(hub_key) = &hub_key {
-                    page.parent_page_node_key = hub_key.clone();
-                } else if page.parent_page_node_key.trim().is_empty() {
-                    orphan_page_node_keys.push(page.page_node_key.clone());
-                }
-                page.hierarchy_depth = 4;
-                if page.canonical_url_family.trim().is_empty() {
-                    page.canonical_url_family = "visa_type_leaf".to_string();
-                }
-            }
+        if page.canonical_url_family.trim().is_empty() {
+            page.canonical_url_family = if page.parent_page_node_key.is_empty() {
+                "site_root".to_string()
+            } else {
+                "site_child".to_string()
+            };
         }
+        page.hierarchy_depth = hierarchy[&page.page_node_key];
         if *page != original {
             updated_page_count += 1;
         }
