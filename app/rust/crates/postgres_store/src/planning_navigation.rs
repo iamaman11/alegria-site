@@ -113,7 +113,9 @@ pub async fn persist_scope_navigation_from_active_pages_in_tx(
     scope_signature: &str,
 ) -> Result<GlobalNavigationReport, DomainError> {
     if scope_signature.trim().is_empty() {
-        return Err(DomainError::ValidationFailure { message: "missing navigation scope".into() });
+        return Err(DomainError::ValidationFailure {
+            message: "missing navigation scope".into(),
+        });
     }
     let navigation_tree_key = format!("navigation_scope:{scope_signature}");
     // Serialize the same exact tree that Publishing locks. Scope metadata
@@ -135,8 +137,10 @@ pub async fn persist_scope_navigation_from_active_pages_in_tx(
     .execute(&mut **tx)
     .await
     .map_err(classify_sqlx)?;
-    if locked.rows_affected()!=1 {
-        return Err(DomainError::ContractViolation { message: "navigation scope missing or identity changed".into() });
+    if locked.rows_affected() != 1 {
+        return Err(DomainError::ContractViolation {
+            message: "navigation scope missing or identity changed".into(),
+        });
     }
     let previous_navigation = navigation_projection_in_tx(tx, &navigation_tree_key).await?;
     let rows = sqlx::query(
@@ -260,8 +264,10 @@ pub async fn persist_scope_navigation_from_active_pages_in_tx(
         if silo_group_by_menu.contains_key(&menu_group) {
             continue;
         }
-        let proposed_key =
-            planning_domain::identity::seo_artifact_key("silo_group", &[scope_signature, &menu_group]);
+        let proposed_key = planning_domain::identity::seo_artifact_key(
+            "silo_group",
+            &[scope_signature, &menu_group],
+        );
         let silo_group_key: String = sqlx::query_scalar(
             r#"
             INSERT INTO site.silo_groups
