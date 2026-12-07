@@ -131,7 +131,13 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
         canonical_url_family: "visa_type_silo".to_string(),
     });
 
-    for cluster in &input.keyword_clusters {
+    let mut clusters = input.keyword_clusters.iter().collect::<Vec<_>>();
+    clusters.sort_by(|a, b| {
+        b.graph_confidence
+            .total_cmp(&a.graph_confidence)
+            .then_with(|| a.cluster_key.cmp(&b.cluster_key))
+    });
+    for cluster in clusters {
         let scope = if cluster.scope_signature.is_empty() {
             fallback_scope.clone()
         } else {
@@ -171,7 +177,7 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
             &[&scope, &page_type_key, &dominant_intent, &canonical_slug],
         );
         if let Some(existing_owner) =
-            seen_topic_families.insert(topic_family_key.clone(), page_node_key.clone())
+            seen_topic_families.get(&topic_family_key).cloned()
         {
             cannibalization_conflicts.push(CannibalizationConflictState {
                 conflict_key: artifact_key(
@@ -194,7 +200,7 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
         }
 
         if let Some(existing_owner) =
-            canonical_owner.insert(canonical_url_path.clone(), page_node_key.clone())
+            canonical_owner.get(&canonical_url_path).cloned()
         {
             cannibalization_conflicts.push(CannibalizationConflictState {
                 conflict_key: artifact_key(
@@ -213,7 +219,10 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
                 severity: "blocking".to_string(),
                 status: "open".to_string(),
             });
+            continue;
         }
+        seen_topic_families.insert(topic_family_key, page_node_key.clone());
+        canonical_owner.insert(canonical_url_path.clone(), page_node_key.clone());
         page_nodes.push(PageNodeState {
             page_node_key,
             scope_signature: scope,
@@ -348,6 +357,41 @@ mod tests {
             .count();
         assert_eq!(detail_pages, 1);
         assert_eq!(output.cannibalization_conflicts.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_candidates_keep_one_owner_regardless_of_input_order() {
+        let scope = canonical_test_scope();
+        let signature = scope.scope_signature.clone();
+        let mut input = IaBuildInputPayload {
+            scope: Some(scope),
+            keyword_clusters: vec![
+                contracts::generated::alegria::temporal::v1::KeywordClusterState {
+                    cluster_key: "low".into(),
+                    scope_signature: signature.clone(),
+                    seed_keyword: "visa documents".into(),
+                    graph_confidence: 0.6,
+                    ..Default::default()
+                },
+                contracts::generated::alegria::temporal::v1::KeywordClusterState {
+                    cluster_key: "high".into(),
+                    scope_signature: signature,
+                    seed_keyword: "visa documents".into(),
+                    graph_confidence: 0.9,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let forward = execute(&input).unwrap();
+        input.keyword_clusters.reverse();
+        assert_eq!(forward, execute(&input).unwrap());
+        assert_eq!(forward.page_nodes.len(), 3);
+        assert!(forward
+            .page_nodes
+            .iter()
+            .any(|page| page.keyword_cluster_key == "high"));
+        assert_eq!(forward.cannibalization_conflicts.len(), 1);
     }
 
     #[test]
