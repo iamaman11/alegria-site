@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, ContractCatalog, Operation, OperationContract, OperationId,
-    OperationOwnerId, OperationRef, PlanError, PortId,
+    ArtifactSchema, ContractCatalog, Operation, OperationContract, OperationId, OperationOwnerId,
+    OperationRef, PlanError, PortId,
 };
 use serde::{Deserialize, Serialize};
 
