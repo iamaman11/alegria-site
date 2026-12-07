@@ -7,8 +7,7 @@ use std::fmt;
 use contracts::generated::alegria::temporal::v1::{
     ContentGapState, GraphPlanningContextState, GraphPlanningCoverageSignalState,
     GraphPlanningTopicSignalState, GraphPlanningTripleSignalState, KeywordClusterState,
-    OpportunityBuildInputPayload, PageNodeState, SerpNormalizeInputPayload,
-    SerpPatternState,
+    OpportunityBuildInputPayload, PageNodeState, SerpNormalizeInputPayload, SerpPatternState,
 };
 use editorial_core::owner_pure_operations::pure_contract;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
@@ -127,12 +126,15 @@ impl OwnerPureOperation for NormalizeSerpQueries {
         }
         let signature = planning_contracts::scope::planning_signature(input.scope.as_ref())
             .map_err(|_| SerpNormalizeFailureV1::InvalidScope)?;
-        let result = serp_normalize_step::execute_scoped(&SerpNormalizeInputPayload {
-            run_id: input.run_id.clone(),
-            query_batch_key: input.query_batch_key.clone().unwrap_or_default(),
-            scope: None,
-            queries: input.queries.clone(),
-        }, signature);
+        let result = serp_normalize_step::execute_scoped(
+            &SerpNormalizeInputPayload {
+                run_id: input.run_id.clone(),
+                query_batch_key: input.query_batch_key.clone().unwrap_or_default(),
+                scope: None,
+                queries: input.queries.clone(),
+            },
+            signature,
+        );
 
         Ok(SerpQueryNormalizeOutputV1 {
             scope_signature: result.scope_signature,
@@ -430,24 +432,33 @@ impl OwnerPureOperation for BuildSeoOpportunities {
         let signature = planning_contracts::scope::planning_signature(input.scope.as_ref())
             .map_err(|_| OpportunityBuildFailureV1::InvalidScope)?;
         if input.scope.is_some()
-            && (input.serp_patterns.iter().any(|pattern| pattern.scope_signature != signature)
-                || input.graph_context.as_ref().is_some_and(|context| context.scope_signature != signature))
+            && (input
+                .serp_patterns
+                .iter()
+                .any(|pattern| pattern.scope_signature != signature)
+                || input
+                    .graph_context
+                    .as_ref()
+                    .is_some_and(|context| context.scope_signature != signature))
         {
             return Err(OpportunityBuildFailureV1::InvalidScope);
         }
-        let output = opportunity_build_step::execute_scoped(&OpportunityBuildInputPayload {
-            run_id: String::new(), // not read by this pure decision
-            scope: None,
-            serp_patterns: input
-                .serp_patterns
-                .iter()
-                .map(SerpPatternState::from)
-                .collect(),
-            graph_context: input
-                .graph_context
-                .as_ref()
-                .map(GraphPlanningContextState::from),
-        }, signature);
+        let output = opportunity_build_step::execute_scoped(
+            &OpportunityBuildInputPayload {
+                run_id: String::new(), // not read by this pure decision
+                scope: None,
+                serp_patterns: input
+                    .serp_patterns
+                    .iter()
+                    .map(SerpPatternState::from)
+                    .collect(),
+                graph_context: input
+                    .graph_context
+                    .as_ref()
+                    .map(GraphPlanningContextState::from),
+            },
+            signature,
+        );
         Ok(OpportunityBuildOutputV1 {
             keyword_clusters: output
                 .keyword_clusters

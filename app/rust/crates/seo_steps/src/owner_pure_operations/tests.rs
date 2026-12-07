@@ -407,7 +407,10 @@ fn topic_planning_uses_the_same_operations_without_visa_identity() {
         run_id: "topic-planning".into(),
         scope: Some(scope.clone()),
         query_batch_key: None,
-        queries: vec!["furniture warranty".into(), "compare furniture prices".into()],
+        queries: vec![
+            "furniture warranty".into(),
+            "compare furniture prices".into(),
+        ],
     })
     .unwrap();
     assert_eq!(normalized.scope_signature, signature);
@@ -423,13 +426,18 @@ fn topic_planning_uses_the_same_operations_without_visa_identity() {
     assert_eq!(tree.page_nodes.len(), 3);
     assert!(tree.page_nodes.iter().all(|page| {
         page.scope_signature == signature
-            && page.canonical_url_path.starts_with("/en-gb/furniture-shop/warranty/")
+            && page
+                .canonical_url_path
+                .starts_with("/en-gb/furniture-shop/warranty/")
             && !page.canonical_url_family.contains("visa")
     }));
     assert!(tree.page_blueprints.iter().all(|blueprint| {
         blueprint.scope_class == "topic_scope"
             && blueprint.title_pattern == "{topic}"
-            && !blueprint.required_sections.iter().any(|role| role == "documents")
+            && !blueprint
+                .required_sections
+                .iter()
+                .any(|role| role == "documents")
     }));
     let links = RecommendInternalLinks::evaluate(&LinkPlanInputV1 {
         tree: tree.clone(),
@@ -455,7 +463,15 @@ fn topic_planning_uses_the_same_operations_without_visa_identity() {
     )
     .unwrap();
     assert_eq!(changes.tree.page_nodes.len(), 3);
-    assert_eq!(changes.links.links.iter().filter(|link| link.required).count(), 4);
+    assert_eq!(
+        changes
+            .links
+            .links
+            .iter()
+            .filter(|link| link.required)
+            .count(),
+        4
+    );
     prepared.serp_patterns[0].scope_signature = "foreign".into();
     assert!(matches!(
         BuildSeoOpportunities::evaluate(&prepared),
@@ -511,7 +527,9 @@ fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
         Err(PlanningFailureV1::InvalidBudget)
     ));
     let mut invalid = input;
-    let PlanningScopeV1::Visa(scope) = &mut invalid.scope else { unreachable!() };
+    let PlanningScopeV1::Visa(scope) = &mut invalid.scope else {
+        unreachable!()
+    };
     scope.scope_signature = Some("forged".into());
     assert!(matches!(
         BuildInformationArchitecture::evaluate(&invalid),
@@ -566,15 +584,17 @@ fn independent_serp_normalizer_refuses_invalid_scope_and_empty_run() {
     );
 
     let invalid = SerpQueryNormalizeInputV1 {
-        scope: Some(PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
-            market: "alegria-site".into(),
-            locale: "ru-RU".into(),
-            country_code: "ES".into(),
-            visa_type: "tourist".into(),
-            applicant_profile: "standard".into(),
-            raw_scope_tuple: Some("forged".into()),
-            scope_signature: None,
-        })),
+        scope: Some(PlanningScopeV1::Visa(
+            planning_contracts::VisaPlanningScopeV1 {
+                market: "alegria-site".into(),
+                locale: "ru-RU".into(),
+                country_code: "ES".into(),
+                visa_type: "tourist".into(),
+                applicant_profile: "standard".into(),
+                raw_scope_tuple: Some("forged".into()),
+                scope_signature: None,
+            },
+        )),
         ..input
     };
     assert_eq!(
@@ -677,15 +697,17 @@ fn opportunity_builder_uses_only_typed_serp_and_graph_signals() {
     assert_eq!(BuildSeoOpportunities::evaluate(&input).unwrap(), output);
 
     let invalid = OpportunityBuildInputV1 {
-        scope: Some(PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
-            market: "alegria-site".into(),
-            locale: "ru-RU".into(),
-            country_code: "ES".into(),
-            visa_type: "tourist".into(),
-            applicant_profile: "standard".into(),
-            raw_scope_tuple: Some("forged".into()),
-            scope_signature: None,
-        })),
+        scope: Some(PlanningScopeV1::Visa(
+            planning_contracts::VisaPlanningScopeV1 {
+                market: "alegria-site".into(),
+                locale: "ru-RU".into(),
+                country_code: "ES".into(),
+                visa_type: "tourist".into(),
+                applicant_profile: "standard".into(),
+                raw_scope_tuple: Some("forged".into()),
+                scope_signature: None,
+            },
+        )),
         ..input
     };
     assert_eq!(

@@ -69,9 +69,12 @@ impl Operation for BuildInformationArchitecture {
 
 impl OwnerPureOperation for BuildInformationArchitecture {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
-        let scope = input.scope.normalized()
+        let scope = input
+            .scope
+            .normalized()
             .map_err(|_| PlanningFailureV1::InvalidScope)?;
-        let signature = scope.signature()
+        let signature = scope
+            .signature()
             .map_err(|_| PlanningFailureV1::InvalidScope)?;
         if input.keyword_clusters.len() > MAX_PLANNING_PAGES - 2 {
             return Err(PlanningFailureV1::InvalidBudget);
@@ -111,7 +114,9 @@ impl OwnerPureOperation for BuildInformationArchitecture {
                     ..wire
                 },
             ),
-            PlanningScopeV1::Topic(topic) => crate::ia_build_step::execute_topic(&wire, topic, signature),
+            PlanningScopeV1::Topic(topic) => {
+                crate::ia_build_step::execute_topic(&wire, topic, signature)
+            }
         }
         .map_err(|_| PlanningFailureV1::InvalidScope)?;
         Ok(IaBuildOutputV1 {
