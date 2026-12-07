@@ -230,7 +230,19 @@ if (-not @((($manifestAttestation | Out-String) | ConvertFrom-Json)).Count) {
 # Verify the catalog's own accepted-main attestation before changing Docker
 # state, including the cached / already-imported path. Keep the verified bytes
 # in memory; do not reconstruct JSON or trust an unsigned audit sidecar.
-$catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $destination -ExpectedSha $SourceSha
+# Compare with the actual public inventory at the *release* source SHA,
+# not a hardcoded count or today's possibly newer checkout. Native assembly
+# independently verifies the full set including internal routes.
+$matrixPath = 'app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json'
+$matrixText = & git -C $repoRoot show "${SourceSha}:$matrixPath"
+if ($LASTEXITCODE -ne 0) { throw 'Canonical release source matrix unavailable' }
+$releaseMatrix = ($matrixText | Out-String) | ConvertFrom-Json -AsHashtable
+if ($releaseMatrix.declared_rust_contracts -isnot [System.Collections.IDictionary]) {
+    throw 'Canonical release source declarations unavailable'
+}
+$expectedPublicOperations = @($releaseMatrix.declared_rust_contracts.Keys)
+$catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $destination -ExpectedSha $SourceSha `
+    -ExpectedPublicOperations $expectedPublicOperations
 $catalogAttestation = & gh attestation verify $catalog.Path -R $repo `
     --signer-workflow "$repo/.github/workflows/ci.yml" `
     --source-digest $SourceSha --source-ref 'refs/heads/main' `
