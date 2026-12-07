@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn three_duplicate_topic_candidates_keep_original_conflict_owner_order() {
+    fn three_duplicate_topic_candidates_keep_the_retained_owner() {
         let keywords = [
             "visa refusal guide",
             "visa refusal appeal",
@@ -678,27 +678,35 @@ mod tests {
                 },
             )
             .collect();
-        let output = execute(&IaBuildInputPayload {
+        let mut input = IaBuildInputPayload {
             keyword_clusters: clusters,
             ..Default::default()
-        })
-        .unwrap();
+        };
+        let output = execute(&input).unwrap();
+        input.keyword_clusters.reverse();
+        assert_eq!(output, execute(&input).unwrap());
         assert_eq!(output.page_nodes.len(), 3); // country + visa hubs + first topic
         assert_eq!(output.cannibalization_conflicts.len(), 2);
         assert_eq!(
             output.cannibalization_conflicts[0].conflict_reason,
             "duplicate_topic_family"
         );
-        // A suppressed second page still becomes the later conflict owner;
-        // preserve the established observable identity and ordering.
-        assert_eq!(
-            output.cannibalization_conflicts[1].page_key_a,
-            output.cannibalization_conflicts[0].page_key_b
+        let retained = output
+            .page_nodes
+            .iter()
+            .find(|page| page.keyword_cluster_key == "cluster-0")
+            .unwrap();
+        for conflict in &output.cannibalization_conflicts {
+            assert_eq!(conflict.page_key_a, retained.page_node_key);
+        }
+        assert_ne!(
+            output.cannibalization_conflicts[0].conflict_key,
+            output.cannibalization_conflicts[1].conflict_key
         );
     }
 
     #[test]
-    fn two_topic_families_with_one_canonical_path_keep_blocking_conflict() {
+    fn two_topic_families_with_one_canonical_path_retain_one_owner() {
         let clusters = ["family_a", "family_b"]
             .into_iter()
             .map(
@@ -715,9 +723,19 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(output.page_nodes.len(), 4);
+        assert_eq!(output.page_nodes.len(), 3);
         assert_eq!(output.cannibalization_conflicts.len(), 1);
+        let retained = output
+            .page_nodes
+            .iter()
+            .find(|page| page.keyword_cluster_key == "family_a")
+            .unwrap();
+        assert!(!output
+            .page_nodes
+            .iter()
+            .any(|page| page.keyword_cluster_key == "family_b"));
         let conflict = &output.cannibalization_conflicts[0];
+        assert_eq!(conflict.page_key_a, retained.page_node_key);
         assert_eq!(conflict.conflict_reason, "duplicate_canonical_url");
         assert_eq!(conflict.severity, "blocking");
         assert_eq!(conflict.status, "open");
