@@ -138,7 +138,12 @@ returns `NewlyAuthorized`, `AlreadyRecorded` (exact identity only), or a typed
 failure. `AlreadyRecorded` and uncertain SQL outcomes require original run
 reconciliation, never a new Start; a changed payload with the same run ID is
 denied. This adapter does not replace catalog preflight or perform Temporal Start. The initial
-gate supports only local PostgreSQL effects, not provider spend or publication.
+gate supports only the two migrated Knowledge Schema effects, not other local
+effects, provider spend or publication. The owner selects the unique exact
+external-input node inside the attested parent; commit followed by read is
+covered by an actual Temporal DAG fixture. Produced inputs and multiple commits
+per run remain explicitly unsupported pending per-dispatch receipts and
+producer attestation, not a fallback to the legacy admission system.
 Other owners retain their existing fences until their sequential cutover. No fallback
 to old approvals is permitted for migrated owners; keep historical audit rows.
 

@@ -32,8 +32,8 @@ pub async fn authorize_local_run(
     principal: &str,
     run: &OperationDagRunV6,
 ) -> Result<LocalRunAdmission, InstalledPolicyFailure> {
-    let run_id = Uuid::parse_str(&run.plan.scope.run_id)
-        .map_err(|_| InstalledPolicyFailure::InvalidRun)?;
+    let run_id =
+        Uuid::parse_str(&run.plan.scope.run_id).map_err(|_| InstalledPolicyFailure::InvalidRun)?;
     if run_id.is_nil()
         || run_id.to_string() != run.plan.scope.run_id
         || run.plan.allowed_effects.is_empty()
@@ -53,7 +53,10 @@ pub async fn authorize_local_run(
             .await
             .map_err(|error| {
                 if matches!(
-                    error.as_database_error().and_then(|db| db.code()).as_deref(),
+                    error
+                        .as_database_error()
+                        .and_then(|db| db.code())
+                        .as_deref(),
                     Some("AV001" | "42501")
                 ) {
                     InstalledPolicyFailure::Denied

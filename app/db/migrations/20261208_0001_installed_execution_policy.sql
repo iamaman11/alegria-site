@@ -108,7 +108,12 @@ BEGIN
       CROSS JOIN LATERAL jsonb_array_elements_text(n->'permitted_effects') e;
     IF v_count NOT BETWEEN 1 AND p.max_effect_dispatches
        OR NOT (v_effects <@ p.allowed_effects)
-       OR EXISTS(SELECT 1 FROM unnest(v_effects) e WHERE e NOT LIKE 'postgres.%')
+       -- Only the migrated contracts may enter this path. A postgres.*
+       -- prefix alone is not proof that a legacy owner has been migrated.
+       OR EXISTS(SELECT 1 FROM unnest(v_effects) e WHERE e NOT IN
+           ('postgres.knowledge.schema.commit','postgres.knowledge.schema.read'))
+       OR (SELECT count(*) FROM jsonb_array_elements(v_plan->'nodes') n
+           WHERE n->'operation'=jsonb_build_object('id','knowledge.schema.commit','revision',1))>1
        OR v_effects IS DISTINCT FROM ARRAY(SELECT e FROM
          jsonb_array_elements_text(v_plan->'allowed_effects') e ORDER BY e)
        OR EXISTS(SELECT 1 FROM jsonb_each(v_start->'admitted') a
@@ -207,6 +212,7 @@ SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_scope JSONB;v_source JSONB;v_context TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_parent JSONB;v_node JSONB;v_instance TEXT;v_artifact TEXT;v_effect TEXT;v_schema TEXT;
+    v_matches INTEGER;
 BEGIN
     IF p_operation IS NULL OR p_operation NOT IN ('knowledge.schema.commit','knowledge.schema.read')
        OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
@@ -227,13 +233,29 @@ BEGIN
     IF v_parent->>'schema_revision' IS DISTINCT FROM '6'
        OR v_parent#>>'{plan,scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR v_parent#>>'{plan,scope,run_id}' IS DISTINCT FROM p_run::text
-       OR v_parent#>'{plan,allowed_effects}' IS DISTINCT FROM jsonb_build_array(v_effect)
-       OR jsonb_array_length(v_parent#>'{plan,nodes}') IS DISTINCT FROM 1
+       OR jsonb_typeof(v_parent#>'{plan,allowed_effects}') IS DISTINCT FROM 'array'
+       OR NOT (v_parent#>'{plan,allowed_effects}' @> jsonb_build_array(v_effect))
+       OR jsonb_typeof(v_parent#>'{plan,nodes}') IS DISTINCT FROM 'array'
     THEN RAISE EXCEPTION 'Knowledge schema exact parent denied' USING ERRCODE='AV001'; END IF;
-    v_node:=v_parent#>'{plan,nodes,0}';v_instance:=v_node->>'instance';
-    v_artifact:=v_node#>>'{inputs,input,artifact}';
     SELECT jsonb_agg(get_byte(p_input,idx) ORDER BY idx) INTO v_source
         FROM generate_series(0,octet_length(p_input)-1) AS bytes(idx);
+    -- This first migrated owner accepts an exact external input of one
+    -- independently attested child within a larger plan. Do not select an
+    -- arbitrary first node, or confuse equal inputs of two distinct nodes.
+    SELECT count(*) INTO v_matches
+      FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+      WHERE n->'operation'=jsonb_build_object('id',p_operation,'revision',1)
+        AND n#>>'{inputs,input,source}'='external'
+        AND v_parent->'admitted'->(n#>>'{inputs,input,artifact}')->'payload'=v_source;
+    IF v_matches<>1 THEN
+        RAISE EXCEPTION 'Knowledge schema node identity ambiguous or absent' USING ERRCODE='AV001';
+    END IF;
+    SELECT n INTO v_node FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+      WHERE n->'operation'=jsonb_build_object('id',p_operation,'revision',1)
+        AND n#>>'{inputs,input,source}'='external'
+        AND v_parent->'admitted'->(n#>>'{inputs,input,artifact}')->'payload'=v_source;
+    v_instance:=v_node->>'instance';
+    v_artifact:=v_node#>>'{inputs,input,artifact}';
     IF v_instance IS NULL OR octet_length(v_instance) NOT BETWEEN 1 AND 128 OR v_artifact IS NULL
        OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
        OR v_node->'permitted_effects' IS DISTINCT FROM jsonb_build_array(v_effect)
@@ -242,8 +264,11 @@ BEGIN
        OR v_parent->'owner_commands'->v_instance->>'owner' IS DISTINCT FROM 'postgres_store'
        OR v_parent->'owner_commands'->v_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->v_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR (SELECT count(*) FROM jsonb_object_keys(v_parent->'owner_commands'))<>1
-       OR (SELECT count(*) FROM jsonb_object_keys(v_parent->'admitted'))<>1
+       -- Commit receipts are currently keyed by canonical run. Fail closed
+       -- until the per-dispatch receipt migration; reads may be composed.
+       OR (p_operation='knowledge.schema.commit' AND
+           (SELECT count(*) FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+            WHERE n->'operation'=jsonb_build_object('id',p_operation,'revision',1))<>1)
        OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',v_schema,'revision',1)
        OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_source

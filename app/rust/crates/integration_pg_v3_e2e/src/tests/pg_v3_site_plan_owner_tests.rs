@@ -450,7 +450,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     ))).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read'],524288,1,600)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read'],524288,2,600)")
         .bind(policy_start).bind(topic.context_key()).bind(tenant).execute(&pg.pool).await.unwrap();
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
         .execute(&policy_start_pg).await.is_err());
@@ -1247,6 +1247,56 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE context_key=$1)")
         .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(count,(2,2));
+    // One installed policy, one actual Temporal DAG, two owner effects.
+    // The input of each child is independently pinned in the parent, and
+    // the read executes after the commit without any one-use permission.
+    {
+        use operation_protocol::{
+            compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
+        };
+        use postgres_store::installed_execution_policy::{authorize_local_run, LocalRunAdmission};
+        let run_id=Uuid::new_v4();
+        let mut next_schema=schema_v2.clone();
+        next_schema.revision=3;
+        let recipe=InlinePureRecipe {steps:vec![
+            InlinePureRecipeStep {
+                id:"commit".into(),operation:CommitKnowledgeSchema::contract().reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
+                    payload:schema_commit(next_schema.clone()),
+                })]),after:BTreeSet::new(),
+            },
+            InlinePureRecipeStep {
+                id:"read".into(),operation:ReadKnowledgeSchema::contract().reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
+                    payload:schema_read(KnowledgeSchemaVersionV1::Current),
+                })]),after:BTreeSet::from(["commit".into()]),
+            },
+        ]};
+        let (run,_)=compile_unadmitted_inline_recipe(&routes,tenant,&run_id.to_string(),&recipe).unwrap();
+        assert_eq!(run.plan.nodes.len(),2);
+        assert_eq!(run.plan.allowed_effects.len(),2);
+        assert_eq!(authorize_local_run(&policy_start_pg,topic.context_key(),
+            "ci-native-principal",&run).await.unwrap(),LocalRunAdmission::NewlyAuthorized);
+        let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build())
+            .await.unwrap();
+        let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order,vec!["commit".into(),"read".into()]);
+        let output=&receipt.artifacts[&"produced:read:output".into()];
+        let observed:KnowledgeSchemaReadResultV1=serde_json::from_slice(&output.payload).unwrap();
+        assert_eq!(observed,KnowledgeSchemaReadResultV1::Found {schema:next_schema});
+        let counts:(i64,i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(1,0,0));
+        eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS commit_then_read no_approval_no_grant");
+    }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }
 
