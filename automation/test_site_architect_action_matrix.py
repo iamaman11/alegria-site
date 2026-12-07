@@ -13,9 +13,79 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_operation_inventory as ledger
+from assemble_site_architect_release_catalog import compare_release_audits
 from check_site_architect_action_matrix import (
     MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, validate,
 )
+
+
+class ReleaseCompatibilityTests(unittest.TestCase):
+    OLD = "a" * 40
+    NEW = "b" * 40
+
+    @staticmethod
+    def report(source: str, *revisions: int) -> dict:
+        dto = {"schema_id": "knowledge.schema", "revision": 1, "format": "json_schema2020_12"}
+        return {"schema_revision": 1, "status": "structurally_valid_only",
+                "operations": [{
+                    "operation": {"id": "knowledge.schema.validate", "revision": revision},
+                    "owner": "truth", "build_id": source, "route_declared": True,
+                    "contract_hash": "1" * 64, "schema_hash": "2" * 64,
+                    "inputs": {"input": dto}, "outputs": {"output": dto}, "failure": dto,
+                } for revision in revisions]}
+
+    def compare(self, before: dict, after: dict) -> dict:
+        return compare_release_audits(before, self.OLD, after, self.NEW)
+
+    def test_build_change_is_not_contract_change(self) -> None:
+        result = self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1))
+        self.assertEqual(["knowledge.schema.validate@1"], result["unchanged"])
+        self.assertEqual("not_checked", result["runtime_readiness"])
+        self.assertEqual("requires_owner_review", result["semantic_compatibility"])
+
+    def test_exact_revision_rejects_contract_schema_port_and_owner_drift(self) -> None:
+        for field, value in (("contract_hash", "3" * 64), ("schema_hash", "4" * 64),
+                             ("owner", "other"), ("inputs", {}), ("outputs", {}),
+                             ("failure", {"schema_id": "knowledge.failure", "revision": 2,
+                                          "format": "json_schema2020_12"})):
+            with self.subTest(field=field):
+                after = self.report(self.NEW, 1)
+                after["operations"][0][field] = value
+                with self.assertRaisesRegex(ValueError, "knowledge.schema.validate@1: same revision changed"):
+                    self.compare(self.report(self.OLD, 1), after)
+
+    def test_new_revision_can_replace_old_without_silent_recipe_migration(self) -> None:
+        result = self.compare(self.report(self.OLD, 1), self.report(self.NEW, 2))
+        self.assertEqual(["knowledge.schema.validate@2"], result["added"])
+        self.assertEqual([{"operation": "knowledge.schema.validate@1",
+                           "successors": ["knowledge.schema.validate@2"],
+                           "saved_recipe": "incompatible_requires_explicit_revision"}],
+                         result["retired_revisions"])
+
+    def test_keep_old_revision_requires_unchanged_contract(self) -> None:
+        after = self.report(self.NEW, 1, 2)
+        after["operations"][0]["schema_hash"] = "3" * 64
+        with self.assertRaisesRegex(ValueError, "same revision changed"):
+            self.compare(self.report(self.OLD, 1), after)
+
+    def test_missing_operation_and_downgrade_fail_closed(self) -> None:
+        after = self.report(self.NEW, 2)
+        after["operations"][0]["operation"]["id"] = "knowledge.claims.validate"
+        with self.assertRaisesRegex(ValueError, "reviewed retirement required"):
+            self.compare(self.report(self.OLD, 1), after)
+        with self.assertRaisesRegex(ValueError, "lower revision introduced"):
+            self.compare(self.report(self.OLD, 2), self.report(self.NEW, 1, 2))
+
+    def test_malformed_duplicate_or_mixed_build_audit_rejected(self) -> None:
+        for field, value in (("build_id", self.OLD), ("route_declared", False),
+                             ("schema_hash", "unverified")):
+            with self.subTest(field=field):
+                after = self.report(self.NEW, 1)
+                after["operations"][0][field] = value
+                with self.assertRaises(ValueError):
+                    self.compare(self.report(self.OLD, 1), after)
+        with self.assertRaisesRegex(ValueError, "duplicate audited operation"):
+            self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1, 1))
 
 
 class ActionMatrixTests(unittest.TestCase):

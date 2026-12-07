@@ -9,10 +9,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+
+from check_site_architect_action_matrix import audit_operations
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = "alegria-seo-temporal:ci"
@@ -35,8 +38,132 @@ PG_EXPORTS = (
 )
 
 
-def capture(args: list[str]) -> bytes:
-    return subprocess.check_output(args, cwd=ROOT, timeout=60)
+def capture(args: list[str], *, timeout: int = 60) -> bytes:
+    return subprocess.check_output(args, cwd=ROOT, timeout=timeout)
+
+
+def audit_index(report: dict, source: str) -> dict[str, dict]:
+    """Accept only native structural audit rows from the exact complete build."""
+    audit_operations(report)
+    indexed = {}
+    for row in report["operations"]:
+        reference = row["operation"]
+        key = f'{reference["id"]}@{reference["revision"]}'
+        if row["build_id"] != source or row["route_declared"] is not True:
+            raise ValueError(f"{key}: release audit lacks exact source or pinned route")
+        if any(not re.fullmatch(r"[a-f0-9]{64}", row[field])
+               for field in ("contract_hash", "schema_hash")):
+            raise ValueError(f"{key}: invalid native contract or schema fingerprint")
+        indexed[key] = row
+    return indexed
+
+
+def compare_release_audits(previous: dict, previous_source: str,
+                           candidate: dict, candidate_source: str) -> dict:
+    """Compare native fingerprints, not build IDs or source-text hashes.
+
+    Existing exact revisions are immutable. Retiring a revision is permitted
+    when its operation has a higher revision in the candidate; the old recipe
+    is explicitly incompatible, never silently redirected. Deleting a whole
+    operation requires a separate reviewed retirement decision before release.
+    """
+    before = audit_index(previous, previous_source)
+    after = audit_index(candidate, candidate_source)
+    unchanged = []
+    retired = []
+    added = sorted(set(after) - set(before))
+    errors = []
+    for key, old in sorted(before.items()):
+        if key in after:
+            new = after[key]
+            changed = [field for field in ("owner", "contract_hash", "schema_hash",
+                                           "inputs", "outputs", "failure")
+                       if old[field] != new[field]]
+            if changed:
+                errors.append(f"{key}: same revision changed {', '.join(changed)}")
+            else:
+                unchanged.append(key)
+            continue
+        op = old["operation"]
+        successors = sorted(
+            candidate_key for candidate_key, row in after.items()
+            if row["operation"]["id"] == op["id"]
+            and row["operation"]["revision"] > op["revision"]
+        )
+        if not successors:
+            errors.append(f"{key}: removed without higher revision; reviewed retirement required")
+        else:
+            retired.append({"operation": key, "successors": successors,
+                            "saved_recipe": "incompatible_requires_explicit_revision"})
+    # Disallow reintroducing a lower version while moving the operation forward.
+    for key in added:
+        op = after[key]["operation"]
+        if any(row["operation"]["id"] == op["id"]
+               and row["operation"]["revision"] > op["revision"]
+               for row in before.values()):
+            errors.append(f"{key}: lower revision introduced after a higher released revision")
+    if errors:
+        raise ValueError("release contract compatibility denied:\n" + "\n".join(errors))
+    return {"schema_revision": 1, "status": "structural_contracts_checked",
+            "previous_source_sha": previous_source, "candidate_source_sha": candidate_source,
+            "unchanged": unchanged, "added": added, "retired_revisions": retired,
+            "semantic_compatibility": "requires_owner_review",
+            "runtime_readiness": "not_checked"}
+
+
+def gh_pages(endpoint: str) -> list[dict]:
+    pages = json.loads(capture(["gh", "api", "--paginate", "--slurp", endpoint]))
+    if not isinstance(pages, list) or not all(isinstance(page, dict) for page in pages):
+        raise ValueError("unexpected GitHub API pagination response")
+    return pages
+
+
+def previous_release_catalog(destination: Path, source: str) -> tuple[str, int, Path]:
+    """Select the most recent prior successful package, never an older fallback."""
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    current = json.loads(capture(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
+    if (current["head_sha"] != source or current["head_branch"] != "main"
+            or current["event"] != "workflow_dispatch"):
+        raise ValueError("release comparison requires exact main packaging run")
+    endpoint = (f"repos/{repo}/actions/workflows/{current['workflow_id']}/runs"
+                "?branch=main&event=workflow_dispatch&status=success&per_page=100")
+    runs = [run for page in gh_pages(endpoint) for run in page["workflow_runs"]
+            if run["run_number"] < current["run_number"]]
+    for run in sorted(runs, key=lambda row: row["run_number"], reverse=True):
+        prior_id = run["id"]
+        jobs = [job for page in gh_pages(f"repos/{repo}/actions/runs/{prior_id}/jobs?per_page=100")
+                for job in page["jobs"]]
+        if not any(job["name"] == "package-site-architect" and job["conclusion"] == "success"
+                   for job in jobs):
+            continue
+        previous_source = run["head_sha"]
+        if not re.fullmatch(r"[a-f0-9]{40}", previous_source) or previous_source == "0" * 40:
+            raise ValueError("previous release source SHA is invalid")
+        capture(["git", "merge-base", "--is-ancestor", previous_source, source])
+        artifacts = [artifact for page in gh_pages(
+            f"repos/{repo}/actions/runs/{prior_id}/artifacts?per_page=100")
+            for artifact in page["artifacts"]]
+        small = f"site-architect-catalog-{previous_source}"
+        full = f"site-architect-images-{previous_source}"
+        # Existing releases signed the same catalog inside the image artifact.
+        # Prefer the small same-run copy in newer releases, not another release.
+        matches = [artifact for artifact in artifacts if artifact["name"] == small]
+        if not matches:
+            matches = [artifact for artifact in artifacts if artifact["name"] == full]
+        if len(matches) != 1 or matches[0]["expired"] is not False:
+            raise ValueError(f"previous release {prior_id} catalog unavailable; no older fallback")
+        capture(["gh", "run", "download", str(prior_id), "--repo", repo,
+                 "--name", matches[0]["name"], "--dir", str(destination)], timeout=600)
+        path = destination / "trusted-owner-catalog.json"
+        if not path.is_file() or path.stat().st_size not in range(1, 4 * 1024 * 1024 + 1):
+            raise ValueError("previous release catalog missing or outside native size budget")
+        capture(["gh", "attestation", "verify", str(path), "-R", repo,
+                 "--signer-workflow", f"{repo}/.github/workflows/ci.yml",
+                 "--source-digest", previous_source, "--source-ref", "refs/heads/main",
+                 "--deny-self-hosted-runners"])
+        return previous_source, prior_id, path
+    raise ValueError("no prior successful siteArchitect package; explicit reviewed bootstrap required")
 
 
 def offline_run() -> list[str]:
@@ -91,7 +218,8 @@ def assemble(source: str, destination: Path) -> None:
         if label != source:
             raise ValueError(f"native export source mismatch: {image}")
     destination.mkdir(parents=True, exist_ok=True)
-    names = ("trusted-owner-catalog.json", "trusted-owner-catalog-audit.json")
+    names = ("trusted-owner-catalog.json", "trusted-owner-catalog-audit.json",
+             "trusted-owner-catalog-compatibility.json")
     if any((destination / name).exists() for name in names):
         raise ValueError("refuse to overwrite existing catalog release evidence")
     with tempfile.TemporaryDirectory(prefix="site-architect-owner-exports-") as directory:
@@ -131,10 +259,30 @@ def assemble(source: str, destination: Path) -> None:
                 or any(row["build_id"] != source or row["route_declared"] is not True
                        for row in rows)):
             raise ValueError("complete native catalog audit has incorrect build or inventory")
-        # No trusted root writes. Evidence is released only after both native
-        # validation passes, and the catalog is attested by this same workflow.
+        # Compare actual independently attested previous bytes. The current
+        # native CLI validates the prior catalog again; no unsigned audit
+        # sidecar or previous-build runtime is trusted.
+        with tempfile.TemporaryDirectory(prefix="site-architect-previous-release-") as previous_dir:
+            previous_source, previous_run, previous_path = previous_release_catalog(
+                Path(previous_dir), source,
+            )
+            previous_name = "previous-trusted-owner-catalog.json"
+            (root / previous_name).write_bytes(previous_path.read_bytes())
+            (root / previous_name).chmod(0o644)
+            previous_audit = json.loads(capture(cli + [
+                "catalog-audit", "--catalog-file", f"/exports/{previous_name}",
+            ]))
+        comparison = compare_release_audits(previous_audit, previous_source, report, source)
+        comparison["previous_run_id"] = previous_run
+        print(f"NATIVE_OWNER_CONTRACT_COMPATIBILITY=PASS previous={previous_source} "
+              f"candidate={source} unchanged={len(comparison['unchanged'])} "
+              f"added={len(comparison['added'])} retired={len(comparison['retired_revisions'])}")
+        # No trusted root writes. Publish evidence only after both native
+        # validation passes and compatibility checks.
         (destination / names[0]).write_bytes(catalog)
         (destination / names[1]).write_bytes(audit)
+        (destination / names[2]).write_text(json.dumps(comparison, indent=2, sort_keys=True) + "\n",
+                                           encoding="utf-8")
         print(f"NATIVE_OWNER_CATALOG=PASS product={product} internal=3 exports={len(export_commands(source))} "
               f"planned={len(planned_product) - product} bytes={len(catalog)} "
               f"sha256={hashlib.sha256(catalog).hexdigest()} "

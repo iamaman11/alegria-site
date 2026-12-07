@@ -71,6 +71,29 @@ then replace only exact pilot containers with these attested images. Do not
 remove live images or declare the MCP E2E/SQL grant accepted merely because
 an image import succeeded.
 
+## Contract revision fence at release
+
+Release packaging compares the complete native V3 catalog against the most
+recent prior successful `package-site-architect` run on main. Its catalog
+bytes must pass the exact GitHub workflow/source attestation and native
+catalog audit again. A new small artifact carries the same signed catalog
+bytes for subsequent comparisons; it is evidence, not a second registry.
+Older releases already include those signed bytes in their image artifact.
+Missing/expired prior evidence refuses packaging; it never chooses an older
+release or bypasses the fence. Ordinary PR CI tests the comparison rules;
+the actual all-owner comparison happens in the existing main-only release job.
+
+For an identical `operation@revision`, owner, V2 contract fingerprint,
+V3 structural fingerprint and typed ports/failure must be identical.
+Build changes alone are allowed. A replaced revision requires a higher
+revision of the same operation. The report explicitly marks old recipes
+incompatible; no automatic migration or legacy runtime is installed.
+Removing an operation entirely requires a reviewed retirement cutover
+before packaging. Meaning/units/guarantee changes that do not alter
+wire descriptors still require owner review and a revision bump;
+hashes cannot prove semantic equivalence. Comparison does not establish
+live readiness or successful deployment.
+
 ## Knowledge schema owner in the release profile
 
 The existing PostgreSQL owner exports `knowledge.schema.commit@1` and
