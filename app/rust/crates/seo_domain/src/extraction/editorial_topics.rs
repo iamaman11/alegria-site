@@ -56,14 +56,16 @@ pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
     {
         topics.push(EditorialTopic {
             topic_type: "pain_point".to_string(),
-            topic_key_candidate: to_key(if ["виза", "визе", "визу", "визы", "visa"]
-                .iter()
-                .any(|word| text.has(word))
-            {
-                "visa_refusal_pain_point"
-            } else {
-                "user_problem_pain_point"
-            }),
+            topic_key_candidate: to_key(
+                if ["виза", "визе", "визу", "визы", "visa"]
+                    .iter()
+                    .any(|word| text.has(word))
+                {
+                    "visa_refusal_pain_point"
+                } else {
+                    "user_problem_pain_point"
+                },
+            ),
             confidence: 0.86,
         });
     }
