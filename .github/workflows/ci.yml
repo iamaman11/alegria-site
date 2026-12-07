@@ -2883,6 +2883,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Validate all Compose services and current image syntax
         run: docker compose config --quiet
+      - name: Validate complete native release activation topology without starting owners
+        run: python3 automation/check_site_architect_release_compose.py
       - name: Verify standalone Compose secret permissions
         run: sudo bash infra/temporal/check_compose_secret_readiness.sh
       - name: Boot supported PostgreSQL 18 + Temporal 1.32 and initialize namespace

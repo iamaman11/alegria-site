@@ -677,3 +677,43 @@ acceptance. The original pilot volume remains isolated. The optional
 public-Web acceptance now includes MON-01 as a fourth independent action,
 without creating an HTML archive or requiring raw registration for a probe;
 it remains opt-in and was not executed in this code cut.
+
+### Native release owner activation topology
+
+`infra/site_architect/compose.release.yml` defines the existing polling
+processes in the dedicated `site-architect-release` Temporal namespace:
+seven provider-free processes (the parent, Acquisition, three semantic modes,
+SEO Steps, Truth) and eight effect processes (PG, Web, DataForSEO, Knowledge
+Vector, Editorial, Google, two existing Publishing queues). The default group
+does not activate effect profiles. One-shot request/source issuance and
+access approval remain separately authorized commands, not perpetual pollers.
+All mount the same attested immutable V3 catalog. There are no builds,
+automatic pulls, published ports, automatic retries or new operation owners.
+
+This is a deployment topology, not approval to run it. Before any activation:
+verify the imported exact image IDs, same-source Worker image identity,
+immutable catalog, dedicated namespace and absence of conflicting pollers;
+inspect the existing internal Temporal-only and Temporal/PG networks and
+the separately provisioned Qdrant data network. Operator-provisioned Linux
+volumes must have the private modes required by native readers (UID 65532
+readable, DSNs mode 0400 or 0600, parents not group/world writable). Never
+replace them with permissive Windows file mounts. The Web archive is shared
+read-only with PG registration. PG's fifteen file paths use independent
+credentials according to each native capability, not a common admin DSN.
+
+The existing provider owners that use inline environment configuration consume
+separate protected operator `.env` files through native Compose raw env_file;
+do not log resolved configuration or put credential values in GitHub.
+DataForSEO's owner DSN and paid credential document use its private volume.
+Google, Editorial, Vector and Publishing have their existing runtime
+configuration requirements; activating a poller never approves a provider call.
+Publishing must use the exact verified same-source Worker image ID, not the
+mutable `alegria-seo-temporal:ci` tag. QA-02 additionally requires the supported
+Playwright driver/Chromium and enforcing native OS egress isolation; do not
+disable the browser sandbox or grant broad privileges to make it run.
+
+The mandatory existing Compose stack CI checks the actual CLI-resolved
+topology with synthetic empty configuration files, including all 15 services,
+profiles, network separation, file mounts and no-build/no-pull invariants.
+It does not activate the release. Physical preflight, credentials provisioning,
+signed full release and actual activation remain separate checks.
