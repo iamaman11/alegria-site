@@ -176,9 +176,7 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
             "page_node",
             &[&scope, &page_type_key, &dominant_intent, &canonical_slug],
         );
-        if let Some(existing_owner) =
-            seen_topic_families.get(&topic_family_key).cloned()
-        {
+        if let Some(existing_owner) = seen_topic_families.get(&topic_family_key).cloned() {
             cannibalization_conflicts.push(CannibalizationConflictState {
                 conflict_key: artifact_key(
                     "cannibalization_conflict",
@@ -186,6 +184,7 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
                         &scope,
                         &existing_owner,
                         &page_node_key,
+                        &cluster.cluster_key,
                         "duplicate_topic_family",
                     ],
                 ),
@@ -199,9 +198,7 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
             continue;
         }
 
-        if let Some(existing_owner) =
-            canonical_owner.get(&canonical_url_path).cloned()
-        {
+        if let Some(existing_owner) = canonical_owner.get(&canonical_url_path).cloned() {
             cannibalization_conflicts.push(CannibalizationConflictState {
                 conflict_key: artifact_key(
                     "cannibalization_conflict",
@@ -209,6 +206,7 @@ pub fn execute(input: &IaBuildInputPayload) -> Result<IaBuildOutputPayload, Doma
                         &scope,
                         &existing_owner,
                         &page_node_key,
+                        &cluster.cluster_key,
                         "duplicate_canonical_url",
                     ],
                 ),
