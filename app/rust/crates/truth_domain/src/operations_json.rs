@@ -125,7 +125,13 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
     assert_eq!(trusted.len(), 9);
+    use crate::knowledge_operations::{
+        ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
+    };
     for operation in [
+        ValidateKnowledgeSchema::contract(),
+        ValidateKnowledgeClaims::contract(),
+        ClassifyKnowledgeConflicts::contract(),
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),

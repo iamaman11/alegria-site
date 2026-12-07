@@ -546,33 +546,44 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
-    fn truth_samples() -> [(OperationRef, &'static [u8]); 6] {
-        [
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/truth_domain/tests/fixtures/knowledge_operation_samples.rs"
+    ));
+
+    fn truth_samples() -> Vec<(OperationRef, Vec<u8>)> {
+        let mut samples = vec![
             (
                 JudgeCompletenessV1::contract().reference,
-                br#"{"section_id":"s1","raw_text":"Fee is EUR 25","source_numeric_tokens":["25"],"extracted_numeric_tokens":[],"extracted_rule_keys":[]}"#,
+                br#"{"section_id":"s1","raw_text":"Fee is EUR 25","source_numeric_tokens":["25"],"extracted_numeric_tokens":[],"extracted_rule_keys":[]}"#.to_vec(),
             ),
             (
                 DetectContradictionsV1::contract().reference,
-                br#"{"run_id":"run-1","facts":[]}"#,
+                br#"{"run_id":"run-1","facts":[]}"#.to_vec(),
             ),
             (
                 ValidateTruthCandidateV1::contract().reference,
-                br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#,
+                br#"{"candidate":{"rule_candidate_id":"candidate-1","context_key":"context-1","role":"DOCUMENT_REQUIRED","concept_canonical_key":"passport","raw_mention":"valid passport","params":{"document":"passport"},"scope":{},"unresolved_applicability":false,"severity":"required","derivation_type":"deterministic","confidence":0.9,"evidence_section_id":1,"evidence_quote":"The applicant must submit a valid passport.","span_start":0,"span_end":43,"source_key":"source-1","source_tier":"official","source_snapshot_hash":"fixture-snapshot","is_numeric":false,"is_range":false,"is_incomplete":false,"uncertainty_flags":[]},"raw_text":"The applicant must submit a valid passport."}"#.to_vec(),
             ),
             (
                 BuildFactAssertionsV1::contract().reference,
-                br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#,
+                br#"{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","facts":[{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}]}"#.to_vec(),
             ),
             (
                 ResolveFactConflictV1::contract().reference,
-                br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#,
+                br#"{"left":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty"},"raw_text":"furniture warranty is 5 years.","fact":{"candidate_id":"furniture-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"right":{"source":{"source_key":"manufacturer","snapshot_ref":"caller-snapshot-1","section_id":"warranty-hardware"},"raw_text":"hardware warranty is 2 years.","fact":{"candidate_id":"hardware-1","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":2,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"hardware"}},"evidence_quote":"hardware warranty is 2 years.","span_start":0,"span_end":29,"uncertainty_flags":[]}},"single_value_dimensions":["component"]}"#.to_vec(),
             ),
             (
                 AdjudicateFactsV1::contract().reference,
-                br#"{"assertions":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","source_identity_present":true,"evidence_basis":"caller_supplied","assertions":[{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}],"rejected":[]},"context":{"assertion_freshness":"fresh","assertion_completeness":"complete","additional_candidates":[{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}}"#,
+                br#"{"assertions":{"source":{"source_key":"manufacturer","snapshot_ref":"manufacturer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","source_identity_present":true,"evidence_basis":"caller_supplied","assertions":[{"candidate_id":"a","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}],"rejected":[]},"context":{"assertion_freshness":"fresh","assertion_completeness":"complete","additional_candidates":[{"candidate":{"source":{"source_key":"installer","snapshot_ref":"installer-snapshot","section_id":"warranty"},"raw_text":"Furniture warranty is 5 years.","fact":{"candidate_id":"b","subject_key":"kitchen","predicate_key":"warranty","object":{"amount":5,"unit":"year"},"applicability":{"kind":"scoped","dimensions":{"component":"furniture"}},"evidence_quote":"Furniture warranty is 5 years.","span_start":0,"span_end":30,"uncertainty_flags":[]}},"freshness":"fresh","completeness":"complete"}],"source_policy":{"manufacturer":{"authority_class":"primary_authority","trust_level":5,"independence_group_key":"group-a"},"installer":{"authority_class":"official_publisher","trust_level":4,"independence_group_key":"group-b"}}}}"#.to_vec(),
             ),
-        ]
+        ];
+        samples.extend(
+            knowledge_operation_samples("tenant-a")
+                .into_iter()
+                .map(|(contract, payload)| (contract.reference, payload)),
+        );
+        samples
     }
 
     fn reseal_invocation(invocation: &mut OwnerInvocationV1) {
@@ -657,7 +668,7 @@ mod tests {
     fn truth_operations_have_independent_typed_child_results_and_deterministic_receipts() {
         let catalog = TRUSTED_TRUTH.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         for (operation, payload) in truth_samples() {
-            let invocation = admitted_one_node_invocation(&operation, payload);
+            let invocation = admitted_one_node_invocation(&operation, &payload);
             invocation.verify_integrity(catalog).unwrap();
             let first = verify_owner_invocation(&invocation).unwrap();
             let repeated = verify_owner_invocation(&invocation).unwrap();
@@ -699,6 +710,30 @@ mod tests {
             reseal_invocation(&mut forbidden_command);
             forbidden_command.verify_integrity(catalog).unwrap();
             assert!(verify_owner_invocation(&forbidden_command).is_err());
+        }
+    }
+
+    #[test]
+    fn generic_knowledge_rejects_foreign_payload_tenant_at_native_boundaries() {
+        let _catalog = TRUSTED_TRUTH.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        for (contract, payload) in knowledge_operation_samples("foreign-tenant") {
+            let invocation = admitted_one_node_invocation(&contract.reference, &payload);
+            assert!(verify_owner_invocation(&invocation).is_err());
+            let mut request = valid_owner_validation();
+            request.operation = contract.reference.clone();
+            request.owner = contract.owner.clone();
+            request.contract_hash = contract.fingerprint().unwrap();
+            request.input_schemas = contract.inputs.clone();
+            request.external_inputs = invocation
+                .bound_inputs
+                .iter()
+                .map(|(port, bound)| (port.clone(), bound.artifact.clone()))
+                .collect();
+            request.scope = invocation.checked_dispatch.scope.clone();
+            request.parent = invocation.parent.clone();
+            request.plan_hash = invocation.checked_dispatch.plan_hash.clone();
+            request.instance = invocation.checked_dispatch.instance.clone();
+            assert!(verify_owner_validation(&request).is_err());
         }
     }
 
