@@ -465,6 +465,18 @@ fn topic_planning_uses_the_same_operations_without_visa_identity() {
     )
     .unwrap();
     assert_eq!(changes.tree.page_nodes.len(), 3);
+    assert_eq!(changes.tree.keyword_clusters.len(), 2);
+    let mut invalid = changes.source.clone();
+    invalid.tree.keyword_clusters[0].scope_signature = "foreign".into();
+    assert!(planning_contracts::reconcile::ReconcileSite::evaluate(&invalid).is_err());
+    let mut invalid = changes.source.clone();
+    let mut duplicate = invalid.tree.keyword_clusters[0].clone();
+    duplicate.cluster_key = "duplicate-natural-key".into();
+    invalid.tree.keyword_clusters.push(duplicate);
+    assert!(planning_contracts::reconcile::ReconcileSite::evaluate(&invalid).is_err());
+    let mut invalid = changes.source.clone();
+    invalid.tree.keyword_clusters.clear();
+    assert!(planning_contracts::reconcile::ReconcileSite::evaluate(&invalid).is_err());
     assert_eq!(
         changes
             .links

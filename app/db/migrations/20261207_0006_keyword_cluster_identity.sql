@@ -5,6 +5,19 @@ SET LOCAL lock_timeout='5s';
 CREATE UNIQUE INDEX keyword_clusters_scope_natural_unique
     ON site.keyword_clusters(scope_signature,seed_keyword,cluster_version);
 
+-- Resolve the exact predecessor by its declared columns, not a truncated
+-- generated constraint name. Fail the migration if the lineage differs.
+DO $
+DECLARE predecessor NAME;
+BEGIN
+    SELECT conname INTO STRICT predecessor FROM pg_constraint
+    WHERE conrelid='site.keyword_clusters'::regclass AND contype='u'
+      AND pg_get_constraintdef(oid) =
+          'UNIQUE (market, locale, country_code, visa_type, applicant_profile, seed_keyword, cluster_version)';
+    EXECUTE format('ALTER TABLE site.keyword_clusters DROP CONSTRAINT %I', predecessor);
+END;
+$;
+
 CREATE FUNCTION site.guard_keyword_cluster_identity_v1()
 RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN

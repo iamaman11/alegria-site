@@ -177,6 +177,7 @@ impl OpportunityKeywordClusterV1 {
             !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
         };
         self.scope_signature == scope
+            && identity(scope)
             && identity(&self.cluster_key)
             && identity(&self.seed_keyword)
             && identity(&self.dominant_intent)

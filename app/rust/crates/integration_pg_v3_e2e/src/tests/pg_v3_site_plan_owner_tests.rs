@@ -730,6 +730,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert_eq!(sqlx::query_scalar::<_,i64>(
         "SELECT count(*) FROM site.keyword_clusters WHERE scope_signature=$1")
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap(),1);
+    assert!(sqlx::query(
+        "UPDATE site.keyword_clusters SET scope_signature=$1 WHERE cluster_key='ci-topic-warranty-care'")
+        .bind(&signature).execute(&pg.pool).await.is_err());
+    assert!(sqlx::query(
+        "INSERT INTO site.keyword_clusters(cluster_key,scope_signature,market,locale,seed_keyword,dominant_intent)
+         VALUES('duplicate-topic-cluster',$1,'furniture','en-gb','furniture care','informational')")
+        .bind(&topic_signature).execute(&pg.pool).await.is_err());
     let topic_identity:(String,String,String,Option<String>,i32)=sqlx::query_as(
         "SELECT subject_kind,site_key,topic_key,country_code,page_count FROM site.site_scopes WHERE scope_signature=$1")
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
