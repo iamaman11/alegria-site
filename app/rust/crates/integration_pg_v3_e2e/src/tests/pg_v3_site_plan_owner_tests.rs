@@ -195,6 +195,109 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     ).bind(&signature).bind(&scope.market).bind(&scope.locale)
         .bind(&scope.country_code).bind(&scope.visa_type).bind(&scope.applicant_profile)
         .bind(context).execute(&pg.pool).await.unwrap();
+    // Upgrade a real preexisting visa ownership row, not a synthetic empty
+    // table. The current native V2 admission must accept an explicitly owned
+    // topic context without a fabricated kb.visa_contexts record.
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261207_0004_subject_context_ownership.sql"
+    ))
+    .execute(&pg.pool)
+    .await
+    .unwrap();
+    let visa: (String, Option<String>) = sqlx::query_as(
+        "SELECT subject_kind,visa_context_key FROM pipeline.tenant_context_ownership
+         WHERE context_key=$1",
+    )
+    .bind(context)
+    .fetch_one(&pg.pool)
+    .await
+    .unwrap();
+    assert_eq!(visa, ("visa".into(), Some(context.into())));
+    let topic = truth_domain::site_scope::TopicContextIdentity::new("furniture-shop", "warranty")
+        .unwrap();
+    let foreign_topic =
+        truth_domain::site_scope::TopicContextIdentity::new("foreign-shop", "warranty").unwrap();
+    for (key, owner) in [
+        (topic.context_key(), tenant),
+        (foreign_topic.context_key(), "foreign-tenant"),
+    ] {
+        sqlx::query(
+            "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id,subject_kind)
+             VALUES($1,$2,'topic')",
+        )
+        .bind(key)
+        .bind(owner)
+        .execute(&pg.pool)
+        .await
+        .unwrap();
+        assert!(!sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM kb.visa_contexts WHERE context_key=$1)",
+        )
+        .bind(key)
+        .fetch_one(&pg.pool)
+        .await
+        .unwrap());
+    }
+    for (key, kind) in [("nonexistent-visa", "visa"), ("topic|bad|", "topic")] {
+        assert!(sqlx::query(
+            "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id,subject_kind)
+             VALUES($1,$2,$3)",
+        )
+        .bind(key)
+        .bind(tenant)
+        .bind(kind)
+        .execute(&pg.pool)
+        .await
+        .is_err());
+    }
+    // Even an accidental INSERT grant cannot let a normal business issuer
+    // manufacture its own topic identity. Revoke the test-only grant before
+    // exercising the real independent one-step flow below.
+    sqlx::raw_sql(
+        "GRANT INSERT ON pipeline.tenant_context_ownership TO plan_business",
+    )
+    .execute(&pg.pool)
+    .await
+    .unwrap();
+    assert!(sqlx::query(
+        "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id,subject_kind)
+         VALUES('topic|unauthorized|warranty',$1,'topic')",
+    )
+    .bind(tenant)
+    .execute(&business_pg)
+    .await
+    .is_err());
+    sqlx::raw_sql(
+        "REVOKE INSERT ON pipeline.tenant_context_ownership FROM plan_business",
+    )
+    .execute(&pg.pool)
+    .await
+    .unwrap();
+    for (key, allowed) in [
+        (topic.context_key(), true),
+        (foreign_topic.context_key(), false),
+        ("topic|unregistered|warranty", false),
+    ] {
+        let run_id = Uuid::new_v4();
+        let parent = operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        let issued = sqlx::query(
+            "INSERT INTO pipeline.operation_dag_business_runs_v1
+             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+             VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')",
+        )
+        .bind(run_id)
+        .bind(tenant)
+        .bind(key)
+        .bind("a".repeat(64))
+        .bind(parent)
+        .execute(&business_pg)
+        .await;
+        assert_eq!(issued.is_ok(), allowed, "topic business authority: {key}");
+    }
+    // This tests the real business-root gate, not a fabricated History or
+    // actual topic owner execution. Site Scope and effect contracts remain
+    // visa-specific until their coordinated migration.
+
     let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
         max_admitted_source_bytes: 524288,
         max_effect_dispatches: 1,
