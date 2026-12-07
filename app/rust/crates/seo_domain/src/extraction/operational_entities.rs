@@ -1,4 +1,5 @@
 //! Extract schedule, closure and appointment signals from source sections.
+use primitives::lexical::LexicalText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,12 +22,12 @@ pub struct OperationalExtractionOutput {
 }
 
 pub fn execute(input: &OperationalExtractionInput) -> OperationalExtractionOutput {
-    let lowered = input.raw_text.to_lowercase();
+    let text = LexicalText::new(&input.raw_text);
     let mut entities = Vec::new();
 
-    if lowered.contains("график")
-        || lowered.contains("schedule")
-        || lowered.contains("время работы")
+    if text.has_prefix("график")
+        || text.has("schedule")
+        || text.has("время работы")
     {
         entities.push(OperationalEntity {
             entity_kind: "office_schedule".to_string(),
@@ -34,7 +35,7 @@ pub fn execute(input: &OperationalExtractionInput) -> OperationalExtractionOutpu
             confidence: 0.88,
         });
     }
-    if lowered.contains("выходн") || lowered.contains("holiday") || lowered.contains("closed")
+    if text.has_prefix("выходн") || text.has("holiday") || text.has("holidays") || text.has("closed")
     {
         entities.push(OperationalEntity {
             entity_kind: "closure_notice".to_string(),
@@ -42,7 +43,7 @@ pub fn execute(input: &OperationalExtractionInput) -> OperationalExtractionOutpu
             confidence: 0.86,
         });
     }
-    if lowered.contains("запись") || lowered.contains("appointment") || lowered.contains("slot")
+    if text.has("запись") || text.has("appointment") || text.has("appointments") || text.has("slot") || text.has("slots")
     {
         entities.push(OperationalEntity {
             entity_kind: "appointment_rule".to_string(),
