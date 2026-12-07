@@ -44,10 +44,7 @@ pub fn execute(input: &CommercialSignalInput) -> CommercialSignalOutput {
             confidence: 0.84,
         });
     }
-    if text.has("стоимость услуги")
-        || text.has("our fee")
-        || text.has("price")
-        || text.has("prices")
+    if text.has("стоимость услуги") || text.has("our fee") || text.has("price") || text.has("prices")
     {
         signals.push(CommercialSignal {
             signal_type: "commercial_price".to_owned(),
