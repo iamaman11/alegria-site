@@ -477,11 +477,37 @@ async fn verify_native_mcp_http(
         }
     }
 
-    async fn call(http: &reqwest::Client, url: &str, action: NativeMcpAction,
+    // Native loopback HTTP/1 fixture only. No external provider SDK enters
+    // this integration crate. The server closes each request connection.
+    async fn post(address: std::net::SocketAddr, body: Vec<u8>) -> (u16, Value) {
+        tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut socket = std::net::TcpStream::connect_timeout(
+                &address, Duration::from_secs(5)).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(50))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(socket, "POST /v1/site-architect/command HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            socket.write_all(&body).unwrap();
+            let mut response = Vec::new();
+            socket.take(2 * 1024 * 1024).read_to_end(&mut response).unwrap();
+            let end = response.windows(4).position(|w| w == b"\r\n\r\n")
+                .expect("HTTP response header");
+            let headers = std::str::from_utf8(&response[..end]).unwrap();
+            let status = headers.lines().next().unwrap().split_whitespace()
+                .nth(1).unwrap().parse::<u16>().unwrap();
+            let bytes = &response[end+4..];
+            let length = headers.lines().filter_map(|line| line.split_once(':'))
+                .find(|(name,_)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_,value)| value.trim().parse::<usize>().unwrap())
+                .expect("bounded native JSON response has exact Content-Length");
+            assert_eq!(bytes.len(), length);
+            (status, serde_json::from_slice(bytes).unwrap())
+        }).await.unwrap()
+    }
+    async fn call(address: std::net::SocketAddr, action: NativeMcpAction,
                   id: &str, payload: Value) -> Value {
-        let response = http.post(url).json(&proof(action,id,&payload)).send().await.unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let wire: Value = response.json().await.unwrap();
+        let (status, wire) = post(address, serde_json::to_vec(&proof(action,id,&payload)).unwrap()).await;
+        assert_eq!(status, 200);
         assert_eq!(wire["schema_revision"], 1);
         assert_eq!(wire["action"], action.as_str());
         assert_eq!(wire["request_id"], id);
@@ -520,26 +546,22 @@ async fn verify_native_mcp_http(
     let address: std::net::SocketAddr = line.trim_end().strip_prefix("NATIVE_MCP_LISTENING=")
         .expect("actual bound native listener").parse().unwrap();
     assert!(address.ip().is_loopback());
-    let url = format!("http://{address}/v1/site-architect/command");
-    let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(50))
-        .build().unwrap();
+
     let fresh = || Uuid::new_v4().to_string();
     use NativeMcpAction::*;
 
-    let unauthorized = http.post(&url).json(&json!({})).send().await.unwrap();
-    assert_eq!(unauthorized.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(post(address, b"{}".to_vec()).await.0, 401);
     let mut forged = proof(ListOperations, &fresh(), &json!({}));
     forged.action = Diagnostics;
-    assert_eq!(http.post(&url).json(&forged).send().await.unwrap().status(),
-        reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(post(address, serde_json::to_vec(&forged).unwrap()).await.0, 401);
 
-    let listed = call(&http,&url,ListOperations,&fresh(),json!({})).await;
+    let listed = call(address,ListOperations,&fresh(),json!({})).await;
     assert_eq!(listed["status"],"available");
     assert_eq!(listed["result"]["operations"].as_array().unwrap().len(),sample.plan.nodes.len());
     let acquisition = sample.plan.nodes.iter().find(|node| node.instance.as_str()=="acquisition").unwrap();
     let operation = &acquisition.operation;
     let input: Value = serde_json::from_slice(&sample.admitted[&"acquisition_source".into()].payload).unwrap();
-    let declared = call(&http,&url,GetOperation,&fresh(),json!({"operation":operation})).await;
+    let declared = call(address,GetOperation,&fresh(),json!({"operation":operation})).await;
     assert_eq!(declared["status"],"available");
     assert_eq!(declared["result"]["operation"]["contract"]["reference"],json!(operation));
     let schema = &declared["result"]["owner_schema"];
@@ -555,16 +577,16 @@ async fn verify_native_mcp_http(
             "inputs":{"input":{"kind":"literal","value":value}}})
     }).collect();
     let validation_id = fresh();
-    let validation = call(&http,&url,Validate,&validation_id,json!({"steps":steps})).await;
+    let validation = call(address,Validate,&validation_id,json!({"steps":steps})).await;
     assert_eq!(validation["status"],"structurally_valid");
     assert_eq!(validation["result"]["owner_validation"],"not_performed");
     assert_eq!(validation["result"]["execution_started"],false);
     assert_eq!(validation["result"]["domain_outcome"],"not_evaluated");
-    assert_eq!(call(&http,&url,GetRun,&validation_id,json!({})).await["status"],"unavailable");
+    assert_eq!(call(address,GetRun,&validation_id,json!({})).await["status"],"unavailable");
 
     let single_id = fresh();
     let request = json!({"operation":operation,"input":input});
-    let start = call(&http,&url,Execute,&single_id,request.clone()).await;
+    let start = call(address,Execute,&single_id,request.clone()).await;
     assert_eq!(start["status"],"accepted","{start}");
     let workflow_id = operation_dag_parent_workflow_id_v2(&single_id);
     assert_eq!(start["result"]["parent_workflow_id"],workflow_id);
@@ -572,7 +594,7 @@ async fn verify_native_mcp_http(
     let result = timeout(Duration::from_secs(90),
         single_handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
     let receipt: OperationDagReceiptV1 = result.to_value(&PayloadConverter::serde_json());
-    let observed = call(&http,&url,GetRun,&single_id,json!({})).await;
+    let observed = call(address,GetRun,&single_id,json!({})).await;
     assert_eq!(observed["status"],"observed","{observed}");
     assert_eq!(observed["result"]["status"],"completed_history_observed_owner_unverified");
     assert_eq!(observed["result"]["validation_children_started"],1);
@@ -583,48 +605,48 @@ async fn verify_native_mcp_http(
 
     // Duplicate Start must not create another run. Reconcile only original
     // History, even when the second transport attempt cannot confirm Start.
-    let duplicate = call(&http,&url,Execute,&single_id,request.clone()).await;
+    let duplicate = call(address,Execute,&single_id,request.clone()).await;
     assert_eq!(duplicate["status"],"start_outcome_unknown","{duplicate}");
-    let recovered = call(&http,&url,GetRun,&single_id,json!({})).await;
+    let recovered = call(address,GetRun,&single_id,json!({})).await;
     assert_eq!(recovered["result"]["parent_workflow_run_id"],observed["result"]["parent_workflow_run_id"]);
     assert_eq!(recovered["result"]["receipt"],observed["result"]["receipt"]);
 
     let second_id = fresh();
-    assert_eq!(call(&http,&url,Execute,&second_id,request).await["status"],"accepted");
+    assert_eq!(call(address,Execute,&second_id,request).await["status"],"accepted");
     let second = client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&second_id));
     timeout(Duration::from_secs(90),second.get_result(WorkflowGetResultOptions::default()))
         .await.unwrap().unwrap();
-    let compared = call(&http,&url,CompareRuns,&fresh(),
+    let compared = call(address,CompareRuns,&fresh(),
         json!({"first_request_id":single_id,"second_request_id":second_id})).await;
     assert_eq!(compared["status"],"available","{compared}");
     assert_eq!(compared["result"]["same_observed_output_bytes_and_schemas"],true);
     assert_eq!(compared["result"]["owner_receipt_independently_verified"],false);
 
     let bad_id = fresh();
-    assert_eq!(call(&http,&url,Execute,&bad_id,json!({"operation":operation,"input":{}})).await["status"],"accepted");
+    assert_eq!(call(address,Execute,&bad_id,json!({"operation":operation,"input":{}})).await["status"],"accepted");
     let bad = client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&bad_id));
     assert!(timeout(Duration::from_secs(90),bad.get_result(WorkflowGetResultOptions::default()))
         .await.unwrap().is_err());
-    let rejected = call(&http,&url,GetRun,&bad_id,json!({})).await;
+    let rejected = call(address,GetRun,&bad_id,json!({})).await;
     assert_eq!(rejected["result"]["status"],"temporal_failed","{rejected}");
     assert_eq!(rejected["result"]["validation_children_started"],1);
     assert_eq!(rejected["result"]["execution_children_initiated"],0);
     assert_eq!(rejected["result"]["execution_children_started"],0);
 
     let dag_id = fresh();
-    assert_eq!(call(&http,&url,ExecuteDag,&dag_id,json!({"steps":steps})).await["status"],"accepted");
+    assert_eq!(call(address,ExecuteDag,&dag_id,json!({"steps":steps})).await["status"],"accepted");
     let dag = client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&dag_id));
     let completed = timeout(Duration::from_secs(90),dag.get_result(WorkflowGetResultOptions::default()))
         .await.unwrap().unwrap();
     let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
-    let observed = call(&http,&url,GetRun,&dag_id,json!({})).await;
+    let observed = call(address,GetRun,&dag_id,json!({})).await;
     assert_eq!(observed["result"]["validation_children_started"],3);
     assert_eq!(observed["result"]["execution_children_started"],3);
     assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
     assert_eq!(receipt.owner_results.len(),3);
-    let cancel = call(&http,&url,CancelRun,&dag_id,json!({})).await;
+    let cancel = call(address,CancelRun,&dag_id,json!({})).await;
     assert_eq!(cancel["status"],"invalid","completed run must not be canceled: {cancel}");
-    let diagnostics = call(&http,&url,Diagnostics,&fresh(),json!({})).await;
+    let diagnostics = call(address,Diagnostics,&fresh(),json!({})).await;
     assert_eq!(diagnostics["result"]["catalog"],"verified");
     assert_eq!(diagnostics["result"]["temporal_namespace_read"],"verified");
     assert_eq!(diagnostics["result"]["owner_runtime"],"not_assessed");

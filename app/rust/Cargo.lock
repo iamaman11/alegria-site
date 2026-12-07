@@ -2413,7 +2413,6 @@ dependencies = [
  "postgres_store",
  "projection_contracts",
  "qdrant_contracts",
- "reqwest",
  "seo_domain",
  "seo_steps",
  "serde",
