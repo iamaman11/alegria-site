@@ -375,7 +375,9 @@ pub(crate) async fn candidate_validation_impl(
             .count();
         let status = if section.blocked_by_gate {
             "blocked"
-        } else if needs_hitl_count > 0 {
+        } else if needs_hitl_count > 0
+            || (!manual_enabled && !section.skipped && !section.review_required.is_empty())
+        {
             "needs_hitl"
         } else if rejected_count > 0 && accepted_count == 0 {
             "rejected"

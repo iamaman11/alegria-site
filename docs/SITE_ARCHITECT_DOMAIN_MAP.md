@@ -323,3 +323,7 @@ CI #1540 stopped at one exact rustfmt assertion hunk, corrected in 4bdaa2c. This
 ### Editorial compile boundary correction
 
 CI #1542 Impact PASS, compilation failed E0433 in infrastructure's legacy provider/overlay adapter: editorial_core is not a direct dependency. Use the existing seo_steps::editorial_renderer re-export of the single editorial_core implementation for all five provider instructions, neutral overlay title and regression test. No new dependency or duplicated renderer. Exact-head full CI pending; no claim of Truth certification or installed acceptance.
+
+### Distinguish section review from candidate decisions
+
+The existing Truth step result retains section dispositions, but CandidateValidation previously labeled an abstention-only section accepted and final summary reported only candidate HITL counts. Deterministic eligible review-required sections now show needs_hitl even without candidate decisions. Adjudication exposes derived counts of unresolved sections and unresolved sections without candidate decisions, using the existing durable step results and final workflow diagnostics. Added a domain regression for an empty unresolved section. Candidate counters keep their exact meaning; no synthetic rule or queue task is created. The existing candidate-review queue requires an exact candidate identity; a durable independently actionable section-review ticket remains open. No exact-head CI success claimed.

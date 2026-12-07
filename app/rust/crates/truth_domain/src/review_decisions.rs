@@ -797,6 +797,22 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_section_without_candidates_is_not_rejected() {
+        let state = section(Vec::new());
+        let disposition = classify_adjudication_section(
+            &state,
+            "pause_for_hitl",
+            true,
+            &contradiction(false, false),
+        );
+        assert_eq!(
+            disposition,
+            SectionAdjudicationDisposition::ResolutionNeedsHitl
+        );
+        assert_eq!(disposition.fixed_status(), Some("needs_hitl"));
+    }
+
+    #[test]
     fn non_structured_hitl_candidate_does_not_invent_decisions_for_rejected_inputs() {
         use SectionAdjudicationDisposition as Disposition;
         let mut needs_hitl = candidate("needs-review", 35, "adult");
