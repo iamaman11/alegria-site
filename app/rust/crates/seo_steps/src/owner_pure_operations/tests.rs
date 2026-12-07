@@ -699,8 +699,7 @@ fn opportunity_builder_uses_only_typed_serp_and_graph_signals() {
     // The typed bridge does not carry the full subject tuple, but it must
     // still enforce the observed scope before using any graph evidence.
     let mut foreign = input.clone();
-    foreign.graph_context.as_mut().unwrap().page_scopes[0].scope_signature =
-        "foreign-scope".into();
+    foreign.graph_context.as_mut().unwrap().page_scopes[0].scope_signature = "foreign-scope".into();
     assert_eq!(
         BuildSeoOpportunities::evaluate(&foreign),
         Err(OpportunityBuildFailureV1::InvalidScope)
