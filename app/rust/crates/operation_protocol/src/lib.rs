@@ -57,7 +57,9 @@ pub use inline_pure_recipe::{
     compile_inline_pure_recipe, compile_unadmitted_inline_recipe, InlinePureRecipe,
     InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource,
 };
-pub use inline_pure_step_v1::{compile_inline_pure_step_v1, InlinePureStepV1Error};
+pub use inline_pure_step_v1::{
+    compile_inline_pure_step_v1, compile_unadmitted_inline_step_v1, InlinePureStepV1Error,
+};
 pub use json_budget::{
     enforce_json_budget, JsonBudgetError, DAG_MAX_INPUT_BYTES, DAG_MAX_NODES, DAG_MAX_RESULT_BYTES,
 };

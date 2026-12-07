@@ -222,10 +222,7 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                         return invalid();
                     };
                     if command.action == Validate && mode == ValidationMode::Structure {
-                        let pure_application::PureRequest::Recipe(recipe) = &request else {
-                            return invalid();
-                        };
-                        return match application.validate_structure(&request_id, recipe) {
+                        return match application.validate_structure(&request_id, &request) {
                             Ok(result) => Reply::result(command, Status::StructurallyValid, result),
                             Err(error) => Reply::application(command, error),
                         };

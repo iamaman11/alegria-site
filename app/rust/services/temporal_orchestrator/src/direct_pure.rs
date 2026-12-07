@@ -284,10 +284,10 @@ pub(super) fn validate_from_stdin(recipe_mode: bool) -> Result<()> {
     let request = read_request(recipe_mode)?;
     let application = installed_application()?;
     let request_id = request_id_from_env()?;
-    let prepared = application
-        .prepare(&request_id, &request)
+    let validation = application
+        .validate_structure(&request_id, &request)
         .map_err(report_application_error)?;
-    println!("{}", serde_json::to_string(&prepared.validation())?);
+    println!("{}", serde_json::to_string(&validation)?);
     Ok(())
 }
 

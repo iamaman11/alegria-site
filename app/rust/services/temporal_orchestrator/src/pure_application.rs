@@ -10,9 +10,9 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, compile_unadmitted_inline_recipe,
-    operation_dag_parent_workflow_id_v2, InlinePureRecipe, InlinePureRecipeError,
-    InlinePureStepV1Error, OperationDagReceiptV1, OperationDagRunV6, OperationRef, PlanHash,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
+    InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1, OperationDagRunV6,
+    OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -186,14 +186,23 @@ impl PureApplication {
     pub(super) fn validate_structure(
         &self,
         request_id: &RequestId,
-        recipe: &InlinePureRecipe,
+        request: &PureRequest,
     ) -> Result<PureValidation, PureApplicationError> {
-        let (run, _) = compile_unadmitted_inline_recipe(
-            &self.catalog.routes,
-            self.tenant.as_str(),
-            request_id.as_str(),
-            recipe,
-        )?;
+        let (run, _) = match request {
+            PureRequest::Single { operation, input } => compile_unadmitted_inline_step_v1(
+                &self.catalog.routes,
+                self.tenant.as_str(),
+                request_id.as_str(),
+                operation,
+                input,
+            )?,
+            PureRequest::Recipe(recipe) => compile_unadmitted_inline_recipe(
+                &self.catalog.routes,
+                self.tenant.as_str(),
+                request_id.as_str(),
+                recipe,
+            )?,
+        };
         Ok(PureValidation::from_run(&run))
     }
 
@@ -353,10 +362,6 @@ impl PreparedPureRun {
 
     pub(super) fn step_count(&self) -> usize {
         self.0.plan.nodes.len()
-    }
-
-    pub(super) fn validation(&self) -> PureValidation {
-        PureValidation::from_run(&self.0)
     }
 }
 
