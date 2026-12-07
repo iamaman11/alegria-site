@@ -95,8 +95,14 @@ fn push_phrase_mentions(
     for (needle, entity_type, has_numeric, is_central, confidence) in phrases {
         let matched = if matches!(
             *needle,
-            "страхов" | "анкет" | "декларац" | "справк" | "посольств" | "консульств"
-                | "студент" | "пенсионер"
+            "страхов"
+                | "анкет"
+                | "декларац"
+                | "справк"
+                | "посольств"
+                | "консульств"
+                | "студент"
+                | "пенсионер"
         ) {
             text.has_prefix(needle)
         } else {
