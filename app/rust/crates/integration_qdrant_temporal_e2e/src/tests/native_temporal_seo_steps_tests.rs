@@ -245,7 +245,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_case(
             BuildSeoOpportunities::contract(),
-            br#"{"serp_patterns":[{"serp_pattern_key":"p1","query_batch_key":"q1","scope_signature":"","query":"spain visa fee","pattern_type":"query_intent","dominant_intent":"informational","reliability_score":0.75,"evidence_ref":"q1","status":"active"}]}"#.to_vec(),
+            br#"{"serp_patterns":[{"serp_pattern_key":"p1","query_batch_key":"q1","scope_signature":"fixture","query":"spain visa fee","pattern_type":"query_intent","dominant_intent":"informational","reliability_score":0.75,"evidence_ref":"q1","status":"active"}]}"#.to_vec(),
             &build_id,
         ),
         seo_steps_native_v2_case(

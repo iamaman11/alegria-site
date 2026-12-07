@@ -196,24 +196,26 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     ).bind(&signature).bind(&visa.market).bind(&visa.locale)
         .bind(&visa.country_code).bind(&visa.visa_type).bind(&visa.applicant_profile)
         .bind(context).execute(&pg.pool).await.unwrap();
-    // Upgrade a real preexisting visa ownership row, not a synthetic empty
-    // table. The current native V2 admission must accept an explicitly owned
-    // topic context without a fabricated kb.visa_contexts record.
+    // The existing authority already accepts generic contexts. Preserve
+    // both visa and non-visa bindings when adding the topic provisioning guard.
+    sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES('ci-existing-generic-context',$1)")
+        .bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::raw_sql(include_str!(
         "../../../../../db/migrations/20261207_0004_subject_context_ownership.sql"
     ))
     .execute(&pg.pool)
     .await
     .unwrap();
-    let visa: (String, Option<String>) = sqlx::query_as(
-        "SELECT subject_kind,visa_context_key FROM pipeline.tenant_context_ownership
-         WHERE context_key=$1",
-    )
-    .bind(context)
-    .fetch_one(&pg.pool)
-    .await
-    .unwrap();
-    assert_eq!(visa, ("visa".into(), Some(context.into())));
+    for existing in [context, "ci-existing-generic-context"] {
+        let owner: String = sqlx::query_scalar(
+            "SELECT tenant_id FROM pipeline.tenant_context_ownership WHERE context_key=$1",
+        )
+        .bind(existing)
+        .fetch_one(&pg.pool)
+        .await
+        .unwrap();
+        assert_eq!(owner, tenant);
+    }
     let topic = truth_domain::site_scope::TopicContextIdentity::new("furniture-shop", "warranty")
         .unwrap();
     let foreign_topic =
@@ -223,8 +225,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (foreign_topic.context_key(), "foreign-tenant"),
     ] {
         sqlx::query(
-            "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id,subject_kind)
-             VALUES($1,$2,'topic')",
+            "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
+             VALUES($1,$2)",
         )
         .bind(key)
         .bind(owner)
@@ -239,18 +241,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .await
         .unwrap());
     }
-    for (key, kind) in [("nonexistent-visa", "visa"), ("topic|bad|", "topic")] {
-        assert!(sqlx::query(
-            "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id,subject_kind)
-             VALUES($1,$2,$3)",
-        )
-        .bind(key)
-        .bind(tenant)
-        .bind(kind)
-        .execute(&pg.pool)
-        .await
-        .is_err());
-    }
+    assert!(sqlx::query(
+        "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
+         VALUES('topic|bad|',$1)",
+    )
+    .bind(tenant)
+    .execute(&pg.pool)
+    .await
+    .is_err());
     // Even an accidental INSERT grant cannot let a normal business issuer
     // manufacture its own topic identity. Revoke the test-only grant before
     // exercising the real independent one-step flow below.
@@ -261,8 +259,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     .await
     .unwrap();
     assert!(sqlx::query(
-        "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id,subject_kind)
-         VALUES('topic|unauthorized|warranty',$1,'topic')",
+        "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
+         VALUES('topic|unauthorized|warranty',$1)",
     )
     .bind(tenant)
     .execute(&business_pg)
@@ -321,6 +319,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     .await
     .unwrap();
     assert_eq!(migrated_visa, ("visa".into(), Some(context.into()), None));
+    // A generic ownership binding alone does not satisfy the visa subtype.
+    assert!(sqlx::query(
+        "INSERT INTO site.site_scopes(scope_signature,market,locale,context_key)
+         VALUES('ci-invalid-visa-scope','furniture','en-gb','ci-existing-generic-context')",
+    )
+    .execute(&pg.pool)
+    .await
+    .is_err());
     for (key, site_key) in [
         (topic.context_key(), "foreign-shop"),
         (context, "furniture-shop"),

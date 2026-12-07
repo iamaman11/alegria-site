@@ -4,9 +4,6 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
-ALTER TABLE pipeline.tenant_context_ownership
-    ADD CONSTRAINT tenant_context_ownership_subject_unique UNIQUE(context_key,subject_kind);
-
 ALTER TABLE site.site_scopes
     ADD COLUMN subject_kind TEXT NOT NULL DEFAULT 'visa',
     ADD COLUMN site_key TEXT,
@@ -32,8 +29,8 @@ ALTER TABLE site.site_scopes
     ADD CONSTRAINT site_scopes_visa_context_key_fkey
         FOREIGN KEY(visa_context_key) REFERENCES kb.visa_contexts(context_key),
     ADD CONSTRAINT site_scopes_topic_context_key_fkey
-        FOREIGN KEY(topic_context_key,subject_kind)
-        REFERENCES pipeline.tenant_context_ownership(context_key,subject_kind);
+        FOREIGN KEY(topic_context_key)
+        REFERENCES pipeline.tenant_context_ownership(context_key);
 
 CREATE UNIQUE INDEX site_scope_topic_identity_unique
     ON site.site_scopes(market,locale,site_key,topic_key) WHERE subject_kind='topic';
@@ -199,7 +196,6 @@ BEGIN
         LEFT JOIN kb.visa_contexts c ON c.context_key=s.visa_context_key
         WHERE s.scope_signature=p_scope AND s.context_key=g.context_key
           AND o.tenant_id=p_tenant AND s.status='active'
-          AND o.subject_kind=s.subject_kind
           AND (
             (s.subject_kind='visa' AND c.status='active'
              AND NOT (v_scope ? 'site_key' OR v_scope ? 'topic_key')
