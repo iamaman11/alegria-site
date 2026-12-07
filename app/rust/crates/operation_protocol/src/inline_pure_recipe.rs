@@ -497,7 +497,11 @@ mod tests {
         let recipe = example_recipe();
         let mut routes = TrustedRouteCatalog::default();
         for step in &recipe.steps {
-            let mut contract = baseline.catalog().contract(&step.operation).unwrap().clone();
+            let mut contract = baseline
+                .catalog()
+                .contract(&step.operation)
+                .unwrap()
+                .clone();
             let mut route = baseline
                 .trusted_snapshot_for([&step.operation])
                 .unwrap()
@@ -512,9 +516,15 @@ mod tests {
         let id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
         let (run, expected) =
             compile_unadmitted_inline_recipe(&routes, "tenant", id, &recipe).unwrap();
-        assert_eq!(run.plan.allowed_effects, BTreeSet::from(["example.write".into()]));
+        assert_eq!(
+            run.plan.allowed_effects,
+            BTreeSet::from(["example.write".into()])
+        );
         assert!(run.plan.nodes[0].permitted_effects.is_empty());
-        assert_eq!(run.plan.nodes[1].permitted_effects, run.plan.allowed_effects);
+        assert_eq!(
+            run.plan.nodes[1].permitted_effects,
+            run.plan.allowed_effects
+        );
         let report =
             preflight_unadmitted_site_architect_v2_start(&run, &routes, &expected).unwrap();
         assert_eq!(report.owner_admission, "not_issued");

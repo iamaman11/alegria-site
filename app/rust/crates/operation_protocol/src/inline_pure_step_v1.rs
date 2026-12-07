@@ -12,8 +12,9 @@ use thiserror::Error;
 
 use crate::{
     inline_pure_recipe::{
-        compile_inline_pure_recipe_inner, valid_scope, AuthoringMode, InlinePureLayout, InlinePureRecipe,
-        InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, MAX_TOTAL_LITERAL_BYTES,
+        compile_inline_pure_recipe_inner, valid_scope, AuthoringMode, InlinePureLayout,
+        InlinePureRecipe, InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource,
+        MAX_TOTAL_LITERAL_BYTES,
     },
     IdempotencyPolicy, OperationDagRunV6, OperationRef, SiteArchitectExpectedStartV1,
     TrustedRouteCatalog,
