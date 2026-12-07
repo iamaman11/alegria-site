@@ -19,11 +19,13 @@ use reqwest::header::{
 };
 use url::Url;
 use web_fetch_contracts::runtime_policy::{
-    drive_owner_browser_resource_v1, drive_owner_web_fetch_v1, is_public_egress_ip_v1,
+    drive_owner_availability_probe_v1, drive_owner_browser_resource_v1, drive_owner_web_fetch_v1,
+    is_public_egress_ip_v1,
     prepare_browser_resource_request_v1, OperatorFetchPolicyV1, PinnedWebFetchHopV1,
     RuntimeWebFetchError, WebFetchOwnerTransportV1, WebFetchTransportProofV1,
     WebFetchTransportResponseV1, WebFetchTransportResultV1, WebResponseKindV1,
 };
+use web_fetch_contracts::availability::{AvailabilityFailureV1, AvailabilityObservationV1, AvailabilityRedirectV1, AvailabilityRequestV1, AvailabilityStatusV1};
 use web_fetch_contracts::WebFetchRequestV1;
 
 const BOT_AGENT: &str = "siteArchitectBot";
@@ -51,6 +53,44 @@ pub fn capture_admitted_public_page_v1(
     let mut native =
         NativeHttpsTransportV1::new(Duration::from_secs(u64::from(request.timeout_seconds)));
     capture_checked(request, operator, &mut native)
+}
+
+/// Real admitted GET probe; no caller-supplied transport and no body archive.
+/// All policy and peer verification remains in the same guarded loop.
+pub fn observe_admitted_availability_v1(
+    request: &AvailabilityRequestV1,
+    operator: &OperatorFetchPolicyV1,
+) -> Result<AvailabilityObservationV1, AvailabilityFailureV1> {
+    let mut native = NativeHttpsTransportV1::new(Duration::from_secs(u64::from(
+        request.probe.timeout_seconds,
+    )));
+    native.total_body_budget = Some(u64::from(request.probe.max_response_bytes));
+    let checked = drive_owner_availability_probe_v1(&request.probe, operator, &mut native)?;
+    let observed_at_utc_millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .ok_or(AvailabilityFailureV1::Clock)?;
+    let observation = AvailabilityObservationV1 {
+        request: request.clone(),
+        observed_at_utc_millis,
+        final_url: checked.final_url,
+        http_status: checked.status_code,
+        status: if (200..=299).contains(&checked.status_code) {
+            AvailabilityStatusV1::HttpSuccess
+        } else {
+            AvailabilityStatusV1::HttpNonSuccess
+        },
+        elapsed_ms: native.elapsed_ms(),
+        redirects: checked.redirect_hops.into_iter().map(|hop| AvailabilityRedirectV1 {
+            source_url: hop.source_url,
+            status_code: hop.status_code,
+            destination_url: hop.destination_url,
+        }).collect(),
+        robots_proof_hashes: checked.robots_hashes_by_url,
+    };
+    observation.validate(request)?;
+    Ok(observation)
 }
 
 /// The crawl's budget includes all body bytes, including robots, not just
@@ -468,7 +508,7 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
                 ACCEPT,
                 match kind {
                     WebResponseKindV1::HtmlDocument => "text/html,application/xhtml+xml",
-                    WebResponseKindV1::BrowserResource => "*/*",
+                    WebResponseKindV1::BrowserResource | WebResponseKindV1::AvailabilityProbe => "*/*",
                 },
             )
             .header(ACCEPT_ENCODING, "identity")
@@ -489,13 +529,17 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
             .map(str::to_owned);
         // A redirect's Location is validated by drive_owner_web_fetch_v1
         // *before* the redirected target is resolved or connected.
-        let bytes = if (200..=299).contains(&status) {
+        let bytes = if kind != WebResponseKindV1::AvailabilityProbe && (200..=299).contains(&status) {
             self.read_bounded(response, remaining_byte_limit)?
         } else {
             Vec::new()
         };
         let received_bytes = bytes.len() as u64;
-        let content_hash = if (200..=299).contains(&status) {
+        // The probe observes headers only. Its internal digest is the empty
+        // body digest, not a claim about the unobserved document content.
+        let content_hash = if kind == WebResponseKindV1::AvailabilityProbe {
+            Some(blake3::hash(b"").to_hex().to_string())
+        } else if (200..=299).contains(&status) {
             self.final_body_bytes = Some(bytes);
             self.final_body_bytes
                 .as_ref()

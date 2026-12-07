@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Host, Url};
 
+pub mod availability;
 pub mod operation_owner_schema_json;
 pub mod runtime_policy;
 pub mod site_crawl;

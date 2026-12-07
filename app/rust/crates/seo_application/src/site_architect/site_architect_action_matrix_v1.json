@@ -583,23 +583,10 @@
     "google.analytics_data.report.query@1": "app/rust/crates/google_contracts/src/lib.rs",
     "google.pagespeed.audit@1": "app/rust/crates/google_contracts/src/lib.rs",
     "google.crux.metrics.query@1": "app/rust/crates/google_contracts/src/lib.rs",
-    "monitoring.series.compare@1": "app/rust/crates/seo_steps/src/monitoring_series.rs"
+    "monitoring.series.compare@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
+    "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs"
   },
   "proposed_ports": {
-    "monitoring.availability.observe@1": {
-      "inputs": {
-        "input": {
-          "id": "monitoring.availability.request",
-          "revision": 1
-        }
-      },
-      "outputs": {
-        "output": {
-          "id": "monitoring.availability.observation",
-          "revision": 1
-        }
-      }
-    },
     "monitoring.observations.persist@1": {
       "inputs": {
         "input": {

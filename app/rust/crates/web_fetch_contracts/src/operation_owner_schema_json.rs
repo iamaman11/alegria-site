@@ -14,6 +14,7 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+use crate::availability::{AvailabilityObservationV1, AvailabilityRequestV1, ObserveAvailabilityV1};
 use crate::site_crawl::{
     CrawlFrontierV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, WebSiteCrawlV1,
 };
@@ -42,6 +43,7 @@ pub enum WebPreflightError {
 pub enum WebRequestV1 {
     Page(WebFetchRequestV1),
     Crawl(SiteCrawlRequestV1),
+    Availability(AvailabilityRequestV1),
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WebPreflightError> {
@@ -76,6 +78,12 @@ pub fn decode_web_request(
         CrawlFrontierV1::new(input.clone())?;
         return Ok(WebRequestV1::Crawl(input));
     }
+    if operation == &ObserveAvailabilityV1::contract().reference {
+        let input: AvailabilityRequestV1 = decode(bytes)?;
+        check_scope(&input.probe.tenant_id, scope)?;
+        validate_static_web_fetch_request_v1(&input.probe)?;
+        return Ok(WebRequestV1::Availability(input));
+    }
     Err(WebPreflightError::UnknownOperation)
 }
 
@@ -92,6 +100,8 @@ pub fn validate_web_owner_request(
         WebPublicPageFetchV1::contract()
     } else if request.operation == WebSiteCrawlV1::contract().reference {
         WebSiteCrawlV1::contract()
+    } else if request.operation == ObserveAvailabilityV1::contract().reference {
+        ObserveAvailabilityV1::contract()
     } else {
         return Err(WebPreflightError::UnknownOperation);
     };
@@ -187,6 +197,7 @@ pub fn web_owner_schemas(
     let entries = [
         schema::<WebPublicPageFetchV1>("web.public_fetch_failure")?,
         schema::<WebSiteCrawlV1>("web.site_crawl_failure")?,
+        schema::<ObserveAvailabilityV1>("monitoring.availability.failure")?,
     ];
     Ok(entries
         .into_iter()
@@ -200,6 +211,7 @@ pub fn web_owner_schemas(
 pub enum WebResultV1 {
     Page(crate::WebPageSnapshotV1),
     Crawl(crate::site_crawl::SiteCrawlResultV1),
+    Availability(AvailabilityObservationV1),
 }
 
 /// Validate saved output bytes against the exact owner-native request and
@@ -227,6 +239,14 @@ pub fn decode_web_result_bytes(
                 return Err(WebPreflightError::InvalidInput);
             }
             Ok(WebResultV1::Page(output))
+        }
+        WebRequestV1::Availability(input) => {
+            let output: AvailabilityObservationV1 = decode(bytes)?;
+            output.validate(input).map_err(|_| WebPreflightError::InvalidInput)?;
+            if serde_json::to_vec(&output).ok().as_deref() != Some(bytes) {
+                return Err(WebPreflightError::InvalidInput);
+            }
+            Ok(WebResultV1::Availability(output))
         }
         WebRequestV1::Crawl(input) => {
             let output: SiteCrawlResultV1 = decode(bytes)?;
@@ -280,6 +300,7 @@ pub fn select_web_capture_v1(
         return Err(WebPreflightError::InvalidInput);
     }
     match decode_web_result_bytes(request, result_bytes)? {
+        WebResultV1::Availability(_) => Err(WebPreflightError::InvalidInput),
         WebResultV1::Page(page) => {
             if page.tenant_id != tenant_id {
                 return Err(WebPreflightError::TenantMismatch);
@@ -479,14 +500,15 @@ mod tests {
     #[test]
     fn schemas_pin_each_real_input_output_and_failure() {
         let catalog = web_owner_schemas().unwrap();
-        assert_eq!(catalog.len(), 2);
-        for contract in [WebPublicPageFetchV1::contract(), WebSiteCrawlV1::contract()] {
+        assert_eq!(catalog.len(), 3);
+        for contract in [WebPublicPageFetchV1::contract(), WebSiteCrawlV1::contract(), ObserveAvailabilityV1::contract()] {
             let pinned = &catalog[&contract.reference];
             pinned.validate(&contract).unwrap();
             assert_eq!(pinned.schema.inputs.len(), 1);
             assert_eq!(pinned.schema.outputs.len(), 1);
             let failure = String::from_utf8_lossy(&pinned.schema.failure.descriptor_bytes);
-            assert!(failure.contains("archive"));
+            assert!(failure.contains("owner"));
+            assert!(failure.contains("transport"));
         }
     }
 }

@@ -214,6 +214,7 @@ pub fn verify_archived_output_v1(
     use web_fetch_contracts::operation_owner_schema_json::WebResultV1;
 
     match output {
+        WebResultV1::Availability(_) => Err(invalid_data("availability has no HTML archive")),
         WebResultV1::Page(page) => verify_snapshot(
             root,
             SnapshotRef {

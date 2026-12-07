@@ -1420,7 +1420,11 @@ mod tests {
         typed_schema::<EditorialDraftInputV1>();
         typed_schema::<EditorialNormalizedRevisionV1>();
         typed_schema::<EditorialNormalizationFailureV1>();
+        typed_schema::<crate::monitoring_series::MonitoringSeriesCompareInputV1>();
+        typed_schema::<crate::monitoring_series::MonitoringSeriesAssessmentV1>();
+        typed_schema::<crate::monitoring_series::MonitoringSeriesFailureV1>();
         for contract in [
+            crate::monitoring_series::CompareMonitoringSeries::contract(),
             ExtractProceduralRules::contract(),
             NormalizeSerpQueries::contract(),
             BuildSeoOpportunities::contract(),
@@ -1453,7 +1457,7 @@ mod tests {
         assert!(check.effects.is_empty());
         assert_eq!(check.inputs.len(), 2);
         assert_eq!(check.outputs.len(), 1);
-        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 19);
+        assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 20);
     }
 
     #[test]

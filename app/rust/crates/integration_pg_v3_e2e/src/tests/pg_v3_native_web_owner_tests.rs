@@ -34,6 +34,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     use std::collections::{BTreeMap, BTreeSet};
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
     use web_fetch_contracts::operation_owner_schema_json::web_owner_schemas;
+    use web_fetch_contracts::availability::{AvailabilityObservationV1, AvailabilityRequestV1, AvailabilityStatusV1, ObserveAvailabilityV1};
     use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1};
     use temporalio_client::WorkflowDescribeOptions;
     use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPublicPageFetchV1};
@@ -49,9 +50,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert!(export.status.success(),"Web owner catalog export failed");
     let mut document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
     let entries=document["entries"].as_array().unwrap();
-    assert_eq!(entries.len(),2);
+    assert_eq!(entries.len(),3);
     let schemas=web_owner_schemas().unwrap();
-    let contracts=[WebPublicPageFetchV1::contract(),WebSiteCrawlV1::contract()];
+    let contracts=[WebPublicPageFetchV1::contract(),WebSiteCrawlV1::contract(),ObserveAvailabilityV1::contract()];
     let mut routes=BTreeMap::new();
     for contract in &contracts {
         let entry=entries.iter().find(|e|e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
@@ -85,6 +86,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql"),
         include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
         include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
+        include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -157,8 +159,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     let payloads=[
         serde_json::to_vec(&page).unwrap(),
         serde_json::to_vec(&SiteCrawlRequestV1 {
-            seed:page,max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
+            seed:page.clone(),max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
         }).unwrap(),
+        serde_json::to_vec(&AvailabilityRequestV1 {probe:page}).unwrap(),
     ];
     let mut sql_fixtures = Vec::new();
     for (contract,source_bytes) in contracts.into_iter().zip(payloads) {
@@ -231,6 +234,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             "expected missing independent PostgreSQL governance denial");
         assert!(!history_text.contains("web.owner.page_capture_failed"));
         assert!(!history_text.contains("web.owner.site_crawl_failed"));
+        assert!(!history_text.contains("monitoring.availability.failed"));
         assert_eq!(fs::read_dir(&files.archive).unwrap().count(),0);
         for history in [validation_history,history] {
             fs::write(&files.history,history).unwrap();
@@ -358,7 +362,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         // Governance alone is insufficient: exact operator policy is
         // independently required before the one-time permit exists.
         assert!(begin(source,&child_run).fetch_one(&owner_pool).await.is_err());
-        let pages:i16=if operation=="web.public_page.fetch" {1} else {2};
+        let pages:i16=if operation=="web.site.crawl" {2} else {1};
         let depth:i16=if pages==1 {0} else {1};
         sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
             (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
@@ -390,6 +394,16 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         });
         let fixture=if operation=="web.public_page.fetch" {
             serde_json::to_vec(&page_fixture).unwrap()
+        } else if operation=="monitoring.availability.observe" {
+            let request:AvailabilityRequestV1=serde_json::from_slice(source).unwrap();
+            let observation=AvailabilityObservationV1 {
+                final_url:request.probe.source_url.clone(),request,
+                observed_at_utc_millis:1000,http_status:503,status:AvailabilityStatusV1::HttpNonSuccess,
+                elapsed_ms:100,redirects:vec![],robots_proof_hashes:BTreeMap::from([
+                    ("https://example.org/".into(),"a".repeat(64)),
+                ]),
+            };
+            serde_json::to_vec(&observation).unwrap()
         } else {
             let crawl_page=serde_json::json!({
                 "target":{"url":"https://example.org/","depth":0},
@@ -424,6 +438,13 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             FROM pipeline.web_owner_attempts_v1 WHERE dispatch_key=$1")
             .bind(&dispatch).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(policy_host,"example.org");
+        if operation=="monitoring.availability.observe" {
+            assert!(sqlx::query("DELETE FROM pipeline.web_owner_receipts_v1 WHERE dispatch_key=$1")
+                .bind(&dispatch).execute(&pg.pool).await.is_err());
+            eprintln!("CI_PG_MONITORING_AVAILABILITY_ONE_PERMIT_RECEIPT=PASS");
+            gate_a_pg_evidence(&run.plan.nodes[0].operation,"sql_fixture_snapshot_receipt_idempotency_no_temporal");
+            continue;
+        }
 
         // Test the read capability with an independent registration run.
         // This is a SQL boundary proof only, not a successful native owner
@@ -684,7 +705,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     for table in ["web_owner_attempts_v1","web_owner_receipts_v1"] {
         let query=sqlx::AssertSqlSafe(format!("SELECT count(*) FROM pipeline.{table}"));
         let count:i64=sqlx::query_scalar(query).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,2);
+        assert_eq!(count,3);
     }
     eprintln!("CI_PG_WEB_BOTH_OPERATIONS_ONE_PERMIT_RECEIPT=PASS");
 
