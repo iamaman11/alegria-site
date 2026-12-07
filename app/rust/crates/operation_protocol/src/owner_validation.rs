@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    ArtifactSchema, ContractHash, OperationDagRunV6, OperationInstanceId, OperationOwnerId,
+    ArtifactSchema, ContractHash, OperationContract, OperationDagRunV6, OperationInstanceId, OperationOwnerId,
     OperationRef, PlanHash, PortId, RunScope, TemporalExecutionIdentityV4,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
 };
@@ -123,6 +123,48 @@ impl OwnerValidationRequestV1 {
             return Err(OwnerValidationError::InvalidRequest);
         }
         Ok(())
+    }
+
+    /// Common owner-side preflight: exact contract and command envelope.
+    /// Produced ports are structurally checked here and decoded only after
+    /// the actual producer completes. This method conveys no effect authority.
+    pub fn verify_contract(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<(), OwnerValidationError> {
+        self.validate_shape()?;
+        if self.operation != contract.reference
+            || self.owner != contract.owner
+            || contract.fingerprint().ok().as_ref() != Some(&self.contract_hash)
+            || self.input_schemas != contract.inputs
+            || self.command_bytes != expected_command
+        {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        Ok(())
+    }
+
+    /// The common restricted form for a single externally authored DTO.
+    /// An owner must deliberately support Produced provenance before using
+    /// the more general verify_contract() path.
+    pub fn single_external_payload(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<&[u8], OwnerValidationError> {
+        self.verify_contract(contract, expected_command)?;
+        if contract.inputs.len() != 1
+            || !self.produced_input_ports.is_empty()
+            || self.external_inputs.len() != 1
+        {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        self.external_inputs
+            .values()
+            .next()
+            .map(|input| input.payload.as_slice())
+            .ok_or(OwnerValidationError::InvalidRequest)
     }
 
     /// Independently check a server-observed ValidateOnly request against the

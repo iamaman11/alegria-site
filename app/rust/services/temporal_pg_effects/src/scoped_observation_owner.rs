@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
-    ArtifactBinding, ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1,
+    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1,
     OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
     PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
@@ -156,22 +156,9 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
 pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
-    request.validate_shape()?;
     let contract = contract_for(&request.operation)?;
-    ensure!(
-        request.owner == contract.owner
-            && request.contract_hash == contract.fingerprint()?
-            && request.input_schemas == contract.inputs
-            && request.command_bytes == b"{}"
-            && request.produced_input_ports.is_empty()
-            && request.external_inputs.len() == 1,
-        "Observation envelope denied"
-    );
-    let input = request
-        .external_inputs
-        .get(&PortId::from("input"))
-        .context("Observation request absent")?;
-    decode(&request.operation, &input.payload, &request.scope.tenant_id)?;
+    let bytes = request.single_external_payload(&contract, b"{}")?;
+    decode(&request.operation, bytes, &request.scope.tenant_id)?;
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
@@ -180,25 +167,9 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
-    let port = PortId::from("input");
-    let bound = invocation
-        .bound_inputs
-        .get(&port)
-        .ok_or(Failure::InvalidInput)?;
-    if checked.owner != contract.owner
-        || checked.effects != contract.effects
-        || checked.idempotency != contract.idempotency
-        || invocation.command_bytes != b"{}"
-        || invocation.bound_inputs.len() != 1
-        || !matches!(&bound.source, ArtifactBinding::External { artifact }
-            if artifact == &bound.artifact_id)
-        || bound.produced_evidence.is_some()
-        || bound.artifact.scope != checked.scope
-        || bound.artifact.schema != contract.inputs[&port]
-    {
-        return Err(Failure::ReadDenied);
-    }
-    let bytes = bound.artifact.payload.as_slice();
+    let bytes = invocation
+        .single_external_payload(&contract, b"{}")
+        .map_err(|_| Failure::AdmissionDenied)?;
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,

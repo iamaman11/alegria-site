@@ -234,6 +234,42 @@ pub enum RouteCatalogError {
 }
 
 impl OwnerInvocationV1 {
+    /// Structural owner-side extraction of one externally supplied typed
+    /// payload, shared by independent owners. Never substitutes for
+    /// verify_integrity(), reciprocal server History or SQL admission.
+    pub fn single_external_payload(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<&[u8], RouteCatalogError> {
+        let checked = &self.checked_dispatch;
+        if checked.operation != contract.reference
+            || checked.owner != contract.owner
+            || checked.effects != contract.effects
+            || checked.idempotency != contract.idempotency
+            || self.command_bytes != expected_command
+            || contract.inputs.len() != 1
+            || self.bound_inputs.len() != 1
+        {
+            return Err(RouteCatalogError::InvalidInvocation);
+        }
+        let (port, bound) = self
+            .bound_inputs
+            .iter()
+            .next()
+            .ok_or(RouteCatalogError::InvalidInvocation)?;
+        if !matches!(&bound.source, ArtifactBinding::External { artifact }
+            if artifact == &bound.artifact_id)
+            || bound.produced_evidence.is_some()
+            || bound.artifact.scope != checked.scope
+            || contract.inputs.get(port) != Some(&bound.artifact.schema)
+            || bound.artifact.provenance.trim().is_empty()
+        {
+            return Err(RouteCatalogError::InvalidInvocation);
+        }
+        Ok(bound.artifact.payload.as_slice())
+    }
+
     pub fn verify_integrity(&self, catalog: &TrustedRouteCatalog) -> Result<(), RouteCatalogError> {
         if self.schema_revision != OWNER_INVOCATION_SCHEMA_REVISION
             || self.parent.workflow_id.trim().is_empty()

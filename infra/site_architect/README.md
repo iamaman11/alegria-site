@@ -158,6 +158,12 @@ capability marker. Unmarked effect routes, schema-only declarations, unknown
 capability versions and at-most-once contracts cannot enter the local
 native Start path. Knowledge Schema emits the capability once for its
 owner-supported catalog and checks it against its installed export at boot.
+The catalog readiness projection exposes the derived `native_start_mode`
+so callers do not have to guess whether an effect supports native Start.
+Common owner preflight and single external DTO binding checks now live
+in the existing operation protocol and are used by Knowledge Schema,
+Monitoring and Scoped Observation; their business validation, History
+attestation, SQL fences and domain failures remain independent.
 Registration is not permission or runtime evidence: SQL evaluates the
 installed principal/context/effect policy and the actual owner still
 verifies the exact Temporal History, domain scope, durable transaction

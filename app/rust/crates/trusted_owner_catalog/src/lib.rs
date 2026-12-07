@@ -290,6 +290,8 @@ pub struct TrustedOperationReadinessV1 {
     pub schema_revision: u16,
     pub operation: OperationRef,
     pub stage: OperationReadinessStageV1,
+    /// Declared native command capability, not authorization or live readiness.
+    pub native_start_mode: NativeStartModeV1,
     pub contract_hash: ContractHash,
     pub owner_schema_hash: Option<ContractHash>,
     pub owner_schema_build_id: Option<String>,
@@ -486,13 +488,15 @@ impl TrustedOwnerCatalog {
                 .contract(operation)
                 .map(|_| NativeStartModeV1::Unavailable);
         };
-        Some(if contract.effects.is_empty() && contract.idempotency == IdempotencyPolicy::Pure {
-            NativeStartModeV1::Pure
-        } else if self.native_policy_operations.contains(operation) {
-            NativeStartModeV1::InstalledPolicy
-        } else {
-            NativeStartModeV1::Unavailable
-        })
+        Some(
+            if contract.effects.is_empty() && contract.idempotency == IdempotencyPolicy::Pure {
+                NativeStartModeV1::Pure
+            } else if self.native_policy_operations.contains(operation) {
+                NativeStartModeV1::InstalledPolicy
+            } else {
+                NativeStartModeV1::Unavailable
+            },
+        )
     }
 
     /// Read one trusted, source-declared operation; `None` means it is absent
@@ -540,6 +544,9 @@ impl TrustedOwnerCatalog {
             schema_revision: 1,
             operation: declaration.contract.reference,
             stage: OperationReadinessStageV1::Declared,
+            native_start_mode: self
+                .native_start_mode(operation)
+                .context("registered operation must have a native Start classification")?,
             contract_hash: declaration.contract_hash,
             owner_schema_hash: declaration.owner_schema_hash,
             owner_schema_build_id: declaration.owner_schema_build_id,
@@ -1050,7 +1057,8 @@ mod tests {
     fn native_admission_is_derived_from_registered_contract_not_effect_names() {
         let mut entry = registered_test_owner();
         let pure = entry.contract.clone();
-        let export = |entry: &TrustedRegistrationV1, capability: Option<NativeEffectAdmissionV1>| {
+        let export = |entry: &TrustedRegistrationV1,
+                      capability: Option<NativeEffectAdmissionV1>| {
             let mut record = json!({
                 "contract": entry.contract,
                 "route": entry.route,
