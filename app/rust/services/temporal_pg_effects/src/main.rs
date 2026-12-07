@@ -494,6 +494,37 @@ impl PgTruthReviewActivities {
     }
 }
 
+// Common SDK boundary for native PG owners. No business interpretation or
+// permission is inferred from ActivityInfo: actual server History still
+// independently proves every invocation and any Produced inputs.
+async fn attest_pg_owner(
+    ctx: &ActivityContext,
+    client: &Client,
+    namespace: &str,
+    invocation: &OwnerInvocationV1,
+    routes: &operation_protocol::TrustedRouteCatalog,
+) -> Result<temporal_owner_history::ObservedProducers> {
+    let info = ctx.info();
+    anyhow::ensure!(
+        info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
+            && info.task_queue == PG_EFFECT_TASK_QUEUE,
+        "native PostgreSQL activity identity denied"
+    );
+    let execution = operation_protocol::TemporalExecutionIdentityV4 {
+        workflow_id: info.workflow_id.clone().context("missing Workflow ID")?,
+        run_id: info.workflow_run_id.clone().context("missing Run ID")?,
+    };
+    temporal_owner_history::attest_owner_invocation_with_producers(
+        client,
+        namespace,
+        invocation,
+        &execution,
+        routes,
+        &[],
+    )
+    .await
+}
+
 fn activity_terminal(message: &str) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
         message.to_string(),

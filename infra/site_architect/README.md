@@ -167,7 +167,13 @@ attestation, SQL fences and domain failures remain independent. The same
 three owners use one common single-output envelope and payload receipt
 constructor. Output schema and port come from the trusted contract; the
 owner retains its typed DTO and durable evidence. The existing receipt
-wire fields and provenance namespace are preserved.
+wire fields and provenance namespace are preserved. The same three owners
+share the actual ActivityInfo/Temporal History attestation boundary; each
+still enforces its own provenance constraints and SQL authority.
+The existing offline V3 release catalog audit automatically compiles one
+structural DAG per routed contract and rejects a missing/extra input port.
+These probes do not validate concrete owner DTOs or execute any business
+operation, and cannot upgrade runtime readiness.
 Registration is not permission or runtime evidence: SQL evaluates the
 installed principal/context/effect policy and the actual owner still
 verifies the exact Temporal History, domain scope, durable transaction

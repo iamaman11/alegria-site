@@ -8,14 +8,14 @@ use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
+    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1};
 use postgres_store::{
     scoped_observation::{query_knowledge_evidence, read_site_state, ObservationRun},
     truth_review_effect_v3::{
-        assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
+        assert_unprivileged_pg_effect_role, PG_OWNER_TASK_QUEUE_V1,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -265,32 +265,12 @@ impl ObservationOwner {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        invocation
-            .verify_integrity(&self.routes)
-            .map_err(|_| terminal(Failure::ReadDenied))?;
-        let info = ctx.info();
-        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
-            || info.task_queue != PG_EFFECT_TASK_QUEUE
-        {
-            return Err(terminal(Failure::ReadDenied));
-        }
-        let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info
-                .workflow_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::ReadDenied))?,
-            run_id: info
-                .workflow_run_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::ReadDenied))?,
-        };
-        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+        let proof = super::attest_pg_owner(
+            ctx,
             &self.client,
             &self.namespace,
             invocation,
-            &execution,
             &self.routes,
-            &[],
         )
         .await
         .map_err(|_| terminal(Failure::ReadDenied))?;

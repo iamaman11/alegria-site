@@ -433,6 +433,7 @@ pub fn audit_v3_owner_schemas(
     required: &[OperationRef],
 ) -> Result<OwnerSchemaAuditV1> {
     let catalog = decode_trusted_catalog(data)?;
+    audit_native_authoring(&catalog)?;
     anyhow::ensure!(
         !catalog.owner_schemas.is_empty(),
         "owner schema audit requires a structural V3 catalog"
@@ -476,6 +477,76 @@ pub fn audit_v3_owner_schemas(
         status: OwnerSchemaAuditStatusV1::StructurallyValidOnly,
         operations,
     })
+}
+
+/// Offline release audit: exercise the common compiler automatically for
+/// every routed contract, even when the owner is not yet native-Start-ready.
+/// Empty JSON objects here are structural probes, not valid business DTOs.
+/// No owner activity, Start, policy recording or live readiness is implied.
+fn audit_native_authoring(catalog: &TrustedOwnerCatalog) -> Result<()> {
+    use operation_protocol::{
+        compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeError,
+        InlinePureRecipeStep, InlinePureSource,
+    };
+
+    for contract in catalog.routes.catalog().contracts() {
+        let mut recipe = InlinePureRecipe {
+            steps: vec![InlinePureRecipeStep {
+                id: "audit".into(),
+                operation: contract.reference.clone(),
+                inputs: contract
+                    .inputs
+                    .keys()
+                    .map(|port| {
+                        (
+                            port.clone(),
+                            InlinePureSource::Literal {
+                                payload: b"{}".to_vec(),
+                            },
+                        )
+                    })
+                    .collect(),
+                after: BTreeSet::new(),
+            }],
+        };
+        let compile = |recipe: &InlinePureRecipe| {
+            compile_unadmitted_inline_recipe(
+                &catalog.routes,
+                "catalog-audit",
+                "00000000-0000-4000-8000-000000000001",
+                recipe,
+            )
+        };
+        let (run, _) = compile(&recipe).with_context(|| {
+            format!(
+                "native structural authoring failed for {}@{}",
+                contract.reference.id.as_str(),
+                contract.reference.revision
+            )
+        })?;
+        anyhow::ensure!(
+            run.plan.allowed_effects == contract.effects
+                && run.plan.nodes[0].permitted_effects == contract.effects
+                && run.plan.nodes[0].outputs.keys().eq(contract.outputs.keys()),
+            "native structural authoring differs from registered contract"
+        );
+        // Each exact contract must reject missing or extra input ports.
+        if let Some(port) = contract.inputs.keys().next() {
+            recipe.steps[0].inputs.remove(port);
+        } else {
+            recipe.steps[0].inputs.insert(
+                "unexpected".into(),
+                InlinePureSource::Literal {
+                    payload: b"{}".to_vec(),
+                },
+            );
+        }
+        anyhow::ensure!(
+            matches!(compile(&recipe), Err(InlinePureRecipeError::InvalidBinding)),
+            "native structural authoring accepted mismatched input ports"
+        );
+    }
+    Ok(())
 }
 
 impl TrustedOwnerCatalog {

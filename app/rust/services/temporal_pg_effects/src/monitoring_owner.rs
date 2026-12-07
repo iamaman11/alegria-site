@@ -7,7 +7,7 @@ use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
+    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::monitoring::{
@@ -16,7 +16,7 @@ use planning_contracts::monitoring::{
 };
 use postgres_store::{
     monitoring_observations::{persist, query, MonitoringRun},
-    truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
+    truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -242,32 +242,12 @@ impl MonitoringOwner {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        invocation
-            .verify_integrity(&self.routes)
-            .map_err(|_| terminal(Failure::AdmissionDenied))?;
-        let info = ctx.info();
-        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
-            || info.task_queue != PG_EFFECT_TASK_QUEUE
-        {
-            return Err(terminal(Failure::AdmissionDenied));
-        }
-        let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info
-                .workflow_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::AdmissionDenied))?,
-            run_id: info
-                .workflow_run_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::AdmissionDenied))?,
-        };
-        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+        let proof = super::attest_pg_owner(
+            ctx,
             &self.client,
             &self.namespace,
             invocation,
-            &execution,
             &self.routes,
-            &[],
         )
         .await
         .map_err(|_| terminal(Failure::AdmissionDenied))?;
@@ -300,20 +280,14 @@ impl MonitoringOwner {
             }
         };
         let payload = payload.map_err(|_| terminal(Failure::WireInvalid))?;
-        OwnerResultV1::from_single_payload(
-            checked,
-            &self.routes,
-            payload,
-            "pg.monitoring.v1",
-            None,
-        )
-        .map_err(|error| {
-            terminal(match error {
-                OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
-                OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
-                OwnerPayloadResultError::Integrity(_) => Failure::EvidenceInvalid,
+        OwnerResultV1::from_single_payload(checked, &self.routes, payload, "pg.monitoring.v1", None)
+            .map_err(|error| {
+                terminal(match error {
+                    OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
+                    OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
+                    OwnerPayloadResultError::Integrity(_) => Failure::EvidenceInvalid,
+                })
             })
-        })
     }
 }
 

@@ -746,6 +746,85 @@ mod produced_completion_tests {
     }
 
     #[test]
+    fn common_result_uses_registered_output_and_preserves_receipt_shape() {
+        let (invocation, _, _) = fixture();
+        let checked = &invocation.checked_dispatch;
+        let port = PortId::from("new_output");
+        let schema = ArtifactSchema {
+            id: "fixture.output".into(),
+            revision: 1,
+        };
+        let contract = OperationContract {
+            reference: checked.operation.clone(),
+            owner: checked.owner.clone(),
+            inputs: BTreeMap::new(),
+            outputs: BTreeMap::from([(port.clone(), schema.clone())]),
+            invalidates: BTreeSet::new(),
+            effects: checked.effects.clone(),
+            idempotency: checked.idempotency,
+        };
+        let route = PinnedOwnerRouteV1 {
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue: "fixture-owner".into(),
+            build_id: "fixture-build".into(),
+        };
+        let mut catalog = TrustedRouteCatalog::default();
+        catalog.register(contract, route).unwrap();
+        let payload = br#"{"value":7}"#.to_vec();
+        let result = OwnerResultV1::from_single_payload(
+            checked,
+            &catalog,
+            payload.clone(),
+            "fixture",
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.outputs[&port].schema, schema);
+        assert_eq!(result.outputs[&port].payload, payload);
+        assert_eq!(result.outputs[&port].scope, checked.scope);
+        let receipt: serde_json::Value = serde_json::from_slice(&result.receipt_bytes).unwrap();
+        assert_eq!(
+            receipt,
+            serde_json::json!({
+                "schema_revision": 1,
+                "operation": checked.operation,
+                "dispatch_execution_key": checked.execution_key,
+                "plan_hash": checked.plan_hash,
+                "payload_hash": owner_content_hash(&payload),
+            })
+        );
+        let observed = OwnerResultV1::from_single_payload(
+            checked,
+            &catalog,
+            payload.clone(),
+            "fixture",
+            Some("2026-12-08T00:00:00Z"),
+        )
+        .unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&observed.receipt_bytes).unwrap();
+        assert_eq!(receipt["observed_at"], "2026-12-08T00:00:00Z");
+        let mut foreign = checked.clone();
+        foreign.owner = "foreign".into();
+        assert!(matches!(
+            OwnerResultV1::from_single_payload(&foreign, &catalog, payload, "fixture", None),
+            Err(OwnerPayloadResultError::Integrity(_))
+        ));
+        assert!(matches!(
+            OwnerResultV1::from_single_payload(
+                checked,
+                &catalog,
+                vec![0; crate::DAG_MAX_RESULT_BYTES],
+                "fixture",
+                None,
+            ),
+            Err(OwnerPayloadResultError::Budget(_))
+        ));
+    }
+
+    #[test]
     fn produced_binding_matches_actual_server_observed_producer_bytes_and_receipt() {
         let (upstream, result, downstream) = fixture();
         verify(&upstream, &result, &downstream).unwrap();
