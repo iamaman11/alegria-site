@@ -4,10 +4,10 @@ use std::convert::Infallible;
 
 use editorial_core::owner_pure_operations::pure_contract;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use runtime_models::RuleRoleType;
+use schemars::JsonSchema;
 use seo_domain::extraction::entity_spans::EntityMention;
+use serde::{Deserialize, Serialize};
 
 use crate::procedural_extraction_step;
 
