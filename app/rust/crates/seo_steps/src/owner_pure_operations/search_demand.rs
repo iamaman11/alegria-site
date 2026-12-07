@@ -429,17 +429,39 @@ impl Operation for BuildSeoOpportunities {
 
 impl OwnerPureOperation for BuildSeoOpportunities {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
-        let signature = planning_contracts::scope::planning_signature(input.scope.as_ref())
-            .map_err(|_| OpportunityBuildFailureV1::InvalidScope)?;
-        if input.scope.is_some()
-            && (input
-                .serp_patterns
-                .iter()
-                .any(|pattern| pattern.scope_signature != signature)
-                || input
-                    .graph_context
-                    .as_ref()
-                    .is_some_and(|context| context.scope_signature != signature))
+        // A prepared batch already carries its scope. Absence of the
+        // optional full scope must not disable validation of that identity.
+        let signature = match &input.scope {
+            Some(scope) => scope.signature(),
+            None => match input.serp_patterns.first() {
+                Some(pattern) => Ok(pattern.scope_signature.clone()),
+                None => match &input.graph_context {
+                    Some(context) => Ok(context.scope_signature.clone()),
+                    None => planning_contracts::scope::planning_signature(None),
+                },
+            },
+        }
+        .map_err(|_| OpportunityBuildFailureV1::InvalidScope)?;
+        if signature.trim().is_empty()
+            || input.serp_patterns.iter().any(|pattern| {
+                pattern.scope_signature != signature
+                    || !(0.0..=1.0).contains(&pattern.reliability_score)
+            })
+            || input.graph_context.as_ref().is_some_and(|context| {
+                context.scope_signature != signature
+                    || context
+                        .page_scopes
+                        .iter()
+                        .any(|page| page.scope_signature != signature)
+                    || context
+                        .topic_signals
+                        .iter()
+                        .any(|signal| !(0.0..=1.0).contains(&signal.graph_confidence))
+                    || context
+                        .coverage_signals
+                        .iter()
+                        .any(|signal| !(0.0..=1.0).contains(&signal.graph_confidence))
+            })
         {
             return Err(OpportunityBuildFailureV1::InvalidScope);
         }

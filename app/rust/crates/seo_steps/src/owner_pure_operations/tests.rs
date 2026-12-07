@@ -696,6 +696,24 @@ fn opportunity_builder_uses_only_typed_serp_and_graph_signals() {
     assert_eq!(output.content_gaps[0].missing_topic, "missing-topic");
     assert_eq!(BuildSeoOpportunities::evaluate(&input).unwrap(), output);
 
+    // The typed bridge does not carry the full subject tuple, but it must
+    // still enforce the observed scope before using any graph evidence.
+    let mut foreign = input.clone();
+    foreign.graph_context.as_mut().unwrap().page_scopes[0].scope_signature =
+        "foreign-scope".into();
+    assert_eq!(
+        BuildSeoOpportunities::evaluate(&foreign),
+        Err(OpportunityBuildFailureV1::InvalidScope)
+    );
+    let mut mixed = input.clone();
+    let mut other = mixed.serp_patterns[0].clone();
+    other.scope_signature = "foreign-scope".into();
+    mixed.serp_patterns.push(other);
+    assert_eq!(
+        BuildSeoOpportunities::evaluate(&mixed),
+        Err(OpportunityBuildFailureV1::InvalidScope)
+    );
+
     let invalid = OpportunityBuildInputV1 {
         scope: Some(PlanningScopeV1::Visa(
             planning_contracts::VisaPlanningScopeV1 {

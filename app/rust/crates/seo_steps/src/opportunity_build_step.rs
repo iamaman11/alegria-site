@@ -240,11 +240,15 @@ pub(crate) fn execute_scoped(
     // regardless of how many technical cluster_ref values suggested it.
     // Merge their evidence before persistence; keep the winner deterministic
     // even when provider rows arrive in a different order.
-    // The persistence owner also fixes the market/locale/country/type/profile
-    // for this input; its natural UNIQUE key does not include scope_signature.
-    let mut by_keyword = BTreeMap::<(String, u32), KeywordClusterState>::new();
+    // Scope is part of the natural identity. Identical keywords in two
+    // independent sites must never merge their evidence or select one owner.
+    let mut by_keyword = BTreeMap::<(String, String, u32), KeywordClusterState>::new();
     for candidate in keyword_clusters {
-        let natural = (candidate.seed_keyword.clone(), candidate.cluster_version);
+        let natural = (
+            candidate.scope_signature.clone(),
+            candidate.seed_keyword.clone(),
+            candidate.cluster_version,
+        );
         match by_keyword.entry(natural) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(candidate);
@@ -308,6 +312,31 @@ mod tests {
         GraphPlanningCoverageSignalState, GraphPlanningTopicSignalState,
         GraphPlanningTripleSignalState,
     };
+
+    #[test]
+    fn identical_keywords_in_different_scopes_are_never_merged() {
+        let output = execute(&OpportunityBuildInputPayload {
+            serp_patterns: ["site-a", "site-b"]
+                .into_iter()
+                .map(|scope| SerpPatternState {
+                    scope_signature: scope.into(),
+                    query: "furniture warranty".into(),
+                    dominant_intent: "informational".into(),
+                    reliability_score: 0.8,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(output.keyword_clusters.len(), 2);
+        assert_eq!(output.keyword_clusters[0].scope_signature, "site-a");
+        assert_eq!(output.keyword_clusters[1].scope_signature, "site-b");
+        assert_ne!(
+            output.keyword_clusters[0].cluster_key,
+            output.keyword_clusters[1].cluster_key
+        );
+    }
 
     #[test]
     fn semantically_aligned_patterns_collapse_into_one_cluster() {
