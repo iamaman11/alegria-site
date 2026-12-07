@@ -179,3 +179,15 @@
 - Проверить согласованность типизированных величин, временных окон, источников, отсутствующих измерений и ограничений на всех путях, особенно Google → Monitoring и Knowledge → Editorial. Нельзя считать совпадающий JSON или float достаточной предметной совместимостью.
 - Подтвердить отрицательные и положительные проверки текущего SHA, CI latency, далее подписанный выпуск и физическая индивидуальная приёмка. Gate B только после Gate A.
 
+## Предметное исправление 1: Acquisition и Semantic
+
+Исправлены доказанные ложные срабатывания без новых DTO/operation IDs/owners:
+
+- Общий `primitives::lexical::LexicalText` выполняет Unicode token/phrase matching и явные word-prefix stems; не произвольное substring matching. Это лексический helper, не семантический классификатор или новая зависимость.
+- `classify_source_page`: purpose определяется точным label заголовка, последнего URL path segment или полного текста; host/query и отдельные слова в статье не определяют mode. Это консервативная эвристика, а не распознавание произвольной страницы; неизвестный тип остаётся ContentPage.
+- `evaluate_dom_blocks`: устранены visa/document/currency score bonuses; score отражает предоставленную structural role, blank text имеет score 0 и не допускается. Не считать score вероятностью релевантности.
+- `semantic.layer_route`: heading и body анализируются отдельно; source_tier/block_type не считаются текстовым доказательством. Токены и явные stems заменяют infix. Сохраняются существующие эвристические веса и low_layer_confidence. Неизвестный материал по-прежнему требует review.
+- `semantic.entity_spans`, `semantic.operational_entities`, `semantic.editorial_topics`, `semantic.seo_signals`, `semantic.commercial_signals`: token boundaries предотвращают ложные совпадения ИП внутри микрочип, SEO внутри museo, SERP внутри serpent, price внутри priceless, service внутри microservice, closed внутри enclosed. Общий pain-point не должен автоматически получать visa-specific key; визовая специализация только при явном слове о визе.
+- Regression tests: неродственные темы, metadata-only signals, чужие слова, non-visa editorial problems, neutral content role, URL host/query contamination. Исходные confidence values остаются heuristic, generic NER/negation/date semantics/Planning scope/Truth completeness требуют отдельного предметного исправления. Не заявлять полную универсальность.
+
+CI #1464 был остановлен rustfmt до компиляции; точный hunk monitoring invariant test исправлен. Проверка нового HEAD нужна для всех изменений. Предыдущие описания алгоритмов выше фиксируют состояние на момент первичного аудита; этот раздел описывает внесённые изменения.
