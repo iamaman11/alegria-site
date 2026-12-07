@@ -19,11 +19,21 @@ pub fn execute(
     input: &GlobalSiteReconcileInputPayload,
     evidence: Option<&EvidenceEvaluation<'_>>,
 ) -> Result<GlobalSiteReconcileOutputPayload, DomainError> {
+    let fallback_scope = crate::scope::scope_signature_from_payload(input.scope.as_ref())?;
+    execute_scoped(input, evidence, fallback_scope)
+}
+
+/// The caller has validated its subject scope at the typed boundary.
+/// All structural decisions remain in this single implementation.
+pub fn execute_scoped(
+    input: &GlobalSiteReconcileInputPayload,
+    evidence: Option<&EvidenceEvaluation<'_>>,
+    fallback_scope: String,
+) -> Result<GlobalSiteReconcileOutputPayload, DomainError> {
     // Only a transport mapper lives here. The link lifecycle/eligibility and
     // structural scoring have one owner in seo_domain::link_recommendation.
     let eligible_page =
         |page: &PageNodeState| linkable_page(&crate::link_wire::link_page_from_wire(page));
-    let fallback_scope = crate::scope::scope_signature_from_payload(input.scope.as_ref())?;
     let mut page_nodes = input.page_nodes.clone();
     let orphan_page_node_keys = Vec::new();
     let mut cannibalization_conflict_keys = Vec::new();
