@@ -123,6 +123,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
         include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
         include_str!("../../../../../db/migrations/20261206_0007_browser_live_egress_authority.sql"),
+        include_str!("../../../../../db/migrations/20261207_0001_google_owner_admission.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }

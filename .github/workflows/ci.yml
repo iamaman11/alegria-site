@@ -564,8 +564,28 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile independent effect owners and SQL issuers
+        id: compile_effect_owners
         working-directory: app/rust
         run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
+
+      - name: Diagnose exact Cargo lock drift after failed effect-owner build
+        if: failure() && steps.compile_effect_owners.outcome == 'failure'
+        working-directory: app/rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never compile against or publish an unlocked candidate.
+          # The preceding mandatory locked build remains failed.
+          trap 'git restore -- Cargo.lock' EXIT
+          if cargo update --workspace --offline; then
+            git diff -- Cargo.lock
+            if ! git diff --quiet -- Cargo.lock; then
+              echo 'CARGO_LOCK_RESOLUTION_DRIFT=CONFIRMED'
+            fi
+          else
+            echo 'CARGO_LOCK_RESOLUTION_DIAGNOSTIC=UNAVAILABLE'
+          fi
+
 
       - name: Pack isolated DataForSEO owner from its existing compile
         run: |
