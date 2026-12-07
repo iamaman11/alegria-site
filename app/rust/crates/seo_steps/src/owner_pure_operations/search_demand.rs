@@ -7,7 +7,7 @@ use std::fmt;
 use contracts::generated::alegria::temporal::v1::{
     ContentGapState, GraphPlanningContextState, GraphPlanningCoverageSignalState,
     GraphPlanningTopicSignalState, GraphPlanningTripleSignalState, KeywordClusterState,
-    OpportunityBuildInputPayload, PageNodeState, SeoScopePayload, SerpNormalizeInputPayload,
+    OpportunityBuildInputPayload, PageNodeState, SerpNormalizeInputPayload,
     SerpPatternState,
 };
 use editorial_core::owner_pure_operations::pure_contract;
@@ -125,13 +125,14 @@ impl OwnerPureOperation for NormalizeSerpQueries {
         if input.run_id.trim().is_empty() {
             return Err(SerpNormalizeFailureV1::MissingRunId);
         }
-        let result = serp_normalize_step::execute(&SerpNormalizeInputPayload {
+        let signature = planning_contracts::scope::planning_signature(input.scope.as_ref())
+            .map_err(|_| SerpNormalizeFailureV1::InvalidScope)?;
+        let result = serp_normalize_step::execute_scoped(&SerpNormalizeInputPayload {
             run_id: input.run_id.clone(),
             query_batch_key: input.query_batch_key.clone().unwrap_or_default(),
-            scope: input.scope.as_ref().map(SeoScopePayload::from),
+            scope: None,
             queries: input.queries.clone(),
-        })
-        .map_err(|_| SerpNormalizeFailureV1::InvalidScope)?;
+        }, signature);
 
         Ok(SerpQueryNormalizeOutputV1 {
             scope_signature: result.scope_signature,
@@ -426,9 +427,17 @@ impl Operation for BuildSeoOpportunities {
 
 impl OwnerPureOperation for BuildSeoOpportunities {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
-        let output = opportunity_build_step::execute(&OpportunityBuildInputPayload {
+        let signature = planning_contracts::scope::planning_signature(input.scope.as_ref())
+            .map_err(|_| OpportunityBuildFailureV1::InvalidScope)?;
+        if input.scope.is_some()
+            && (input.serp_patterns.iter().any(|pattern| pattern.scope_signature != signature)
+                || input.graph_context.as_ref().is_some_and(|context| context.scope_signature != signature))
+        {
+            return Err(OpportunityBuildFailureV1::InvalidScope);
+        }
+        let output = opportunity_build_step::execute_scoped(&OpportunityBuildInputPayload {
             run_id: String::new(), // not read by this pure decision
-            scope: input.scope.as_ref().map(SeoScopePayload::from),
+            scope: None,
             serp_patterns: input
                 .serp_patterns
                 .iter()
@@ -438,8 +447,7 @@ impl OwnerPureOperation for BuildSeoOpportunities {
                 .graph_context
                 .as_ref()
                 .map(GraphPlanningContextState::from),
-        })
-        .map_err(|_| OpportunityBuildFailureV1::InvalidScope)?;
+        }, signature);
         Ok(OpportunityBuildOutputV1 {
             keyword_clusters: output
                 .keyword_clusters
