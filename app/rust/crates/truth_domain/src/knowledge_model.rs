@@ -631,21 +631,33 @@ pub fn compare_claims(
     right_section: &EvidenceSectionV1,
     tenant_id: &str,
 ) -> ClaimComparisonV1 {
-    use ClaimComparisonV1 as Comparison;
     let a = assess_claim(schema, left, left_section, tenant_id);
     let b = assess_claim(schema, right, right_section, tenant_id);
-    if a.status == ClaimAssessmentStatusV1::Invalid
-        || b.status == ClaimAssessmentStatusV1::Invalid
+    if left_section.source == right_section.source && left_section.text != right_section.text {
+        return ClaimComparisonV1::InvalidInput;
+    }
+    compare_assessed_claims(schema, left, a.status, right, b.status)
+}
+
+pub(crate) fn compare_assessed_claims(
+    schema: &KnowledgeSchemaV1,
+    left: &KnowledgeClaimV1,
+    left_status: ClaimAssessmentStatusV1,
+    right: &KnowledgeClaimV1,
+    right_status: ClaimAssessmentStatusV1,
+) -> ClaimComparisonV1 {
+    use ClaimComparisonV1 as Comparison;
+    if left_status == ClaimAssessmentStatusV1::Invalid
+        || right_status == ClaimAssessmentStatusV1::Invalid
         || left.claim_key == right.claim_key
-        || (left_section.source == right_section.source && left_section.text != right_section.text)
     {
         return Comparison::InvalidInput;
     }
     if left.subject != right.subject || left.predicate_key != right.predicate_key {
         return Comparison::DifferentIdentity;
     }
-    if a.status == ClaimAssessmentStatusV1::NeedsReview
-        || b.status == ClaimAssessmentStatusV1::NeedsReview
+    if left_status == ClaimAssessmentStatusV1::NeedsReview
+        || right_status == ClaimAssessmentStatusV1::NeedsReview
     {
         return Comparison::NeedsReview;
     }

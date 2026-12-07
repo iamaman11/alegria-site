@@ -30,7 +30,11 @@ use temporalio_sdk::{
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use truth_domain::operation_owner_schema_json::{
-    execute_truth_pure_ports, truth_pure_operation_owner_schemas, validate_truth_pure_port,
+    execute_truth_pure_ports, truth_pure_operation_owner_schemas, validate_knowledge_tenant,
+    validate_truth_pure_port,
+};
+use truth_domain::knowledge_operations::{
+    ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
 };
 use truth_domain::operations::{
     AdjudicateFactsV1, BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1,
@@ -57,6 +61,9 @@ fn owner_contracts() -> Result<operation_protocol::ContractCatalog> {
     catalog.register::<BuildFactAssertionsV1>()?;
     catalog.register::<ResolveFactConflictV1>()?;
     catalog.register::<AdjudicateFactsV1>()?;
+    catalog.register::<ValidateKnowledgeSchema>()?;
+    catalog.register::<ValidateKnowledgeClaims>()?;
+    catalog.register::<ClassifyKnowledgeConflicts>()?;
     Ok(catalog)
 }
 
@@ -108,6 +115,8 @@ fn verify_owner_validation_with_produced(
     for (port, external) in &request.external_inputs {
         validate_truth_pure_port(&request.operation, port, &external.payload)
             .map_err(|error| anyhow::anyhow!("invalid Truth typed input: {error:?}"))?;
+        validate_knowledge_tenant(&request.operation, &external.payload, &request.scope.tenant_id)
+            .map_err(|error| anyhow::anyhow!("invalid Truth knowledge tenant: {error:?}"))?;
     }
     Ok(())
 }
@@ -160,6 +169,14 @@ fn execute_checked(
         .iter()
         .map(|(port, bound)| (port.clone(), bound.artifact.payload.as_slice()))
         .collect();
+    for bound in invocation.bound_inputs.values() {
+        validate_knowledge_tenant(
+            &checked.operation,
+            &bound.artifact.payload,
+            &checked.scope.tenant_id,
+        )
+        .map_err(|error| anyhow::anyhow!("invalid Truth knowledge tenant: {error:?}"))?;
+    }
     let output_bytes = execute_truth_pure_ports(&checked.operation, &inputs)
         .map_err(|error| anyhow::anyhow!("Truth pure execution rejected: {error:?}"))?;
     let output_hash = owner_content_hash(&output_bytes);

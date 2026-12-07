@@ -16,6 +16,11 @@ use operation_protocol::{
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{de::DeserializeOwned, Serialize};
 
+use crate::knowledge_model::KnowledgeSchemaV1;
+use crate::knowledge_operations::{
+    ClassifyKnowledgeConflicts, KnowledgeClaimSetV1, ValidateKnowledgeClaims,
+    ValidateKnowledgeSchema,
+};
 use crate::operations::{
     AdjudicateFactsPortsV1, AdjudicateFactsV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
     CandidateValidationInputV1, DetectContradictionsV1, FactAdjudicationContextV1,
@@ -921,6 +926,9 @@ pub fn truth_pure_operation_owner_schemas(
         pinned::<BuildFactAssertionsV1>()?,
         pinned::<ResolveFactConflictV1>()?,
         pinned_adjudication()?,
+        pinned::<ValidateKnowledgeSchema>()?,
+        pinned::<ValidateKnowledgeClaims>()?,
+        pinned::<ClassifyKnowledgeConflicts>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -965,7 +973,46 @@ pub fn validate_truth_pure_input(
         return decode_unique_input::<<ResolveFactConflictV1 as Operation>::Input>(payload)
             .map(|_| ());
     }
+    if operation == &ValidateKnowledgeSchema::contract().reference {
+        return decode_unique_input::<KnowledgeSchemaV1>(payload).map(|_| ());
+    }
+    if operation == &ValidateKnowledgeClaims::contract().reference
+        || operation == &ClassifyKnowledgeConflicts::contract().reference
+    {
+        return decode_unique_input::<KnowledgeClaimSetV1>(payload).map(|_| ());
+    }
     Err(TruthPureWireError::UnknownOperation)
+}
+
+/// The pure reports are caller-supplied assessments, but the schema tenant
+/// must still match the admitted Temporal scope at both owner boundaries.
+pub fn validate_knowledge_tenant(
+    operation: &OperationRef,
+    payload: &[u8],
+    tenant_id: &str,
+) -> Result<(), TruthPureWireError> {
+    let valid = if operation == &ValidateKnowledgeSchema::contract().reference {
+        decode_unique_input::<KnowledgeSchemaV1>(payload)?
+            .scope
+            .tenant_id
+            == tenant_id
+    } else if operation == &ValidateKnowledgeClaims::contract().reference
+        || operation == &ClassifyKnowledgeConflicts::contract().reference
+    {
+        let input = decode_unique_input::<KnowledgeClaimSetV1>(payload)?;
+        input.schema.scope.tenant_id == tenant_id
+            && input.claims.iter().all(|item| {
+                item.claim.scope.tenant_id == tenant_id
+                    && item.section.scope.tenant_id == tenant_id
+            })
+    } else {
+        return Ok(());
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(TruthPureWireError::InvalidInput)
+    }
 }
 
 fn decode_input<O>(payload: &[u8]) -> Result<(), TruthPureWireError>
@@ -1012,6 +1059,21 @@ pub fn execute_truth_pure(
     }
     if operation == &ResolveFactConflictV1::contract().reference {
         return encode_output(&ResolveFactConflictV1::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
+    if operation == &ValidateKnowledgeSchema::contract().reference {
+        return encode_output(&ValidateKnowledgeSchema::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
+    if operation == &ValidateKnowledgeClaims::contract().reference {
+        return encode_output(&ValidateKnowledgeClaims::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
+    if operation == &ClassifyKnowledgeConflicts::contract().reference {
+        return encode_output(&ClassifyKnowledgeConflicts::evaluate(&decode_unique_input(
             payload,
         )?));
     }
