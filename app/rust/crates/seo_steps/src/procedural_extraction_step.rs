@@ -291,7 +291,7 @@ mod tests {
             mentions: vec![mention("80 EUR", "fee", true), mention("120 EUR", "fee", true)],
         };
         assert!(execute(&input).rules.is_empty());
-        input.mentions.pop();
+        let _ = input.mentions.pop();
         assert!(execute(&input).rules.is_empty());
     }
 
