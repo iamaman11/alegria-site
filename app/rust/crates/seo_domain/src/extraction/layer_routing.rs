@@ -63,7 +63,8 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
         "must",
         "требует",
     ] {
-        if has(k) || (matches!(k, "документ" | "паспорт" | "сбор" | "требует") && prefix(k)) {
+        if has(k) || (matches!(k, "документ" | "паспорт" | "сбор" | "требует") && prefix(k))
+        {
             p += 0.12;
         }
     }
