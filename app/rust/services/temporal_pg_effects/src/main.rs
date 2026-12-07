@@ -528,7 +528,7 @@ async fn attest_pg_owner(
 // Native-policy Start authorization and retry safety are orthogonal.
 // A marked owner must use its actual contract instead of retrying an
 // ambiguous at-most-once effect. This is intentionally not a new policy.
-fn native_effect_maximum_attempts(policy: operation_protocol::IdempotencyPolicy) -> i32 {
+fn native_effect_maximum_attempts(policy: operation_protocol::IdempotencyPolicy) -> u32 {
     match policy {
         operation_protocol::IdempotencyPolicy::AtMostOnce => 1,
         operation_protocol::IdempotencyPolicy::Idempotent => 3,
