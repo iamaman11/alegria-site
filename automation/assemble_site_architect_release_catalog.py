@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Offline catalog evidence from the exact images of one accepted release.
 
-No credentials, provider connections, catalog installation or Temporal Starts.
+No runtime credentials, provider connections, catalog installation or Temporal
+Starts. GitHub release evidence is read with the existing CI token.
 The native CLI owns all contract/schema and inventory validation.
 """
 from __future__ import annotations

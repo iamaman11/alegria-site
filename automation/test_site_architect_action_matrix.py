@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_operation_inventory as ledger
-from assemble_site_architect_release_catalog import compare_release_audits
+from assemble_site_architect_release_catalog import compare_release_audits, previous_release_catalog
 from check_site_architect_action_matrix import (
     MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, validate,
 )
@@ -86,6 +87,70 @@ class ReleaseCompatibilityTests(unittest.TestCase):
                     self.compare(self.report(self.OLD, 1), after)
         with self.assertRaisesRegex(ValueError, "duplicate audited operation"):
             self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1, 1))
+
+
+class PriorReleaseSelectionTests(unittest.TestCase):
+    REPO = "example/site"
+    SOURCE = "b" * 40
+    PREVIOUS = "a" * 40
+
+    def select(self, destination: Path, *, expired: bool = False) -> tuple:
+        current = {"head_sha": self.SOURCE, "head_branch": "main",
+                   "event": "workflow_dispatch", "workflow_id": 7, "run_number": 10}
+        runs = [{"id": 9, "run_number": 9, "head_sha": "c" * 40},
+                {"id": 8, "run_number": 8, "head_sha": self.PREVIOUS},
+                {"id": 7, "run_number": 7, "head_sha": "d" * 40}]
+
+        def pages(endpoint: str) -> list[dict]:
+            if "/workflows/7/runs?" in endpoint:
+                return [{"workflow_runs": runs}]
+            if "/runs/9/jobs?" in endpoint:
+                return [{"jobs": [{"name": "package-site-architect", "conclusion": "skipped"}]}]
+            if "/runs/8/jobs?" in endpoint:
+                return [{"jobs": [{"name": "package-site-architect", "conclusion": "success"}]}]
+            if "/runs/8/artifacts?" in endpoint:
+                return [{"artifacts": [
+                    {"name": f"site-architect-catalog-{self.PREVIOUS}", "expired": expired},
+                    {"name": f"site-architect-images-{self.PREVIOUS}", "expired": False},
+                ]}]
+            self.fail(f"unexpected API call or older release fallback: {endpoint}")
+
+        def capture(args: list[str], **kwargs: object) -> bytes:
+            if args[:2] == ["gh", "api"]:
+                self.assertEqual(["gh", "api", f"repos/{self.REPO}/actions/runs/10"], args)
+                return json.dumps(current).encode()
+            if args[:2] == ["git", "merge-base"]:
+                self.assertEqual(["git", "merge-base", "--is-ancestor", self.PREVIOUS, self.SOURCE], args)
+                return b""
+            if args[:3] == ["gh", "run", "download"]:
+                self.assertIn(f"site-architect-catalog-{self.PREVIOUS}", args)
+                self.assertEqual("8", args[3])
+                (destination / "trusted-owner-catalog.json").write_bytes(b"fixture")
+                return b""
+            if args[:3] == ["gh", "attestation", "verify"]:
+                self.assertIn(self.PREVIOUS, args)
+                self.assertIn(f"{self.REPO}/.github/workflows/ci.yml", args)
+                self.assertIn("refs/heads/main", args)
+                self.assertIn("--deny-self-hosted-runners", args)
+                return b""
+            self.fail(f"unexpected release command: {args}")
+
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": self.REPO, "GITHUB_RUN_ID": "10"}), \
+                patch("assemble_site_architect_release_catalog.gh_pages", side_effect=pages), \
+                patch("assemble_site_architect_release_catalog.capture", side_effect=capture) as commands:
+            selected = previous_release_catalog(destination, self.SOURCE)
+            self.assertEqual(4, commands.call_count)
+            return selected
+
+    def test_select_latest_successful_package_and_attest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual((self.PREVIOUS, 8, Path(directory) / "trusted-owner-catalog.json"),
+                             self.select(Path(directory)))
+
+    def test_expired_latest_never_falls_back_to_full_archive_or_older_release(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "previous release 8 catalog unavailable"):
+                self.select(Path(directory), expired=True)
 
 
 class ActionMatrixTests(unittest.TestCase):
