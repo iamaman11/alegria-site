@@ -171,6 +171,18 @@ pub fn required_sections_for_page_type(page_type: &str) -> Vec<String> {
     roles.iter().map(|role| (*role).to_string()).collect()
 }
 
+/// A topic blueprint makes only generic structural requirements. A topic
+/// owner must supply actual factual requirements before editorial admission;
+/// do not infer visa documents, consular steps or applicant eligibility.
+pub fn topic_required_sections(page_type: &str) -> Vec<String> {
+    let roles: &[&str] = if page_type == "hub_page" {
+        &["overview", "related_pages"]
+    } else {
+        &["overview", "faq", "related_pages"]
+    };
+    roles.iter().map(|role| (*role).to_string()).collect()
+}
+
 /// Section roles and routes used for pages derived from verified evidence.
 /// Valid evidence and its transport representation are selected by the caller.
 pub const EVIDENCE_DERIVED_PAGES: [(&str, &str, &str); 3] = [
