@@ -500,14 +500,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
     let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
     let temporal=TemporalHarness::start().await.unwrap();
-    let _parent=ChildGuard {child:Command::new(&parent_bin)
+    let mut parent_process=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
         .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
-    let _owner=ChildGuard {child:Command::new(&worker_bin)
+    let mut owner_process=ChildGuard {child:Command::new(&worker_bin)
         .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE",&files.dsn)
@@ -643,8 +643,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
                 .fetch_one(&start_pg).await.unwrap());
         }
+        eprintln!("CI_SITE_PLAN_CASE={case} run={run_id}");
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
-            .await.expect("native site plan timeout");
+            .await.unwrap_or_else(|_| {
+                let parent_status=parent_process.child.try_wait().expect("parent process status");
+                let owner_status=owner_process.child.try_wait().expect("owner process status");
+                panic!("native site plan case {case} timeout; parent={parent_status:?}; owner={owner_status:?}")
+            });
         let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
         assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
             Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),
