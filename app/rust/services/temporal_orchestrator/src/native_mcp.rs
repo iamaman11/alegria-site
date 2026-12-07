@@ -59,8 +59,13 @@ enum Status {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Evidence {
-    Result { result: Value },
-    Error { code: &'static str, diagnostic: Option<pure_application::PureDiagnostic> },
+    Result {
+        result: Value,
+    },
+    Error {
+        code: &'static str,
+        diagnostic: Option<pure_application::PureDiagnostic>,
+    },
 }
 
 #[derive(Serialize)]
@@ -93,7 +98,10 @@ impl Reply {
             action: command.action,
             request_id: command.request_id.clone(),
             status,
-            evidence: Evidence::Error { code, diagnostic: None },
+            evidence: Evidence::Error {
+                code,
+                diagnostic: None,
+            },
         }
     }
 
@@ -103,7 +111,9 @@ impl Reply {
             StartOutcomeUnknown(_) | MissingServerRunId => Status::StartOutcomeUnknown,
             InvalidRequestId | SingleCompile(_) | RecipeCompile(_) | InvalidRunComparison
             | RunNotCancellable | RunsNotBothCompleted => Status::Invalid,
-            InvalidTenant | CatalogUnavailable(_) | InvalidTemporalConfig(_)
+            InvalidTenant
+            | CatalogUnavailable(_)
+            | InvalidTemporalConfig(_)
             | TemporalConnection(_) => Status::NotReady,
             _ => Status::Unavailable,
         };
@@ -145,8 +155,10 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
     };
-    if matches!(command.action, ListOperations | GetRun | CancelRun | Diagnostics)
-        && payload != json!({})
+    if matches!(
+        command.action,
+        ListOperations | GetRun | CancelRun | Diagnostics
+    ) && payload != json!({})
     {
         return invalid();
     }
@@ -154,8 +166,11 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
         Diagnostics => {
             let application = direct_pure::installed_application().ok();
             let config = direct_pure::installed_temporal_config().ok();
-            Reply::result(command, Status::Available,
-                pure_application::diagnostics(application.as_ref(), config.as_ref()).await)
+            Reply::result(
+                command,
+                Status::Available,
+                pure_application::diagnostics(application.as_ref(), config.as_ref()).await,
+            )
         }
         ListOperations | GetOperation | Validate | Execute | ExecuteDag => {
             let Ok(application) = direct_pure::installed_application() else {
@@ -177,9 +192,9 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                 }
                 Validate | Execute | ExecuteDag => {
                     let recipe = command.action != Execute;
-                    let Ok(request) = direct_pure::decode_request(
-                        command.payload_json.as_bytes(), recipe,
-                    ) else {
+                    let Ok(request) =
+                        direct_pure::decode_request(command.payload_json.as_bytes(), recipe)
+                    else {
                         return invalid();
                     };
                     let prepared = match application.prepare(&request_id, &request) {
@@ -187,7 +202,11 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                         Err(error) => return Reply::application(command, error),
                     };
                     if command.action == Validate {
-                        return Reply::result(command, Status::StructurallyValid, prepared.validation());
+                        return Reply::result(
+                            command,
+                            Status::StructurallyValid,
+                            prepared.validation(),
+                        );
                     }
                     let Ok(config) = direct_pure::installed_temporal_config() else {
                         return not_ready();
@@ -198,7 +217,9 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                     };
                     match pure_application::execute(&client, &prepared, false).await {
                         Ok(PureExecution::Accepted { server_run_id }) => Reply::result(
-                            command, Status::Accepted, json!({
+                            command,
+                            Status::Accepted,
+                            json!({
                                 "status": "accepted",
                                 "request_id": request_id.as_str(),
                                 "step_count": prepared.step_count(),
@@ -207,7 +228,9 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                             }),
                         ),
                         Ok(PureExecution::Completed { .. }) => Reply::error(
-                            command, Status::StartOutcomeUnknown, "unexpected_start_result",
+                            command,
+                            Status::StartOutcomeUnknown,
+                            "unexpected_start_result",
                         ),
                         Err(error) => Reply::application(command, error),
                     }
@@ -226,8 +249,10 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                 let Ok(request) = serde_json::from_value::<CompareRequest>(payload) else {
                     return invalid();
                 };
-                match (RequestId::parse(&request.first_request_id),
-                       RequestId::parse(&request.second_request_id)) {
+                match (
+                    RequestId::parse(&request.first_request_id),
+                    RequestId::parse(&request.second_request_id),
+                ) {
                     (Ok(first), Ok(second)) if first.as_str() != second.as_str() => {
                         Some((first, second))
                     }
@@ -241,17 +266,22 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                 Err(error) => return Reply::application(command, error),
             };
             match command.action {
-                GetRun => match pure_application::observe(client, &config, &request_id, &tenant).await {
-                    Ok(result) => Reply::result(command, Status::Observed, result),
-                    Err(error) => Reply::application(command, error),
-                },
-                CancelRun => match pure_application::cancel(client, &config, &request_id, &tenant).await {
-                    Ok(result) => Reply::result(command, Status::CancelRequested, result),
-                    Err(error) => Reply::application(command, error),
-                },
+                GetRun => {
+                    match pure_application::observe(client, &config, &request_id, &tenant).await {
+                        Ok(result) => Reply::result(command, Status::Observed, result),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
+                CancelRun => {
+                    match pure_application::cancel(client, &config, &request_id, &tenant).await {
+                        Ok(result) => Reply::result(command, Status::CancelRequested, result),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
                 CompareRuns => {
                     let (first, second) = comparison.expect("checked comparison");
-                    match pure_application::compare(client, &config, &first, &second, &tenant).await {
+                    match pure_application::compare(client, &config, &first, &second, &tenant).await
+                    {
                         Ok(result) => Reply::result(command, Status::Available, result),
                         Err(error) => Reply::application(command, error),
                     }
@@ -263,22 +293,43 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
 }
 
 async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, Json<Value>) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let Ok(command) = verify_signed_native_mcp_command_v1(
-        &body, &config.key, &config.issuer, &config.resource, &config.subject, now,
+        &body,
+        &config.key,
+        &config.issuer,
+        &config.resource,
+        &config.subject,
+        now,
     ) else {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "invalid_signed_native_command"})));
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid_signed_native_command"})),
+        );
     };
     let reply = dispatch(&command).await;
     let reply = match serde_json::to_vec(&reply) {
         Ok(bytes) if bytes.len() <= MAX_REPLY_BYTES => reply,
-        _ => Reply::error(&command,
-            if matches!(command.action, NativeMcpAction::Execute | NativeMcpAction::ExecuteDag) {
+        _ => Reply::error(
+            &command,
+            if matches!(
+                command.action,
+                NativeMcpAction::Execute | NativeMcpAction::ExecuteDag
+            ) {
                 Status::StartOutcomeUnknown
-            } else { Status::Unavailable },
-            "native_reply_budget_exceeded"),
+            } else {
+                Status::Unavailable
+            },
+            "native_reply_budget_exceeded",
+        ),
     };
-    (StatusCode::OK, Json(serde_json::to_value(reply).expect("fixed reply serializable")))
+    (
+        StatusCode::OK,
+        Json(serde_json::to_value(reply).expect("fixed reply serializable")),
+    )
 }
 
 fn router(config: Config) -> Router {
@@ -289,8 +340,13 @@ fn router(config: Config) -> Router {
 }
 
 pub(super) async fn serve() -> Result<()> {
-    ensure!(env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP").ok().as_deref()
-        == Some("true"), "native MCP is disabled");
+    ensure!(
+        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP")
+            .ok()
+            .as_deref()
+            == Some("true"),
+        "native MCP is disabled"
+    );
     direct_pure::ensure_enabled()?;
     // The operator binds a single verified subject to the installed tenant.
     // No subject or tenant selection can be supplied by an MCP request.
@@ -299,9 +355,16 @@ pub(super) async fn serve() -> Result<()> {
         .context("missing private native MCP key file")?;
     let raw = std::fs::read_to_string(key_file).context("read private native MCP key")?;
     let raw = raw.trim_end_matches(['\r', '\n']);
-    ensure!(raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "invalid private native MCP key");
-    let key: [u8; 32] = hex::decode(raw)?.try_into().map_err(|_| anyhow::anyhow!("invalid key length"))?;
+    ensure!(
+        raw.len() == 64
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "invalid private native MCP key"
+    );
+    let key: [u8; 32] = hex::decode(raw)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid key length"))?;
     ensure!(key != [0; 32], "zero native MCP key");
     let config = Config {
         key,
@@ -309,17 +372,33 @@ pub(super) async fn serve() -> Result<()> {
         resource: env::var("SITE_ARCHITECT_NATIVE_MCP_RESOURCE")?,
         subject: env::var("SITE_ARCHITECT_NATIVE_MCP_SUBJECT")?,
     };
-    ensure!(config.issuer.starts_with("https://") && config.issuer.len() <= 512
-        && config.resource.starts_with("https://") && config.resource.ends_with("/mcp")
-        && config.resource.len() <= 512 && !config.subject.is_empty() && config.subject.len() <= 256
-        && config.subject.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-        && !config.issuer.bytes().any(|b| b.is_ascii_control())
-        && !config.resource.bytes().any(|b| b.is_ascii_control()),
-        "invalid installed native MCP identity");
+    ensure!(
+        config.issuer.starts_with("https://")
+            && config.issuer.len() <= 512
+            && config.resource.starts_with("https://")
+            && config.resource.ends_with("/mcp")
+            && config.resource.len() <= 512
+            && !config.subject.is_empty()
+            && config.subject.len() <= 256
+            && config
+                .subject
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            && !config.issuer.bytes().any(|b| b.is_ascii_control())
+            && !config.resource.bytes().any(|b| b.is_ascii_control()),
+        "invalid installed native MCP identity"
+    );
     let bind: SocketAddr = env::var("SITE_ARCHITECT_NATIVE_MCP_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8788".into()).parse()?;
-    ensure!(bind.ip().is_loopback() || env::var("SITE_ARCHITECT_NATIVE_MCP_ALLOW_PRIVATE_CONTAINER_BIND")
-        .ok().as_deref() == Some("true"), "nonloopback bind requires private container opt-in");
+        .unwrap_or_else(|_| "127.0.0.1:8788".into())
+        .parse()?;
+    ensure!(
+        bind.ip().is_loopback()
+            || env::var("SITE_ARCHITECT_NATIVE_MCP_ALLOW_PRIVATE_CONTAINER_BIND")
+                .ok()
+                .as_deref()
+                == Some("true"),
+        "nonloopback bind requires private container opt-in"
+    );
     axum::serve(tokio::net::TcpListener::bind(bind).await?, router(config)).await?;
     Ok(())
 }
@@ -363,7 +442,10 @@ mod tests {
         assert_eq!(reply.status, Status::StartOutcomeUnknown);
         let wire = serde_json::to_value(reply).unwrap();
         assert_eq!(wire["request_id"], command.request_id);
-        assert_eq!(wire["diagnostic"]["next_action"], "inspect_original_run_before_retry");
+        assert_eq!(
+            wire["diagnostic"]["next_action"],
+            "inspect_original_run_before_retry"
+        );
         assert!(wire.get("result").is_none());
     }
 

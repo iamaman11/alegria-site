@@ -154,9 +154,7 @@ impl OwnerSchemaView {
         >| {
             entries
                 .iter()
-                .map(|(port, dto)| {
-                    Ok((port.clone(), OwnerDtoView::from_descriptor(dto)?))
-                })
+                .map(|(port, dto)| Ok((port.clone(), OwnerDtoView::from_descriptor(dto)?)))
                 .collect::<anyhow::Result<std::collections::BTreeMap<_, _>>>()
         };
         Ok(Self {
