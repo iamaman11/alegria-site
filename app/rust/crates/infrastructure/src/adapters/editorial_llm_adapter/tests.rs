@@ -215,7 +215,7 @@ mod tests {
             ("pl", "Szkic redakcyjny"),
         ] {
             assert_eq!(
-                editorial_core::editorial_renderer::draft_review_heading(locale),
+                seo_steps::editorial_renderer::draft_review_heading(locale),
                 title
             );
         }

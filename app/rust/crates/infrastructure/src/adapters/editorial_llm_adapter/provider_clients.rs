@@ -25,7 +25,7 @@ impl EditorialLlmClient for OpenAiEditorialClient {
                 "messages": [
                     {
                         "role": "system",
-                        "content": editorial_core::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION
+                        "content": seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION
                     },
                     {
                         "role": "user",
@@ -80,7 +80,7 @@ impl EditorialLlmClient for AnthropicEditorialClient {
                 "model": self.model_key(),
                 "max_tokens": 1800,
                 "temperature": 0.2,
-                "system": editorial_core::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
+                "system": seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
                 "messages": [
                     {
                         "role": "user",
@@ -138,7 +138,7 @@ impl EditorialLlmClient for VertexGeminiEditorialClient {
                             {
                                 "text": format!(
                                     "{}\n\n{}",
-                                    editorial_core::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
+                                    seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
                                     prompt
                                 )
                             }
@@ -206,7 +206,7 @@ impl EditorialLlmClient for GeminiEditorialClient {
                             {
                                 "text": format!(
                                     "{}\n\n{}",
-                                    editorial_core::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
+                                    seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
                                     prompt
                                 )
                             }
@@ -275,7 +275,7 @@ impl EditorialLlmClient for LocalCompatibleEditorialClient {
                 "messages": [
                     {
                         "role": "system",
-                        "content": editorial_core::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION
+                        "content": seo_steps::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION
                     },
                     {
                         "role": "user",
