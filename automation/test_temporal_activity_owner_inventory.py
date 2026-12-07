@@ -119,6 +119,28 @@ class LegacyActivityInventoryTests(unittest.TestCase):
             errors = gate.pure_orchestrator_dependency_violations(pure / "Cargo.toml")
             self.assertIn("pure Temporal `innocent` imports forbidden provider `sqlx`", errors)
 
+    def test_client_only_sql_cannot_enter_default_or_legacy_features(self) -> None:
+        from unittest.mock import patch
+
+        source = gate.PURE_ORCHESTRATOR_MANIFEST.read_text(encoding="utf-8")
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "Cargo.toml"
+            # Isolate the manifest-level SQL edge from local path traversal.
+            source = '\n'.join(line for line in source.splitlines() if 'path =' not in line)
+            with patch.object(gate, "PURE_ORCHESTRATOR_MANIFEST", path):
+                path.write_text(source, encoding="utf-8")
+                self.assertEqual(gate.pure_orchestrator_dependency_violations(path), [])
+                for changed in (
+                    source.replace('default = []', 'default = ["native-policy"]'),
+                    source.replace('sqlx = { workspace = true, optional = true }',
+                                   'sqlx = { workspace = true }'),
+                    source.replace('legacy-workflows = ["dep:seo_application"]',
+                                   'legacy-workflows = ["native-policy"]'),
+                ):
+                    path.write_text(changed, encoding="utf-8")
+                    self.assertTrue(any("forbidden provider `sqlx`" in error
+                                        for error in gate.pure_orchestrator_dependency_violations(path)))
+
     def test_actual_pure_orchestrator_has_no_provider_closure(self) -> None:
         self.assertEqual(gate.pure_orchestrator_dependency_violations(), [])
 

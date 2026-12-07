@@ -150,7 +150,7 @@ REVOKE ALL ON FUNCTION pipeline.authorize_site_architect_local_run_v1(UUID,TEXT,
 CREATE FUNCTION pipeline.verify_site_architect_local_start_v1(
     p_run UUID,p_context TEXT,p_principal TEXT,p_start BYTEA)
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
     SELECT pipeline.one_step_is_separate_login_v1()
       AND NOT has_any_column_privilege(session_user,
           'pipeline.operation_dag_business_runs_v1','INSERT')
@@ -168,7 +168,7 @@ SET search_path=pg_catalog SET row_security=off AS $
             AND b.context_key=p_context AND b.policy_principal_id=p_principal
             AND b.policy_start_sha256=encode(public.digest(p_start,'sha256'),'hex')
       );
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.verify_site_architect_local_start_v1(UUID,TEXT,TEXT,BYTEA) FROM PUBLIC;
 
 -- Invoked only inside a function-only owner, after independent actual
@@ -304,7 +304,7 @@ REVOKE ALL ON FUNCTION pipeline.knowledge_schema_request_v2(UUID,TEXT,BYTEA,BYTE
 CREATE FUNCTION pipeline.commit_knowledge_schema_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_schema JSONB;v_context TEXT;v_key TEXT;
     v_expected BIGINT;v_revision BIGINT;v_current BIGINT;v_sha TEXT;v_stored JSONB;
     v_old pipeline.knowledge_schema_commit_receipts_v1%ROWTYPE;
@@ -313,14 +313,10 @@ BEGIN
         p_run,p_parent_run,p_parent,p_input,'knowledge.schema.commit',p_instance);
     v_schema:=v_req->'schema';v_key:=v_schema->>'schema_key';
     v_context:='topic|'||(v_schema#>>'{scope,site_key}')||'|'||(v_schema#>>'{scope,topic_key}');
-    IF p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}
-
-       OR coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}
-
-       OR coalesce(v_req->>'expected_revision','') !~ '^[0-9]+
-
-       OR coalesce(v_schema->>'revision','') !~ '^[0-9]+
-
+    IF p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
+       OR coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_req->>'expected_revision','') !~ '^[0-9]+$'
+       OR coalesce(v_schema->>'revision','') !~ '^[0-9]+$'
        OR jsonb_typeof(v_req->'expected_revision') IS DISTINCT FROM 'number'
        OR jsonb_typeof(v_schema->'revision') IS DISTINCT FROM 'number'
        OR (v_req->>'expected_revision')::numeric>=9223372036854775807
@@ -357,26 +353,24 @@ BEGIN
     RETURN jsonb_build_object('schema',v_stored,'dispatch_key',p_dispatch,
         'previous_revision',v_expected);
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.commit_knowledge_schema_v2(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.read_knowledge_schema_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_context TEXT;v_key TEXT;v_kind TEXT;v_revision BIGINT;v_schema JSONB;
 BEGIN
     v_req:=pipeline.knowledge_schema_request_v2(
         p_run,p_parent_run,p_parent,p_input,'knowledge.schema.read',p_instance);
     v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
     v_key:=v_req->>'schema_key';v_kind:=v_req#>>'{version,kind}';
-    IF coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}
-
+    IF coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(v_kind,'') NOT IN ('current','exact')
     THEN RAISE EXCEPTION 'Knowledge schema lookup denied' USING ERRCODE='AV003'; END IF;
     IF v_kind='exact' THEN
-        IF coalesce(v_req#>>'{version,revision}','') !~ '^[0-9]+
-
+        IF coalesce(v_req#>>'{version,revision}','') !~ '^[0-9]+$'
            OR jsonb_typeof(v_req#>'{version,revision}') IS DISTINCT FROM 'number'
            OR (v_req#>>'{version,revision}')::numeric NOT BETWEEN 1 AND 9223372036854775807
         THEN RAISE EXCEPTION 'Knowledge schema lookup revision invalid' USING ERRCODE='AV003'; END IF;
@@ -389,7 +383,7 @@ BEGIN
     IF NOT FOUND THEN RETURN jsonb_build_object('kind','not_found'); END IF;
     RETURN jsonb_build_object('kind','found','schema',v_schema);
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.read_knowledge_schema_v2(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
 
 -- Retire the superseded run-wide function interfaces.
