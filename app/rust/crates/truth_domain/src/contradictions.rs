@@ -54,7 +54,10 @@ pub fn execute(input: &ContradictionGateInput) -> ContradictionGateOutput {
         if fact.subject_key.trim().is_empty()
             || fact.predicate_key.trim().is_empty()
             || fact.value_normalized.trim().is_empty()
-            || fact.source_key.as_ref().is_some_and(|key| key.trim().is_empty())
+            || fact
+                .source_key
+                .as_ref()
+                .is_some_and(|key| key.trim().is_empty())
             || !fact.confidence.is_finite()
             || !(0.0..=1.0).contains(&fact.confidence)
         {
@@ -212,7 +215,10 @@ mod tests {
             let output = execute(&input);
             assert!(output.needs_hitl);
             assert_eq!(output.decision, "hitl_review");
-            assert_eq!(output.hitl_reason.as_deref(), Some("invalid_fact_assertions"));
+            assert_eq!(
+                output.hitl_reason.as_deref(),
+                Some("invalid_fact_assertions")
+            );
             assert!(output.conflicts.is_empty());
         }
     }
