@@ -1,5 +1,5 @@
 //! Google owner transport preparation. No standalone operation execution
-//! command is exposed here. A future native owner must acquire its exact
+//! command is exposed here. The native owner must acquire its exact
 //! History-bound durable grant before consuming PreparedGoogleRequest.
 use google_contracts::response::{decode_response, GoogleResult, MAX_PROVIDER_RESPONSE_BYTES};
 use google_contracts::wire::{CredentialClass, GoogleCommand, HttpMethod};

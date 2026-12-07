@@ -1703,6 +1703,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "futures",
  "google_contracts",
  "http_client",
  "operation_protocol",

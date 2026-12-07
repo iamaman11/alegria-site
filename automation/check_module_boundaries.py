@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "app" / "rust"
 SERVICE_ALLOWED = {
     "gsc_sync": {
-        "anyhow", "chrono", "google_contracts", "http_client", "operation_protocol",
+        "anyhow", "chrono", "futures", "google_contracts", "http_client", "operation_protocol",
         "serde", "serde_json", "sqlx", "temporal_owner_history", "temporalio-client",
         "temporalio-common", "temporalio-macros", "temporalio-sdk",
         "temporalio-workflow", "tokio", "trusted_owner_catalog", "url", "uuid",
