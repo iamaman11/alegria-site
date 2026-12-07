@@ -97,7 +97,15 @@ fn qualifications() -> &'static [Qualification] {
 }
 
 pub fn execute(input: &CompletenessJudgeInput) -> CompletenessJudgeOutput {
-    let mut missing = Vec::new();
+    execute_with_review_gaps(input, Vec::new())
+}
+
+/// Include source-bound review findings from the caller's extraction owner.
+/// They can only make the existing completeness assessment more conservative.
+pub fn execute_with_review_gaps(
+    input: &CompletenessJudgeInput,
+    mut missing: Vec<MissingElement>,
+) -> CompletenessJudgeOutput {
     let text = input.raw_text.to_lowercase();
 
     let source_numbers = normalize_numeric_tokens(&input.source_numeric_tokens);
@@ -199,6 +207,30 @@ pub fn execute(input: &CompletenessJudgeInput) -> CompletenessJudgeOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_review_cannot_disappear_in_a_complete_numeric_inventory() {
+        let input = CompletenessJudgeInput {
+            section_id: "section".into(),
+            raw_text: "Passport required.".into(),
+            source_numeric_tokens: vec![],
+            extracted_numeric_tokens: vec![],
+            extracted_rule_keys: vec!["passport_required".into()],
+        };
+        assert!(!execute(&input).needs_hitl);
+        let output = execute_with_review_gaps(
+            &input,
+            vec![MissingElement {
+                loss_type: "procedural_extraction_review".into(),
+                raw_fragment: input.raw_text.clone(),
+                reason: "unmodeled_document_mention".into(),
+                action: "review_document_mention".into(),
+            }],
+        );
+        assert!(output.needs_hitl);
+        assert!(output.completeness_score < 1.0);
+        assert_eq!(output.missing_elements.len(), 1);
+    }
 
     #[test]
     fn detects_missing_numbers_without_panicking() {
