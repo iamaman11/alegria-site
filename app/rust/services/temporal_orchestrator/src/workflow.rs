@@ -555,7 +555,10 @@ impl AlegriaOwnerValidationParentV1Workflow {
             let result: OwnerValidationResultV1 = child.result().await.map_err(workflow_failure)?;
             observations.push((request, result));
         }
-        let results = observations.iter().map(|(_, result)| result.clone()).collect::<Vec<_>>();
+        let results = observations
+            .iter()
+            .map(|(_, result)| result.clone())
+            .collect::<Vec<_>>();
         machine
             .complete_v2_owner_validation(parent.clone(), &results)
             .map_err(workflow_failure)?;

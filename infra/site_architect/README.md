@@ -130,17 +130,28 @@ The listener is opt-in and loopback by default; its reported bound address
 is listener evidence only, not owner/Temporal readiness.
 
 `get_operation` returns the actual pinned V3 JSON Schema for input/output/
-failure (or exact hex protobuf descriptor bytes); `validate` is structural
-only and returns owner_validation=not_performed and domain_outcome=not_evaluated.
-`execute` / `execute_dag` are asynchronous pure-only Starts, and an uncertain
-Start must be reconciled via the original request UUID with `get_run`.
+failure (or exact hex protobuf descriptor bytes); `validate` defaults to
+structural-only and returns owner_validation=not_performed and
+domain_outcome=not_evaluated. With `mode: owners` and a fresh caller-generated
+request UUID it starts a distinct typed validation-only parent on the
+existing V2 queue, using the same installed catalog, compiler, machine and
+owner ValidateOnly workflows. No business execution child is reachable.
+`get_run` reconstructs the successful report from the actual Child requests
+and completions in parent History; Produced input ports remain explicitly
+deferred. A rejected DTO fails that validation run without business execution.
+The successful validation report is neither business output nor effect
+admission and does not authorize later execution; an execution still runs
+its own owner validation against its immutable plan.
+`execute` / `execute_dag` are asynchronous pure-only Starts, and any uncertain
+Start (including owner validation) must be reconciled via the original
+request UUID with `get_run`. Use a new UUID for a later execution.
 An observed parent receipt does not independently attest its owner.
 
 The native mixed-owner CI fixture also exercises this exact HTTP executable
 against its disposable Temporal namespace and three independent owner workers.
 This is not an installed Cloudflare tunnel or user acceptance. Private release
-topology, effect admission and standalone owner validation remain separate
-work under #150; do not deploy the changed Worker using legacy pilot bindings.
+topology and effect admission remain separate work under #150; do not deploy
+the changed Worker using legacy pilot bindings.
 
 ## Windows B: repeatable **transport-only** pilot lifecycle
 

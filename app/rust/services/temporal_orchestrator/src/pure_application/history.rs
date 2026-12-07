@@ -405,8 +405,17 @@ pub(crate) async fn observe(
     let children = count_child_history(&events)?;
     if validation_only {
         ensure!(
-            children.execution_initiated == 0 && children.execution_started == 0,
-            "validation-only parent contains executable owner child"
+            children.execution_initiated == 0
+                && children.execution_started == 0
+                && events.iter().all(|event| match &event.attributes {
+                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
+                        child.workflow_type.as_ref().is_some_and(|kind| {
+                            kind.name == OWNER_VALIDATION_CHILD_TYPE_V1
+                        })
+                    }
+                    _ => true,
+                }),
+            "validation-only parent contains non-validation child"
         );
     }
     let mut state = PureRunStatus::TemporalRunning;
