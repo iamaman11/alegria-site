@@ -822,7 +822,10 @@ mod produced_completion_tests {
             observed_at: "2026-12-08T00:00:00Z",
             payload_hash: owner_content_hash(&payload),
         };
-        assert_eq!(observed.receipt_bytes, serde_json::to_vec(&expected).unwrap());
+        assert_eq!(
+            observed.receipt_bytes,
+            serde_json::to_vec(&expected).unwrap()
+        );
         let mut foreign = checked.clone();
         foreign.owner = "foreign".into();
         assert!(matches!(
