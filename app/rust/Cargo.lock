@@ -5606,6 +5606,7 @@ name = "temporal_orchestrator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "futures-util",
  "operation_protocol",
  "prost",

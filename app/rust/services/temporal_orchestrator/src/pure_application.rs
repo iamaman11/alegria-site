@@ -2,6 +2,7 @@
 //! No stdin/stdout, environment reads, HTTP, or provider selection belongs here.
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     time::{Duration, Instant},
 };
@@ -10,9 +11,10 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
-    InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
-    OperationDagRunV6, OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2,
-    OPERATION_DAG_PARENT_TYPE_V2,
+    ArtifactBinding, ArtifactTypeId, InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error,
+    OperationDagReceiptV1, OperationDagRunV6, OperationRef, OwnerDtoDescriptorFormatV3,
+    OwnerDtoDescriptorV3, PinnedOwnerOperationSchemaV3, PlanHash, PortId,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -30,7 +32,7 @@ use trusted_owner_catalog::{
     TrustedOperationReadinessV1, TrustedOwnerCatalog,
 };
 
-mod history;
+pub(super) mod history;
 
 /// Validated caller correlation; the installed tenant is not request-controlled.
 pub(super) struct RequestId(String);
@@ -94,7 +96,104 @@ pub(super) struct PureCatalogSnapshot {
 pub(super) struct PureCatalogOperation {
     operation: TrustedOperationDeclarationV1,
     operation_readiness: TrustedOperationReadinessV1,
+    owner_schema: Option<AuthoringOwnerSchema>,
     readiness: &'static str,
+}
+
+/// Render the actual pinned descriptors for the caller, not the placeholder
+/// parameter_schema used by the historical generic catalog adapter.
+#[derive(Serialize)]
+struct AuthoringOwnerSchema {
+    schema_revision: u16,
+    inputs: BTreeMap<PortId, AuthoringDto>,
+    outputs: BTreeMap<PortId, AuthoringDto>,
+    failure: AuthoringDto,
+}
+
+#[derive(Serialize)]
+struct AuthoringDto {
+    schema_id: ArtifactTypeId,
+    revision: u32,
+    #[serde(flatten)]
+    descriptor: AuthoringDescriptor,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "format", rename_all = "snake_case")]
+enum AuthoringDescriptor {
+    JsonSchema2020_12 { json_schema: serde_json::Value },
+    ProtobufFileDescriptorSet { descriptor_bytes: Vec<u8> },
+}
+
+impl TryFrom<&OwnerDtoDescriptorV3> for AuthoringDto {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &OwnerDtoDescriptorV3) -> Result<Self> {
+        let descriptor = match value.format {
+            OwnerDtoDescriptorFormatV3::JsonSchema2020_12 => {
+                AuthoringDescriptor::JsonSchema2020_12 {
+                    json_schema: operation_protocol::decode_unique_schema_json(
+                        &value.descriptor_bytes,
+                    )?,
+                }
+            }
+            OwnerDtoDescriptorFormatV3::ProtobufFileDescriptorSet => {
+                AuthoringDescriptor::ProtobufFileDescriptorSet {
+                    descriptor_bytes: value.descriptor_bytes.clone(),
+                }
+            }
+        };
+        Ok(Self {
+            schema_id: value.schema_id.clone(),
+            revision: value.revision,
+            descriptor,
+        })
+    }
+}
+
+impl TryFrom<&PinnedOwnerOperationSchemaV3> for AuthoringOwnerSchema {
+    type Error = anyhow::Error;
+
+    fn try_from(pin: &PinnedOwnerOperationSchemaV3) -> Result<Self> {
+        fn ports(
+            source: &BTreeMap<PortId, OwnerDtoDescriptorV3>,
+        ) -> Result<BTreeMap<PortId, AuthoringDto>> {
+            source
+                .iter()
+                .map(|(port, dto)| Ok((port.clone(), AuthoringDto::try_from(dto)?)))
+                .collect()
+        }
+        Ok(Self {
+            schema_revision: pin.schema.schema_revision,
+            inputs: ports(&pin.schema.inputs)?,
+            outputs: ports(&pin.schema.outputs)?,
+            failure: AuthoringDto::try_from(&pin.schema.failure)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PlanValidationState {
+    StructureVerified,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OwnerValidationState {
+    NotPerformed,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NotStarted {
+    NotStarted,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DomainOutcomeState {
+    NotEvaluated,
 }
 
 #[derive(Serialize)]
@@ -104,6 +203,11 @@ pub(super) struct PureValidation {
     plan_hash: PlanHash,
     owner_dto_validated: bool,
     execution_started: bool,
+    plan_validation: PlanValidationState,
+    owner_validation: OwnerValidationState,
+    execution: NotStarted,
+    domain_outcome: DomainOutcomeState,
+    deferred_produced_input_ports: usize,
 }
 
 impl PureApplication {
@@ -141,9 +245,16 @@ impl PureApplication {
             .operation_readiness(operation)
             .map_err(PureApplicationError::CatalogUnavailable)?
             .ok_or(PureApplicationError::OperationNotInstalled)?;
+        let owner_schema = self
+            .catalog
+            .owner_schema(operation)
+            .map(AuthoringOwnerSchema::try_from)
+            .transpose()
+            .map_err(PureApplicationError::CatalogUnavailable)?;
         Ok(PureCatalogOperation {
             operation: declaration,
             operation_readiness: readiness,
+            owner_schema,
             readiness: "declaration_only; runtime_not_attested",
         })
     }
@@ -313,6 +424,18 @@ impl PreparedPureRun {
             plan_hash: self.0.plan.hash.clone(),
             owner_dto_validated: false,
             execution_started: false,
+            plan_validation: PlanValidationState::StructureVerified,
+            owner_validation: OwnerValidationState::NotPerformed,
+            execution: NotStarted::NotStarted,
+            domain_outcome: DomainOutcomeState::NotEvaluated,
+            deferred_produced_input_ports: self
+                .0
+                .plan
+                .nodes
+                .iter()
+                .flat_map(|node| node.inputs.values())
+                .filter(|binding| matches!(binding, ArtifactBinding::Produced { .. }))
+                .count(),
         }
     }
 }
@@ -410,9 +533,9 @@ pub(super) enum PureApplicationError {
 /// Stable machine-readable diagnostics without raw provider data or credentials.
 #[derive(Serialize)]
 pub(super) struct PureDiagnostic {
-    stage: &'static str,
-    code: &'static str,
-    next_action: &'static str,
+    pub(super) stage: &'static str,
+    pub(super) code: &'static str,
+    pub(super) next_action: &'static str,
 }
 
 impl PureApplicationError {
@@ -671,6 +794,47 @@ mod tests {
         assert_eq!(diagnostic.stage, "ports");
         assert_eq!(diagnostic.code, "invalid_binding");
         assert_eq!(diagnostic.next_action, "inspect_contract_and_input_ports");
+    }
+
+    #[test]
+    fn authoring_projection_exposes_actual_json_schema_and_failure_boolean() {
+        let descriptor = OwnerDtoDescriptorV3 {
+            schema_id: "knowledge.schema".into(),
+            revision: 1,
+            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+            descriptor_bytes: br#"{"type":"object","required":["scope"]}"#.to_vec(),
+        };
+        let value = serde_json::to_value(AuthoringDto::try_from(&descriptor).unwrap()).unwrap();
+        assert_eq!(value["format"], "json_schema2020_12");
+        assert_eq!(value["json_schema"]["required"][0], "scope");
+        let failure = OwnerDtoDescriptorV3 {
+            descriptor_bytes: b"false".to_vec(),
+            ..descriptor
+        };
+        let value = serde_json::to_value(AuthoringDto::try_from(&failure).unwrap()).unwrap();
+        assert_eq!(value["json_schema"], false);
+    }
+
+    #[test]
+    fn structural_validation_never_claims_owner_execution_or_domain_success() {
+        let result = PureValidation {
+            validation_level: "installed_pure_contract_and_dag_structure_only",
+            step_count: 2,
+            plan_hash: PlanHash("fixture".into()),
+            owner_dto_validated: false,
+            execution_started: false,
+            plan_validation: PlanValidationState::StructureVerified,
+            owner_validation: OwnerValidationState::NotPerformed,
+            execution: NotStarted::NotStarted,
+            domain_outcome: DomainOutcomeState::NotEvaluated,
+            deferred_produced_input_ports: 1,
+        };
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(value["plan_validation"], "structure_verified");
+        assert_eq!(value["owner_validation"], "not_performed");
+        assert_eq!(value["execution"], "not_started");
+        assert_eq!(value["domain_outcome"], "not_evaluated");
+        assert_eq!(value["deferred_produced_input_ports"], 1);
     }
 
     #[test]

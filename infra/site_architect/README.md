@@ -71,6 +71,26 @@ then replace only exact pilot containers with these attested images. Do not
 remove live images or declare the MCP E2E/SQL grant accepted merely because
 an image import succeeded.
 
+## Native MCP command adapter (code-stage, not activated)
+
+The existing orchestrator binary has a private opt-in `--serve-native-mcp`
+mode. It uses the current shared pure application rather than the historical
+SQL-grant pilot or a second DAG executor. Its nine signed command actions
+cover discovery, exact owner DTO schema retrieval, structural validation,
+single/DAG Start, History, cancellation, diagnostics and comparison.
+Authentication pins the Access issuer/resource/subject and installed tenant;
+the signing key comes from a private file. The default listener is loopback.
+No request supplies a tenant, route, task queue or provider credentials.
+The initial execution path is deliberately restricted to installed pure
+zero-effect operations. Effectful policy admission, the Cloudflare Worker
+cutover and physical installed acceptance are still required by #150.
+
+`validate` accepts the same single or recipe envelope as Start and reports
+plan structure, owner validation not performed, execution not started,
+domain outcome not evaluated and the number of deferred produced input
+ports separately. Exact JSON Schema descriptors come from the trusted owner
+pin (including boolean failure schemas), not generic placeholder parameters.
+
 ## Windows B: repeatable **transport-only** pilot lifecycle
 
 Once the attested native image is imported and the operator has verified the

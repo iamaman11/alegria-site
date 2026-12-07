@@ -227,10 +227,15 @@ fn read_request(recipe_mode: bool) -> Result<PureRequest> {
         MAX_COMMAND_BYTES
     };
     let bytes = read_bounded_stdin(max_command)?;
+    decode_request(&bytes, recipe_mode)
+}
+
+/// The CLI and authenticated native HTTP adapter share exactly this decoder.
+pub(super) fn decode_request(bytes: &[u8], recipe_mode: bool) -> Result<PureRequest> {
     if recipe_mode {
-        Ok(PureRequest::Recipe(decode_recipe(&bytes)?))
+        Ok(PureRequest::Recipe(decode_recipe(bytes)?))
     } else {
-        let command = decode_command(&bytes)?;
+        let command = decode_command(bytes)?;
         Ok(PureRequest::Single {
             operation: command.operation,
             input: serde_json::to_vec(&command.input)?,

@@ -13,6 +13,12 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod native;
+pub use native::{
+    verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
+    NATIVE_MCP_MAX_PAYLOAD_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
+};
+
 pub const SIGNED_MCP_ADMISSION_REVISION_V1: u16 = 1;
 pub const SIGNED_MCP_ADMISSION_TTL_SECONDS_V1: i64 = 30;
 pub const SIGNED_MCP_ADMISSION_CLOCK_SKEW_SECONDS_V1: i64 = 5;

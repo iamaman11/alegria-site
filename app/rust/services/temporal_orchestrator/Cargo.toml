@@ -28,6 +28,7 @@ qdrant_contracts = { path = "../../crates/qdrant_contracts", optional = true } #
 serde = { workspace = true }
 futures-util = "0.3"
 anyhow = { workspace = true }
+axum = { version = "0.8.8", default-features = false, features = ["http1", "tokio", "json"] }
 serde_json = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }
