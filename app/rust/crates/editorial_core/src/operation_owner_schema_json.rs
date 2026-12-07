@@ -657,6 +657,7 @@ pub fn decode_editorial_draft_result(
 /// parses JSON. Native typed candidates clear the legacy placeholder.
 pub(crate) fn encode_legacy_editorial_markup(
     support: &[contracts::generated::alegria::temporal::v1::SeoVerifiedFactSupportState],
+    headline: &str,
 ) -> (String, String) {
     let faq_items = support
         .iter()
@@ -678,7 +679,7 @@ pub(crate) fn encode_legacy_editorial_markup(
         "@graph": [
             {
                 "@type": "Article",
-                "headline": "Expert travel visa guide",
+                "headline": headline,
             },
             {
                 "@type": "FAQPage",
@@ -814,7 +815,7 @@ pub fn prompt_from_input(
             .join("\n");
 
     let instructions = if typed {
-        "Return JSON exactly {claims: {section_role: [{support_ref, text, question?, evidence_spans?}]}, metadata: {title, description}} with quoted JSON keys. Use the requested locale. Each entry paraphrases only its exact allowed support, preserves all scope, conditions, exceptions, and ASCII numeric values. For a composite quote containing tariffs for unrelated countries, optionally provide evidence_spans as non-overlapping, complete verbatim lines or paragraphs from that very support quotation; include all relevant conditions and exceptions, omit unrelated tariff lines. Numeric values in text must exactly equal those in the selected spans. Without evidence_spans all numbers in the full quote remain mandatory. One entry per support ref; cover every support ref in each direct factual section. Overview and FAQ may select a subset. FAQ requires one question ending in '?'; no question in other sections. Text and questions must be plain text, without Markdown, HTML or URLs. Source links are resolved by the application. No invented facts, no external context as proof. Title 15-110 and description 45-190 characters. No prose outside JSON."
+        "Return JSON exactly {claims: {section_role: [{support_ref, text, question?, evidence_spans?}]}, metadata: {title, description}} with quoted JSON keys. Use the requested locale. Each entry paraphrases only its exact allowed support, preserves all scope, conditions, exceptions, and ASCII numeric values. For a composite quote containing facts about distinct subjects, optionally provide evidence_spans as non-overlapping, complete verbatim lines or paragraphs from that very support quotation; include all relevant conditions and exceptions, omit only genuinely unrelated lines. Numeric values in text must exactly equal those in the selected spans. Without evidence_spans all numbers in the full quote remain mandatory. One entry per support ref; cover every support ref in each direct factual section. Overview and FAQ may select a subset. FAQ requires one question ending in '?'; no question in other sections. Text and questions must be plain text, without Markdown, HTML or URLs. Source links are resolved by the application. No invented facts, no external context as proof. Title 15-110 and description 45-190 characters. No prose outside JSON."
     } else {
         "Return a JSON object with two top-level keys: sections (role -> markdown) and metadata (title 15-110 chars, description 45-190 chars).\nDo not include any prose outside JSON. Do not invent facts. Paraphrase only the supplied support lines.\nSupplemental source context is for topic coverage and structure only; do not treat it as factual proof.\nDo not mention support refs explicitly in the final text. Keep each section concise and expert."
     };
@@ -911,7 +912,7 @@ pub(crate) fn encode_openai_editorial_request(
         messages: [
             OpenAiEditorialMessage {
                 role: "system",
-                content: "Use only the supplied support. Never invent facts. Return the required JSON object.",
+                content: crate::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
             },
             OpenAiEditorialMessage { role: "user", content: prompt },
         ],

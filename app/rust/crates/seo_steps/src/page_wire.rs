@@ -105,7 +105,7 @@ mod verified_page_readiness_tests {
             locale_from_canonical_path("/ru/gardening/plant-care/"),
             "ru"
         );
-        assert_eq!(heading_for_role_locale("fees", "ru"), "Консульский сбор");
+        assert_eq!(heading_for_role_locale("fees", "ru"), "Стоимость и сборы");
         assert_eq!(heading_for_role_locale("documents", "ru"), "Документы");
         assert_eq!(heading_for_role_locale("fees", "en"), "Fees");
         assert_eq!(heading_for_role_locale("unknown", "ru"), "Section");

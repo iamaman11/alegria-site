@@ -67,6 +67,19 @@ pub fn validated_metadata_field(key: &str, value: &str) -> Result<String, Domain
     Ok(value.to_string())
 }
 
+/// A neutral review heading is not a factual or subject-specific claim.
+pub fn draft_review_heading(locale: &str) -> &'static str {
+    match locale.split(['-', '_']).next().unwrap_or(locale) {
+        "ru" => "Редакционный черновик",
+        "pl" => "Szkic redakcyjny",
+        "es" => "Borrador editorial",
+        _ => "Editorial draft for review",
+    }
+}
+
+pub const EDITORIAL_SYSTEM_INSTRUCTION: &str =
+    "Use only the supplied support for the requested subject. Preserve scope and qualifications. Never invent facts. Return the required JSON object.";
+
 pub fn build_deterministic_candidate(
     input: &EditorialDraftGenerateInputPayload,
     provider_key: &str,
@@ -87,7 +100,8 @@ pub fn build_deterministic_candidate(
     let mut claim_ledger = Vec::new();
     let mut content_blocks = Vec::new();
     let page_node_key = &brief.page_node_key;
-    markdown.push_str("# Expert travel visa guide\n\n");
+    let headline = draft_review_heading(&brief.locale_code);
+    markdown.push_str(&format!("# {headline}\n\n"));
     let block_plan = planned_content_blocks(
         &brief.section_templates,
         &brief.verified_support,
@@ -134,7 +148,7 @@ pub fn build_deterministic_candidate(
             if brief.locale_code == "ru" {
                 let intro = match block.section_role.as_str() {
                     "documents" => "Документы по официальным источникам:\n",
-                    "fees" => "Консульский сбор зависит от категории и возможных исключений. Подтверждённая формулировка:\n",
+                    "fees" => "Сведения о стоимости из источников:\n",
                     "timing" => "Сроки рассмотрения по официальным источникам:\n",
                     _ => "",
                 };
@@ -218,7 +232,10 @@ pub fn build_deterministic_candidate(
         });
     }
     let (faq_json, schema_markup_json) =
-        crate::operation_owner_schema_json::encode_legacy_editorial_markup(&brief.verified_support);
+        crate::operation_owner_schema_json::encode_legacy_editorial_markup(
+            &brief.verified_support,
+            headline,
+        );
     Ok(LlmDraftCandidate {
         candidate_key: primitives::hash::artifact_key(
             "llm_draft_candidate",

@@ -12,7 +12,7 @@ fn overlay_generated_sections(
         &brief.required_links,
     );
     let title = if generated.seo_title.is_empty() {
-        "Expert travel visa guide"
+        editorial_core::editorial_renderer::draft_review_heading(&brief.locale_code)
     } else {
         &generated.seo_title
     };
