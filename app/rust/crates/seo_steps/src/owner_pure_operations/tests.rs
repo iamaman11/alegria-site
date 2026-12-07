@@ -361,8 +361,7 @@ fn editorial_contract_uses_explicit_brief_and_never_authenticates_evidence() {
 #[test]
 fn pii_redaction_is_independent_bounded_and_not_a_privacy_certificate() {
     let input = EditorialPiiInputV1 {
-        text: "Kitchen warranty: 5 years. Email demo@example.test; passport no AB123456."
-            .into(),
+        text: "Kitchen warranty: 5 years. Email demo@example.test; passport no AB123456.".into(),
     };
     let output = RedactEditorialPii::evaluate(&input).unwrap();
     assert!(output.changed);
