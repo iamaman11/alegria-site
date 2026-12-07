@@ -774,14 +774,9 @@ mod produced_completion_tests {
         let mut catalog = TrustedRouteCatalog::default();
         catalog.register(contract, route).unwrap();
         let payload = br#"{"value":7}"#.to_vec();
-        let result = OwnerResultV1::from_single_payload(
-            checked,
-            &catalog,
-            payload.clone(),
-            "fixture",
-            None,
-        )
-        .unwrap();
+        let result =
+            OwnerResultV1::from_single_payload(checked, &catalog, payload.clone(), "fixture", None)
+                .unwrap();
         assert_eq!(result.outputs[&port].schema, schema);
         assert_eq!(result.outputs[&port].payload, payload);
         assert_eq!(result.outputs[&port].scope, checked.scope);

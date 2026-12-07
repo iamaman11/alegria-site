@@ -7,16 +7,13 @@ use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, Wire
 use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
-    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1};
 use postgres_store::{
     scoped_observation::{query_knowledge_evidence, read_site_state, ObservationRun},
-    truth_review_effect_v3::{
-        assert_unprivileged_pg_effect_role, PG_OWNER_TASK_QUEUE_V1,
-    },
+    truth_review_effect_v3::{assert_unprivileged_pg_effect_role, PG_OWNER_TASK_QUEUE_V1},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -265,15 +262,10 @@ impl ObservationOwner {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        let proof = super::attest_pg_owner(
-            ctx,
-            &self.client,
-            &self.namespace,
-            invocation,
-            &self.routes,
-        )
-        .await
-        .map_err(|_| terminal(Failure::ReadDenied))?;
+        let proof =
+            super::attest_pg_owner(ctx, &self.client, &self.namespace, invocation, &self.routes)
+                .await
+                .map_err(|_| terminal(Failure::ReadDenied))?;
         let (bytes, request) = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
         let run = ObservationRun {

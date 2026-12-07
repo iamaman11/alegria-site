@@ -6,9 +6,8 @@ use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, Wire
 use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
-    TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::monitoring::{
     MonitoringFailureV1 as Failure, MonitoringPersistRequestV1, MonitoringQueryRequestV1,
@@ -242,15 +241,10 @@ impl MonitoringOwner {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        let proof = super::attest_pg_owner(
-            ctx,
-            &self.client,
-            &self.namespace,
-            invocation,
-            &self.routes,
-        )
-        .await
-        .map_err(|_| terminal(Failure::AdmissionDenied))?;
+        let proof =
+            super::attest_pg_owner(ctx, &self.client, &self.namespace, invocation, &self.routes)
+                .await
+                .map_err(|_| terminal(Failure::AdmissionDenied))?;
         let (bytes, request) = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
         let run = MonitoringRun {
