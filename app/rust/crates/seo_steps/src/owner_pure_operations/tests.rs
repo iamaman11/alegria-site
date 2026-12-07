@@ -590,7 +590,10 @@ fn independently_extracts_rules_from_typed_mentions() {
         unresolved.review_required[0].reason,
         crate::procedural_extraction_step::ProceduralReviewReasonV1::AmbiguousApplicability
     );
-    assert_eq!(unresolved.review_required[0].source_byte_end, raw_text.len());
+    assert_eq!(
+        unresolved.review_required[0].source_byte_end,
+        raw_text.len()
+    );
 }
 
 #[test]
