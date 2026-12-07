@@ -8,7 +8,14 @@ use crate::seo_step_support::{artifact_key, scope_signature, score};
 pub fn execute(
     input: &SerpNormalizeInputPayload,
 ) -> Result<SerpNormalizeOutputPayload, DomainError> {
-    let scope_signature = scope_signature(input.scope.as_ref())?;
+    let signature = scope_signature(input.scope.as_ref())?;
+    Ok(execute_scoped(input, signature))
+}
+
+pub(crate) fn execute_scoped(
+    input: &SerpNormalizeInputPayload,
+    scope_signature: String,
+) -> SerpNormalizeOutputPayload {
     let query_batch_key = if input.query_batch_key.trim().is_empty() {
         artifact_key("query_batch", &[&input.run_id, &scope_signature])
     } else {
@@ -83,11 +90,11 @@ pub fn execute(
             status: status.to_string(),
         });
     }
-    Ok(SerpNormalizeOutputPayload {
+    SerpNormalizeOutputPayload {
         scope_signature,
         normalized_query_count: serp_patterns.len() as u32,
         serp_patterns,
-    })
+    }
 }
 
 #[cfg(test)]
