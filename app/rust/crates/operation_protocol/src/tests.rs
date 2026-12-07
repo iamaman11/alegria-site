@@ -1309,3 +1309,38 @@ fn registering_a_new_owner_extends_the_graph_without_engine_changes() {
                 && artifact == ArtifactId::from("right-score")
     ));
 }
+
+#[test]
+fn pure_single_port_constructor_preserves_exact_versioned_contract() {
+    let reference = OperationRef {
+        id: OperationId::from("fixture.pure"),
+        revision: 3,
+    };
+    let owner = OperationOwnerId::from("fixture_owner");
+    let input = ArtifactSchema {
+        id: ArtifactTypeId::from("fixture.input"),
+        revision: 2,
+    };
+    let output = ArtifactSchema {
+        id: ArtifactTypeId::from("fixture.output"),
+        revision: 4,
+    };
+    let explicit = OperationContract {
+        reference: reference.clone(),
+        owner: owner.clone(),
+        inputs: BTreeMap::from([(PortId::from("input"), input.clone())]),
+        outputs: BTreeMap::from([(PortId::from("output"), output.clone())]),
+        invalidates: BTreeSet::new(),
+        effects: BTreeSet::new(),
+        idempotency: IdempotencyPolicy::Pure,
+    };
+    let canonical = OperationContract::pure_single_port(reference, owner, input, output);
+    assert_eq!(canonical, explicit);
+    assert_eq!(
+        canonical.fingerprint().unwrap(),
+        explicit.fingerprint().unwrap()
+    );
+    ContractCatalog::default()
+        .register_contract(canonical)
+        .unwrap();
+}
