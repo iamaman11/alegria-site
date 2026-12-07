@@ -1,7 +1,7 @@
 //! Tests for the explicitly versioned acquisition wire boundary.
 use super::*;
 use crate::source_relevance::PageMode;
-use operation_protocol::ContractCatalog;
+use operation_protocol::{ContractCatalog, IdempotencyPolicy};
 
 fn execute_one_typed<O: PureAcquisitionOperation>(wire: &str) -> O::Output {
     // Standalone owner-level typed evaluation. The external siteArchitect
