@@ -144,11 +144,10 @@ No policy credentials or context-selection fields enter MCP commands.
 The existing CI fixture starts a real four-node DAG via the native CLI
 and checks exact History, duplicate refusal and foreign-context refusal.
 Production release packaging and physical MCP acceptance remain open.
-The typed PostgreSQL `installed_execution_policy::authorize_local_run` adapter
-returns `NewlyAuthorized`, `AlreadyRecorded` (exact identity only), or a typed
-failure. `AlreadyRecorded` and uncertain SQL outcomes require original run
-reconciliation, never a new Start; a changed payload with the same run ID is
-denied. The SQL function is the sole policy authority; neither transport replaces owner preflight. The initial
+The native command client's single policy adapter records a new request or returns
+typed denial, exact duplicate, or unknown-outcome diagnostics. Exact duplicates
+and uncertain SQL outcomes require original run reconciliation, never a new Start;
+a changed payload with the same run ID is denied. The SQL function is the sole policy authority; neither transport replaces owner preflight. The initial
 gate supports only the two migrated Knowledge Schema effects, not other local
 effects, provider spend or publication. The owner supplies the exact node
 identity from independently attested History; SQL binds that node to its input.
