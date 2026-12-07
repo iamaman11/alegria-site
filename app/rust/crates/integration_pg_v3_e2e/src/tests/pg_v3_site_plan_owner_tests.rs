@@ -295,9 +295,71 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .await;
         assert_eq!(issued.is_ok(), allowed, "topic business authority: {key}");
     }
-    // This tests the real business-root gate, not a fabricated History or
-    // actual topic owner execution. Site Scope and effect contracts remain
-    // visa-specific until their coordinated migration.
+    // Upgrade the populated site-scope table, then provision a real topic
+    // binding as DBA. No kb.visa_contexts placeholder is used.
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261207_0005_site_scope_subject_identity.sql"
+    ))
+    .execute(&pg.pool)
+    .await
+    .unwrap();
+    let topic_scope = PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
+        market: "furniture".into(),
+        locale: "en-gb".into(),
+        site_key: "furniture-shop".into(),
+        topic_key: "warranty".into(),
+        raw_scope_tuple: None,
+        scope_signature: None,
+    });
+    let topic_signature = topic_scope.signature().unwrap();
+    let migrated_visa: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT subject_kind,visa_context_key,topic_context_key FROM site.site_scopes
+         WHERE scope_signature=$1",
+    )
+    .bind(&signature)
+    .fetch_one(&pg.pool)
+    .await
+    .unwrap();
+    assert_eq!(migrated_visa, ("visa".into(), Some(context.into()), None));
+    for (key, site_key) in [
+        (topic.context_key(), "foreign-shop"),
+        (context, "furniture-shop"),
+        ("topic|unregistered|warranty", "unregistered"),
+    ] {
+        assert!(sqlx::query(
+            "INSERT INTO site.site_scopes
+             (scope_signature,market,locale,subject_kind,site_key,topic_key,context_key)
+             VALUES($1,'furniture','en-gb','topic',$2,'warranty',$3)",
+        )
+        .bind(&topic_signature)
+        .bind(site_key)
+        .bind(key)
+        .execute(&pg.pool)
+        .await
+        .is_err());
+    }
+    sqlx::query(
+        "INSERT INTO site.site_scopes
+         (scope_signature,market,locale,subject_kind,site_key,topic_key,context_key)
+         VALUES($1,'furniture','en-gb','topic','furniture-shop','warranty',$2)",
+    )
+    .bind(&topic_signature)
+    .bind(topic.context_key())
+    .execute(&pg.pool)
+    .await
+    .unwrap();
+    assert!(sqlx::query("UPDATE site.site_scopes SET market='other' WHERE scope_signature=$1")
+        .bind(&topic_signature)
+        .execute(&writer_pg)
+        .await
+        .is_err());
+    assert!(sqlx::query(
+        "UPDATE site.site_scopes SET country_code='ES' WHERE scope_signature=$1"
+    )
+    .bind(&topic_signature)
+    .execute(&writer_pg)
+    .await
+    .is_err());
 
     let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
         max_admitted_source_bytes: 524288,
@@ -314,8 +376,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
           (role_name,context_key,tenant_id,principal_id,policy_id,max_limits)
           VALUES ($1::name,$2,$3,'ci-planning-principal','ci-plan-v1',$4::jsonb)",reserver),
     ] {
-        sqlx::query(query).bind(role).bind(context).bind(tenant).bind(&limits)
-            .execute(&pg.pool).await.unwrap();
+        for owned_context in [context, topic.context_key()] {
+            sqlx::query(query).bind(role).bind(owned_context).bind(tenant).bind(&limits)
+                .execute(&pg.pool).await.unwrap();
+        }
     }
     // The caller supplies independent typed plan data, not a mandatory
     // preceding IA Workflow. The canonical reconciliation creates required links.
@@ -345,6 +409,33 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert_eq!(changes.tree.page_nodes.len(),2);
     assert_eq!(changes.links.links.len(),2);
     let changes_bytes=serde_json::to_vec(&changes).unwrap();
+    // Independently supplied explicit non-visa tree. The commit does not
+    // require a preceding IA run or invented keyword-cluster evidence.
+    let mut topic_tree = changes.tree.clone();
+    topic_tree.page_nodes = [
+        ("ci-topic-root", "warranty", "/en-gb/furniture-shop/warranty/", "", "hub_page", 1, "topic_silo"),
+        ("ci-topic-care", "care", "/en-gb/furniture-shop/warranty/care/", "ci-topic-root", "detail_page", 2, "topic_leaf"),
+    ].into_iter().map(|(key, slug, path, parent, kind, depth, family)| PlannedPageV1 {
+        page_node_key:key.into(),scope_signature:topic_signature.clone(),
+        keyword_cluster_key:String::new(),blueprint_key:String::new(),
+        page_type_key:kind.into(),dominant_intent:"informational".into(),
+        canonical_slug:slug.into(),canonical_url_path:path.into(),
+        lifecycle_state:"planned".into(),parent_page_node_key:parent.into(),
+        hierarchy_depth:depth,menu_group:"topic:warranty".into(),
+        breadcrumb_policy:"path_segments".into(),canonical_url_family:family.into(),
+    }).collect();
+    let topic_changes = ReconcileSite::evaluate(&SiteReconcileInputV1 {
+        tree: topic_tree, links: LinkPlanOutputV1 { links: Vec::new() },
+        current: SiteSnapshotV1 {
+            scope: topic_scope, tree: IaBuildOutputV1 {
+                page_nodes: Vec::new(), page_blueprints: Vec::new(),
+                cannibalization_conflicts: Vec::new(),
+            },
+            links: LinkPlanOutputV1 { links: Vec::new() }, published_page_keys: Vec::new(),
+        },
+    }).unwrap();
+    assert_eq!(topic_changes.links.links.len(), 2);
+    let topic_changes_bytes = serde_json::to_vec(&topic_changes).unwrap();
     let marker=Uuid::new_v4().simple().to_string();
     let writer_url=pg.database_url.replacen(
         "postgres://postgres:postgres_password@",
@@ -405,7 +496,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         routes.register(contract,route).unwrap();
     }
     let input_schema=contract.inputs[&"changes".into()].clone();
-    for case in 0..3 {
+    for case in 0..5 {
+        // 0/1/2: visa success, stale, ungranted.
+        // 3: topic success. 4: same topic bytes under the wrong visa context.
+        let (context, signature, changes_bytes) = if case >= 3 {
+            (if case == 3 { topic.context_key() } else { context },
+                topic_signature.clone(), topic_changes_bytes.clone())
+        } else {
+            (context, signature.clone(), changes_bytes.clone())
+        };
+        let success = case == 0 || case == 3;
         let run_id = Uuid::new_v4();
         let run_scope = RunScope { tenant_id: tenant.into(), run_id: run_id.to_string() };
         let plan = ExecutionPlan {
@@ -451,7 +551,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let request_id=Uuid::new_v4();
         let event_id=Uuid::new_v4();
         let nonce=Uuid::new_v4();
-        if case<2 {
+        if case!=2 {
             let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1 {
                 schema_revision: operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
                 plan_hash: run.plan.hash.clone(),
@@ -505,7 +605,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
             .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
             .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pg).await.unwrap();
-        if case<2 {
+        if case!=2 {
             assert!(sqlx::query_scalar::<_,bool>(
                 "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
                 .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
@@ -516,7 +616,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
         assert_eq!(events.iter().filter(|e|matches!(&e.attributes,
             Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))).count(),
-            if case==0 {2} else {1});
+            if success {2} else {1});
         let children=events.iter().filter_map(|e|{
             let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes else {return None;};
             a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
@@ -525,7 +625,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
         assert_eq!(scheduled_temporal_activities(&history),vec!["execute_site_plan_owner_v1".to_string()]);
-        if case==0 {
+        if success {
             let receipt:OperationDagReceiptV1=result.expect("native site plan commit").to_value(&PayloadConverter::serde_json());
             assert_eq!(receipt.order,vec!["commit".into()]);
             let output=&receipt.artifacts[&"result".into()];
@@ -557,6 +657,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             if case==1 {
                 assert!(std::str::from_utf8(&history).unwrap().contains("StaleSnapshot"));
             }
+            if case==4 {
+                assert!(std::str::from_utf8(&history).unwrap().contains("ScopeDenied"));
+            }
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0);
@@ -568,7 +671,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .output().unwrap();
         assert!(replay.status.success(),"native site plan SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
-        gate_a_pg_evidence(&contract.reference, if case==0 {
+        gate_a_pg_evidence(&contract.reference, if success {
             "sql_receipt_readback_and_execution_replay"
         } else {
             "native_effect_refused_execution_replay"
@@ -580,6 +683,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE scope_signature=$1)")
         .bind(&signature).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(counts,(2,2,1));
+    let topic_counts:(i64,i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM site.page_nodes WHERE scope_signature=$1),
+                (SELECT count(*) FROM site.link_recommendations WHERE scope_signature=$1),
+                (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE scope_signature=$1)")
+        .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(topic_counts,(2,2,1));
+    let topic_identity:(String,String,String,Option<String>,i32)=sqlx::query_as(
+        "SELECT subject_kind,site_key,topic_key,country_code,page_count FROM site.site_scopes WHERE scope_signature=$1")
+        .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(topic_identity,("topic".into(),"furniture-shop".into(),"warranty".into(),None,2));
+    let navigation_count:i64=sqlx::query_scalar(
+        "SELECT count(*) FROM site.navigation_items WHERE scope_signature=$1")
+        .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(navigation_count,2);
     eprintln!("CI_TEMPORAL_PG_SITE_PLAN_COMMIT=PASS");
 
     // Independent read fixture: deliberately not the scope just built by
@@ -633,9 +750,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for (contract,bytes,case) in [
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
+        (ReadSiteState::contract(),serde_json::to_vec(&SiteStateRequestV1 {
+            scope:ObservationScopeV1 {tenant_id:tenant.into(),context_key:topic.context_key().into()},
+            scope_signature:topic_signature.clone(),
+            page:ObservationPageV1 {after:None,limit:10},
+        }).unwrap(),"site_topic"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Candidate)).unwrap(),"candidate"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Rule)).unwrap(),"rule"),
     ] {
+        let context=if case=="site_topic" {topic.context_key()} else {context};
         let run_id=Uuid::new_v4();
         let run_scope=RunScope {tenant_id:tenant.into(),run_id:run_id.to_string()};
         let input_schema=contract.inputs[&"input".into()].clone();
@@ -739,10 +862,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let input:SiteStateRequestV1=serde_json::from_slice(&bytes).unwrap();
             let observed:SiteStateSnapshotV1=serde_json::from_slice(&output.payload).unwrap();
             observed.validate_for(&input).unwrap();
-            assert_eq!(observed.pages.len(),1);
-            let first=case=="site_first";
-            assert_eq!(observed.pages[0].page_key,if first {"read-a"} else {"read-b"});
-            assert_eq!(observed.next_after,if first {Some("read-a".into())} else {None});
+            if case=="site_topic" {
+                assert_eq!(observed.pages.len(),2);
+                assert_eq!(observed.pages[0].page_key,"ci-topic-care");
+                assert_eq!(observed.pages[1].page_key,"ci-topic-root");
+                assert_eq!(observed.pages[0].parent_page_key.as_deref(),Some("ci-topic-root"));
+                assert_eq!(observed.next_after,None);
+            } else {
+                assert_eq!(observed.pages.len(),1);
+                let first=case=="site_first";
+                assert_eq!(observed.pages[0].page_key,if first {"read-a"} else {"read-b"});
+                assert_eq!(observed.next_after,if first {Some("read-a".into())} else {None});
+            }
             let sql=postgres_store::scoped_observation::read_site_state(&reader_pg,&input,read_run(&bytes)).await.unwrap();
             assert_eq!(sql.pages,observed.pages);
             assert_eq!(sql.next_after,observed.next_after);
