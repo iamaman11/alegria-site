@@ -5,7 +5,9 @@ use super::{
     WebOwnerLifecycleFailureV1, OWNER_ID_V1,
 };
 use crate::runtime_policy::RuntimeWebFetchError;
-use operation_protocol::{ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef};
+use operation_protocol::{
+    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +47,9 @@ pub struct AvailabilityObservationV1 {
     pub robots_proof_hashes: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, thiserror::Error)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AvailabilityFailureV1 {
     #[error(transparent)]
@@ -61,17 +65,17 @@ pub enum AvailabilityFailureV1 {
 impl AvailabilityObservationV1 {
     pub fn validate(&self, request: &AvailabilityRequestV1) -> Result<(), AvailabilityFailureV1> {
         let invalid = AvailabilityFailureV1::InvalidObservation;
-        validate_static_web_fetch_request_v1(&request.probe)
-            .map_err(|_| invalid.clone())?;
+        validate_static_web_fetch_request_v1(&request.probe).map_err(|_| invalid.clone())?;
         if &self.request != request
             || self.observed_at_utc_millis <= 0
             || !(200..=599).contains(&self.http_status)
             || matches!(self.http_status, 301 | 302 | 303 | 307 | 308)
-            || self.status != if (200..=299).contains(&self.http_status) {
-                AvailabilityStatusV1::HttpSuccess
-            } else {
-                AvailabilityStatusV1::HttpNonSuccess
-            }
+            || self.status
+                != if (200..=299).contains(&self.http_status) {
+                    AvailabilityStatusV1::HttpSuccess
+                } else {
+                    AvailabilityStatusV1::HttpNonSuccess
+                }
             || self.elapsed_ms > u64::from(request.probe.timeout_seconds) * 1000
             || self.redirects.len() > usize::from(request.probe.max_redirects)
         {
@@ -86,7 +90,8 @@ impl AvailabilityObservationV1 {
                     &request.probe,
                     &redirect.destination_url,
                     index as u8,
-                ).is_err()
+                )
+                .is_err()
                 || !visited.insert(&redirect.destination_url)
             {
                 return Err(invalid);
@@ -97,9 +102,10 @@ impl AvailabilityObservationV1 {
             || self.robots_proof_hashes.len() != visited.len()
             || visited.iter().any(|url| {
                 self.robots_proof_hashes.get(*url).is_none_or(|hash| {
-                    hash.len() != 64 || !hash.bytes().all(|byte| {
-                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                    })
+                    hash.len() != 64
+                        || !hash
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 })
             })
         {
@@ -169,7 +175,8 @@ mod tests {
             elapsed_ms: 200,
             redirects: vec![],
             robots_proof_hashes: BTreeMap::from([(
-                request.probe.source_url.clone(), "a".repeat(64),
+                request.probe.source_url.clone(),
+                "a".repeat(64),
             )]),
         };
         assert!(observed.validate(&request).is_ok());

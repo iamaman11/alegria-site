@@ -30,11 +30,11 @@ use temporalio_sdk::{
 };
 use url::Url;
 use uuid::Uuid;
+use web_fetch_contracts::availability::{AvailabilityFailureV1, ObserveAvailabilityV1};
 use web_fetch_contracts::operation_owner_schema_json::{
     decode_web_request, decode_web_result_bytes, validate_web_owner_request, web_owner_schemas,
     WebRequestV1, WebResultV1,
 };
-use web_fetch_contracts::availability::{AvailabilityFailureV1, ObserveAvailabilityV1};
 use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
 use web_fetch_contracts::site_crawl::{
     OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, WebSiteCrawlV1,
@@ -46,7 +46,11 @@ use web_fetch_contracts::{
 const QUEUE: &str = "alegria-web-owner-v1";
 
 fn contracts() -> [OperationContract; 3] {
-    [WebPublicPageFetchV1::contract(), WebSiteCrawlV1::contract(), ObserveAvailabilityV1::contract()]
+    [
+        WebPublicPageFetchV1::contract(),
+        WebSiteCrawlV1::contract(),
+        ObserveAvailabilityV1::contract(),
+    ]
 }
 
 fn contract(operation: &OperationRef) -> Result<OperationContract> {
@@ -475,11 +479,14 @@ fn capture(
                 .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))
         }
         WebRequestV1::Availability(input) => {
-            let result = web_https_transport::observe_admitted_availability_v1(input, &policy.fetch)
-                .map_err(CaptureFailure::Availability)?;
-            serde_json::to_vec(&result).map_err(|_| CaptureFailure::Availability(
-                AvailabilityFailureV1::Owner(Lifecycle::ResultTooLarge),
-            ))
+            let result =
+                web_https_transport::observe_admitted_availability_v1(input, &policy.fetch)
+                    .map_err(CaptureFailure::Availability)?;
+            serde_json::to_vec(&result).map_err(|_| {
+                CaptureFailure::Availability(AvailabilityFailureV1::Owner(
+                    Lifecycle::ResultTooLarge,
+                ))
+            })
         }
         WebRequestV1::Crawl(input) => {
             let result = crawl::capture_admitted_site_and_persist_v1(input.clone(), policy, root)

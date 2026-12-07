@@ -14,7 +14,9 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::availability::{AvailabilityObservationV1, AvailabilityRequestV1, ObserveAvailabilityV1};
+use crate::availability::{
+    AvailabilityObservationV1, AvailabilityRequestV1, ObserveAvailabilityV1,
+};
 use crate::site_crawl::{
     CrawlFrontierV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, WebSiteCrawlV1,
 };
@@ -242,7 +244,9 @@ pub fn decode_web_result_bytes(
         }
         WebRequestV1::Availability(input) => {
             let output: AvailabilityObservationV1 = decode(bytes)?;
-            output.validate(input).map_err(|_| WebPreflightError::InvalidInput)?;
+            output
+                .validate(input)
+                .map_err(|_| WebPreflightError::InvalidInput)?;
             if serde_json::to_vec(&output).ok().as_deref() != Some(bytes) {
                 return Err(WebPreflightError::InvalidInput);
             }
@@ -501,7 +505,11 @@ mod tests {
     fn schemas_pin_each_real_input_output_and_failure() {
         let catalog = web_owner_schemas().unwrap();
         assert_eq!(catalog.len(), 3);
-        for contract in [WebPublicPageFetchV1::contract(), WebSiteCrawlV1::contract(), ObserveAvailabilityV1::contract()] {
+        for contract in [
+            WebPublicPageFetchV1::contract(),
+            WebSiteCrawlV1::contract(),
+            ObserveAvailabilityV1::contract(),
+        ] {
             let pinned = &catalog[&contract.reference];
             pinned.validate(&contract).unwrap();
             assert_eq!(pinned.schema.inputs.len(), 1);

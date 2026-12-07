@@ -476,7 +476,12 @@ pub fn drive_owner_availability_probe_v1<T: WebFetchOwnerTransportV1>(
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
 ) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
-    drive_owner_response(request, operator, transport, WebResponseKindV1::AvailabilityProbe)
+    drive_owner_response(
+        request,
+        operator,
+        transport,
+        WebResponseKindV1::AvailabilityProbe,
+    )
 }
 
 fn drive_owner_response<T: WebFetchOwnerTransportV1>(
@@ -585,8 +590,11 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                 redirect_number += 1;
                 target = next;
             }
-            status if (200..=299).contains(&status)
-                || (kind == WebResponseKindV1::AvailabilityProbe && (200..=599).contains(&status)) => {
+            status
+                if (200..=299).contains(&status)
+                    || (kind == WebResponseKindV1::AvailabilityProbe
+                        && (200..=599).contains(&status)) =>
+            {
                 authorize_response(
                     request,
                     operator,
@@ -621,7 +629,9 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                 return Err(match kind {
                     WebResponseKindV1::HtmlDocument => RuntimeWebFetchError::NotHtmlSuccess,
                     WebResponseKindV1::BrowserResource => RuntimeWebFetchError::NotResourceSuccess,
-                    WebResponseKindV1::AvailabilityProbe => RuntimeWebFetchError::TransportNotVerified,
+                    WebResponseKindV1::AvailabilityProbe => {
+                        RuntimeWebFetchError::TransportNotVerified
+                    }
                 });
             }
         }
@@ -1051,9 +1061,8 @@ mod tests {
         response.received_bytes = 0;
         response.decoded_body_bytes = 0;
         let mut transport = MockOwnerTransport::new(vec![redirect, response]);
-        let result = drive_owner_availability_probe_v1(
-            &request(), &operator(), &mut transport,
-        ).unwrap();
+        let result =
+            drive_owner_availability_probe_v1(&request(), &operator(), &mut transport).unwrap();
         assert_eq!(result.status_code, 503);
         assert_eq!(result.validated_redirects, 1);
         assert_eq!(transport.robots.len(), 2);
