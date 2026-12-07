@@ -146,7 +146,13 @@ mod tests {
             .collect();
         assert_eq!(
             intents,
-            ["informational", "comparison", "commercial", "troubleshooting", "informational"]
+            [
+                "informational",
+                "comparison",
+                "commercial",
+                "troubleshooting",
+                "informational"
+            ]
         );
     }
 
