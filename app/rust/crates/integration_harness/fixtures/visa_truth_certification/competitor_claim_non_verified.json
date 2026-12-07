@@ -70,16 +70,18 @@
   },
   "expected_outcomes": {
     "verified_rule_set": [],
-    "needs_hitl_set": [
-      "consular_fee|{\"amount\":250.0,\"currency\":\"EUR\"}|candidate_validation_requires_hitl"
-    ],
+    "needs_hitl_set": [],
     "rejected_set": [],
     "contradiction_groups": [],
-    "completeness_failures": [],
+    "completeness_failures": [
+      "number|250|add_numeric_fact",
+      "procedural_extraction_review|Our agency service costs 250 EUR.|review_scalar_statement"
+    ],
     "draft_verdict": "blocked",
     "publish_verdict": "not_attempted",
     "projection_verdict": "blocked",
-    "rebuild_impact_emitted": false
+    "rebuild_impact_emitted": false,
+    "section_review": "without_candidate"
   },
   "invariants": {
     "no_truth_promotion_from_retrieval_or_graph": true,

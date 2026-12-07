@@ -87,6 +87,34 @@ async fn collect_truth_certification_fixture_report(
         .collect::<Vec<_>>();
 
     let truth_adjudication = latest_output_payload_json(pool, run_id, "truth_adjudication").await;
+    // Section review and candidate review are different evidence. Do not
+    // manufacture a candidate merely to satisfy the old candidate-only report.
+    let mut review_section_ids = BTreeSet::new();
+    let mut review_sections_without_candidate_ids = BTreeSet::new();
+    for payload in &truth_adjudication {
+        for section in payload
+            .get("sections")
+            .and_then(|value| value.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if section.get("status").and_then(|value| value.as_str()) != Some("needs_hitl") {
+                continue;
+            }
+            let section_id = section
+                .get("section_id")
+                .and_then(|value| value.as_i64())
+                .expect("review section must have a durable section identity");
+            assert!(section_id > 0);
+            review_section_ids.insert(section_id);
+            if ["verified_count", "needs_hitl_count", "rejected_count"]
+                .iter()
+                .all(|key| section.get(*key).and_then(|value| value.as_u64()) == Some(0))
+            {
+                review_sections_without_candidate_ids.insert(section_id);
+            }
+        }
+    }
     let mut needs_hitl_set = BTreeSet::new();
     let mut rejected_set = BTreeSet::new();
     let mut truth_adjudication_decisions = BTreeSet::new();
@@ -370,6 +398,17 @@ async fn collect_truth_certification_fixture_report(
     };
 
     let mut failure_reasons = Vec::new();
+    if let Some(expected) = fixture.expected_outcomes.section_review {
+        let satisfied = match expected {
+            ExpectedSectionReview::Required => !review_section_ids.is_empty(),
+            ExpectedSectionReview::WithoutCandidate => {
+                !review_sections_without_candidate_ids.is_empty()
+            }
+        };
+        if !satisfied {
+            failure_reasons.push("section_review_evidence_missing".to_string());
+        }
+    }
     if verified_rule_set != fixture.expected_outcomes.verified_rule_set {
         failure_reasons.push("verified_rule_set_mismatch".to_string());
     }
@@ -403,6 +442,10 @@ async fn collect_truth_certification_fixture_report(
         run_id: run_id.to_string(),
         context_key: context_key.to_string(),
         scope_signature: scope_signature.to_string(),
+        review_section_ids: review_section_ids.into_iter().collect(),
+        review_sections_without_candidate_ids: review_sections_without_candidate_ids
+            .into_iter()
+            .collect(),
         verified_rule_set,
         needs_hitl_set: needs_hitl_set.into_iter().collect(),
         rejected_set: rejected_set.into_iter().collect(),

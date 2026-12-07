@@ -30,11 +30,14 @@
     "needs_hitl_set": [],
     "rejected_set": [],
     "contradiction_groups": [],
-    "completeness_failures": [],
+    "completeness_failures": [
+      "insufficient_evidence||supply_extraction_evidence"
+    ],
     "draft_verdict": "blocked",
     "publish_verdict": "not_attempted",
     "projection_verdict": "blocked",
-    "rebuild_impact_emitted": false
+    "rebuild_impact_emitted": false,
+    "section_review": "without_candidate"
   },
   "invariants": {
     "no_truth_promotion_from_retrieval_or_graph": true,
