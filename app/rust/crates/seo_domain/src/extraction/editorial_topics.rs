@@ -56,7 +56,10 @@ pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
     {
         topics.push(EditorialTopic {
             topic_type: "pain_point".to_string(),
-            topic_key_candidate: to_key(if text.has("виза") || text.has("визе") || text.has("визу") || text.has("визы") || text.has("visa") {
+            topic_key_candidate: to_key(if ["виза", "визе", "визу", "визы", "visa"]
+                .iter()
+                .any(|word| text.has(word))
+            {
                 "visa_refusal_pain_point"
             } else {
                 "user_problem_pain_point"
@@ -64,8 +67,7 @@ pub fn execute(input: &EditorialExtractionInput) -> EditorialExtractionOutput {
             confidence: 0.86,
         });
     }
-    if text.has("ип") || text.has("self-employed") || text.has_prefix("самозанят")
-    {
+    if text.has("ип") || text.has("self-employed") || text.has_prefix("самозанят") {
         topics.push(EditorialTopic {
             topic_type: "profile_topic".to_string(),
             topic_key_candidate: to_key("self_employed_guidance"),
