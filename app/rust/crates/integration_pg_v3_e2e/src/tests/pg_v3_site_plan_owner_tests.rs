@@ -310,12 +310,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     .execute(&pg.pool)
     .await
     .unwrap();
-    for migration in [
-        include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
-        include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
-    ] {
-        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
-    }
     let topic_scope = PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
         market: "furniture".into(),
         locale: "en-gb".into(),
@@ -369,6 +363,57 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     .execute(&pg.pool)
     .await
     .unwrap();
+    // Populate the old market-wide menu with another tenant's site.
+    // The migration must preserve its visible row and isolate the group.
+    let foreign_scope = PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
+        market: "furniture".into(), locale: "en-gb".into(),
+        site_key: "foreign-shop".into(), topic_key: "warranty".into(),
+        raw_scope_tuple: None, scope_signature: None,
+    });
+    let foreign_signature = foreign_scope.signature().unwrap();
+    sqlx::query(
+        "INSERT INTO site.site_scopes
+         (scope_signature,market,locale,subject_kind,site_key,topic_key,context_key,page_count)
+         VALUES($1,'furniture','en-gb','topic','foreign-shop','warranty',$2,1)",
+    ).bind(&foreign_signature).bind(foreign_topic.context_key())
+        .execute(&pg.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO site.page_nodes(page_node_key,scope_signature,page_type_key,dominant_intent,
+         canonical_slug,canonical_url_path,lifecycle_state,menu_group)
+         VALUES('ci-foreign-nav-page',$1,'hub_page','informational','warranty',
+         '/foreign-shop/warranty/','planned','topic:warranty')",
+    ).bind(&foreign_signature).execute(&pg.pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO site.navigation_trees(navigation_tree_key,market,locale)
+         VALUES('ci-legacy-shared-menu','furniture','en-gb');
+         INSERT INTO site.silo_groups(silo_group_key,group_type,label)
+         VALUES('ci-legacy-shared-group','directory','Topic Warranty');",
+    ).execute(&pg.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO site.navigation_items(navigation_item_key,navigation_tree_key,silo_group_key,
+         page_node_key,scope_signature,item_type,label,url_path)
+         VALUES('ci-foreign-nav-item','ci-legacy-shared-menu','ci-legacy-shared-group',
+         'ci-foreign-nav-page',$1,'page','Foreign warranty','/foreign-shop/warranty/')",
+    ).bind(&foreign_signature).execute(&pg.pool).await.unwrap();
+    for migration in [
+        include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
+        include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+    let foreign_navigation: (String,String,String) = sqlx::query_as(
+        "SELECT i.navigation_tree_key,i.label,g.scope_signature
+         FROM site.navigation_items i JOIN site.silo_groups g USING(silo_group_key)
+         WHERE i.navigation_item_key='ci-foreign-nav-item'",
+    ).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(foreign_navigation,(
+        format!("navigation_scope:{foreign_signature}"),"Foreign warranty".into(),foreign_signature.clone()));
+    assert_eq!(sqlx::query_scalar::<_,String>(
+        "SELECT status FROM site.navigation_trees WHERE navigation_tree_key='ci-legacy-shared-menu'")
+        .fetch_one(&pg.pool).await.unwrap(),"superseded");
+    assert!(sqlx::query(
+        "UPDATE site.navigation_items SET scope_signature=$1 WHERE navigation_item_key='ci-foreign-nav-item'")
+        .bind(&topic_signature).execute(&pg.pool).await.is_err());
     assert!(sqlx::query("UPDATE site.site_scopes SET market='other' WHERE scope_signature=$1")
         .bind(&topic_signature)
         .execute(&writer_pg)
@@ -756,6 +801,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         "SELECT count(*) FROM site.navigation_items WHERE scope_signature=$1")
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(navigation_count,2);
+    let unchanged_foreign: (i32,String,String,String) = sqlx::query_as(
+        "SELECT s.page_count,s.status,i.label,t.navigation_tree_key
+         FROM site.site_scopes s JOIN site.navigation_trees t ON t.scope_signature=s.scope_signature
+         JOIN site.navigation_items i USING(navigation_tree_key)
+         WHERE s.scope_signature=$1 AND i.navigation_item_key='ci-foreign-nav-item'",
+    ).bind(&foreign_signature).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(unchanged_foreign,(1,"active".into(),"Foreign warranty".into(),
+        format!("navigation_scope:{foreign_signature}")));
+    let leaked:i64=sqlx::query_scalar(
+        "SELECT count(*) FROM site.navigation_items i JOIN site.navigation_trees t USING(navigation_tree_key)
+         WHERE t.scope_signature=$1 AND i.scope_signature IS DISTINCT FROM $1")
+        .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(leaked,0);
     eprintln!("CI_TEMPORAL_PG_SITE_PLAN_COMMIT=PASS");
 
     // Independent read fixture: deliberately not the scope just built by

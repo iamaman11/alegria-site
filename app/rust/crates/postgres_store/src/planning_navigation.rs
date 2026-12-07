@@ -174,6 +174,22 @@ pub async fn persist_scope_navigation_from_active_pages_in_tx(
             menu_group: row.get("menu_group"),
         })
         .collect::<Vec<_>>();
+    // A foreign parent is a corrupt subject edge, not an implicit root.
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM site.page_nodes p JOIN site.page_nodes parent
+         ON parent.page_node_key=p.parent_page_node_key
+         WHERE p.scope_signature=$1 AND p.lifecycle_state NOT IN ('blocked','deprecated')
+           AND parent.scope_signature IS DISTINCT FROM p.scope_signature)",
+    )
+    .bind(scope_signature)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(classify_sqlx)?
+    {
+        return Err(DomainError::ContractViolation {
+            message: "navigation page has foreign-scope parent".into(),
+        });
+    }
     // Zero active pages is itself a valid revision. Reconcile an empty tree
     // instead of leaving the previous menu visible after all pages retire.
 
