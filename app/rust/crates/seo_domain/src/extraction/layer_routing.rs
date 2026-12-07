@@ -1,4 +1,5 @@
 //! Classify source sections into editorial and factual extraction lanes.
+use primitives::lexical::LexicalText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,11 +42,11 @@ fn clamp01(v: f32) -> f32 {
 }
 
 pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
-    let text = format!(
-        "{}\n{}\n{}\n{}",
-        input.heading_text, input.raw_text, input.source_tier, input.block_type
-    )
-    .to_lowercase();
+    // Source authority and block metadata are not observed language.
+    let heading = LexicalText::new(&input.heading_text);
+    let body = LexicalText::new(&input.raw_text);
+    let has = |phrase: &str| heading.has(phrase) || body.has(phrase);
+    let prefix = |stem: &str| heading.has_prefix(stem) || body.has_prefix(stem);
 
     let mut p = 0.15f32;
     let mut o = 0.10f32;
@@ -62,7 +63,7 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
         "must",
         "требует",
     ] {
-        if text.contains(k) {
+        if has(k) || (matches!(k, "документ" | "паспорт" | "сбор" | "требует") && prefix(k)) {
             p += 0.12;
         }
     }
@@ -74,17 +75,17 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
         "notice",
         "время работы",
     ] {
-        if text.contains(k) {
+        if has(k) || (matches!(k, "график" | "выходн") && prefix(k)) {
             o += 0.14;
         }
     }
     for k in ["faq", "как", "почему", "совет", "ошибка", "pain"] {
-        if text.contains(k) {
+        if has(k) || (matches!(k, "совет" | "ошибка") && prefix(k)) {
             e += 0.11;
         }
     }
     for k in ["ключев", "seo", "serp", "ранжир", "интент"] {
-        if text.contains(k) {
+        if has(k) || (matches!(k, "ключев" | "ранжир" | "интент") && prefix(k)) {
             s += 0.14;
         }
     }
@@ -95,7 +96,7 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
         "консультац",
         "заказать",
     ] {
-        if text.contains(k) {
+        if has(k) || (k == "консультац" && prefix(k)) {
             c += 0.14;
         }
     }
