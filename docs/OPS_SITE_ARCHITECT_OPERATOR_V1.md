@@ -663,3 +663,17 @@ logs. No external effect or production deployment is authorized by this audit.
 Follow #150: complete the individual technical gaps, then installed individual
 acceptance 76/76, then arbitrary type-compatible composition. No new operations,
 workers, alternative executor or forced subject workflow.
+
+The Windows image installer now requires the separately attested complete
+catalog, verifies its exact source, bounded V3 route envelope and original bytes
+before Docker mutation, and installs it into a source-specific local volume
+`alegria_site_architect_catalog_release_<sha>`. The existing PG image is used
+only as an offline temporary file writer/readback helper. The installed
+`/etc/alegria/trusted-owner-catalog.json` is root-owned mode 0444 under mode
+0755; verify the SHA-256 of exact file bytes on each invocation. Existing
+conflicting or incomplete volumes fail closed, never overwritten. This is
+catalog installation, not owner activation, role provisioning or user
+acceptance. The original pilot volume remains isolated. The optional
+public-Web acceptance now includes MON-01 as a fourth independent action,
+without creating an HTML archive or requiring raw registration for a probe;
+it remains opt-in and was not executed in this code cut.

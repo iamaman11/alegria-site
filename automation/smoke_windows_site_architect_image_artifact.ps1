@@ -106,7 +106,49 @@ try {
     } catch {
         if ($_.Exception.Message -eq 'Tampered archive was accepted') { throw }
     }
+    # Only the native signed assembler authenticates the real DTOs. This
+    # synthetic envelope tests the installer guards, not native readiness.
+    $catalogPath = Join-Path $root 'trusted-owner-catalog.json'
+    $catalogEntries = @(for ($i = 1; $i -le 79; $i++) {
+        $reference = [ordered]@{ id = "test.operation_$i"; revision = 1 }
+        [ordered]@{
+            contract = [ordered]@{ reference = $reference; owner = 'test_owner' }
+            route = [ordered]@{ operation = $reference; owner = 'test_owner'; build_id = $source }
+            owner_schema = [ordered]@{ fixture = $true }
+        }
+    })
+    $catalogDocument = [ordered]@{ schema_revision = 3; entries = $catalogEntries }
+    function Write-CatalogFixture {
+        [IO.File]::WriteAllText($catalogPath, ($catalogDocument | ConvertTo-Json -Depth 10))
+    }
+    function Assert-CatalogRejected([string]$Message) {
+        try {
+            $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source
+            throw $Message
+        } catch {
+            if ($_.Exception.Message -eq $Message) { throw }
+        }
+    }
+    Assert-CatalogRejected 'Missing release catalog was accepted'
+    Write-CatalogFixture
+    $catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source
+    if ($catalog.RouteCount -ne 79 -or
+        $catalog.Sha256 -cne (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
+        throw 'Exact release catalog bytes were not preserved'
+    }
+    $catalogDocument.entries = @($catalogEntries[0..77])
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Incomplete release catalog was accepted'
+    $catalogDocument.entries = $catalogEntries
+    $catalogEntries[78].route.build_id = 'b' * 40
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Wrong catalog build SHA was accepted'
+    $catalogEntries[78].route.build_id = $source
+    $catalogEntries[78] = $catalogEntries[77]
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Duplicate release catalog route was accepted'
     Write-Output 'SITE_ARCHITECT_IMAGE_ARCHIVE_GUARDS=PASS'
+    Write-Output 'SITE_ARCHITECT_RELEASE_CATALOG_GUARDS=PASS'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

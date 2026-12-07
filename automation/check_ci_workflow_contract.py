@@ -247,6 +247,10 @@ def check() -> None:
     )
     windows_installer = (ROOT / "infra/local/windows_site_architect_images.ps1").read_text(encoding="utf-8")
     assert "docker load" in windows_installer
+    assert "gh attestation verify $catalog.Path" in windows_installer
+    assert windows_installer.index("gh attestation verify $catalog.Path") < windows_installer.index("$load = Invoke-BoundedImageDocker")
+    assert "OWNER_ACTIVATION=NOT_CHECKED" in windows_installer
+    assert "Installed release catalog differs from the attested bytes" in windows_installer
     assert "manifest['schema_revision'] = 3" in site_architect
     assert "$manifest.schema_revision -ne 3" in image_verify
     # Packaging must include every independent executable owner used by

@@ -1,6 +1,7 @@
 #requires -Version 7.0
 # Download and load only an attested accepted-main GitHub Actions release.
-# Never run docker build, cargo build, or modify existing containers here.
+# Verify and install the immutable signed native catalog beside the images.
+# Never run docker build, cargo build, or modify existing application containers here.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$SourceSha,
@@ -30,9 +31,14 @@ if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) {
 }
 $dockerContext = 'desktop-linux'
 
-function Invoke-BoundedImageDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15) {
-    return Invoke-BoundedSiteArchitectProcess -Executable $docker `
-        -Arguments (@('--context', $script:dockerContext) + $Arguments) -TimeoutSeconds $TimeoutSeconds
+function Invoke-BoundedImageDocker([string[]]$Arguments, [int]$TimeoutSeconds = 15, [string]$StandardInput) {
+    $parameters = @{
+        Executable = $docker
+        Arguments = @('--context', $script:dockerContext) + $Arguments
+        TimeoutSeconds = $TimeoutSeconds
+    }
+    if ($PSBoundParameters.ContainsKey('StandardInput')) { $parameters.StandardInput = $StandardInput }
+    return Invoke-BoundedSiteArchitectProcess @parameters
 }
 function Assert-ImageDocker([object]$Probe, [string]$Stage) {
     if ($Probe.timed_out) {
@@ -220,6 +226,21 @@ if (-not @((($manifestAttestation | Out-String) | ConvertFrom-Json)).Count) {
     throw 'SiteArchitect image identity manifest attestation is empty; refuse image import'
 }
 
+# Verify the catalog's own accepted-main attestation before changing Docker
+# state, including the cached / already-imported path. Keep the verified bytes
+# in memory; do not reconstruct JSON or trust an unsigned audit sidecar.
+$catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $destination -ExpectedSha $SourceSha
+$catalogAttestation = & gh attestation verify $catalog.Path -R $repo `
+    --signer-workflow "$repo/.github/workflows/ci.yml" `
+    --source-digest $SourceSha --source-ref 'refs/heads/main' `
+    --deny-self-hosted-runners --format json
+if ($LASTEXITCODE -ne 0 -or -not @((($catalogAttestation | Out-String) | ConvertFrom-Json)).Count) {
+    throw 'Complete native owner catalog provenance attestation failed'
+}
+if ((Get-FileHash -LiteralPath $catalog.Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $catalog.Sha256) {
+    throw 'Release catalog changed during attestation'
+}
+
 # Never replace an existing exact-source image tag with a different image ID.
 $installedTags = @(Read-InstalledTags)
 $alreadyImported = 0
@@ -230,7 +251,7 @@ if ($alreadyImported -eq $receipt.Images.Count) {
     # Reapplying an exact accepted GitHub release is a strict container-safe
     # no-op after verifying all thirteen local IDs, labels and entrypoints.
     $capability = Get-HealthcheckCapability
-    Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=UNCHANGED SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$alreadyImported HEALTHCHECK_CAPABILITY=$capability PILOT_ADMISSION=NOT_CHECKED CACHE_REUSED=$cached PATH=$destination"
+    $imageState = 'UNCHANGED'
 } else {
     # docker load is deliberately bounded; a timeout means unknown image-store
     # effect, so this installer refuses an automatic replay.
@@ -246,8 +267,51 @@ if ($alreadyImported -eq $receipt.Images.Count) {
     $capability = Get-HealthcheckCapability
     # Archival import of pre-healthcheck images is allowed, but those artifacts
     # MUST be rejected by pilot Plan/Install/Update before new Compose activation.
-    Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=PASS SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$($receipt.Images.Count) HEALTHCHECK_CAPABILITY=$capability PILOT_ADMISSION=NOT_CHECKED CACHE_REUSED=$cached PATH=$destination"
+    $imageState = 'PASS'
 }
+
+# Full release catalog is separate from the limited pilot trust root.
+# Reuse an already verified native image as an offline, temporary file writer;
+# no new runtime, external provider, role grant or workflow is started.
+$catalogVolume = 'alegria_site_architect_catalog_release_' + $SourceSha
+$pgImage = @($receipt.Images | Where-Object owner -CEQ 'pg')[0].image_id
+$volumes = Invoke-BoundedImageDocker -Arguments @('volume','ls','--format','{{.Name}}')
+Assert-ImageDocker $volumes 'catalog volume inventory'
+$existingVolume = $catalogVolume -cin ($volumes.stdout -split '\r?\n')
+if (-not $existingVolume) {
+    $created = Invoke-BoundedImageDocker -Arguments @('volume','create','--driver','local',
+        '--label',"by.alegria.source-head-sha=$SourceSha",'--name',$catalogVolume)
+    Assert-ImageDocker $created 'create immutable release catalog volume'
+    if ($created.stdout.Trim() -cne $catalogVolume) { throw 'Unexpected release catalog volume identity' }
+}
+$volumeProof = Invoke-BoundedImageDocker -Arguments @('volume','inspect','--format',
+    '{{.Driver}}|{{index .Labels "by.alegria.source-head-sha"}}|{{json .Options}}',$catalogVolume)
+Assert-ImageDocker $volumeProof 'catalog volume identity'
+if ($volumeProof.stdout.Trim() -cnotin @("local|$SourceSha|null","local|$SourceSha|{}")) {
+    throw 'Release catalog volume is not the expected local immutable source identity'
+}
+$helper = @('run','--rm','--pull','never','--network','none','--read-only',
+    '--cap-drop','ALL','--security-opt','no-new-privileges','--user','0:0')
+if (-not $existingVolume) {
+    $written = Invoke-BoundedImageDocker -Arguments ($helper + @('-i',
+        '--mount',"type=volume,src=$catalogVolume,dst=/etc/alegria,volume-nocopy",
+        '--entrypoint','/bin/sh',$pgImage,'-ec',
+        'umask 077; test ! -L /etc/alegria; test ! -e /etc/alegria/trusted-owner-catalog.json; test ! -L /etc/alegria/trusted-owner-catalog.json; cat > /etc/alegria/trusted-owner-catalog.json; chmod 755 /etc/alegria; chmod 444 /etc/alegria/trusted-owner-catalog.json')) `
+        -StandardInput $catalog.Text -TimeoutSeconds 40
+    Assert-ImageDocker $written 'install signed release catalog'
+}
+# An incomplete or different existing volume is NO_GO, never overwritten.
+$readback = Invoke-BoundedImageDocker -Arguments ($helper + @(
+    '--mount',"type=volume,src=$catalogVolume,dst=/etc/alegria,readonly,volume-nocopy",
+    '--entrypoint','/bin/sh',$pgImage,'-ec',
+    'test ! -L /etc/alegria; test -f /etc/alegria/trusted-owner-catalog.json; test ! -L /etc/alegria/trusted-owner-catalog.json; test "$(stat -c "%a|%u:%g" /etc/alegria)" = "755|0:0"; test "$(stat -c "%a|%u:%g" /etc/alegria/trusted-owner-catalog.json)" = "444|0:0"; sha256sum /etc/alegria/trusted-owner-catalog.json | cut -d " " -f1'))
+Assert-ImageDocker $readback 'immutable release catalog readback'
+if ($readback.stdout.Trim() -cne $catalog.Sha256) {
+    throw 'Installed release catalog differs from the attested bytes; reconcile before retry'
+}
+$catalogState = if ($existingVolume) { 'UNCHANGED' } else { 'PASS' }
+Write-Output "SITE_ARCHITECT_IMAGE_INSTALL=$imageState SOURCE_SHA=$SourceSha RUN_ID=$RunId IMAGES=$($receipt.Images.Count) HEALTHCHECK_CAPABILITY=$capability PILOT_ADMISSION=NOT_CHECKED CACHE_REUSED=$cached PATH=$destination"
+Write-Output "SITE_ARCHITECT_CATALOG_INSTALL=$catalogState SOURCE_SHA=$SourceSha ROUTES=$($catalog.RouteCount) SHA256=$($catalog.Sha256) VOLUME=$catalogVolume OWNER_ACTIVATION=NOT_CHECKED"
 } finally {
     if ($null -ne $importMutex) {
         if ($importLockHeld) { $importMutex.ReleaseMutex() }
