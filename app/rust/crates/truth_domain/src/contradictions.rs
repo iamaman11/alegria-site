@@ -49,7 +49,18 @@ pub fn execute(input: &ContradictionGateInput) -> ContradictionGateOutput {
         BTreeMap::new();
     let mut conflicts: Vec<ConflictCase> = Vec::new();
 
+    let mut invalid_facts = false;
     for fact in &input.facts {
+        if fact.subject_key.trim().is_empty()
+            || fact.predicate_key.trim().is_empty()
+            || fact.value_normalized.trim().is_empty()
+            || fact.source_key.as_ref().is_some_and(|key| key.trim().is_empty())
+            || !fact.confidence.is_finite()
+            || !(0.0..=1.0).contains(&fact.confidence)
+        {
+            invalid_facts = true;
+            continue;
+        }
         let distinct_values = by_identity
             .entry((fact.subject_key.clone(), fact.predicate_key.clone()))
             .or_default();
@@ -91,14 +102,15 @@ pub fn execute(input: &ContradictionGateInput) -> ContradictionGateOutput {
                 confidence_left: reference.confidence,
                 confidence_right: alternative.confidence,
                 severity: severity.to_string(),
-                reason: "same (subject,predicate) has multiple normalized values".to_string(),
+                reason: "multiple values for the same subject and predicate; applicability not established"
+                    .to_string(),
             });
         }
     }
 
     let has_critical = conflicts.iter().any(|c| c.severity == "critical");
     let is_blocked = has_critical;
-    let needs_hitl = !conflicts.is_empty();
+    let needs_hitl = invalid_facts || !conflicts.is_empty();
     let decision = if is_blocked {
         "block_publish"
     } else if needs_hitl {
@@ -112,7 +124,9 @@ pub fn execute(input: &ContradictionGateInput) -> ContradictionGateOutput {
         conflict_count: conflicts.len(),
         conflicts,
         needs_hitl,
-        hitl_reason: if needs_hitl {
+        hitl_reason: if invalid_facts {
+            Some("invalid_fact_assertions".to_string())
+        } else if needs_hitl {
             Some("contradictions_detected".to_string())
         } else {
             None
@@ -180,6 +194,27 @@ mod tests {
         assert!(output.needs_hitl);
         assert_eq!(output.decision, "hitl_review");
         assert_eq!(output.conflicts[0].severity, "high");
+    }
+
+    #[test]
+    fn invalid_confidence_or_identity_requires_review() {
+        for confidence in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            let input = ContradictionGateInput {
+                run_id: "run".into(),
+                facts: vec![FactAssertion {
+                    subject_key: "fee".into(),
+                    predicate_key: "amount".into(),
+                    value_normalized: "80 EUR".into(),
+                    source_key: Some("source".into()),
+                    confidence,
+                }],
+            };
+            let output = execute(&input);
+            assert!(output.needs_hitl);
+            assert_eq!(output.decision, "hitl_review");
+            assert_eq!(output.hitl_reason.as_deref(), Some("invalid_fact_assertions"));
+            assert!(output.conflicts.is_empty());
+        }
     }
 
     #[test]
