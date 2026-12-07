@@ -1295,8 +1295,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build())
             .await.unwrap();
+        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.unwrap().unwrap();
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let parent_bytes=events.iter().find_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(&a.input.as_ref().unwrap().payloads[0].data),
+            _=>None,
+        }).unwrap();
+        assert_eq!(parent_bytes,&serde_json::to_vec(&run).unwrap());
         let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
         assert_eq!(receipt.order,vec!["commit".into(),"commit_again".into(),"read".into(),"read_again".into()]);
         for id in ["produced:read:output","produced:read_again:output"] {
@@ -1317,8 +1324,28 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        // A replay of the first committed node returns its original revision,
+        // even though the next node has already advanced the schema.
+        let first_bytes=schema_commit(next_schema.clone());
+        let first_input:KnowledgeSchemaCommitRequestV1=serde_json::from_slice(&first_bytes).unwrap();
+        let schema_run=|instance| postgres_store::knowledge_schema_store::KnowledgeSchemaRun {
+            run_id,instance,parent_run:&parent_run,parent_start:parent_bytes,
+            input_bytes:&first_bytes,tenant_id:tenant,
+        };
+        let dispatch=&stored[0].1;
+        let replay=postgres_store::knowledge_schema_store::commit(
+            &schema_writer_pg,&first_input,schema_run("commit"),dispatch).await.unwrap();
+        assert_eq!(replay.schema,next_schema);
+        assert!(postgres_store::knowledge_schema_store::commit(
+            &schema_writer_pg,&first_input,schema_run("commit_again"),dispatch).await.is_err());
+        assert!(postgres_store::knowledge_schema_store::commit(
+            &schema_writer_pg,&first_input,schema_run("missing"),dispatch).await.is_err());
+        let total:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(total,2);
         assert_eq!(counts,(2,0,0));
-        eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read no_approval_no_grant");
+        eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }

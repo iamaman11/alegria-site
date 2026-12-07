@@ -98,8 +98,9 @@ live readiness or successful deployment.
 
 The existing PostgreSQL owner exports `knowledge.schema.commit@1` and
 `knowledge.schema.read@1`; no additional service or queue is needed. Apply
-canonical migrations `20261207_0009_authored_knowledge_schema.sql` and
-`20261207_0010_knowledge_schema_start_admission.sql` in order with the standard
+canonical migrations `20261207_0009_authored_knowledge_schema.sql`,
+`20261207_0010_knowledge_schema_start_admission.sql` and
+`20261208_0001_installed_execution_policy.sql` in order with the standard
 database migration owner before activation. Configure separate tenant-bound,
 non-inheriting LOGIN identities in the existing protected PG secret volume:
 `knowledge-schema-writer.dsn` and `knowledge-schema-reader.dsn`. Each identity
@@ -114,9 +115,9 @@ are administrator-provisioned identities, not request-supplied credentials.
 CI verifies exact independent Start, immutable revisions, SQL/child readback,
 conflict, scope and both child History replays using disposable roles. Catalog
 export and the release Compose configuration do not provision real roles,
-start a Workflow or prove installed MCP access. The current effect admission
-is the existing independently authorized one-step path; generalized policy
-admission and multi-node effects remain subject to #150.
+start a Workflow or prove installed MCP access. The migrated SQL owner uses
+the installed policy described below; the old one-step path is not a fallback.
+Native MCP effect admission and Produced inputs remain subject to #150.
 
 ## Installed execution policy (first owner cutover)
 
