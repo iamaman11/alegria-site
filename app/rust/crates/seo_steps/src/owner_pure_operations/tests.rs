@@ -393,6 +393,77 @@ fn pii_redaction_is_independent_bounded_and_not_a_privacy_certificate() {
 }
 
 #[test]
+fn topic_planning_uses_the_same_operations_without_visa_identity() {
+    let scope = PlanningScopeV1::Topic(TopicPlanningScopeV1 {
+        market: "furniture".into(),
+        locale: "en-GB".into(),
+        site_key: "furniture-shop".into(),
+        topic_key: "warranty".into(),
+        raw_scope_tuple: None,
+        scope_signature: None,
+    });
+    let signature = scope.signature().unwrap();
+    let normalized = NormalizeSerpQueries::evaluate(&SerpQueryNormalizeInputV1 {
+        run_id: "topic-planning".into(),
+        scope: Some(scope.clone()),
+        query_batch_key: None,
+        queries: vec!["furniture warranty".into(), "compare furniture prices".into()],
+    })
+    .unwrap();
+    assert_eq!(normalized.scope_signature, signature);
+    let mut prepared = PrepareOpportunityInput::evaluate(&normalized).unwrap();
+    prepared.scope = Some(scope.clone());
+    let opportunities = BuildSeoOpportunities::evaluate(&prepared).unwrap();
+    assert_eq!(opportunities.keyword_clusters.len(), 2);
+    let tree = BuildInformationArchitecture::evaluate(&IaBuildInputV1 {
+        scope: scope.clone(),
+        keyword_clusters: opportunities.keyword_clusters,
+    })
+    .unwrap();
+    assert_eq!(tree.page_nodes.len(), 3);
+    assert!(tree.page_nodes.iter().all(|page| {
+        page.scope_signature == signature
+            && page.canonical_url_path.starts_with("/en-gb/furniture-shop/warranty/")
+            && !page.canonical_url_family.contains("visa")
+    }));
+    assert!(tree.page_blueprints.iter().all(|blueprint| {
+        blueprint.scope_class == "topic_scope"
+            && blueprint.title_pattern == "{topic}"
+            && !blueprint.required_sections.iter().any(|role| role == "documents")
+    }));
+    let links = RecommendInternalLinks::evaluate(&LinkPlanInputV1 {
+        tree: tree.clone(),
+        max_optional_per_page: 2,
+        topics_by_cluster: BTreeMap::new(),
+    })
+    .unwrap();
+    let changes = planning_contracts::reconcile::ReconcileSite::evaluate(
+        &planning_contracts::SiteReconcileInputV1 {
+            tree,
+            links,
+            current: planning_contracts::SiteSnapshotV1 {
+                scope,
+                tree: IaBuildOutputV1 {
+                    page_nodes: Vec::new(),
+                    page_blueprints: Vec::new(),
+                    cannibalization_conflicts: Vec::new(),
+                },
+                links: LinkPlanOutputV1 { links: Vec::new() },
+                published_page_keys: Vec::new(),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(changes.tree.page_nodes.len(), 3);
+    assert_eq!(changes.links.links.iter().filter(|link| link.required).count(), 4);
+    prepared.serp_patterns[0].scope_signature = "foreign".into();
+    assert!(matches!(
+        BuildSeoOpportunities::evaluate(&prepared),
+        Err(OpportunityBuildFailureV1::InvalidScope)
+    ));
+}
+
+#[test]
 fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
     let input = IaBuildInputV1 {
         scope: PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
