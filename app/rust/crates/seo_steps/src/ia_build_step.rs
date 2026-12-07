@@ -263,7 +263,8 @@ fn append_clusters(
             semantic_keyword: semantic_seed,
             graph_confidence: cluster.graph_confidence,
             dominant_intent: &cluster.dominant_intent,
-            has_verified_support: layout.scope_class == "visa_scope" && !input.verified_support.is_empty(),
+            has_verified_support: layout.scope_class == "visa_scope"
+                && !input.verified_support.is_empty(),
             canonical_prefix: &layout.prefix,
         }) else {
             continue;
@@ -288,46 +289,50 @@ fn append_clusters(
             &[&scope, &page_type_key, &dominant_intent, &canonical_slug],
         );
         if let Some(existing_owner) = seen_topic_families.get(&topic_family_key).cloned() {
-            output.cannibalization_conflicts.push(CannibalizationConflictState {
-                conflict_key: artifact_key(
-                    "cannibalization_conflict",
-                    &[
-                        &scope,
-                        &existing_owner,
-                        &page_node_key,
-                        &cluster.cluster_key,
-                        "duplicate_topic_family",
-                    ],
-                ),
-                scope_signature: scope.clone(),
-                page_key_a: existing_owner,
-                page_key_b: page_node_key.clone(),
-                conflict_reason: "duplicate_topic_family".to_string(),
-                severity: "high".to_string(),
-                status: "open".to_string(),
-            });
+            output
+                .cannibalization_conflicts
+                .push(CannibalizationConflictState {
+                    conflict_key: artifact_key(
+                        "cannibalization_conflict",
+                        &[
+                            &scope,
+                            &existing_owner,
+                            &page_node_key,
+                            &cluster.cluster_key,
+                            "duplicate_topic_family",
+                        ],
+                    ),
+                    scope_signature: scope.clone(),
+                    page_key_a: existing_owner,
+                    page_key_b: page_node_key.clone(),
+                    conflict_reason: "duplicate_topic_family".to_string(),
+                    severity: "high".to_string(),
+                    status: "open".to_string(),
+                });
             continue;
         }
 
         if let Some(existing_owner) = canonical_owner.get(&canonical_url_path).cloned() {
-            output.cannibalization_conflicts.push(CannibalizationConflictState {
-                conflict_key: artifact_key(
-                    "cannibalization_conflict",
-                    &[
-                        &scope,
-                        &existing_owner,
-                        &page_node_key,
-                        &cluster.cluster_key,
-                        "duplicate_canonical_url",
-                    ],
-                ),
-                scope_signature: scope.clone(),
-                page_key_a: existing_owner,
-                page_key_b: page_node_key.clone(),
-                conflict_reason: "duplicate_canonical_url".to_string(),
-                severity: "blocking".to_string(),
-                status: "open".to_string(),
-            });
+            output
+                .cannibalization_conflicts
+                .push(CannibalizationConflictState {
+                    conflict_key: artifact_key(
+                        "cannibalization_conflict",
+                        &[
+                            &scope,
+                            &existing_owner,
+                            &page_node_key,
+                            &cluster.cluster_key,
+                            "duplicate_canonical_url",
+                        ],
+                    ),
+                    scope_signature: scope.clone(),
+                    page_key_a: existing_owner,
+                    page_key_b: page_node_key.clone(),
+                    conflict_reason: "duplicate_canonical_url".to_string(),
+                    severity: "blocking".to_string(),
+                    status: "open".to_string(),
+                });
             continue;
         }
         seen_topic_families.insert(topic_family_key, page_node_key.clone());
@@ -349,8 +354,6 @@ fn append_clusters(
             canonical_url_family: layout.leaf_family.to_string(),
         });
     }
-
-
 }
 
 /// Native topic IA uses the same candidate algorithm, with a topic root and

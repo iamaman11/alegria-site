@@ -95,10 +95,18 @@ impl PlanningScopeV1 {
                 ];
                 let raw = canonical_scope_tuple(&parts);
                 let signature = scope_signature(&parts);
-                if scope.raw_scope_tuple.as_ref().is_some_and(|value| value != &raw)
-                    || scope.scope_signature.as_ref().is_some_and(|value| value != &signature)
+                if scope
+                    .raw_scope_tuple
+                    .as_ref()
+                    .is_some_and(|value| value != &raw)
+                    || scope
+                        .scope_signature
+                        .as_ref()
+                        .is_some_and(|value| value != &signature)
                 {
-                    return Err(invalid_scope("supplied topic scope identity does not match"));
+                    return Err(invalid_scope(
+                        "supplied topic scope identity does not match",
+                    ));
                 }
                 Ok(Self::Topic(TopicPlanningScopeV1 {
                     market: market.to_ascii_lowercase(),
@@ -125,7 +133,9 @@ impl PlanningScopeV1 {
     pub fn visa_payload(&self) -> Result<SeoScopePayload, DomainError> {
         match self {
             Self::Visa(scope) => Ok(scope.into()),
-            Self::Topic(_) => Err(invalid_scope("visa-specific owner does not accept topic scope")),
+            Self::Topic(_) => Err(invalid_scope(
+                "visa-specific owner does not accept topic scope",
+            )),
         }
     }
 }

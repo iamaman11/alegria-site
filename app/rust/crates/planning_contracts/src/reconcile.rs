@@ -235,7 +235,11 @@ impl OwnerPureOperation for ReconcileSite {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
         use SiteReconcileFailureV1 as F;
 
-        let scope = input.current.scope.signature().map_err(|_| F::InvalidScope)?;
+        let scope = input
+            .current
+            .scope
+            .signature()
+            .map_err(|_| F::InvalidScope)?;
         validate_tree(&input.tree, &scope)?;
         validate_tree(&input.current.tree, &scope)?;
         validate_links(&input.links, &input.tree, &scope)?;
@@ -392,7 +396,9 @@ fn normalized_snapshot(
     snapshot: &SiteSnapshotV1,
 ) -> Result<SiteSnapshotV1, SitePlanCommitFailureV1> {
     let mut snapshot = snapshot.clone();
-    snapshot.scope = snapshot.scope.normalized()
+    snapshot.scope = snapshot
+        .scope
+        .normalized()
         .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
     snapshot
         .tree

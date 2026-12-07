@@ -1,7 +1,5 @@
 //! Native PostgreSQL owner for the exact admitted planning change set.
-use contracts::generated::alegria::temporal::v1::{
-    IaBuildInputPayload, LinkRecommendInputPayload,
-};
+use contracts::generated::alegria::temporal::v1::{IaBuildInputPayload, LinkRecommendInputPayload};
 use primitives::errors::DomainError;
 use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
@@ -244,7 +242,11 @@ pub async fn commit_site_plan_typed(
     let changes = decode_site_plan_changes(changes_bytes)?;
     // Native topic planning is pure until its persisted scope and exact
     // SQL admission are migrated. Never substitute visa placeholders.
-    let wire_scope = changes.source.current.scope.visa_payload()
+    let wire_scope = changes
+        .source
+        .current
+        .scope
+        .visa_payload()
         .map_err(|_| Failure::ScopeDenied)?;
     let scope = planning_contracts::scope::derive_scope_from_payload(&wire_scope)
         .map_err(|_| Failure::InvalidChanges)?;
