@@ -62,14 +62,15 @@ fn ambiguous_section(raw: &str) -> bool {
             "необязательно",
             "можно",
             "только",
-            "for",
             "when",
             "only",
-            "для",
             "при условии",
         ]
         .iter()
         .any(|marker| text.has(marker))
+        || clauses(raw).iter().any(|clause| {
+            clause.starts_with("for ") || clause.starts_with("для ")
+        })
 }
 
 fn clauses(raw: &str) -> Vec<String> {
@@ -286,6 +287,8 @@ mod tests {
             "Mandatory visa fee is 180 EUR.",
             "Processing time is 15.5 days.",
             "Passport required. No passport required.",
+            "Passport required. For adults only.",
+            "Passport required. For children another document.",
         ] {
             let input = ProceduralExtractionInput {
                 section_id: "section".into(),
