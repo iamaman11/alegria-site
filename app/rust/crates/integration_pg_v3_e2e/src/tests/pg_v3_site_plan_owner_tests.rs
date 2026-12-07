@@ -1003,16 +1003,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let event_id=Uuid::new_v4();
         let nonce=Uuid::new_v4();
         if is_schema {
-            let start_bytes=serde_json::to_vec(&run).unwrap();
-            let authorize=|scope:&str,principal:&str| {
-                sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                    .bind(run_id).bind(scope.to_owned()).bind(principal.to_owned()).bind(start_bytes.clone())
+            use postgres_store::installed_execution_policy::{
+                authorize_local_run, InstalledPolicyFailure, LocalRunAdmission,
             };
-            assert!(authorize(foreign_topic.context_key(),"ci-native-principal").fetch_one(&policy_start_pg).await.is_err());
-            assert!(authorize(context,"wrong-principal").fetch_one(&policy_start_pg).await.is_err());
-            assert!(authorize(context,"ci-native-principal").fetch_one(&schema_writer_pg).await.is_err());
-            assert!(authorize(context,"ci-native-principal").fetch_one(&policy_start_pg).await.unwrap());
-            assert!(!authorize(context,"ci-native-principal").fetch_one(&policy_start_pg).await.unwrap());
+            assert!(matches!(authorize_local_run(&policy_start_pg,foreign_topic.context_key(),
+                "ci-native-principal",&run).await,Err(InstalledPolicyFailure::Denied)));
+            assert!(matches!(authorize_local_run(&policy_start_pg,context,
+                "wrong-principal",&run).await,Err(InstalledPolicyFailure::Denied)));
+            assert!(matches!(authorize_local_run(&schema_writer_pg,context,
+                "ci-native-principal",&run).await,Err(InstalledPolicyFailure::Denied)));
+            assert_eq!(authorize_local_run(&policy_start_pg,context,
+                "ci-native-principal",&run).await.unwrap(),LocalRunAdmission::NewlyAuthorized);
+            assert_eq!(authorize_local_run(&policy_start_pg,context,
+                "ci-native-principal",&run).await.unwrap(),LocalRunAdmission::AlreadyRecorded);
+            // A different wire encoding or payload under the same run ID
+            // cannot be treated as an exact duplicate or authorize a Start.
+            let mut changed_start=serde_json::to_vec(&run).unwrap();
+            changed_start.push(b' ');
+            let conflict=sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(context).bind("ci-native-principal").bind(changed_start)
+                .fetch_one(&policy_start_pg).await.unwrap_err();
+            assert_eq!(conflict.as_database_error().unwrap().code().as_deref(),Some("AV001"));
         } else {
         sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)

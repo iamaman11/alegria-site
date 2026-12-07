@@ -132,7 +132,12 @@ The first migrated owner is Knowledge Schema Commit/Read. Its SQL path no longer
 consults one-step approvals or grants, even if a historical grant exists. The native
 PostgreSQL CI fixture exercises both operations under the installed policy. The
 private authenticated MCP Start adapter must still be wired to the function-only
-policy login before deployment; effectful MCP Start remains disabled. The initial
+policy login before deployment; effectful MCP Start remains disabled.
+The typed PostgreSQL `installed_execution_policy::authorize_local_run` adapter
+returns `NewlyAuthorized`, `AlreadyRecorded` (exact identity only), or a typed
+failure. `AlreadyRecorded` and uncertain SQL outcomes require original run
+reconciliation, never a new Start; a changed payload with the same run ID is
+denied. This adapter does not replace catalog preflight or perform Temporal Start. The initial
 gate supports only local PostgreSQL effects, not provider spend or publication.
 Other owners retain their existing fences until their sequential cutover. No fallback
 to old approvals is permitted for migrated owners; keep historical audit rows.

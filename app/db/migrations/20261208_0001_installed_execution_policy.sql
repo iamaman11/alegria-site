@@ -127,7 +127,16 @@ BEGIN
         v_now,v_now+make_interval(secs=>p.max_run_seconds),p.principal_id,p.revision,
         encode(public.digest(p_start,'sha256'),'hex'))
     ON CONFLICT(run_id) DO NOTHING;
-    RETURN FOUND;
+    IF FOUND THEN RETURN TRUE; END IF;
+    -- A reused correlation ID is not a new authorization. Only an exact
+    -- repetition of the same installed-policy request may be reconciled.
+    IF NOT EXISTS(SELECT 1 FROM pipeline.operation_dag_business_runs_v1 b
+       WHERE b.run_id=p_run AND b.tenant_id=v_tenant AND b.context_key=p_context
+         AND b.issued_by=session_user AND b.policy_principal_id=p.principal_id
+         AND b.policy_revision=p.revision AND b.plan_hash=v_plan->>'hash'
+         AND b.policy_start_sha256=encode(public.digest(p_start,'sha256'),'hex'))
+    THEN RAISE EXCEPTION 'Installed policy request identity conflict' USING ERRCODE='AV001'; END IF;
+    RETURN FALSE;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_site_architect_local_run_v1(UUID,TEXT,TEXT,BYTEA) FROM PUBLIC;
