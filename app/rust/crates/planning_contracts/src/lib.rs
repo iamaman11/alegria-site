@@ -11,7 +11,9 @@ pub mod site_state;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use contracts::generated::alegria::temporal::v1::{KeywordClusterState, PageNodeState, SeoScopePayload};
+use contracts::generated::alegria::temporal::v1::{
+    KeywordClusterState, PageNodeState, SeoScopePayload,
+};
 use operation_protocol::{
     ArtifactSchema, EffectId, IdempotencyPolicy, Operation, OperationContract, OperationRef,
 };
@@ -180,7 +182,10 @@ impl OpportunityKeywordClusterV1 {
             && identity(&self.dominant_intent)
             && (1..=i32::MAX as u32).contains(&self.cluster_version)
             && (0.0..=1.0).contains(&self.graph_confidence)
-            && matches!(self.status.as_str(), "candidate" | "accepted" | "rejected" | "deprecated")
+            && matches!(
+                self.status.as_str(),
+                "candidate" | "accepted" | "rejected" | "deprecated"
+            )
     }
 
     pub fn same_identity(&self, other: &Self) -> bool {

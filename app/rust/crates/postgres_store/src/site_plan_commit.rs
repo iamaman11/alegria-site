@@ -320,24 +320,43 @@ pub async fn commit_site_plan_typed(
     // Persist only explicitly desired cluster rows. The current snapshot is
     // authoritative for existing rows; no hidden scope or unapproved data.
     let fields = match &scope {
-        planning_contracts::PlanningScopeV1::Visa(value) => crate::planning_projection::KeywordClusterScopeFields {
-            market: &value.market, locale: &value.locale, country_code: Some(&value.country_code),
-            visa_type: Some(&value.visa_type), applicant_profile: Some(&value.applicant_profile),
-        },
-        planning_contracts::PlanningScopeV1::Topic(value) => crate::planning_projection::KeywordClusterScopeFields {
-            market: &value.market, locale: &value.locale, country_code: None,
-            visa_type: None, applicant_profile: None,
-        },
+        planning_contracts::PlanningScopeV1::Visa(value) => {
+            crate::planning_projection::KeywordClusterScopeFields {
+                market: &value.market,
+                locale: &value.locale,
+                country_code: Some(&value.country_code),
+                visa_type: Some(&value.visa_type),
+                applicant_profile: Some(&value.applicant_profile),
+            }
+        }
+        planning_contracts::PlanningScopeV1::Topic(value) => {
+            crate::planning_projection::KeywordClusterScopeFields {
+                market: &value.market,
+                locale: &value.locale,
+                country_code: None,
+                visa_type: None,
+                applicant_profile: None,
+            }
+        }
     };
     let mut events = Vec::new();
     for cluster in &changes.source.tree.keyword_clusters {
-        events.extend(crate::planning_projection::persist_keyword_cluster_in_tx(
-            &mut tx, &run_id.to_string(), &fields, cluster,
-        ).await?);
+        events.extend(
+            crate::planning_projection::persist_keyword_cluster_in_tx(
+                &mut tx,
+                &run_id.to_string(),
+                &fields,
+                cluster,
+            )
+            .await?,
+        );
     }
     crate::planning_projection::emit_projection_events_for_run_in_tx(
-        &mut tx, &run_id.to_string(), events,
-    ).await?;
+        &mut tx,
+        &run_id.to_string(),
+        events,
+    )
+    .await?;
     let shared = check_site_plan_write_identities_in_tx(&mut tx, &signature, &changes).await?;
     prepared
         .ia

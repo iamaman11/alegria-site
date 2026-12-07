@@ -6,8 +6,8 @@ use std::fmt;
 
 use contracts::generated::alegria::temporal::v1::{
     ContentGapState, GraphPlanningContextState, GraphPlanningCoverageSignalState,
-    GraphPlanningTopicSignalState, GraphPlanningTripleSignalState, KeywordClusterState,
-    OpportunityBuildInputPayload, PageNodeState, SerpNormalizeInputPayload, SerpPatternState,
+    GraphPlanningTopicSignalState, GraphPlanningTripleSignalState, OpportunityBuildInputPayload,
+    PageNodeState, SerpNormalizeInputPayload, SerpPatternState,
 };
 use editorial_core::owner_pure_operations::pure_contract;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};

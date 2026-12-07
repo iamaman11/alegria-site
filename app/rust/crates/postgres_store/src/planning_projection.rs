@@ -231,7 +231,9 @@ pub async fn persist_keyword_cluster_in_tx(
     cluster: &planning_contracts::OpportunityKeywordClusterV1,
 ) -> Result<Vec<OutboxEnvelope>, DomainError> {
     if !cluster.valid_for(&cluster.scope_signature) || cluster.scope_signature.trim().is_empty() {
-        return Err(DomainError::ValidationFailure { message: "invalid keyword cluster".into() });
+        return Err(DomainError::ValidationFailure {
+            message: "invalid keyword cluster".into(),
+        });
     }
     let updated = sqlx::query(
         r#"
@@ -265,10 +267,15 @@ pub async fn persist_keyword_cluster_in_tx(
     .bind(cluster.cluster_version as i32)
     .bind(&cluster.status)
     .bind(sqlx::types::Json(graph_reason_payload(
-        &cluster.reason_code, &cluster.topic_keys, &cluster.triple_refs,
-        &cluster.support_refs, cluster.graph_confidence,
+        &cluster.reason_code,
+        &cluster.topic_keys,
+        &cluster.triple_refs,
+        &cluster.support_refs,
+        cluster.graph_confidence,
     )))
-    .execute(&mut **tx).await.map_err(crate::sqlx_error::classify_sqlx)?;
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::sqlx_error::classify_sqlx)?;
     if updated.rows_affected() != 1 {
         return Err(DomainError::ValidationFailure {
             message: "keyword cluster identity collision".into(),
@@ -276,19 +283,31 @@ pub async fn persist_keyword_cluster_in_tx(
     }
     Ok(vec![
         seo_graph_projection_event_with_revision(
-            "keyword_cluster", &cluster.cluster_key, &cluster.scope_signature,
-            &format!("{}|{}|{}|{}", cluster.seed_keyword, cluster.dominant_intent,
-                cluster.status, cluster.cluster_version),
+            "keyword_cluster",
+            &cluster.cluster_key,
+            &cluster.scope_signature,
+            &format!(
+                "{}|{}|{}|{}",
+                cluster.seed_keyword,
+                cluster.dominant_intent,
+                cluster.status,
+                cluster.cluster_version
+            ),
         ),
         seo_qdrant_projection_event(
-            run_id, "seo_keyword_clusters_4", "keyword_cluster", &cluster.cluster_key,
+            run_id,
+            "seo_keyword_clusters_4",
+            "keyword_cluster",
+            &cluster.cluster_key,
             &cluster.scope_signature,
-            &format!("{} {} {} {}", cluster.seed_keyword, cluster.dominant_intent,
-                cluster.status, cluster.cluster_key),
+            &format!(
+                "{} {} {} {}",
+                cluster.seed_keyword, cluster.dominant_intent, cluster.status, cluster.cluster_key
+            ),
             HashMap::from([
-                ("seed_keyword".into(),cluster.seed_keyword.clone()),
-                ("dominant_intent".into(),cluster.dominant_intent.clone()),
-                ("status".into(),cluster.status.clone()),
+                ("seed_keyword".into(), cluster.seed_keyword.clone()),
+                ("dominant_intent".into(), cluster.dominant_intent.clone()),
+                ("status".into(), cluster.status.clone()),
             ]),
         ),
     ])

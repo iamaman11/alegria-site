@@ -14,7 +14,9 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{IaBuildOutputV1, LinkPlanOutputV1, OpportunityKeywordClusterV1, PlannedLinkV1, PlannedPageV1};
+use crate::{
+    IaBuildOutputV1, LinkPlanOutputV1, OpportunityKeywordClusterV1, PlannedLinkV1, PlannedPageV1,
+};
 
 pub use crate::{SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
 
@@ -259,11 +261,17 @@ impl OwnerPureOperation for ReconcileSite {
         // Preserve the actual inventory; a missing desired cluster is not
         // authority to delete it. Existing cluster identity cannot be rebound.
         let mut clusters: BTreeMap<_, OpportunityKeywordClusterV1> = input
-            .current.tree.keyword_clusters.iter()
+            .current
+            .tree
+            .keyword_clusters
+            .iter()
             .map(|cluster| (cluster.cluster_key.clone(), cluster.clone()))
             .collect();
         for cluster in &input.tree.keyword_clusters {
-            if clusters.get(&cluster.cluster_key).is_some_and(|old| !old.same_identity(cluster)) {
+            if clusters
+                .get(&cluster.cluster_key)
+                .is_some_and(|old| !old.same_identity(cluster))
+            {
                 return Err(F::InvalidTree);
             }
             clusters.insert(cluster.cluster_key.clone(), cluster.clone());
@@ -425,7 +433,10 @@ fn normalized_snapshot(
         .scope
         .normalized()
         .map_err(|_| SitePlanCommitFailureV1::InvalidChanges)?;
-    snapshot.tree.keyword_clusters.sort_by(|a, b| a.cluster_key.cmp(&b.cluster_key));
+    snapshot
+        .tree
+        .keyword_clusters
+        .sort_by(|a, b| a.cluster_key.cmp(&b.cluster_key));
     snapshot
         .tree
         .page_nodes
