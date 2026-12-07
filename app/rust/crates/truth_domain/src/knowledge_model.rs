@@ -23,9 +23,9 @@ fn key_valid(value: &str) -> bool {
             .as_bytes()
             .first()
             .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn text_valid(value: &str, max_bytes: usize) -> bool {
@@ -62,12 +62,13 @@ pub struct DecimalV1 {
 
 impl DecimalV1 {
     pub fn is_canonical(self) -> bool {
-        self.scale <= MAX_DECIMAL_SCALE
-            && (self.scale == 0 || self.coefficient % 10 != 0)
+        self.scale <= MAX_DECIMAL_SCALE && (self.scale == 0 || self.coefficient % 10 != 0)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct CalendarDateV1 {
     pub year: u16,
@@ -304,7 +305,10 @@ pub fn assess_schema(schema: &KnowledgeSchemaV1, tenant_id: &str) -> SchemaAsses
         &mut issues,
     );
     inspect_keys(
-        schema.predicates.iter().map(|predicate| predicate.key.as_str()),
+        schema
+            .predicates
+            .iter()
+            .map(|predicate| predicate.key.as_str()),
         "predicates",
         true,
         &mut issues,
@@ -342,7 +346,11 @@ pub fn assess_schema(schema: &KnowledgeSchemaV1, tenant_id: &str) -> SchemaAsses
         }
         match &predicate.value_type {
             KnowledgeValueTypeV1::Quantity { unit_key } if !units.contains(unit_key.as_str()) => {
-                schema_issue(&mut issues, Issue::UnknownUnit, format!("{path}.value_type"));
+                schema_issue(
+                    &mut issues,
+                    Issue::UnknownUnit,
+                    format!("{path}.value_type"),
+                );
             }
             KnowledgeValueTypeV1::Entity { entity_type }
                 if !entity_types.contains(entity_type.as_str()) =>
@@ -356,7 +364,10 @@ pub fn assess_schema(schema: &KnowledgeSchemaV1, tenant_id: &str) -> SchemaAsses
             _ => {}
         }
         let allowed = inspect_keys(
-            predicate.applicability_dimensions.iter().map(String::as_str),
+            predicate
+                .applicability_dimensions
+                .iter()
+                .map(String::as_str),
             &format!("{path}.applicability_dimensions"),
             !predicate.global_allowed,
             &mut issues,
@@ -638,10 +649,14 @@ pub fn compare_claims(
     {
         return Comparison::NeedsReview;
     }
-    if let (FactApplicabilityV1::Scoped { dimensions: a }, FactApplicabilityV1::Scoped { dimensions: b }) =
-        (&left.applicability, &right.applicability)
+    if let (
+        FactApplicabilityV1::Scoped { dimensions: a },
+        FactApplicabilityV1::Scoped { dimensions: b },
+    ) = (&left.applicability, &right.applicability)
     {
-        if a.iter().any(|(key, value)| b.get(key).is_some_and(|other| other != value)) {
+        if a.iter()
+            .any(|(key, value)| b.get(key).is_some_and(|other| other != value))
+        {
             return Comparison::DisjointApplicability;
         }
         if a.keys().ne(b.keys()) {
@@ -844,14 +859,30 @@ mod tests {
 
     #[test]
     fn decimal_calendar_and_interval_validation_are_exact() {
-        assert!(DecimalV1 { coefficient: 125, scale: 2 }.is_canonical());
-        assert!(!DecimalV1 { coefficient: 120, scale: 2 }.is_canonical());
-        assert!(!DecimalV1 { coefficient: 1, scale: 10 }.is_canonical());
+        assert!(DecimalV1 {
+            coefficient: 125,
+            scale: 2
+        }
+        .is_canonical());
+        assert!(!DecimalV1 {
+            coefficient: 120,
+            scale: 2
+        }
+        .is_canonical());
+        assert!(!DecimalV1 {
+            coefficient: 1,
+            scale: 10
+        }
+        .is_canonical());
         let date = |year, month, day| CalendarDateV1 { year, month, day };
         assert!(date(2024, 2, 29).is_valid());
         assert!(!date(1900, 2, 29).is_valid());
         assert!(!date(2026, 4, 31).is_valid());
-        assert!(!CalendarIntervalV1 { start: date(2026, 1, 1), end_exclusive: date(2026, 1, 1) }.is_valid());
+        assert!(!CalendarIntervalV1 {
+            start: date(2026, 1, 1),
+            end_exclusive: date(2026, 1, 1)
+        }
+        .is_valid());
     }
 
     #[test]
@@ -859,12 +890,22 @@ mod tests {
         let schema = schema();
         let (mut a, a_section) = claim("a", 1600);
         let (mut b, b_section) = claim("b", 1800);
-        let date = |day| CalendarDateV1 { year: 2026, month: 12, day };
+        let date = |day| CalendarDateV1 {
+            year: 2026,
+            month: 12,
+            day,
+        };
         a.validity = ClaimValidityV1::Interval {
-            interval: CalendarIntervalV1 { start: date(1), end_exclusive: date(7) },
+            interval: CalendarIntervalV1 {
+                start: date(1),
+                end_exclusive: date(7),
+            },
         };
         b.validity = ClaimValidityV1::Interval {
-            interval: CalendarIntervalV1 { start: date(7), end_exclusive: date(9) },
+            interval: CalendarIntervalV1 {
+                start: date(7),
+                end_exclusive: date(9),
+            },
         };
         assert_eq!(
             compare_claims(&schema, &a, &a_section, &b, &b_section, "tenant-a"),
@@ -875,7 +916,12 @@ mod tests {
     #[test]
     fn wire_rejects_unknown_nested_fields_and_untyped_values() {
         assert!(serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"quantity","value":{"coefficient":1,"scale":0,"unknown":true},"unit_key":"mm"}"#).is_err());
-        assert!(serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"integer","value":"1"}"#).is_err());
-        assert!(serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"truth","verified":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"integer","value":"1"}"#).is_err()
+        );
+        assert!(
+            serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"truth","verified":true}"#)
+                .is_err()
+        );
     }
 }
