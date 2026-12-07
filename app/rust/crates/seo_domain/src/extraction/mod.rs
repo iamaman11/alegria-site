@@ -135,25 +135,30 @@ mod tests {
         })
         .mentions
         .is_empty());
-        assert!(editorial_topics::execute(&editorial_topics::EditorialExtractionInput {
-            section_id: "unrelated".into(),
-            raw_text: text.into(),
-        })
-        .topics
-        .is_empty());
-        assert!(operational_entities::execute(&operational_entities::OperationalExtractionInput {
-            section_id: "unrelated".into(),
-            raw_text: text.into(),
-        })
-        .entities
-        .is_empty());
+        assert!(
+            editorial_topics::execute(&editorial_topics::EditorialExtractionInput {
+                section_id: "unrelated".into(),
+                raw_text: text.into(),
+            })
+            .topics
+            .is_empty()
+        );
+        assert!(
+            operational_entities::execute(&operational_entities::OperationalExtractionInput {
+                section_id: "unrelated".into(),
+                raw_text: text.into(),
+            })
+            .entities
+            .is_empty()
+        );
         let topics = editorial_topics::execute(&editorial_topics::EditorialExtractionInput {
             section_id: "furniture".into(),
             raw_text: "How to fix a furniture assembly problem?".into(),
         });
-        assert!(topics.topics.iter().any(|topic| {
-            topic.topic_key_candidate == "user_problem_pain_point"
-        }));
+        assert!(topics
+            .topics
+            .iter()
+            .any(|topic| { topic.topic_key_candidate == "user_problem_pain_point" }));
     }
 
     #[test]
