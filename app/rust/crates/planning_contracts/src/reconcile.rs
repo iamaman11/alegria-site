@@ -114,28 +114,19 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
             return Err(SiteReconcileFailureV1::InvalidTree);
         }
     }
-    let parents: BTreeMap<_, _> = tree
-        .page_nodes
-        .iter()
-        .map(|page| {
-            (
-                page.page_node_key.as_str(),
-                page.parent_page_node_key.as_str(),
-            )
-        })
-        .collect();
-    for mut key in parents.keys().copied() {
-        let mut visited = BTreeSet::new();
-        while !key.is_empty() {
-            if !visited.insert(key) {
-                return Err(SiteReconcileFailureV1::InvalidTree);
-            }
-            key = parents
-                .get(key)
-                .copied()
-                .ok_or(SiteReconcileFailureV1::InvalidTree)?;
-        }
-    }
+    planning_domain::hierarchy::depths(
+        &tree
+            .page_nodes
+            .iter()
+            .map(|page| planning_domain::hierarchy::HierarchyNode {
+                key: &page.page_node_key,
+                scope: &page.scope_signature,
+                parent: &page.parent_page_node_key,
+                root_depth: page.hierarchy_depth,
+            })
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| SiteReconcileFailureV1::InvalidTree)?;
     let mut conflicts = BTreeSet::new();
     for conflict in &tree.cannibalization_conflicts {
         if conflict.scope_signature != scope
