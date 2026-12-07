@@ -906,17 +906,27 @@ pub(crate) fn encode_openai_editorial_request(
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
     let body = serde_json::to_vec(&OpenAiEditorialChatRequest {
-        model, max_completion_tokens, n: 1, stream: false, store: false,
+        model,
+        max_completion_tokens,
+        n: 1,
+        stream: false,
+        store: false,
         service_tier: "default",
-        response_format: OpenAiEditorialResponseFormat { kind: "json_object" },
+        response_format: OpenAiEditorialResponseFormat {
+            kind: "json_object",
+        },
         messages: [
             OpenAiEditorialMessage {
                 role: "system",
                 content: crate::editorial_renderer::EDITORIAL_SYSTEM_INSTRUCTION,
             },
-            OpenAiEditorialMessage { role: "user", content: prompt },
+            OpenAiEditorialMessage {
+                role: "user",
+                content: prompt,
+            },
         ],
-    }).map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
+    })
+    .map_err(|_| EditorialEffectFailureV1::InvalidRequest)?;
     if body.len() > 1_048_576 {
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
