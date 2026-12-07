@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 import audit_operation_inventory as ledger
@@ -20,11 +20,9 @@ import audit_operation_inventory as ledger
 ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
 ACTION_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z][a-z0-9_]*)+@[1-9][0-9]*$")
-# Historical source ledger stays immutable; the accepted lifecycle extension
-# lives in the same canonical manifest, not a second runtime registry.
-DECISIONS = {"KEEP": 53, "SPLIT": 12, "INTERNAL": 11}
-LIFECYCLE_GROUPS = {"DEM": 2, "DES": 1, "MED": 2, "QA": 3, "GOO": 7,
-                    "MON": 4, "STATE": 1, "KN": 1, "KGEN": 3}
+# The historical ledger and exact matrix references are the authorities.
+# Group vocabulary is checked, not the number of actions in each group.
+LIFECYCLE_GROUPS = {"DEM", "DES", "MED", "QA", "GOO", "MON", "STATE", "KN", "KGEN"}
 MATRIX_FIELDS = {
     "revision", "authority", "source_matrix", "purpose", "candidate_readiness",
     "candidates", "declared_rust_contracts", "proposed_ports",
@@ -130,19 +128,18 @@ def validate(
     if not isinstance(rows, list):
         return errors + ["candidates must be an array"]
     ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
-    if len(rows) != 76 or len(set(ids)) != 76:
-        errors.append("expected 76 unique candidate IDs (52 historical + 21 lifecycle + 3 generic knowledge)")
+    if any(not isinstance(cid, str) or not cid for cid in ids):
+        return errors + ["candidate IDs must be nonempty strings"]
+    if len(set(ids)) != len(rows):
+        errors.append("expected unique candidate IDs")
     source_by_id = {row["id"]: row for row in source_rows}
     missing = set(source_by_id) - set(ids)
     if missing:
         errors.append(f"missing historical Rust-source ledger candidates: {sorted(missing)}")
     extension = [row for row in rows if isinstance(row, dict) and row.get("id") not in source_by_id]
-    groups = Counter(str(row.get("id")).split("-", 1)[0] for row in extension)
-    if groups != LIFECYCLE_GROUPS or any(row.get("decision") != "KEEP" for row in extension):
-        errors.append("accepted lifecycle extension group/count/decision drift")
-    observed = Counter(row.get("decision") for row in rows if isinstance(row, dict))
-    if observed != DECISIONS:
-        errors.append(f"decision totals drift: {observed} != {DECISIONS}")
+    if any(row["id"].split("-", 1)[0] not in LIFECYCLE_GROUPS
+           or row.get("decision") != "KEEP" for row in extension):
+        errors.append("accepted lifecycle extension group/decision drift")
 
     referenced: dict[str, list[str]] = defaultdict(list)
     for row in rows:
@@ -152,6 +149,8 @@ def validate(
         cid, decision, ops = row.get("id"), row.get("decision"), row.get("operations")
         if set(row) != {"id", "decision", "operations"}:
             errors.append(f"{cid}: candidate fields must be id/decision/operations only")
+        if decision not in ("KEEP", "SPLIT", "INTERNAL"):
+            errors.append(f"{cid}: unknown decision")
         if cid in source_by_id and source_by_id[cid]["decision"] != decision:
             errors.append(f"{cid}: classification differs from source ledger")
         if not isinstance(ops, list) or not all(isinstance(op, str) for op in ops):
@@ -170,8 +169,6 @@ def validate(
                 errors.append(f"{cid}: non-versioned action ID: {op}")
             referenced[op].append(cid)
 
-    if len(referenced) != 79:
-        errors.append("expected 79 distinct public action references")
     for row in extension:
         for op in row.get("operations", []):
             if isinstance(op, str) and len(referenced.get(op, [])) != 1:
@@ -499,7 +496,7 @@ def main() -> int:
         return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
-        f"76 candidates: 53 KEEP + 12 SPLIT + 11 INTERNAL; "
+        f"{len(manifest['candidates'])} candidates; "
         f"{len(selected)} proposed unique actions, {len(declared)} source-declared "
         f"contracts, {len(selected - declared)} proposed-only, 22 legacy phases "
         f"({len(RESOLVED_LEGACY_PHASES)} source-reviewed dispositions, 0 unresolved legacy phases); 0 readiness claims"

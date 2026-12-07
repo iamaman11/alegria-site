@@ -1161,11 +1161,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 Err(ObservationFailureV1::ReadDenied));
             assert!(postgres_store::scoped_observation::query_knowledge_evidence(&reader_pg,&input,read_run(b"{}")).await.is_err());
         }
-        if is_schema {
-            assert_pg_child_readback(&client,&receipt).await;
-        } else {
-            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
-        }
+        gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
         }
         for bytes in [validation_history,history] {
             fs::write(&files.history,bytes).unwrap();
@@ -1180,6 +1176,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
         }
         if is_schema {
+            gate_a_pg_evidence(&contract.reference,if case=="schema_conflict" {
+                "native_effect_refused_both_replays"
+            } else {
+                "native_schema_sql_readback_and_both_replays"
+            });
             eprintln!("CI_AUTHORED_KNOWLEDGE_SCHEMA_NATIVE=PASS case={case}");
         } else {
             gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");

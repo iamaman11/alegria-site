@@ -28,6 +28,7 @@ PG_EXPORTS = (
     "cms-review",
     "site-plan-commit",
     "site-knowledge-reads",
+    "knowledge-schema",
     "monitoring",
     "raw-source-registration",
     "truth-source",
