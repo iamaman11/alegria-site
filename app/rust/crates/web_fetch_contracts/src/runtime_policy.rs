@@ -160,6 +160,8 @@ pub struct WebFetchTransportResponseV1 {
 pub enum WebResponseKindV1 {
     HtmlDocument,
     BrowserResource,
+    /// Header-only HTTPS GET with the same per-hop authority checks.
+    AvailabilityProbe,
 }
 
 /// Injected by a separately admitted Temporal owner, never by recipe data.
@@ -406,6 +408,14 @@ fn authorize_response(
                 return Err(RuntimeWebFetchError::NotHtmlSuccess);
             }
         }
+        WebResponseKindV1::AvailabilityProbe => {
+            if !(200..=599).contains(&response.status_code)
+                || response.received_bytes != 0
+                || response.decoded_body_bytes != 0
+            {
+                return Err(RuntimeWebFetchError::TransportNotVerified);
+            }
+        }
         WebResponseKindV1::BrowserResource => {
             // Preserve the actual media type. A missing or malformed header
             // cannot be replaced with a guessed executable content type.
@@ -456,6 +466,21 @@ pub fn drive_owner_browser_resource_v1<T: WebFetchOwnerTransportV1>(
         operator,
         transport,
         WebResponseKindV1::BrowserResource,
+    )
+}
+
+/// Use exactly the guarded DNS/TLS/robots/redirect loop, but measure HTTP
+/// status without reading an arbitrary response body.
+pub fn drive_owner_availability_probe_v1<T: WebFetchOwnerTransportV1>(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    transport: &mut T,
+) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+    drive_owner_response(
+        request,
+        operator,
+        transport,
+        WebResponseKindV1::AvailabilityProbe,
     )
 }
 
@@ -565,7 +590,11 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                 redirect_number += 1;
                 target = next;
             }
-            200..=299 => {
+            status
+                if (200..=299).contains(&status)
+                    || (kind == WebResponseKindV1::AvailabilityProbe
+                        && (200..=599).contains(&status)) =>
+            {
                 authorize_response(
                     request,
                     operator,
@@ -600,6 +629,9 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                 return Err(match kind {
                     WebResponseKindV1::HtmlDocument => RuntimeWebFetchError::NotHtmlSuccess,
                     WebResponseKindV1::BrowserResource => RuntimeWebFetchError::NotResourceSuccess,
+                    WebResponseKindV1::AvailabilityProbe => {
+                        RuntimeWebFetchError::TransportNotVerified
+                    }
                 });
             }
         }
@@ -1017,6 +1049,31 @@ mod tests {
             redirect_location: None,
             content_hash: Some("e".repeat(64)),
         }
+    }
+
+    #[test]
+    fn availability_probe_retains_non_success_status_with_same_redirect_policy() {
+        let mut redirect = redirect_response();
+        redirect.received_bytes = 0;
+        let mut response = final_response();
+        response.status_code = 503;
+        response.content_type.clear();
+        response.received_bytes = 0;
+        response.decoded_body_bytes = 0;
+        let mut transport = MockOwnerTransport::new(vec![redirect, response]);
+        let result =
+            drive_owner_availability_probe_v1(&request(), &operator(), &mut transport).unwrap();
+        assert_eq!(result.status_code, 503);
+        assert_eq!(result.validated_redirects, 1);
+        assert_eq!(transport.robots.len(), 2);
+        assert_eq!(result.decoded_body_bytes, 0);
+        let mut denied = MockOwnerTransport::new(vec![redirect_response()]);
+        denied.robots_denied_host = Some("www.example.com".into());
+        assert_eq!(
+            drive_owner_availability_probe_v1(&request(), &operator(), &mut denied),
+            Err(RuntimeWebFetchError::RobotsNotAllowed),
+        );
+        assert!(denied.fetched.is_empty());
     }
 
     #[test]

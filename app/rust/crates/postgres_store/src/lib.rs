@@ -4,6 +4,7 @@
 //! Reconciliation mutates *PostgreSQL outbox state*, not the target projections.
 //! Other SQLx adapters can migrate into this owner as their dependencies allow.
 
+pub mod monitoring_observations;
 pub mod planning_navigation;
 pub mod planning_projection;
 pub mod planning_write;

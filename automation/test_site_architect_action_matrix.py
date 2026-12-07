@@ -297,8 +297,12 @@ class ActionMatrixTests(unittest.TestCase):
 
     def test_lifecycle_missing_port_and_duplicate_action_fail_closed(self) -> None:
         manifest = copy.deepcopy(self.original)
-        operation = next(iter(manifest["proposed_ports"]))
-        manifest["proposed_ports"][operation]["outputs"]["output"]["revision"] = 0
+        operation = "monitoring.observations.query@1"
+        manifest["declared_rust_contracts"].pop(operation)
+        manifest["proposed_ports"][operation] = {
+            "inputs": {"input": {"id": "monitoring.observations.query_request", "revision": 1}},
+            "outputs": {"output": {"id": "monitoring.observations.page", "revision": 0}},
+        }
         self.assertIn("invalid proposed outputs schema", " ".join(self.check(manifest)))
         manifest = copy.deepcopy(self.original)
         manifest["candidates"][-1]["operations"] = manifest["candidates"][-2]["operations"]

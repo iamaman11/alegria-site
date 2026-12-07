@@ -3,6 +3,7 @@
 //! Protobuf conversions retain the existing transport identities exactly.
 pub mod global_reconcile;
 pub mod link_wire;
+pub mod monitoring;
 pub mod operation_owner_schema_json;
 pub mod reconcile;
 pub mod scope;

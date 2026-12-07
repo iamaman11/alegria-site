@@ -7,6 +7,10 @@
 async fn pg_v3_cms_native_independent_review_and_selection() {
     use google_contracts::{candidate_contracts as google_contracts, candidate_schemas as google_schemas};
     use google_contracts::wire::GoogleCommand;
+    use planning_contracts::monitoring::{
+        PersistMonitoringObservationsV1, QueryMonitoringObservationsV1,
+        MonitoringPersistReceiptV1, MonitoringObservationPageV1,
+    };
     use editorial_core::cms_review_contracts::{
         CheckCmsReviewDecision, CmsApprovedRevisionV1, CmsCheckedDecisionV1,
         CmsDecisionCheckInputV1, CmsDecisionReceiptV1, CmsReviewRequestV1,
@@ -111,6 +115,21 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         routes.register(contract.clone(),route).unwrap();
     }
     combined["entries"].as_array_mut().unwrap().extend(google_entries.iter().cloned());
+    let monitoring_export=Command::new(&worker_bin).arg("--export-monitoring-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(monitoring_export.status.success());
+    let monitoring_document:serde_json::Value=serde_json::from_slice(&monitoring_export.stdout).unwrap();
+    let monitoring_entries=monitoring_document["entries"].as_array().unwrap();
+    assert_eq!(monitoring_entries.len(),2);
+    for contract in [PersistMonitoringObservationsV1::contract(),QueryMonitoringObservationsV1::contract()] {
+        let entry=monitoring_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
+        assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract,route).unwrap();
+    }
+    combined["entries"].as_array_mut().unwrap().extend(monitoring_entries.iter().cloned());
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -147,6 +166,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
         include_str!("../../../../../db/migrations/20261206_0007_browser_live_egress_authority.sql"),
         include_str!("../../../../../db/migrations/20261207_0001_google_owner_admission.sql"),
+        include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
+        include_str!("../../../../../db/migrations/20261207_0003_monitoring_observations.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -176,7 +197,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let reserver = "cms_reserver";
     let publishing_writer = "publishing_writer";
     let google_writer = "google_writer";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer] {
+    let monitoring_writer="monitoring_writer";
+    let monitoring_reader="monitoring_reader";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, monitoring_writer, monitoring_reader] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -208,7 +231,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
              pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publishing_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_google_owner_authority_v1(uuid,text,bytea,text,bytea),
              pipeline.begin_google_owner_v1(uuid,text,text,text,bytea,text,bytea,jsonb),
-             pipeline.confirm_google_owner_v1(uuid,text,uuid,bytea) TO {google_writer};"
+             pipeline.confirm_google_owner_v1(uuid,text,uuid,bytea) TO {google_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v1(uuid,text,bytea,bytea,text) TO {monitoring_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v1(uuid,text,bytea,bytea,text) TO {monitoring_reader};"
     ))).execute(&pg.pool).await.unwrap();
     let pool_for = |role: &str| {
         sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
@@ -303,11 +328,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "postgres://postgres:postgres_password@",
         &format!("postgres://{writer}:{password}@"),1,
     );
-    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf,publishing_dsn:PathBuf,release_root:PathBuf}
+    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf,publishing_dsn:PathBuf,monitoring_writer_dsn:PathBuf,monitoring_reader_dsn:PathBuf,release_root:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.source,&self.history,&self.publishing_dsn] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.source,&self.history,&self.publishing_dsn,&self.monitoring_writer_dsn,&self.monitoring_reader_dsn] { let _=fs::remove_file(path); }
             let _=fs::remove_dir_all(&self.release_root);
         }
     }
@@ -317,6 +342,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         source:env::temp_dir().join(format!("ci-cms-review-{marker}.json")),
         history:env::temp_dir().join(format!("ci-cms-review-{marker}.history")),
         publishing_dsn:env::var_os("HOME").map(PathBuf::from).unwrap().join(format!(".ci-publishing-{marker}.dsn")),
+        monitoring_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-write-{marker}.dsn")),
+        monitoring_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-read-{marker}.dsn")),
         release_root:env::temp_dir().join(format!("ci-publishing-{marker}")),
     };
     fs::create_dir(&files.release_root).unwrap();
@@ -331,6 +358,12 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     );
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.publishing_dsn).unwrap().write_all(publishing_url.as_bytes()).unwrap();
+    for (role,file) in [(monitoring_writer,&files.monitoring_writer_dsn),(monitoring_reader,&files.monitoring_reader_dsn)] {
+        let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
+            &format!("postgres://{role}:{password}@"),1);
+        fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+            .open(file).unwrap().write_all(url.as_bytes()).unwrap();
+    }
     let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
     let temporal=TemporalHarness::start().await.unwrap();
     let _parent=ChildGuard {child:Command::new(&parent_bin)
@@ -344,6 +377,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("ALEGRIA_ENABLE_PG_EFFECT_V3","true").env("ALEGRIA_ENABLE_PG_OWNER_V1","true")
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_CMS_REVIEW_DATABASE_URL_FILE",&files.dsn)
+        .env("PG_MONITORING_WRITER_DATABASE_URL_FILE",&files.monitoring_writer_dsn)
+        .env("PG_MONITORING_READER_DATABASE_URL_FILE",&files.monitoring_reader_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -450,7 +485,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     ];
     for case in (0..9).chain(std::iter::once(16)).chain(9..16).chain(17..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..35) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..42) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -469,11 +504,38 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
             assert_eq!(policy.rows_affected(),1);
         }
-        let granted = !matches!(case,7|11|13|15|19|21);
-        let succeeds = case<6 || matches!(case,17|18|20|24|25|26);
-        let google=case>=28;
+        let granted = !matches!(case,7|11|13|15|19|21|39|41);
+        let succeeds = case<6 || matches!(case,17|18|20|24|25|26|35|36|37|38);
+        let google=(28..=34).contains(&case);
+        let monitoring=case>=35;
         let admitted_limits=if google {&google_limits} else {&limits};
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            35|36|39|40=>{
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.test/","segment":"all","metric":"search_console_position"},
+                    "measurements": if case==39 {
+                        serde_json::json!([{"sample":{"observed_at_utc_seconds":130,"value":6.0},"declared_source_reference":null}])
+                    } else if case==40 {
+                        serde_json::json!([{"sample":{"observed_at_utc_seconds":110,"value":9.0},"declared_source_reference":null}])
+                    } else {
+                        serde_json::json!([
+                            {"sample":{"observed_at_utc_seconds":110,"value":3.0},"declared_source_reference":null},
+                            {"sample":{"observed_at_utc_seconds":120,"value":4.0},"declared_source_reference":null}
+                        ])
+                    }
+                });
+                (PersistMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
+            37|38|41=>{
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.test/","segment":"all","metric":"search_console_position"},
+                    "start_utc_seconds":100,"end_utc_seconds":200,
+                    "page":{"limit":1,"after_utc_seconds":if case==38 {Some(110)} else {None}}
+                });
+                (QueryMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
             28..=34=>{
                 let (operation,resource,input)=&google_cases[case-28];
                 let contract=google_contract_list.iter().find(|c|c.reference.id.as_str()==*operation).unwrap().clone();
@@ -750,7 +812,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             "execute_google_owner_v1".to_string()
         } else if publishing {
             "execute_publishing_owner_v1".to_string()
-        } else { "execute_cms_review_owner_v1".to_string() }]);
+        } else if monitoring { "execute_monitoring_owner_v1".to_string() }
+        else { "execute_cms_review_owner_v1".to_string() }]);
         if case==16 {
             // Valid immutable admission, authentic grant and unchanged CMS
             // revision: the terminal failure must be the transport preflight,
@@ -782,8 +845,12 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0),"missing credentials cannot reserve or send");
         }
+        if case==40 {
+            assert!(result.is_err());
+            assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
+        }
         let mut replay_histories=vec![history];
-        if succeeds || publishing || google {
+        if succeeds || publishing || google || monitoring {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
             replay_histories.insert(0,validation_history);
         }
@@ -795,6 +862,21 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                35|36=>{
+                    let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.newly_inserted,if case==35 {2} else {0});
+                    assert_eq!(value.observations.len(),2);
+                    let stored:serde_json::Value=sqlx::query_scalar(
+                        "SELECT receipt FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
+                        .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(stored,serde_json::to_value(&value).unwrap());
+                },
+                37|38=>{
+                    let value:MonitoringObservationPageV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.observations.len(),1);
+                    assert_eq!(value.observations[0].measurement.sample.observed_at_utc_seconds,if case==37 {110} else {120});
+                    assert_eq!(value.next_after_utc_seconds,if case==37 {Some(110)} else {None});
+                },
                 0=>{
                     let value:CmsReviewRequestV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.candidate.revision_hash,candidate_hash);
@@ -992,6 +1074,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .env_remove("PG_CMS_REVIEW_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
             .env_remove("PUBLISHING_AUTHORITY_DATABASE_URL_FILE").env_remove("DATABASE_URL")
             .env_remove("GOOGLE_OWNER_DATABASE_URL")
+            .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE")
+            .env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
             .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
         assert!(replay.status.success(),"native SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains(if google {
@@ -1003,8 +1087,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if google {
             eprintln!("CI_TEMPORAL_GOOGLE_ADMITTED_NO_CREDENTIAL_NO_SEND_BOTH_REPLAYS=PASS operation={}",contract.reference.id.as_str());
         }
-        if succeeds || publishing || google {
+        if succeeds || publishing || google || monitoring {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+        }
+        if succeeds && matches!(case,35|36) {
+            gate_a_pg_evidence(&contract.reference,"sql_receipt_readback_and_execution_replay");
         }
         if succeeds && publishing {
             gate_a_pg_evidence(&contract.reference,"sql_receipt_readback_and_execution_replay");
@@ -1030,6 +1117,17 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             "native_effect_refused_execution_replay"
         });
     }
+    let monitoring_counts:(i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
+            (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(monitoring_counts,(2,2));
+    for role in [monitoring_writer,monitoring_reader] {
+        assert!(sqlx::query("SELECT * FROM monitoring.series_observations_v1").fetch_all(&pool_for(role)).await.is_err());
+        assert!(sqlx::query("DELETE FROM monitoring.series_observations_v1").execute(&pool_for(role)).await.is_err());
+    }
+    assert!(sqlx::query("UPDATE monitoring.series_observations_v1 SET stored_at_utc_seconds=1").execute(&pg.pool).await.is_err());
+    eprintln!("CI_TEMPORAL_MONITORING_ATOMIC_WRITE_SCOPED_QUERY_CONFLICT_BOTH_REPLAYS=PASS");
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM pipeline.cms_review_receipts_v1),
             (SELECT count(*) FROM site.cms_approval_decisions),
