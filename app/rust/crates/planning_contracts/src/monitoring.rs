@@ -429,7 +429,9 @@ mod tests {
         let mut input = request();
         for timestamp in [-1, 0] {
             input.measurements[0].sample.observed_at_utc_seconds = timestamp;
-            assert!(!input.measurements[0].sample.valid_for(input.identity.metric));
+            assert!(!input.measurements[0]
+                .sample
+                .valid_for(input.identity.metric));
             assert!(input.validate("tenant").is_err());
             assert!(!valid_observation_window(timestamp, 200));
         }
