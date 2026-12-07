@@ -71,6 +71,13 @@ pub fn execute(
     input: &OpportunityBuildInputPayload,
 ) -> Result<OpportunityBuildOutputPayload, DomainError> {
     let fallback_scope = scope_signature(input.scope.as_ref())?;
+    Ok(execute_scoped(input, fallback_scope))
+}
+
+pub(crate) fn execute_scoped(
+    input: &OpportunityBuildInputPayload,
+    fallback_scope: String,
+) -> OpportunityBuildOutputPayload {
     let graph_context = input.graph_context.as_ref();
     let mut keyword_clusters = Vec::new();
     let mut content_gaps = Vec::new();
@@ -288,10 +295,10 @@ pub fn execute(
         }
     }
 
-    Ok(OpportunityBuildOutputPayload {
+    OpportunityBuildOutputPayload {
         keyword_clusters: by_keyword.into_values().collect(),
         content_gaps,
-    })
+    }
 }
 
 #[cfg(test)]
