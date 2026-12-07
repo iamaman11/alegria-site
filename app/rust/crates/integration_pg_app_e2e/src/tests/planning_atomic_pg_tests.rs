@@ -1072,7 +1072,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     let issuer_pg = pool_for(issuer);
     let start_pg = pool_for(reserver);
 
-    let scope = PlanningScopeV1 {
+    let scope = PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
         market: "planning-site".into(),
         locale: "ru-RU".into(),
         country_code: "ES".into(),
@@ -1080,8 +1080,9 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         applicant_profile: "standard".into(),
         raw_scope_tuple: None,
         scope_signature: None,
-    };
+    });
     let signature = seo_steps::seo_step_support::scope_signature(Some(&(&scope).into())).unwrap();
+    let PlanningScopeV1::Visa(visa) = &scope else { unreachable!() };
     sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES ($1,'ES','tourist','BY')")
         .bind(context).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES ($1,$2)")
@@ -1089,8 +1090,8 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     sqlx::query(
         "INSERT INTO site.site_scopes(scope_signature,market,locale,country_code,visa_type,applicant_profile,context_key)
          VALUES($1,$2,$3,$4,$5,$6,$7)"
-    ).bind(&signature).bind(&scope.market).bind(&scope.locale)
-        .bind(&scope.country_code).bind(&scope.visa_type).bind(&scope.applicant_profile)
+    ).bind(&signature).bind(&visa.market).bind(&visa.locale)
+        .bind(&visa.country_code).bind(&visa.visa_type).bind(&visa.applicant_profile)
         .bind(context).execute(&pg.pool).await.unwrap();
     let limits = serde_json::to_string(&operation_protocol::OneStepResourceLimitsV1 {
         max_admitted_source_bytes: 524288,
