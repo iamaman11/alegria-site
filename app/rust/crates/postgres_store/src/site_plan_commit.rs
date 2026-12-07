@@ -4,7 +4,7 @@ use primitives::errors::DomainError;
 use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
 
-use crate::planning_navigation::persist_global_navigation_from_active_pages_in_tx;
+use crate::planning_navigation::persist_scope_navigation_from_active_pages_in_tx;
 use crate::planning_write::{
     persist_ia_build_output_in_tx, persist_link_recommend_output_in_tx,
     retire_opaque_unpublished_plans_in_tx,
@@ -262,10 +262,6 @@ pub async fn commit_site_plan_typed(
         .normalized()
         .map_err(|_| Failure::InvalidChanges)?;
     let signature = scope.signature().map_err(|_| Failure::InvalidChanges)?;
-    let (market, locale) = match &scope {
-        planning_contracts::PlanningScopeV1::Visa(value) => (&value.market, &value.locale),
-        planning_contracts::PlanningScopeV1::Topic(value) => (&value.market, &value.locale),
-    };
     // Reject a forged pure change set before taking database write locks.
     prepare_site_plan_write(&changes, &changes.source.current)?;
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
@@ -394,9 +390,8 @@ pub async fn commit_site_plan_typed(
     if retired_count as usize != prepared.retired_page_keys.len() {
         return Err(contract_violation("site plan retirement result mismatch").into());
     }
-    // The existing market/locale-wide navigation owner runs in this same
-    // transaction only after the SQL capability has checked its whole scope.
-    persist_global_navigation_from_active_pages_in_tx(&mut tx, market, locale).await?;
+    // The same admitted scope owns its menu and retirement projection.
+    persist_scope_navigation_from_active_pages_in_tx(&mut tx, &signature).await?;
     let pages = i32::try_from(prepared.ia.page_nodes.len())
         .map_err(|_| contract_violation("site plan page count overflow"))?;
     let links = i32::try_from(prepared.links.link_recommendations.len())

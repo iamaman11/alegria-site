@@ -221,8 +221,9 @@ where
         WHERE t.status = 'active' AND i.status = 'active'
           AND i.item_type = 'page' AND i.page_node_key = ANY($1)
           AND i.scope_signature = p.scope_signature
+          AND t.scope_signature=s.scope_signature
           AND t.market = s.market AND t.locale = s.locale
-          AND (i.silo_group_key IS NULL OR g.status = 'active')
+          AND (i.silo_group_key IS NULL OR (g.status = 'active' AND g.scope_signature=s.scope_signature))
         ORDER BY t.market, t.locale, t.navigation_tree_key,
                  COALESCE(g.sort_order, 1000), i.sort_order,
                  i.hierarchy_depth, i.url_path, i.navigation_item_key
@@ -306,7 +307,7 @@ pub async fn candidate_navigation_fingerprint_in_tx(
         r#"
         SELECT t.navigation_tree_key
         FROM site.navigation_trees t
-        JOIN site.site_scopes s ON s.market = t.market AND s.locale = t.locale
+        JOIN site.site_scopes s ON s.scope_signature=t.scope_signature
         WHERE s.scope_signature = $1 AND t.status = 'active'
         ORDER BY t.navigation_tree_key
         FOR SHARE OF t
@@ -347,12 +348,12 @@ pub async fn published_navigation_fingerprint_in_tx(
     scope_signature: &str,
 ) -> Result<String, DomainError> {
     // The public release contains one CMS scope. Lock only the corresponding
-    // market/locale tree, shared with the writer's first UPSERT.
+    // exact scope tree, shared with the writer's first UPSERT.
     sqlx::query(
         r#"
         SELECT t.navigation_tree_key
         FROM site.navigation_trees t
-        JOIN site.site_scopes s ON s.market=t.market AND s.locale=t.locale
+        JOIN site.site_scopes s ON s.scope_signature=t.scope_signature
         WHERE s.scope_signature=$1 AND t.status='active'
         ORDER BY t.navigation_tree_key FOR SHARE OF t
         "#,

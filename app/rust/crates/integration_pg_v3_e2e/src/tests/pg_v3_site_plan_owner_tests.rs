@@ -310,6 +310,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     .execute(&pg.pool)
     .await
     .unwrap();
+    for migration in [
+        include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
+        include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
     let topic_scope = PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
         market: "furniture".into(),
         locale: "en-gb".into(),

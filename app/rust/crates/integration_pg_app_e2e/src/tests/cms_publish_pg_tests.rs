@@ -304,7 +304,7 @@ async fn cms_revision_publish_keeps_verified_links_structured_without_duplicate_
         .execute(pool)
         .await
         .unwrap();
-    sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, "global", "ru")
+    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     let static_dir = std::env::temp_dir().join(format!("cms-approved-static-{marker}"));

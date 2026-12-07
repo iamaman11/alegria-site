@@ -34,7 +34,7 @@ async fn cms_revision_cross_scope_published_link_is_not_a_release_page() {
             &source_path, &source_revision, "approved",
         ),
         (
-            &target_scope, "cross-b", "en", &target_page,
+            &target_scope, "cross-a", "ru", &target_page,
             &target_path, &target_revision, "published",
         ),
     ] {
@@ -124,7 +124,7 @@ async fn cms_revision_cross_scope_published_link_is_not_a_release_page() {
         .execute(pool)
         .await
         .unwrap();
-        sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, market, locale)
+        sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, scope)
             .await
             .unwrap();
     }

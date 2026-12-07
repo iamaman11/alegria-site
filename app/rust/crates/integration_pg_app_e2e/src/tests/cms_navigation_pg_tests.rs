@@ -123,7 +123,7 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
             .bind(&revision).execute(pool).await.unwrap();
         original_revisions.push(revision);
     }
-    sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, &market, "ru")
+    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
 
@@ -227,7 +227,7 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
         .listen(sqlx_seo_adapter::NAVIGATION_NOTIFY_CHANNEL)
         .await
         .unwrap();
-    sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, &market, "ru")
+    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     assert!(
@@ -280,7 +280,7 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
         .await
         .unwrap();
     let changed =
-        sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, &market, "ru")
+        sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
             .await
             .unwrap();
     let event = tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv())
@@ -357,7 +357,7 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
     assert_eq!(*delivery.deploys.lock().unwrap(), count_after_change);
     let release_before_failure = std::fs::read_link(&live).unwrap();
 
-    sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, &market, "ru")
+    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     assert!(
@@ -378,7 +378,7 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
         .execute(pool)
         .await
         .unwrap();
-    sqlx_seo_adapter::persist_global_navigation_from_active_pages(pool, &market, "ru")
+    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(20), async {

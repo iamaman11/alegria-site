@@ -122,7 +122,7 @@ async fn planning_atomic_link_recommend_outbox_failure_rolls_back_then_retries()
 #[tokio::test]
 #[serial]
 async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() {
-    use infrastructure::adapters::sqlx_seo_adapter::persist_global_navigation_from_active_pages;
+    use infrastructure::adapters::sqlx_seo_adapter::persist_scope_navigation_from_active_pages;
 
     let pg = PostgresHarness::start().await.unwrap();
     let pool = &pg.pool;
@@ -164,7 +164,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
         .await
         .unwrap();
 
-    let baseline = persist_global_navigation_from_active_pages(pool, &market, locale)
+    let baseline = persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     assert!(!baseline.navigation_tree_key.is_empty());
@@ -199,7 +199,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
     .execute(pool)
     .await
     .unwrap();
-    assert!(persist_global_navigation_from_active_pages(pool, &market, locale)
+    assert!(persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .is_err());
     let old_scope_count: i32 = sqlx::query_scalar(
@@ -232,7 +232,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
     .execute(pool)
     .await
     .unwrap();
-    let updated = persist_global_navigation_from_active_pages(pool, &market, locale)
+    let updated = persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     assert_eq!(updated.navigation_tree_key, baseline.navigation_tree_key);
@@ -254,7 +254,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
 
     // Replaying the same snapshot is stable; no phantom rebuild plan is
     // queued because actual dispatch uses monitoring.seo_rebuild_backlog.
-    persist_global_navigation_from_active_pages(pool, &market, locale)
+    persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     let (stable_items, phantom_plans): (i64, i64) = sqlx::query_as(
@@ -278,7 +278,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
     .execute(pool)
     .await
     .unwrap();
-    let emptied = persist_global_navigation_from_active_pages(pool, &market, locale)
+    let emptied = persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     assert_eq!(emptied.page_item_count, 0);
@@ -298,7 +298,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
     .await
     .unwrap();
     assert_eq!((empty_scope_pages, empty_scope_status.as_str()), (0, "deprecated"));
-    persist_global_navigation_from_active_pages(pool, &market, locale)
+    persist_scope_navigation_from_active_pages(pool, &scope)
         .await
         .unwrap();
     let phantom_empty: i64 = sqlx::query_scalar(
@@ -317,7 +317,7 @@ async fn planning_atomic_navigation_late_item_failure_preserves_previous_tree() 
 #[tokio::test]
 #[serial]
 async fn planning_atomic_navigation_two_markets_are_isolated_and_retire_independently() {
-    use infrastructure::adapters::sqlx_seo_adapter::persist_global_navigation_from_active_pages;
+    use infrastructure::adapters::sqlx_seo_adapter::persist_scope_navigation_from_active_pages;
 
     let pg = PostgresHarness::start().await.unwrap();
     let pool = &pg.pool;
@@ -340,8 +340,8 @@ async fn planning_atomic_navigation_two_markets_are_isolated_and_retire_independ
         ),
         (
             format!("nav-market-b-scope-{marker}"),
-            format!("nav-market-b-{marker}"),
-            "en-US",
+            format!("nav-market-a-{marker}"),
+            "ru-RU",
             format!("nav-market-b-page-{marker}"),
         ),
     ];
@@ -370,17 +370,15 @@ async fn planning_atomic_navigation_two_markets_are_isolated_and_retire_independ
         .await
         .unwrap();
     }
-    let a = persist_global_navigation_from_active_pages(
+    let a = persist_scope_navigation_from_active_pages(
         pool,
-        &scopes[0].1,
-        scopes[0].2,
+        &scopes[0].0,
     )
     .await
     .unwrap();
-    let b = persist_global_navigation_from_active_pages(
+    let b = persist_scope_navigation_from_active_pages(
         pool,
-        &scopes[1].1,
-        scopes[1].2,
+        &scopes[1].0,
     )
     .await
     .unwrap();
@@ -403,17 +401,16 @@ async fn planning_atomic_navigation_two_markets_are_isolated_and_retire_independ
         .unwrap();
         assert_eq!((correct, bleed), (1, 0));
     }
-    // A market-B-only retirement must not change the market-A menu, scope
+    // A scope-B-only retirement in the SAME market/locale cannot change scope A's menu, scope
     // status or rebuild revision.
     sqlx::query("UPDATE site.page_nodes SET lifecycle_state='deprecated' WHERE page_node_key=$1")
         .bind(&scopes[1].3)
         .execute(pool)
         .await
         .unwrap();
-    let b_empty = persist_global_navigation_from_active_pages(
+    let b_empty = persist_scope_navigation_from_active_pages(
         pool,
-        &scopes[1].1,
-        scopes[1].2,
+        &scopes[1].0,
     )
     .await
     .unwrap();
@@ -1006,6 +1003,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         include_str!("../../../../../db/migrations/20261207_0004_subject_context_ownership.sql"),
         include_str!("../../../../../db/migrations/20261207_0005_site_scope_subject_identity.sql"),
         include_str!("../../../../../db/migrations/20261207_0006_keyword_cluster_identity.sql"),
+        include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
