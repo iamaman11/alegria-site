@@ -41,9 +41,32 @@ fn ambiguous_section(raw: &str) -> bool {
     raw.chars()
         .any(|ch| matches!(ch, '?' | '"' | '«' | '»' | '“' | '”'))
         || [
-            "not", "no", "never", "if", "unless", "except", "or", "optional",
-            "may", "might", "не", "нет", "без", "если", "кроме", "либо", "или",
-            "вместо", "необязательно", "можно", "только", "for", "when", "only", "для", "при условии",
+            "not",
+            "no",
+            "never",
+            "if",
+            "unless",
+            "except",
+            "or",
+            "optional",
+            "may",
+            "might",
+            "не",
+            "нет",
+            "без",
+            "если",
+            "кроме",
+            "либо",
+            "или",
+            "вместо",
+            "необязательно",
+            "можно",
+            "только",
+            "for",
+            "when",
+            "only",
+            "для",
+            "при условии",
         ]
         .iter()
         .any(|marker| text.has(marker))
@@ -164,7 +187,9 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
         })
     };
     let has_clause = |labels: &[&str]| {
-        clauses.iter().any(|clause| labels.contains(&clause.as_str()))
+        clauses
+            .iter()
+            .any(|clause| labels.contains(&clause.as_str()))
     };
     if has_concept(&["паспорт", "passport"])
         && has_clause(&[
@@ -210,7 +235,9 @@ mod tests {
     fn builds_fee_timeline_and_document_rules_from_mentions() {
         let output = execute(&ProceduralExtractionInput {
             section_id: "section-1".to_string(),
-            raw_text: "Mandatory visa fee is 80 EUR. Processing time is 15 days. Паспорт обязателен.".to_string(),
+            raw_text:
+                "Mandatory visa fee is 80 EUR. Processing time is 15 days. Паспорт обязателен."
+                    .to_string(),
             mentions: vec![
                 EntityMention {
                     raw_text: "80 EUR".to_string(),
@@ -288,7 +315,10 @@ mod tests {
         let mut input = ProceduralExtractionInput {
             section_id: "section".into(),
             raw_text: "Mandatory visa fee is 80 EUR. Mandatory visa fee is 120 EUR.".into(),
-            mentions: vec![mention("80 EUR", "fee", true), mention("120 EUR", "fee", true)],
+            mentions: vec![
+                mention("80 EUR", "fee", true),
+                mention("120 EUR", "fee", true),
+            ],
         };
         assert!(execute(&input).rules.is_empty());
         let _ = input.mentions.pop();
