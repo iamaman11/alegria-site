@@ -4,11 +4,11 @@
 //! journals or permission to fetch remote pages. They expose exact typed
 //! inputs and outputs for a future acquisition-owner one-step adapter.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, ContractCatalog, IdempotencyPolicy, Operation, OperationContract, OperationId,
+    ArtifactSchema, ContractCatalog, Operation, OperationContract, OperationId,
     OperationOwnerId, OperationRef, PlanError, PortId,
 };
 use serde::{Deserialize, Serialize};
@@ -76,18 +76,15 @@ fn artifact_v1(id: &str) -> ArtifactSchema {
 }
 
 fn pure_contract(id: &str, input_type: &str, output: ArtifactSchema) -> OperationContract {
-    OperationContract {
-        reference: OperationRef {
+    OperationContract::pure_single_port(
+        OperationRef {
             id: OperationId::from(id),
             revision: 1,
         },
-        owner: OperationOwnerId::from("acquisition"),
-        inputs: BTreeMap::from([(PortId::from("input"), artifact_v1(input_type))]),
-        outputs: BTreeMap::from([(PortId::from("output"), output)]),
-        invalidates: BTreeSet::new(),
-        effects: BTreeSet::new(),
-        idempotency: IdempotencyPolicy::Pure,
-    }
+        OperationOwnerId::from("acquisition"),
+        artifact_v1(input_type),
+        output,
+    )
 }
 
 /// ACQ-01: one explicit page classification, independent of source download.
