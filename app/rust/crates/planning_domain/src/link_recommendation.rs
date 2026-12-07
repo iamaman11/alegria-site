@@ -34,17 +34,23 @@ pub struct RecommendedLink {
     pub graph_confidence: f64,
 }
 
-fn link_kind(
-    source_page_type: &str,
-    target_page_type: &str,
-) -> (&'static str, &'static str, bool, f64) {
-    match (source_page_type, target_page_type) {
-        ("country_hub_page", "hub_page") => ("country_visa_hub", "hub_contextual", true, 0.98),
-        ("hub_page", "country_hub_page") => ("visa_country_hub", "child_contextual", true, 0.97),
-        ("hub_page", other) if other != "hub_page" => ("hub_child", "hub_contextual", true, 0.96),
-        (other, "hub_page") if other != "hub_page" => ("child_hub", "child_contextual", true, 0.94),
-        ("overview_page", "detail_page") => ("overview_detail", "journey_next_step", true, 0.9),
-        ("faq_page", _) | ("checklist_page", _) => ("source_owner", "faq_source_owner", true, 0.88),
+fn link_kind(source: &LinkPage, target: &LinkPage) -> (&'static str, &'static str, bool, f64) {
+    // A type label does not prove a hierarchical or evidentiary relation.
+    // Only the explicit parent edge establishes a mandatory structural link.
+    let parent_to_child = target.parent_key == source.key;
+    let child_to_parent = source.parent_key == target.key;
+    match (source.page_type.as_str(), target.page_type.as_str()) {
+        ("country_hub_page", "hub_page") if parent_to_child => {
+            ("country_visa_hub", "hub_contextual", true, 0.98)
+        }
+        ("hub_page", "country_hub_page") if child_to_parent => {
+            ("visa_country_hub", "child_contextual", true, 0.97)
+        }
+        ("overview_page", "detail_page") if parent_to_child => {
+            ("overview_detail", "journey_next_step", true, 0.9)
+        }
+        _ if parent_to_child => ("hub_child", "hub_contextual", true, 0.96),
+        _ if child_to_parent => ("child_hub", "child_contextual", true, 0.94),
         _ => ("contextual", "descriptive", false, 0.62),
     }
 }
@@ -105,7 +111,7 @@ fn recommendation_for_pair(
         return None;
     }
     let (role, anchor_strategy, required, base_score) =
-        link_kind(&source.page_type, &target.page_type);
+        link_kind(source, target);
     let semantic = semantic_adjacency(&source.url_path, &target.url_path);
     let journey_bonus = if source.parent_key == target.key || target.parent_key == source.key {
         0.08
@@ -127,8 +133,10 @@ fn recommendation_for_pair(
         .unwrap_or(&[]);
     let shared_topics = source_topics
         .iter()
-        .filter(|topic| target_topics.contains(topic))
+        .filter(|topic| !topic.trim().is_empty() && target_topics.contains(topic))
         .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>();
     let graph_bonus = if shared_topics.is_empty() { 0.0 } else { 0.08 };
     let score = clamp_score(
@@ -175,7 +183,7 @@ pub fn recommend_required_links(
         for target in pages {
             if source.scope != target.scope
                 || source.key == target.key
-                || !link_kind(&source.page_type, &target.page_type).2
+                || !link_kind(source, target).2
             {
                 continue;
             }
@@ -281,8 +289,10 @@ mod tests {
         hub.page_type = "hub_page".into();
         let mut other_scope = page("other", "other-cluster");
         other_scope.scope = "other_scope".into();
+        let mut detail = page("detail", "detail");
+        detail.parent_key = hub.key.clone();
         let result = recommend_links(
-            &[hub.clone(), page("detail", "detail"), other_scope],
+            &[hub.clone(), detail, other_scope],
             &BTreeMap::new(),
             1,
         );
@@ -328,10 +338,30 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_hubs_and_faq_do_not_create_mandatory_links() {
+        let mut furniture = page("furniture", "furniture");
+        furniture.page_type = "hub_page".into();
+        let mut repair = page("repair", "repair");
+        repair.page_type = "hub_page".into();
+        let mut faq = page("warranty", "warranty");
+        faq.page_type = "faq_page".into();
+        faq.parent_key = furniture.key.clone();
+        let pages = vec![furniture, repair, faq];
+        let mandatory = recommend_required_links(&pages, &BTreeMap::new());
+        assert_eq!(mandatory.len(), 2);
+        assert!(mandatory.iter().all(|link| {
+            link.source_key != "repair" && link.target_key != "repair"
+        }));
+        assert!(mandatory.iter().all(|link| link.required));
+    }
+
+    #[test]
     fn reconcile_required_only_is_identical_to_link_recommend_policy() {
         let mut hub = page("hub", "hub-cluster");
         hub.page_type = "hub_page".into();
-        let pages = vec![hub, page("detail", "detail-cluster")];
+        let mut detail = page("detail", "detail-cluster");
+        detail.parent_key = hub.key.clone();
+        let pages = vec![hub, detail];
         let all = recommend_links(&pages, &BTreeMap::new(), 2)
             .into_iter()
             .filter(|link| link.required)
