@@ -50,9 +50,21 @@ pub fn classify_page(input: &PageUtilityClassifierInput) -> PageUtilityClassifie
             .iter()
             .any(|value| title.is_label(value) || path.is_label(value) || body.is_label(value))
     };
-    let page_mode = if label(&["sitemap", "all countries", "directory", "каталог", "katalog"]) {
+    let page_mode = if label(&[
+        "sitemap",
+        "all countries",
+        "directory",
+        "каталог",
+        "katalog",
+    ]) {
         PageMode::DirectoryPage
-    } else if label(&["menu", "navigation", "breadcrumb", "breadcrumbs", "навигация"]) {
+    } else if label(&[
+        "menu",
+        "navigation",
+        "breadcrumb",
+        "breadcrumbs",
+        "навигация",
+    ]) {
         PageMode::MenuPage
     } else if label(&[
         "login",
@@ -69,7 +81,13 @@ pub fn classify_page(input: &PageUtilityClassifierInput) -> PageUtilityClassifie
         "polityka prywatności",
     ]) {
         PageMode::UtilityPage
-    } else if label(&["landing", "hero", "hero consultation", "book now", "consultation"]) {
+    } else if label(&[
+        "landing",
+        "hero",
+        "hero consultation",
+        "book now",
+        "consultation",
+    ]) {
         PageMode::LandingPage
     } else {
         PageMode::ContentPage
