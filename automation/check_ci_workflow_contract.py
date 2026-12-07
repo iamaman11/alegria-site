@@ -742,6 +742,7 @@ def check() -> None:
                          ("semantic_pure", "semantic-pure"))),
         (effect_owner_job, (("dataforseo_effects", "dataforseo-effects"),
                            ("editorial_provider", "editorial-provider"),
+                           ("google_owner", "google-owner"),
                            ("knowledge_vector", "knowledge-vector"), ("web_owner", "web-owner"),
                            ("acquisition_source_issuer", "acquisition-source-issuer"),
                            ("one_step_request_issuer", "one-step-request-issuer"))),
@@ -795,7 +796,7 @@ def check() -> None:
     # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
     # on the effect shards. Authenticate its bundle before any native owner test.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 9
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 10
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in legacy_job
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in pg_runner
@@ -805,7 +806,7 @@ def check() -> None:
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
     # The browser-only test artifact is built on the existing compiler,
     # authenticated and executed only on the Chromium-provisioned shard.
-    # All eight original native runtime/harness installs remain unconditional.
+    # All nine native runtime/harness installs remain unconditional.
     browser_step = "      - name: Provision exact Playwright browser for native QA observation\n"
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
@@ -860,6 +861,9 @@ def check() -> None:
     assert pg_runner.index(browser_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "name: Authenticate existing exact-source Publishing runtime executable" in pg_runner
     assert pg_runner.index("name: Authenticate existing exact-source Publishing runtime executable") < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
+    assert pg_runner.count('name: rust-e2e-google-owner-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind google_owner --source-sha "$GITHUB_SHA"') == 1
+    assert '--kind google_owner --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-editorial-provider-${{ github.sha }}') == 1
     assert pg_runner.count('--kind editorial_provider --source-sha "$GITHUB_SHA"') == 1
     assert '--kind editorial_provider --source-sha "$GITHUB_SHA"' in effect_owner_job

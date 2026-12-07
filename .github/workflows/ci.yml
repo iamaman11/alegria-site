@@ -611,6 +611,18 @@ jobs:
           path: automation/reports/rust-ci-artifacts/editorial_provider/
           if-no-files-found: error
 
+      - name: Pack independent Google owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind google_owner --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/google_owner
+
+      - name: Publish independently compiled Google E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-google-owner-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/google_owner/
+          if-no-files-found: error
+
       - name: Pack independent knowledge vector owner for native E2E
         run: |
           python3 automation/rust_ci_artifacts.py pack --kind knowledge_vector --source-sha "$GITHUB_SHA" \
@@ -2383,6 +2395,15 @@ jobs:
           python3 automation/rust_ci_artifacts.py install \
             --kind knowledge_vector --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/knowledge_vector"
+      - uses: actions/download-artifact@v7
+        with:
+          name: rust-e2e-google-owner-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/google_owner
+      - name: Authenticate exact independent Google executable
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind google_owner --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/google_owner"
       - name: Authenticate exact independent Web executable
         run: |
           python3 automation/rust_ci_artifacts.py install \

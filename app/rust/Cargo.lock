@@ -2358,6 +2358,7 @@ dependencies = [
  "anyhow",
  "contracts",
  "editorial_core",
+ "google_contracts",
  "operation_protocol",
  "planning_contracts",
  "postgres_store",
