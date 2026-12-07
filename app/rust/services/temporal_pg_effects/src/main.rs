@@ -525,6 +525,17 @@ async fn attest_pg_owner(
     .await
 }
 
+// Native-policy Start authorization and retry safety are orthogonal.
+// A marked owner must use its actual contract instead of retrying an
+// ambiguous at-most-once effect. This is intentionally not a new policy.
+fn native_effect_maximum_attempts(policy: operation_protocol::IdempotencyPolicy) -> i32 {
+    match policy {
+        operation_protocol::IdempotencyPolicy::AtMostOnce => 1,
+        operation_protocol::IdempotencyPolicy::Idempotent => 3,
+        operation_protocol::IdempotencyPolicy::Pure => 1,
+    }
+}
+
 fn activity_terminal(message: &str) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
         message.to_string(),
@@ -731,7 +742,9 @@ impl AlegriaOwnerOperationV1Workflow {
             options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
             options.retry_policy = Some(
                 temporalio_common::RetryPolicy::builder()
-                    .maximum_attempts(3)
+                    .maximum_attempts(native_effect_maximum_attempts(
+                        invocation.checked_dispatch.idempotency,
+                    ))
                     .build(),
             );
             return Ok(ctx
@@ -1744,6 +1757,20 @@ mod tests {
         assert_ne!(V5_CHILD_COMMAND_TASK_QUEUE, PG_EFFECT_TASK_QUEUE);
         assert_ne!(PG_OWNER_TASK_QUEUE_V1, COMMAND_TASK_QUEUE);
         assert_ne!(PG_OWNER_TASK_QUEUE_V1, V5_CHILD_COMMAND_TASK_QUEUE);
+    }
+
+    #[test]
+    fn native_effect_retry_limit_follows_contract() {
+        use operation_protocol::IdempotencyPolicy;
+        assert_eq!(
+            native_effect_maximum_attempts(IdempotencyPolicy::AtMostOnce),
+            1
+        );
+        assert_eq!(
+            native_effect_maximum_attempts(IdempotencyPolicy::Idempotent),
+            3
+        );
+        assert_eq!(native_effect_maximum_attempts(IdempotencyPolicy::Pure), 1);
     }
 
     #[test]

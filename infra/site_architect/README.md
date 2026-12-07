@@ -151,13 +151,17 @@ Production release packaging and physical MCP acceptance remain open.
 ### Automatic native effect registration
 The existing immutable V3 owner export carries the typed optional
 `native_effect_admission: "local_policy_v1"` capability for independently
-enforced idempotent local effects. The common catalog loader derives
+enforced bounded local effects. The common catalog loader derives
 native Start eligibility from that field and the registered contract,
 never from a separate operation/effect-name list. Pure routes need no
-capability marker. Unmarked effect routes, schema-only declarations, unknown
-capability versions and at-most-once contracts cannot enter the local
-native Start path. Knowledge Schema emits the capability once for its
-owner-supported catalog and checks it against its installed export at boot.
+capability marker. Unmarked effect routes, schema-only declarations and
+unknown capability versions cannot enter the local native Start path.
+Idempotency is independent of permission: an at-most-once contract may
+Start under installed policy, but its effect Activity has one attempt;
+idempotent effects may retry with the same execution key. Knowledge Schema
+emits the capability once for its owner-supported catalog and checks it
+against its installed export at boot. Its existing at-most-once contract
+and fingerprints remain unchanged.
 The catalog readiness projection exposes the derived `native_start_mode`
 so callers do not have to guess whether an effect supports native Start.
 Common owner preflight and single external DTO binding checks now live

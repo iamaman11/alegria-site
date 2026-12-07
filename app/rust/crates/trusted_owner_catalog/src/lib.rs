@@ -109,8 +109,9 @@ struct TrustedCatalogFileV1 {
 
 /// Execution capability declared by a compiled owner in its existing V3
 /// export. This is not an entitlement, a new operation or a live-readiness
-/// proof. LocalPolicyV1 requires an independently enforced, bounded,
-/// idempotent local effect; paid/at-most-once effects need their own metering.
+/// proof. LocalPolicyV1 requires an independently enforced, bounded local
+/// effect. Retry semantics are independent: AtMostOnce forbids ambiguous
+/// retries, not the initial Start. Paid effects need their own metering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeEffectAdmissionV1 {
@@ -909,8 +910,8 @@ fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
                 config.schema_revision == 3
                     && admission == NativeEffectAdmissionV1::LocalPolicyV1
                     && !entry.contract.effects.is_empty()
-                    && entry.contract.idempotency == IdempotencyPolicy::Idempotent,
-                "local native policy requires a V3 routed idempotent effect contract"
+                    && entry.contract.idempotency != IdempotencyPolicy::Pure,
+                "local native policy requires a V3 routed effect contract"
             );
             native_policy_operations.insert(operation.clone());
         }
@@ -1182,7 +1183,18 @@ mod tests {
         assert!(decode_trusted_catalog(&serde_json::to_vec(&unknown).unwrap()).is_err());
         entry.contract.idempotency = IdempotencyPolicy::AtMostOnce;
         entry.route.contract_hash = entry.contract.fingerprint().unwrap();
-        assert!(decode_trusted_catalog(&export(&entry, local)).is_err());
+        assert_eq!(
+            decode_trusted_catalog(&export(&entry, local))
+                .unwrap()
+                .native_start_mode(&operation),
+            Some(NativeStartModeV1::InstalledPolicy)
+        );
+        assert_eq!(
+            decode_trusted_catalog(&export(&entry, None))
+                .unwrap()
+                .native_start_mode(&operation),
+            Some(NativeStartModeV1::Unavailable)
+        );
     }
 
     #[test]
