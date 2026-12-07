@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use contracts::generated::alegria::temporal::v1::{KeywordClusterState, SeoScopePayload};
+use contracts::generated::alegria::temporal::v1::KeywordClusterState;
 use editorial_core::owner_pure_operations::pure_contract;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use planning_contracts::PlanningScopeV1;
@@ -69,8 +69,9 @@ impl Operation for BuildInformationArchitecture {
 
 impl OwnerPureOperation for BuildInformationArchitecture {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
-        let scope = SeoScopePayload::from(&input.scope);
-        let signature = crate::seo_step_support::scope_signature(Some(&scope))
+        let scope = input.scope.normalized()
+            .map_err(|_| PlanningFailureV1::InvalidScope)?;
+        let signature = scope.signature()
             .map_err(|_| PlanningFailureV1::InvalidScope)?;
         if input.keyword_clusters.len() > MAX_PLANNING_PAGES - 2 {
             return Err(PlanningFailureV1::InvalidBudget);
@@ -98,14 +99,20 @@ impl OwnerPureOperation for BuildInformationArchitecture {
                 ..Default::default()
             });
         }
-        let output = crate::ia_build_step::execute(
-            &contracts::generated::alegria::temporal::v1::IaBuildInputPayload {
-                scope: Some(scope),
-                keyword_clusters: clusters,
-                verified_support: Vec::new(),
-                ..Default::default()
-            },
-        )
+        let wire = contracts::generated::alegria::temporal::v1::IaBuildInputPayload {
+            keyword_clusters: clusters,
+            verified_support: Vec::new(),
+            ..Default::default()
+        };
+        let output = match &scope {
+            PlanningScopeV1::Visa(visa) => crate::ia_build_step::execute(
+                &contracts::generated::alegria::temporal::v1::IaBuildInputPayload {
+                    scope: Some(visa.into()),
+                    ..wire
+                },
+            ),
+            PlanningScopeV1::Topic(topic) => crate::ia_build_step::execute_topic(&wire, topic, signature),
+        }
         .map_err(|_| PlanningFailureV1::InvalidScope)?;
         Ok(IaBuildOutputV1 {
             page_nodes: output
