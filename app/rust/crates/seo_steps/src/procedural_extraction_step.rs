@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use primitives::lexical::LexicalText;
@@ -38,11 +38,12 @@ fn normalized(s: &str) -> String {
 /// V1 cannot represent conditions, alternatives or negated obligations.
 fn ambiguous_section(raw: &str) -> bool {
     let text = LexicalText::new(raw);
-    raw.chars().any(|ch| matches!(ch, '?' | '"' | '«' | '»' | '“' | '”'))
+    raw.chars()
+        .any(|ch| matches!(ch, '?' | '"' | '«' | '»' | '“' | '”'))
         || [
             "not", "no", "never", "if", "unless", "except", "or", "optional",
             "may", "might", "не", "нет", "без", "если", "кроме", "либо", "или",
-            "вместо", "необязательно", "можно", "только",
+            "вместо", "необязательно", "можно", "только", "for", "when", "only", "для", "при условии",
         ]
         .iter()
         .any(|marker| text.has(marker))
@@ -65,26 +66,46 @@ fn numeric_candidate(
     unit_pattern: &Regex,
     prefixes: &[&str],
 ) -> Vec<String> {
-    let mut matched = BTreeMap::new();
-    for mention in &input.mentions {
-        if mention.entity_type != kind || !mention.has_numeric {
-            continue;
-        }
-        let value = normalized(&mention.raw_text);
-        if unit_pattern.is_match(&value)
-            && prefixes
-                .iter()
-                .any(|prefix| clauses.contains(&format!("{prefix}{value}")))
+    let mut values = BTreeSet::new();
+    for clause in clauses {
+        if let Some(value) = prefixes
+            .iter()
+            .find_map(|prefix| clause.strip_prefix(*prefix))
         {
-            matched.entry(value).or_insert_with(|| mention.raw_text.clone());
+            if !unit_pattern.is_match(value) {
+                return Vec::new();
+            }
+            let number = value.split_whitespace().next().unwrap_or_default();
+            let valid_number = if kind == "fee" {
+                number
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .is_ok_and(f64::is_finite)
+            } else {
+                number.parse::<i64>().is_ok()
+            };
+            if !valid_number {
+                return Vec::new();
+            }
+            values.insert(value);
         }
     }
-    // Multiple amounts cannot be represented by one unconditional scalar rule.
-    if matched.len() == 1 {
-        matched.into_values().collect()
-    } else {
-        Vec::new()
+    // Examine the source independently of the caller's mention list. A
+    // missing second mention must not hide a second source amount.
+    if values.len() != 1 {
+        return Vec::new();
     }
+    let value = *values.first().expect("one checked source value");
+    input
+        .mentions
+        .iter()
+        .find(|mention| {
+            mention.entity_type == kind
+                && mention.has_numeric
+                && normalized(&mention.raw_text) == value
+        })
+        .map(|mention| vec![mention.raw_text.clone()])
+        .unwrap_or_default()
 }
 
 pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput {
@@ -264,11 +285,13 @@ mod tests {
 
     #[test]
     fn conflicting_scalar_amounts_are_not_collapsed_to_first_value() {
-        let input = ProceduralExtractionInput {
+        let mut input = ProceduralExtractionInput {
             section_id: "section".into(),
             raw_text: "Mandatory visa fee is 80 EUR. Mandatory visa fee is 120 EUR.".into(),
             mentions: vec![mention("80 EUR", "fee", true), mention("120 EUR", "fee", true)],
         };
+        assert!(execute(&input).rules.is_empty());
+        input.mentions.pop();
         assert!(execute(&input).rules.is_empty());
     }
 
