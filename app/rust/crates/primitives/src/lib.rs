@@ -2,6 +2,7 @@ pub mod concept_key;
 pub mod context_key;
 pub mod errors;
 pub mod hash;
+pub mod lexical;
 pub mod page_key;
 pub mod qdrant_point_id;
 pub mod source_key;
