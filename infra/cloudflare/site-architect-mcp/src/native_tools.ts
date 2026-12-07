@@ -39,10 +39,14 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async ({ operation }) => invoke("get_operation", newReadId(), { operation }));
 
   server.registerTool("site_architect_validate", {
-    description: "Validate structural plan, typed ports, producer bindings and dependencies against the installed pure catalog. No Temporal Start, owner DTO validation or domain evaluation.",
-    inputSchema: nativePayloadSchemas.validate, outputSchema: resultOutput,
-    annotations: { readOnlyHint: true },
-  }, async ({ steps }) => invoke("validate", newReadId(), { steps }));
+    description: "Validate installed pure plan structure (default), or start owner-only validation with mode=owners and a caller-generated request UUID. Owner validation runs only ValidateOnly Children; Produced inputs remain deferred. Read the report with get_run. Never executes business operations.",
+    inputSchema: nativePayloadSchemas.validate.extend({ request_id: nativeRequestIdSchema.optional() })
+      .refine(args => args.mode !== "owners" || args.request_id !== undefined,
+        "owner validation requires a stable request UUID"),
+    outputSchema: resultOutput,
+    annotations: { readOnlyHint: false },
+  }, async ({ steps, mode, request_id }) => invoke("validate", request_id ?? newReadId(),
+    mode === undefined ? { steps } : { steps, mode }));
 
   server.registerTool("site_architect_execute", {
     description: "Asynchronously start one installed pure operation through Temporal; returns a stable request UUID and Start outcome, never waits for the owner result. Reconcile uncertain outcomes with get_run; do not retry Start blindly.",

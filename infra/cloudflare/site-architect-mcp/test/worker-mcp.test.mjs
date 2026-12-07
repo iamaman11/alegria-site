@@ -59,6 +59,12 @@ export default {
                 readiness: "declaration_only; runtime_not_attested" };
               break;
             case "validate":
+              if (payload.mode === "owners") {
+                status = "accepted";
+                result = { status, request_id, step_count: payload.steps.length, run_kind: "owner_validation",
+                  parent_workflow_id: "parent-" + request_id, parent_workflow_run_id: "server-run" };
+                break;
+              }
               status = "structurally_valid";
               result = { validation_level: "installed_pure_contract_and_dag_structure_only",
                 step_count: payload.steps.length, plan_hash: fingerprint, owner_dto_validated: false,
@@ -69,13 +75,15 @@ export default {
             case "execute_dag":
               status = "accepted";
               result = { status, request_id, step_count: action === "execute" ? 1 : payload.steps.length,
+                run_kind: "execution",
                 parent_workflow_id: "parent-" + request_id, parent_workflow_run_id: "server-run" };
               break;
             case "get_run":
               status = "observed";
               result = { request_id, parent_workflow_id: "parent-" + request_id,
                 parent_workflow_run_id: "server-run", history_event_count: 7,
-                validation_children_started: 1, execution_children_started: 0,
+                validation_children_started: 1, execution_children_started: 0, execution_children_initiated: 0,
+                run_kind: "execution", owner_validation_report: null,
                 status: "temporal_failed", receipt: null,
                 history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
               break;
@@ -227,6 +235,12 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         if (action === "get_run") assert.equal(result.status, "temporal_failed");
         if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
       }
+      const owners = await call("validate", { steps, mode: "owners", request_id }, "native");
+      assert.notEqual(owners.isError, true, JSON.stringify(owners));
+      assert.equal(owners.structuredContent.result.result.run_kind, "owner_validation");
+      const lostValidation = await call("validate", { steps, mode: "owners", request_id }, "lost");
+      assert.equal(lostValidation.structuredContent.result.status, "start_outcome_unknown");
+      assert.equal(lostValidation.structuredContent.result.request_id, request_id);
       const lost = await call("execute", { request_id, operation, input }, "lost");
       assert.equal(lost.isError, true);
       assert.equal(lost.structuredContent.result.status, "start_outcome_unknown");

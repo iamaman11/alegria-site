@@ -38,7 +38,7 @@ const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json(
 export const nativePayloadSchemas = {
   list_operations: emptyPayload,
   get_operation: z.strictObject({ operation: operationRefSchema }),
-  validate: pureRecipeSchema,
+  validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional() }),
   execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
   execute_dag: pureRecipeSchema,
   get_run: emptyPayload,
@@ -108,7 +108,16 @@ function sameOperation(a: z.infer<typeof operationRefSchema>, b: z.infer<typeof 
 const acceptedResultSchema = z.strictObject({
   status: z.literal("accepted"), request_id: nativeRequestIdSchema,
   step_count: z.number().int().min(1).max(64),
+  run_kind: z.enum(["execution", "owner_validation"]),
   parent_workflow_id: z.string().min(1), parent_workflow_run_id: z.string().min(1),
+});
+const ownerValidationReport = z.strictObject({
+  schema_revision: z.literal(1), plan_hash: fingerprint,
+  steps: z.record(z.string(), z.strictObject({
+    operation: operationRefSchema, owner: z.string().min(1),
+    contract_hash: fingerprint, request_hash: fingerprint,
+    deferred_input_ports: z.array(z.string().min(1)),
+  })),
 });
 const observedRunResultSchema = z.object({
   request_id: nativeRequestIdSchema, parent_workflow_id: z.string().min(1),
@@ -116,20 +125,29 @@ const observedRunResultSchema = z.object({
   history_event_count: z.number().int().positive(),
   validation_children_started: z.number().int().nonnegative(),
   execution_children_started: z.number().int().nonnegative(),
+  execution_children_initiated: z.number().int().nonnegative(),
+  run_kind: z.enum(["execution", "owner_validation"]),
+  owner_validation_report: ownerValidationReport.nullable(),
   history_receipt_plan_consistency_verified: z.boolean(),
   owner_receipt_independently_verified: z.literal(false),
   receipt: z.record(z.string(), z.json()).nullable(),
   status: z.enum(["temporal_running", "temporal_failed", "temporal_canceled",
-    "temporal_terminated", "temporal_timed_out", "completed_history_observed_owner_unverified"]),
+    "temporal_terminated", "temporal_timed_out", "completed_history_observed_owner_unverified",
+    "completed_owner_validation_observed"]),
 });
+
+function startsNativeRun(action: NativeAction, payload: Record<string, unknown>): boolean {
+  return action === "execute" || action === "execute_dag" || (action === "validate" && payload.mode === "owners");
+}
 
 function nativeResultMatchesAction(
   action: NativeAction, response: NativeResponse, requestId: string, payload: Record<string, unknown>,
 ): boolean {
   if (response.result === undefined) {
-    return response.status !== "start_outcome_unknown" || action === "execute" || action === "execute_dag";
+    return response.status !== "start_outcome_unknown" || startsNativeRun(action, payload);
   }
-  if (response.status !== successStatus[action]) return false;
+  const expectedStatus = action === "validate" && payload.mode === "owners" ? "accepted" : successStatus[action];
+  if (response.status !== expectedStatus) return false;
   const result = response.result;
   switch (action) {
     case "list_operations": {
@@ -154,6 +172,12 @@ function nativeResultMatchesAction(
         && (parsed.data.owner_schema?.fingerprint ?? null) === parsed.data.operation.owner_schema_hash;
     }
     case "validate": {
+      if (payload.mode === "owners") {
+        const accepted = acceptedResultSchema.safeParse(result);
+        return accepted.success && accepted.data.request_id === requestId
+          && accepted.data.run_kind === "owner_validation"
+          && Array.isArray(payload.steps) && accepted.data.step_count === payload.steps.length;
+      }
       const parsed = z.object({
         validation_level: z.literal("installed_pure_contract_and_dag_structure_only"),
         step_count: z.number().int().min(1).max(64), plan_hash: fingerprint,
@@ -166,6 +190,7 @@ function nativeResultMatchesAction(
     case "execute_dag": {
       const parsed = acceptedResultSchema.safeParse(result);
       return parsed.success && parsed.data.request_id === requestId
+        && parsed.data.run_kind === "execution"
         && parsed.data.step_count === (action === "execute" ? 1
           : Array.isArray(payload.steps) ? payload.steps.length : -1);
     }
@@ -173,8 +198,16 @@ function nativeResultMatchesAction(
       const parsed = observedRunResultSchema.safeParse(result);
       if (!parsed.success || parsed.data.request_id !== requestId) return false;
       const completed = parsed.data.status === "completed_history_observed_owner_unverified";
+      const validationCompleted = parsed.data.status === "completed_owner_validation_observed";
       return parsed.data.history_receipt_plan_consistency_verified === completed
-        && (parsed.data.receipt !== null) === completed;
+        && (parsed.data.receipt !== null) === completed
+        && (parsed.data.owner_validation_report !== null) === validationCompleted
+        && (parsed.data.run_kind === "execution"
+          ? !validationCompleted
+          : !completed && parsed.data.execution_children_started === 0
+            && parsed.data.execution_children_initiated === 0
+            && (!validationCompleted || Object.keys(parsed.data.owner_validation_report!.steps).length
+              === parsed.data.validation_children_started));
     }
     case "cancel_run": {
       const parsed = z.object({ request_id: nativeRequestIdSchema,
@@ -343,9 +376,9 @@ export async function invokeNativeCommand(
     // The operator may have persisted Temporal Start before losing its reply.
     // Never dispatch it again; get_run must reconcile the stable request_id.
     return unavailable("native_command_outcome_unconfirmed",
-      action.startsWith("execute") ? "start_outcome_unknown" : "unavailable", "private_transport");
+      startsNativeRun(action, payload) ? "start_outcome_unknown" : "unavailable", "private_transport");
   }
-  const uncertain = action.startsWith("execute") ? "start_outcome_unknown" : "unavailable";
+  const uncertain = startsNativeRun(action, payload) ? "start_outcome_unknown" : "unavailable";
   if (!response.ok) {
     return unavailable("native_command_refused", uncertain, "private_http", response.status);
   }

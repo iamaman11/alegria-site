@@ -584,6 +584,43 @@ async fn verify_native_mcp_http(
     assert_eq!(validation["result"]["domain_outcome"],"not_evaluated");
     assert_eq!(call(address,GetRun,&validation_id,json!({})).await["status"],"unavailable");
 
+    let owner_validation_id = fresh();
+    let accepted = call(address,Validate,&owner_validation_id,
+        json!({"steps":steps,"mode":"owners"})).await;
+    assert_eq!(accepted["status"],"accepted","{accepted}");
+    assert_eq!(accepted["result"]["run_kind"],"owner_validation");
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(
+        operation_dag_parent_workflow_id_v2(&owner_validation_id));
+    let completed = timeout(Duration::from_secs(90),
+        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+    let report: operation_protocol::OwnerValidationReportV1 =
+        completed.to_value(&PayloadConverter::serde_json());
+    let owner_validation = call(address,GetRun,&owner_validation_id,json!({})).await;
+    assert_eq!(owner_validation["status"],"observed","{owner_validation}");
+    assert_eq!(owner_validation["result"]["status"],"completed_owner_validation_observed");
+    assert_eq!(owner_validation["result"]["run_kind"],"owner_validation");
+    assert_eq!(owner_validation["result"]["validation_children_started"],3);
+    assert_eq!(owner_validation["result"]["execution_children_initiated"],0);
+    assert_eq!(owner_validation["result"]["execution_children_started"],0);
+    assert!(owner_validation["result"]["receipt"].is_null());
+    assert_eq!(owner_validation["result"]["owner_validation_report"],serde_json::to_value(&report).unwrap());
+    assert_eq!(report.steps.len(),3);
+    assert!(report.steps.values().all(|step|step.deferred_input_ports.is_empty()));
+    let rejected_validation_id = fresh();
+    let bad_steps = json!([{"id":"invalid","operation":operation,
+        "inputs":{"input":{"kind":"literal","value":{}}}}]);
+    assert_eq!(call(address,Validate,&rejected_validation_id,
+        json!({"steps":bad_steps,"mode":"owners"})).await["status"],"accepted");
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(
+        operation_dag_parent_workflow_id_v2(&rejected_validation_id));
+    assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+        .await.unwrap().is_err());
+    let rejected = call(address,GetRun,&rejected_validation_id,json!({})).await;
+    assert_eq!(rejected["result"]["run_kind"],"owner_validation");
+    assert_eq!(rejected["result"]["status"],"temporal_failed");
+    assert_eq!(rejected["result"]["execution_children_initiated"],0);
+    assert!(rejected["result"]["owner_validation_report"].is_null());
+
     let single_id = fresh();
     let request = json!({"operation":operation,"input":input});
     let start = call(address,Execute,&single_id,request.clone()).await;
@@ -650,5 +687,5 @@ async fn verify_native_mcp_http(
     assert_eq!(diagnostics["result"]["catalog"],"verified");
     assert_eq!(diagnostics["result"]["temporal_namespace_read"],"verified");
     assert_eq!(diagnostics["result"]["owner_runtime"],"not_assessed");
-    eprintln!("CI_NATIVE_MCP_HTTP_TEMPORAL=PASS signed_transport structural_validation single_start duplicate_readback owner_refusal compare three_owner_dag terminal_cancel_refusal diagnostics");
+    eprintln!("CI_NATIVE_MCP_HTTP_TEMPORAL=PASS signed_transport structural_validation owner_validation_only owner_validation_refusal single_start duplicate_readback owner_refusal compare three_owner_dag terminal_cancel_refusal diagnostics");
 }

@@ -136,6 +136,13 @@ struct OperationRequest {
     operation: OperationRef,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ValidationMode {
+    Structure,
+    Owners,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CompareRequest {
@@ -147,7 +154,7 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
     use NativeMcpAction::*;
     let invalid = || Reply::error(command, Status::Invalid, "invalid_payload");
     let not_ready = || Reply::error(command, Status::NotReady, "installation_unavailable");
-    let payload = match decode_unique_schema_json(command.payload_json.as_bytes()) {
+    let mut payload = match decode_unique_schema_json(command.payload_json.as_bytes()) {
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
@@ -192,16 +199,29 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                 }
                 Validate | Execute | ExecuteDag => {
                     let recipe = command.action != Execute;
-                    let Ok(request) =
-                        direct_pure::decode_request(command.payload_json.as_bytes(), recipe)
-                    else {
+                    let mode = if command.action == Validate {
+                        match payload.as_object_mut().expect("checked object").remove("mode") {
+                            None => ValidationMode::Structure,
+                            Some(value) => match serde_json::from_value::<ValidationMode>(value) {
+                                Ok(mode) => mode,
+                                Err(_) => return invalid(),
+                            },
+                        }
+                    } else {
+                        ValidationMode::Structure
+                    };
+                    let recipe_bytes = match serde_json::to_vec(&payload) {
+                        Ok(bytes) => bytes,
+                        Err(_) => return invalid(),
+                    };
+                    let Ok(request) = direct_pure::decode_request(&recipe_bytes, recipe) else {
                         return invalid();
                     };
                     let prepared = match application.prepare(&request_id, &request) {
                         Ok(run) => run,
                         Err(error) => return Reply::application(command, error),
                     };
-                    if command.action == Validate {
+                    if command.action == Validate && mode == ValidationMode::Structure {
                         return Reply::result(
                             command,
                             Status::StructurallyValid,
@@ -215,7 +235,12 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                         Ok(client) => client,
                         Err(error) => return Reply::application(command, error),
                     };
-                    match pure_application::execute(&client, &prepared, false).await {
+                    let execution = if mode == ValidationMode::Owners {
+                        pure_application::start_owner_validation(&client, &prepared).await
+                    } else {
+                        pure_application::execute(&client, &prepared, false).await
+                    };
+                    match execution {
                         Ok(PureExecution::Accepted { server_run_id }) => Reply::result(
                             command,
                             Status::Accepted,
@@ -223,6 +248,11 @@ async fn dispatch(command: &SignedNativeMcpCommandV1) -> Reply {
                                 "status": "accepted",
                                 "request_id": request_id.as_str(),
                                 "step_count": prepared.step_count(),
+                                "run_kind": if mode == ValidationMode::Owners {
+                                    "owner_validation"
+                                } else {
+                                    "execution"
+                                },
                                 "parent_workflow_id": prepared.workflow_id(),
                                 "parent_workflow_run_id": server_run_id,
                             }),
@@ -317,7 +347,7 @@ async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, 
             &command,
             if matches!(
                 command.action,
-                NativeMcpAction::Execute | NativeMcpAction::ExecuteDag
+                NativeMcpAction::Execute | NativeMcpAction::ExecuteDag | NativeMcpAction::Validate
             ) {
                 Status::StartOutcomeUnknown
             } else {
