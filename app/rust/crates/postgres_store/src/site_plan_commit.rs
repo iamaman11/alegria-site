@@ -1,6 +1,6 @@
 //! Native PostgreSQL owner for the exact admitted planning change set.
 use contracts::generated::alegria::temporal::v1::{
-    IaBuildInputPayload, LinkRecommendInputPayload, SeoScopePayload,
+    IaBuildInputPayload, LinkRecommendInputPayload,
 };
 use primitives::errors::DomainError;
 use sqlx::{types::Json, PgPool};
@@ -242,10 +242,12 @@ pub async fn commit_site_plan_typed(
     use planning_contracts::reconcile::{prepare_site_plan_write, SitePlanReceiptV1};
 
     let changes = decode_site_plan_changes(changes_bytes)?;
-    let scope = planning_contracts::scope::derive_scope_from_payload(&SeoScopePayload::from(
-        &changes.source.current.scope,
-    ))
-    .map_err(|_| Failure::InvalidChanges)?;
+    // Native topic planning is pure until its persisted scope and exact
+    // SQL admission are migrated. Never substitute visa placeholders.
+    let wire_scope = changes.source.current.scope.visa_payload()
+        .map_err(|_| Failure::ScopeDenied)?;
+    let scope = planning_contracts::scope::derive_scope_from_payload(&wire_scope)
+        .map_err(|_| Failure::InvalidChanges)?;
     // Reject a forged pure change set before taking database write locks.
     prepare_site_plan_write(&changes, &changes.source.current)?;
     let mut tx = pool.begin().await.map_err(classify_sqlx)?;
@@ -307,7 +309,7 @@ pub async fn commit_site_plan_typed(
     let run = run_id.to_string();
     let input = IaBuildInputPayload {
         run_id: run.clone(),
-        scope: Some(SeoScopePayload::from(&changes.source.current.scope)),
+        scope: Some(wire_scope),
         ..Default::default()
     };
     persist_ia_build_output_in_tx(&mut tx, &input, &prepared.ia).await?;
