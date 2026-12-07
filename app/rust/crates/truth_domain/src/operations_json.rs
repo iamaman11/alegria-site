@@ -612,12 +612,12 @@ fn adjudication_ports_reuse_exact_assertion_set_and_preserve_rejections() {
 #[test]
 fn generic_knowledge_wire_rejects_unknown_nested_fields_and_untyped_values() {
     use crate::knowledge_model::KnowledgeValueV1;
-    assert!(serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"quantity","value":{"coefficient":1,"scale":0,"unknown":true},"unit_key":"mm"}"#).is_err());
+    assert!(serde_json::from_str::<KnowledgeValueV1>(
+        r#"{"kind":"quantity","value":{"coefficient":1,"scale":0,"unknown":true},"unit_key":"mm"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"integer","value":"1"}"#).is_err());
     assert!(
-        serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"integer","value":"1"}"#).is_err()
-    );
-    assert!(
-        serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"truth","verified":true}"#)
-            .is_err()
+        serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"truth","verified":true}"#).is_err()
     );
 }
