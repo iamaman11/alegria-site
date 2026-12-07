@@ -395,7 +395,7 @@ fn pii_redaction_is_independent_bounded_and_not_a_privacy_certificate() {
 #[test]
 fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
     let input = IaBuildInputV1 {
-        scope: PlanningScopeV1 {
+        scope: PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
             market: "alegria-site".into(),
             locale: "ru-RU".into(),
             country_code: "ES".into(),
@@ -403,7 +403,7 @@ fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
             applicant_profile: "standard".into(),
             raw_scope_tuple: None,
             scope_signature: None,
-        },
+        }),
         keyword_clusters: Vec::new(),
     };
     let tree = BuildInformationArchitecture::evaluate(&input).unwrap();
@@ -440,7 +440,8 @@ fn planning_uses_explicit_scope_and_recommends_only_candidate_links() {
         Err(PlanningFailureV1::InvalidBudget)
     ));
     let mut invalid = input;
-    invalid.scope.scope_signature = Some("forged".into());
+    let PlanningScopeV1::Visa(scope) = &mut invalid.scope else { unreachable!() };
+    scope.scope_signature = Some("forged".into());
     assert!(matches!(
         BuildInformationArchitecture::evaluate(&invalid),
         Err(PlanningFailureV1::InvalidScope)
@@ -494,7 +495,7 @@ fn independent_serp_normalizer_refuses_invalid_scope_and_empty_run() {
     );
 
     let invalid = SerpQueryNormalizeInputV1 {
-        scope: Some(PlanningScopeV1 {
+        scope: Some(PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
             market: "alegria-site".into(),
             locale: "ru-RU".into(),
             country_code: "ES".into(),
@@ -502,7 +503,7 @@ fn independent_serp_normalizer_refuses_invalid_scope_and_empty_run() {
             applicant_profile: "standard".into(),
             raw_scope_tuple: Some("forged".into()),
             scope_signature: None,
-        }),
+        })),
         ..input
     };
     assert_eq!(
@@ -605,7 +606,7 @@ fn opportunity_builder_uses_only_typed_serp_and_graph_signals() {
     assert_eq!(BuildSeoOpportunities::evaluate(&input).unwrap(), output);
 
     let invalid = OpportunityBuildInputV1 {
-        scope: Some(PlanningScopeV1 {
+        scope: Some(PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
             market: "alegria-site".into(),
             locale: "ru-RU".into(),
             country_code: "ES".into(),
@@ -613,7 +614,7 @@ fn opportunity_builder_uses_only_typed_serp_and_graph_signals() {
             applicant_profile: "standard".into(),
             raw_scope_tuple: Some("forged".into()),
             scope_signature: None,
-        }),
+        })),
         ..input
     };
     assert_eq!(
