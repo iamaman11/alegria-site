@@ -1,7 +1,7 @@
 use contracts::generated::alegria::temporal::v1::{
     SerpNormalizeInputPayload, SerpNormalizeOutputPayload, SerpPatternState,
 };
-use primitives::errors::DomainError;
+use primitives::{errors::DomainError, lexical::LexicalText};
 
 use crate::seo_step_support::{artifact_key, scope_signature, score};
 
@@ -25,19 +25,26 @@ pub fn execute(
             .split_whitespace()
             .filter(|part| !part.is_empty())
             .count();
-        let dominant_intent = if normalized_query.contains("cost")
-            || normalized_query.contains("fee")
-            || normalized_query.contains("price")
-            || normalized_query.contains("стоим")
+        let text = LexicalText::new(&normalized_query);
+        let dominant_intent = if ["compare", "comparison", "versus", "vs", "porównanie"]
+            .iter()
+            .any(|word| text.has(word))
+            || text.has_prefix("сравн")
         {
-            "commercial"
-        } else if normalized_query.contains("compare") || normalized_query.contains("сравн") {
             "comparison"
-        } else if normalized_query.contains("problem")
-            || normalized_query.contains("refusal")
-            || normalized_query.contains("отказ")
+        } else if ["problem", "problems", "refusal", "error", "repair", "naprawa"]
+            .iter()
+            .any(|word| text.has(word))
+            || text.has_prefix("отказ")
+            || text.has_prefix("ошибк")
         {
             "troubleshooting"
+        } else if ["cost", "fee", "fees", "price", "prices", "cena", "koszt"]
+            .iter()
+            .any(|word| text.has(word))
+            || text.has_prefix("стоим")
+        {
+            "commercial"
         } else {
             "informational"
         };
@@ -116,6 +123,31 @@ mod tests {
         assert_eq!(result.serp_patterns[3].dominant_intent, "informational");
         assert_eq!(result.serp_patterns[3].status, "partial");
         assert_eq!(execute(&input).unwrap(), result);
+    }
+
+    #[test]
+    fn intent_uses_words_and_comparison_precedes_commercial_markers() {
+        let output = execute(&SerpNormalizeInputPayload {
+            run_id: "neutral-topics".into(),
+            queries: vec![
+                "coffee machine maintenance".into(),
+                "compare furniture prices".into(),
+                "cena drewnianego stołu".into(),
+                "naprawa szafy".into(),
+                "priceless museum objects".into(),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let intents: Vec<_> = output
+            .serp_patterns
+            .iter()
+            .map(|pattern| pattern.dominant_intent.as_str())
+            .collect();
+        assert_eq!(
+            intents,
+            ["informational", "comparison", "commercial", "troubleshooting", "informational"]
+        );
     }
 
     #[test]
