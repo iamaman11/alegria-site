@@ -212,6 +212,10 @@ def check() -> None:
     assert 'gh attestation verify "$worker/temporal-worker.tar.gz"' in site_architect
     assert 'docker load --input "$worker/temporal-worker.tar.gz"' in site_architect
     assert "automation/assemble_site_architect_release_catalog.py" in site_architect
+    assert "actions: read" in site_architect
+    assert "fetch-depth: 0" in site_architect
+    assert "name: site-architect-catalog-${{ env.SOURCE_SHA }}" in site_architect
+    assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Upload same signed catalog bytes for future compatibility checks")
     assert "subject-path: ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json" in site_architect
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,9 +14,143 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_operation_inventory as ledger
+from assemble_site_architect_release_catalog import compare_release_audits, previous_release_catalog
 from check_site_architect_action_matrix import (
     MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, validate,
 )
+
+
+class ReleaseCompatibilityTests(unittest.TestCase):
+    OLD = "a" * 40
+    NEW = "b" * 40
+
+    @staticmethod
+    def report(source: str, *revisions: int) -> dict:
+        dto = {"schema_id": "knowledge.schema", "revision": 1, "format": "json_schema2020_12"}
+        return {"schema_revision": 1, "status": "structurally_valid_only",
+                "operations": [{
+                    "operation": {"id": "knowledge.schema.validate", "revision": revision},
+                    "owner": "truth", "build_id": source, "route_declared": True,
+                    "contract_hash": "1" * 64, "schema_hash": "2" * 64,
+                    "inputs": {"input": dto}, "outputs": {"output": dto}, "failure": dto,
+                } for revision in revisions]}
+
+    def compare(self, before: dict, after: dict) -> dict:
+        return compare_release_audits(before, self.OLD, after, self.NEW)
+
+    def test_build_change_is_not_contract_change(self) -> None:
+        result = self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1))
+        self.assertEqual(["knowledge.schema.validate@1"], result["unchanged"])
+        self.assertEqual("not_checked", result["runtime_readiness"])
+        self.assertEqual("requires_owner_review", result["semantic_compatibility"])
+
+    def test_exact_revision_rejects_contract_schema_port_and_owner_drift(self) -> None:
+        for field, value in (("contract_hash", "3" * 64), ("schema_hash", "4" * 64),
+                             ("owner", "other"), ("inputs", {}), ("outputs", {}),
+                             ("failure", {"schema_id": "knowledge.failure", "revision": 2,
+                                          "format": "json_schema2020_12"})):
+            with self.subTest(field=field):
+                after = self.report(self.NEW, 1)
+                after["operations"][0][field] = value
+                with self.assertRaisesRegex(ValueError, "knowledge.schema.validate@1: same revision changed"):
+                    self.compare(self.report(self.OLD, 1), after)
+
+    def test_new_revision_can_replace_old_without_silent_recipe_migration(self) -> None:
+        result = self.compare(self.report(self.OLD, 1), self.report(self.NEW, 2))
+        self.assertEqual(["knowledge.schema.validate@2"], result["added"])
+        self.assertEqual([{"operation": "knowledge.schema.validate@1",
+                           "successors": ["knowledge.schema.validate@2"],
+                           "saved_recipe": "incompatible_requires_explicit_revision"}],
+                         result["retired_revisions"])
+
+    def test_keep_old_revision_requires_unchanged_contract(self) -> None:
+        after = self.report(self.NEW, 1, 2)
+        after["operations"][0]["schema_hash"] = "3" * 64
+        with self.assertRaisesRegex(ValueError, "same revision changed"):
+            self.compare(self.report(self.OLD, 1), after)
+
+    def test_missing_operation_and_downgrade_fail_closed(self) -> None:
+        after = self.report(self.NEW, 2)
+        after["operations"][0]["operation"]["id"] = "knowledge.claims.validate"
+        with self.assertRaisesRegex(ValueError, "reviewed retirement required"):
+            self.compare(self.report(self.OLD, 1), after)
+        with self.assertRaisesRegex(ValueError, "lower revision introduced"):
+            self.compare(self.report(self.OLD, 2), self.report(self.NEW, 1, 2))
+
+    def test_malformed_duplicate_or_mixed_build_audit_rejected(self) -> None:
+        for field, value in (("build_id", self.OLD), ("route_declared", False),
+                             ("schema_hash", "unverified")):
+            with self.subTest(field=field):
+                after = self.report(self.NEW, 1)
+                after["operations"][0][field] = value
+                with self.assertRaises(ValueError):
+                    self.compare(self.report(self.OLD, 1), after)
+        with self.assertRaisesRegex(ValueError, "duplicate audited operation"):
+            self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1, 1))
+
+
+class PriorReleaseSelectionTests(unittest.TestCase):
+    REPO = "example/site"
+    SOURCE = "b" * 40
+    PREVIOUS = "a" * 40
+
+    def select(self, destination: Path, *, expired: bool = False) -> tuple:
+        current = {"head_sha": self.SOURCE, "head_branch": "main",
+                   "event": "workflow_dispatch", "workflow_id": 7, "run_number": 10}
+        runs = [{"id": 9, "run_number": 9, "head_sha": "c" * 40},
+                {"id": 8, "run_number": 8, "head_sha": self.PREVIOUS},
+                {"id": 7, "run_number": 7, "head_sha": "d" * 40}]
+
+        def pages(endpoint: str) -> list[dict]:
+            if "/workflows/7/runs?" in endpoint:
+                return [{"workflow_runs": runs}]
+            if "/runs/9/jobs?" in endpoint:
+                return [{"jobs": [{"name": "package-site-architect", "conclusion": "skipped"}]}]
+            if "/runs/8/jobs?" in endpoint:
+                return [{"jobs": [{"name": "package-site-architect", "conclusion": "success"}]}]
+            if "/runs/8/artifacts?" in endpoint:
+                return [{"artifacts": [
+                    {"name": f"site-architect-catalog-{self.PREVIOUS}", "expired": expired},
+                    {"name": f"site-architect-images-{self.PREVIOUS}", "expired": False},
+                ]}]
+            self.fail(f"unexpected API call or older release fallback: {endpoint}")
+
+        def capture(args: list[str], **kwargs: object) -> bytes:
+            if args[:2] == ["gh", "api"]:
+                self.assertEqual(["gh", "api", f"repos/{self.REPO}/actions/runs/10"], args)
+                return json.dumps(current).encode()
+            if args[:2] == ["git", "merge-base"]:
+                self.assertEqual(["git", "merge-base", "--is-ancestor", self.PREVIOUS, self.SOURCE], args)
+                return b""
+            if args[:3] == ["gh", "run", "download"]:
+                self.assertIn(f"site-architect-catalog-{self.PREVIOUS}", args)
+                self.assertEqual("8", args[3])
+                (destination / "trusted-owner-catalog.json").write_bytes(b"fixture")
+                return b""
+            if args[:3] == ["gh", "attestation", "verify"]:
+                self.assertIn(self.PREVIOUS, args)
+                self.assertIn(f"{self.REPO}/.github/workflows/ci.yml", args)
+                self.assertIn("refs/heads/main", args)
+                self.assertIn("--deny-self-hosted-runners", args)
+                return b""
+            self.fail(f"unexpected release command: {args}")
+
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": self.REPO, "GITHUB_RUN_ID": "10"}), \
+                patch("assemble_site_architect_release_catalog.gh_pages", side_effect=pages), \
+                patch("assemble_site_architect_release_catalog.capture", side_effect=capture) as commands:
+            selected = previous_release_catalog(destination, self.SOURCE)
+            self.assertEqual(4, commands.call_count)
+            return selected
+
+    def test_select_latest_successful_package_and_attest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual((self.PREVIOUS, 8, Path(directory) / "trusted-owner-catalog.json"),
+                             self.select(Path(directory)))
+
+    def test_expired_latest_never_falls_back_to_full_archive_or_older_release(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "previous release 8 catalog unavailable"):
+                self.select(Path(directory), expired=True)
 
 
 class ActionMatrixTests(unittest.TestCase):
@@ -26,6 +161,10 @@ class ActionMatrixTests(unittest.TestCase):
         if source_errors or phase_errors:
             raise AssertionError(source_errors + phase_errors)
         cls.original = json.loads(MATRIX.read_text(encoding="utf-8"))
+
+    @property
+    def action_count(self) -> int:
+        return len({op for row in self.original["candidates"] for op in row["operations"]})
 
     def check(self, manifest: dict) -> list[str]:
         return validate(manifest, self.source_rows, self.phases)
@@ -50,7 +189,10 @@ class ActionMatrixTests(unittest.TestCase):
 
     def test_canonical_52_by_source_and_22_legacy_phases(self) -> None:
         self.assertEqual([], self.check(self.original))
-        self.assertEqual(76, len(self.original["candidates"]))
+        self.assertEqual(len(self.original["candidates"]),
+                         len({row["id"] for row in self.original["candidates"]}))
+        self.assertTrue({row["id"] for row in self.source_rows}
+                        <= {row["id"] for row in self.original["candidates"]})
         self.assertEqual(22, len(self.original["legacy_phase_mapping"]))
 
     def test_coverage_distinguishes_rust_declaration_from_v3_evidence(self) -> None:
@@ -58,17 +200,17 @@ class ActionMatrixTests(unittest.TestCase):
         rows = {row["operation"]: row for row in report["operations"]}
         self.assertEqual(3, report["schema_revision"])
         self.assertEqual("planning_and_structural_evidence_only", report["status"])
-        self.assertEqual({"proposed_actions": 79, "rust_source_declared": len(self.original["declared_rust_contracts"]),
+        self.assertEqual({"proposed_actions": self.action_count, "rust_source_declared": len(self.original["declared_rust_contracts"]),
                           "v3_reported_for_source_declared": 1,
                           "owner_route_declared_in_structural_audit": 0,
                           "runtime_ready": 0}, report["summary"])
-        self.assertEqual(79, len(rows))
+        self.assertEqual(self.action_count, len(rows))
         self.assertTrue(rows["acquisition.classify_source_page@1"]["v3_catalog_evidence"])
         self.assertFalse(rows["acquisition.classify_source_page@1"]["owner_route_declared"])
         self.assertEqual("v3_structural_report_only", rows["acquisition.classify_source_page@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["truth.judge_completeness@1"]["evidence_stage"])
         self.assertEqual("rust_source_declaration_only", rows["publishing.rebuild_impact.detect@1"]["evidence_stage"])
-        self.assertEqual(79, len(self.original["declared_rust_contracts"]) + len(self.original["proposed_ports"]))
+        self.assertEqual(self.action_count, len(self.original["declared_rust_contracts"]) + len(self.original["proposed_ports"]))
         for operation in self.original["proposed_ports"]:
             self.assertEqual("proposed_port_only", rows[operation]["evidence_stage"])
             self.assertFalse(rows[operation]["rust_declaration"])
@@ -110,7 +252,7 @@ class ActionMatrixTests(unittest.TestCase):
             "history_replay",
             "operation_specific_negative_and_effect_fence_checks",
         }
-        self.assertEqual(79, len(report["operations"]))
+        self.assertEqual(self.action_count, len(report["operations"]))
         for row in report["operations"]:
             with self.subTest(operation=row["operation"]):
                 self.assertTrue(required.issubset(row["missing_evidence"]))
@@ -293,7 +435,7 @@ class ActionMatrixTests(unittest.TestCase):
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)
         manifest["candidates"][1]["id"] = manifest["candidates"][0]["id"]
-        self.assertIn("76 unique candidate IDs", " ".join(self.check(manifest)))
+        self.assertIn("unique candidate IDs", " ".join(self.check(manifest)))
 
     def test_lifecycle_missing_port_and_duplicate_action_fail_closed(self) -> None:
         manifest = copy.deepcopy(self.original)
@@ -306,7 +448,7 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertIn("invalid proposed outputs schema", " ".join(self.check(manifest)))
         manifest = copy.deepcopy(self.original)
         manifest["candidates"][-1]["operations"] = manifest["candidates"][-2]["operations"]
-        self.assertIn("79 distinct public action references", " ".join(self.check(manifest)))
+        self.assertIn("lifecycle action must be independently unique", " ".join(self.check(manifest)))
 
     def test_source_decision_drift_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)

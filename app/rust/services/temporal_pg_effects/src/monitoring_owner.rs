@@ -16,9 +16,7 @@ use planning_contracts::monitoring::{
 };
 use postgres_store::{
     monitoring_observations::{persist, query, MonitoringRun},
-    truth_review_effect_v3::{
-        assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
-    },
+    truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -228,13 +226,13 @@ impl MonitoringOwner {
         client: Client,
         namespace: &str,
     ) -> Result<Option<Self>> {
-        let writer = connect_role(
+        let writer = super::function_role::connect_exact_role(
             effect_pool,
             "PG_MONITORING_WRITER_DATABASE_URL_FILE",
             "pipeline.persist_monitoring_observations_v1(uuid,text,bytea,bytea,text)",
         )
         .await?;
-        let reader = connect_role(
+        let reader = super::function_role::connect_exact_role(
             effect_pool,
             "PG_MONITORING_READER_DATABASE_URL_FILE",
             "pipeline.query_monitoring_observations_v1(uuid,text,bytea,bytea,text)",
@@ -370,56 +368,6 @@ impl MonitoringOwner {
             .map_err(|_| terminal(Failure::EvidenceInvalid))?;
         Ok(result)
     }
-}
-
-async fn connect_role(effect_pool: &PgPool, env: &str, function: &str) -> Result<Option<PgPool>> {
-    let Some(path) = std::env::var_os(env) else {
-        return Ok(None);
-    };
-    let bytes = super::operator_dag_governance::read_private_operator_file(
-        Path::new(&path),
-        "Monitoring DSN",
-    )?;
-    let url = String::from_utf8(bytes)?;
-    let url = url.trim_end_matches(['\r', '\n']);
-    ensure!(
-        !url.is_empty() && url.trim() == url && !url.contains(['\r', '\n']),
-        "Monitoring DSN malformed"
-    );
-    let pool = PgPool::connect(url)
-        .await
-        .map_err(|_| anyhow::anyhow!("Monitoring database unavailable"))?;
-    assert_unprivileged_pg_effect_role(&pool).await?;
-    let login: String = sqlx::query_scalar("SELECT session_user::text")
-        .fetch_one(&pool)
-        .await?;
-    let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
-        .fetch_one(effect_pool)
-        .await?;
-    ensure!(login != effect_login, "Monitoring requires separate LOGIN");
-    let rights: bool = sqlx::query_scalar(
-        "SELECT has_function_privilege(current_user,$1,'EXECUTE')
-         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
-             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-             WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
-               AND c.relkind IN ('r','p','v','m','f')
-               AND (has_any_column_privilege(current_user,c.oid,'SELECT')
-                 OR has_any_column_privilege(current_user,c.oid,'INSERT')
-                 OR has_any_column_privilege(current_user,c.oid,'UPDATE')
-                 OR has_table_privilege(current_user,c.oid,'DELETE')
-                 OR has_table_privilege(current_user,c.oid,'TRUNCATE')))
-         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-             JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-             WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
-               AND p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')
-               AND p.oid NOT IN ('pipeline.current_session_tenant_v1()'::regprocedure,
-                   to_regprocedure($1)))",
-    )
-    .bind(function)
-    .fetch_one(&pool)
-    .await?;
-    ensure!(rights, "Monitoring requires exact function-only capability");
-    Ok(Some(pool))
 }
 
 fn terminal(failure: Failure) -> ActivityError {

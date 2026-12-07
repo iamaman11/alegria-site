@@ -109,8 +109,8 @@ try {
     # Only the native signed assembler authenticates the real DTOs. This
     # synthetic envelope tests the installer guards, not native readiness.
     $catalogPath = Join-Path $root 'trusted-owner-catalog.json'
-    $catalogEntries = @(for ($i = 1; $i -le 79; $i++) {
-        $reference = [ordered]@{ id = "test.operation_$i"; revision = 1 }
+    $catalogEntries = @(for ($i = 1; $i -le 4; $i++) {
+        $reference = [ordered]@{ id = "test.operation_$i"; revision = $i }
         [ordered]@{
             contract = [ordered]@{ reference = $reference; owner = 'test_owner' }
             route = [ordered]@{ operation = $reference; owner = 'test_owner'; build_id = $source }
@@ -118,12 +118,13 @@ try {
         }
     })
     $catalogDocument = [ordered]@{ schema_revision = 3; entries = $catalogEntries }
+    $publicOperations = @(for ($i = 1; $i -le 4; $i++) { "test.operation_$i@$i" })
     function Write-CatalogFixture {
         [IO.File]::WriteAllText($catalogPath, ($catalogDocument | ConvertTo-Json -Depth 10))
     }
     function Assert-CatalogRejected([string]$Message) {
         try {
-            $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source
+            $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source -ExpectedPublicOperations $publicOperations
             throw $Message
         } catch {
             if ($_.Exception.Message -eq $Message) { throw }
@@ -131,20 +132,20 @@ try {
     }
     Assert-CatalogRejected 'Missing release catalog was accepted'
     Write-CatalogFixture
-    $catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source
-    if ($catalog.RouteCount -ne 79 -or
+    $catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source -ExpectedPublicOperations $publicOperations
+    if ($catalog.RouteCount -ne $publicOperations.Count -or
         $catalog.Sha256 -cne (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
         throw 'Exact release catalog bytes were not preserved'
     }
-    $catalogDocument.entries = @($catalogEntries[0..77])
+    $catalogDocument.entries = @($catalogEntries[0..2])
     Write-CatalogFixture
     Assert-CatalogRejected 'Incomplete release catalog was accepted'
     $catalogDocument.entries = $catalogEntries
-    $catalogEntries[78].route.build_id = 'b' * 40
+    $catalogEntries[3].route.build_id = 'b' * 40
     Write-CatalogFixture
     Assert-CatalogRejected 'Wrong catalog build SHA was accepted'
-    $catalogEntries[78].route.build_id = $source
-    $catalogEntries[78] = $catalogEntries[77]
+    $catalogEntries[3].route.build_id = $source
+    $catalogEntries[3] = $catalogEntries[2]
     Write-CatalogFixture
     Assert-CatalogRejected 'Duplicate release catalog route was accepted'
     Write-Output 'SITE_ARCHITECT_IMAGE_ARCHIVE_GUARDS=PASS'

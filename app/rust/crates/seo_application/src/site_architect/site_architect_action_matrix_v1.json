@@ -517,6 +517,20 @@
       ]
     },
     {
+      "id": "KGEN-02",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.schema.commit@1"
+      ]
+    },
+    {
+      "id": "KGEN-03",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.schema.read@1"
+      ]
+    },
+    {
       "id": "KGEN-04",
       "decision": "KEEP",
       "operations": [
@@ -609,6 +623,8 @@
     "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "knowledge.schema.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    "knowledge.schema.commit@1": "app/rust/crates/truth_domain/src/knowledge_schema_store.rs",
+    "knowledge.schema.read@1": "app/rust/crates/truth_domain/src/knowledge_schema_store.rs",
     "knowledge.claims.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
     "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs"
   },

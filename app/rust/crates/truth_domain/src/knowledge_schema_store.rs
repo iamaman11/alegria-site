@@ -1,8 +1,10 @@
 //! Typed schema persistence vocabulary. Actual authority is checked by the
 //! existing PostgreSQL owner, not inferred from a caller's schema.
 
+use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use crate::knowledge_model::{assess_schema, KnowledgeSchemaV1, KnowledgeScopeV1};
 use crate::site_scope::TopicContextIdentity;
@@ -17,6 +19,9 @@ pub enum KnowledgeSchemaFailureV1 {
     PersistenceUnavailable,
     ReceiptInvalid,
     OutcomeUnknown,
+    WireInvalid,
+    ResultTooLarge,
+    OwnerNotInstalled,
 }
 
 fn valid_revision(revision: u64) -> bool {
@@ -131,5 +136,66 @@ impl KnowledgeSchemaReadResultV1 {
             }
         }
         Ok(())
+    }
+}
+
+impl KnowledgeSchemaFailureV1 {
+    pub fn retryable(self) -> bool {
+        matches!(self, Self::GovernancePending | Self::PersistenceUnavailable)
+    }
+}
+
+impl fmt::Display for KnowledgeSchemaFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidInput => "knowledge.schema.invalid_input",
+            Self::AdmissionDenied => "knowledge.schema.admission_denied",
+            Self::GovernancePending => "knowledge.schema.governance_pending",
+            Self::RevisionConflict => "knowledge.schema.revision_conflict",
+            Self::PersistenceUnavailable => "knowledge.schema.persistence_unavailable",
+            Self::ReceiptInvalid => "knowledge.schema.receipt_invalid",
+            Self::OutcomeUnknown => "knowledge.schema.outcome_unknown",
+            Self::WireInvalid => "knowledge.schema.wire_invalid",
+            Self::ResultTooLarge => "knowledge.schema.result_too_large",
+            Self::OwnerNotInstalled => "knowledge.schema.owner_not_installed",
+        })
+    }
+}
+
+impl std::error::Error for KnowledgeSchemaFailureV1 {}
+
+pub struct CommitKnowledgeSchema;
+
+impl Operation for CommitKnowledgeSchema {
+    type Input = KnowledgeSchemaCommitRequestV1;
+    type Output = KnowledgeSchemaCommitReceiptV1;
+    type Failure = KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.schema.commit",
+            "postgres_store",
+            &[("input", "knowledge.schema_commit_request")],
+            ("output", "knowledge.schema_commit_receipt"),
+            Some("postgres.knowledge.schema.commit"),
+        )
+    }
+}
+
+pub struct ReadKnowledgeSchema;
+
+impl Operation for ReadKnowledgeSchema {
+    type Input = KnowledgeSchemaReadRequestV1;
+    type Output = KnowledgeSchemaReadResultV1;
+    type Failure = KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.schema.read",
+            "postgres_store",
+            &[("input", "knowledge.schema_read_request")],
+            ("output", "knowledge.schema_read_result"),
+            Some("postgres.knowledge.schema.read"),
+        )
     }
 }

@@ -45,6 +45,8 @@ use temporalio_sdk::{
 use url::Url;
 
 mod cms_review_owner;
+mod function_role;
+mod knowledge_schema_owner;
 mod manual_editorial_owner;
 mod monitoring_owner;
 mod operator;
@@ -153,6 +155,7 @@ struct PgTruthReviewActivities {
     verified_support: Option<verified_support_owner::VerifiedSupportOwner>,
     scoped_observation: Option<scoped_observation_owner::ObservationOwner>,
     monitoring: Option<monitoring_owner::MonitoringOwner>,
+    knowledge_schema: Option<knowledge_schema_owner::KnowledgeSchemaOwner>,
     verified_commit: Option<verified_truth_commit_owner::VerifiedCommitOwner>,
 }
 
@@ -233,6 +236,19 @@ impl PgTruthReviewActivities {
             .monitoring
             .as_ref()
             .ok_or_else(|| activity_terminal("monitoring.owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_knowledge_schema_owner_v1")]
+    async fn execute_knowledge_schema_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .knowledge_schema
+            .as_ref()
+            .ok_or_else(|| activity_terminal("knowledge.schema.owner_not_installed"))?;
         owner.execute(&ctx, &invocation).await
     }
 
@@ -544,6 +560,8 @@ impl AlegriaOwnerValidateV1Workflow {
             truth_review_request_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == verified_truth_commit_owner::OPERATION_ID {
             verified_truth_commit_owner::validate_preflight(&request)
+        } else if knowledge_schema_owner::supports(&request.operation) {
+            knowledge_schema_owner::validate_preflight(&request)
         } else if monitoring_owner::supports(&request.operation) {
             monitoring_owner::validate_preflight(&request)
         } else if scoped_observation_owner::supports(&request.operation) {
@@ -667,6 +685,27 @@ impl AlegriaOwnerOperationV1Workflow {
             return Ok(ctx
                 .execute_activity(
                     PgTruthReviewActivities::execute_monitoring_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if knowledge_schema_owner::supports(&invocation.checked_dispatch.operation) {
+            knowledge_schema_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_knowledge_schema_owner_v1,
                     invocation,
                     options,
                 )
@@ -1177,6 +1216,12 @@ async fn main() -> Result<()> {
             println!("{}", monitoring_owner::catalog_document(&build_id)?);
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-knowledge-schema-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", knowledge_schema_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-verified-support-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1582,6 +1627,13 @@ async fn main() -> Result<()> {
         monitoring.is_none() || generic_enabled,
         "Monitoring requires the existing generic PG owner queue"
     );
+    let knowledge_schema =
+        knowledge_schema_owner::KnowledgeSchemaOwner::from_env(&pool, client.clone(), &namespace)
+            .await?;
+    anyhow::ensure!(
+        knowledge_schema.is_none() || generic_enabled,
+        "Knowledge schema requires the existing generic PG owner queue"
+    );
     let cms_review =
         cms_review_owner::CmsReviewOwner::from_env(&pool, client.clone(), &namespace).await?;
     anyhow::ensure!(
@@ -1603,6 +1655,7 @@ async fn main() -> Result<()> {
             verified_support,
             scoped_observation,
             monitoring,
+            knowledge_schema,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)

@@ -1740,7 +1740,30 @@ mod site_architect_mcp_tests {
         let tools = tool_call("site_architect_tools", json!({}));
         let actions = tools["result"]["structuredContent"]["matrix"]["actions"]
             .as_array().unwrap();
-        assert_eq!(actions.len(), 79);
+        let manifest: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
+        )))
+        .unwrap();
+        let expected = manifest["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row["operations"].as_array().unwrap())
+            .map(|operation| operation.as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let actual = actions
+            .iter()
+            .map(|action| {
+                format!(
+                    "{}@{}",
+                    action["operation"]["id"].as_str().unwrap(),
+                    action["operation"]["revision"].as_u64().unwrap()
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(actions.len(), actual.len());
+        assert_eq!(actual, expected);
         let mut counts = [0_usize; 3];
         for action in actions {
             let selected = tool_call("site_architect_operation", json!({
@@ -1781,11 +1804,6 @@ mod site_architect_mcp_tests {
         }
         // Source coverage changes as owners are implemented; the five local
         // inspection routes and all negative readiness assertions stay pinned.
-        let manifest: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
-        )))
-        .unwrap();
         let declared = manifest["declared_rust_contracts"].as_object().unwrap().len();
         assert_eq!(counts, [actions.len() - declared, declared - 5, 5]);
 

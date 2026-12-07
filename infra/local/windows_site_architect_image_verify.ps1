@@ -66,7 +66,8 @@ function Read-SiteArchitect-ReleaseCatalog {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ArtifactDirectory,
-        [Parameter(Mandatory)][string]$ExpectedSha
+        [Parameter(Mandatory)][string]$ExpectedSha,
+        [Parameter(Mandatory)][string[]]$ExpectedPublicOperations
     )
     if ($ExpectedSha -cnotmatch '^[a-f0-9]{40}$') {
         throw 'Invalid release catalog source SHA'
@@ -85,10 +86,47 @@ function Read-SiteArchitect-ReleaseCatalog {
     $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
     $document = $text | ConvertFrom-Json -AsHashtable
     if ($document.schema_revision -ne 3 -or $document.entries -isnot [array] -or
-        @($document.entries).Count -ne 79 -or
+        @($document.entries).Count -eq 0 -or
         ($document.Contains('schema_entries') -and @($document.schema_entries).Count -ne 0)) {
-        throw 'Complete V3 release requires 76 public and three internal pinned routes'
+        throw 'Complete V3 release requires nonempty pinned routes'
     }
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($operation in $ExpectedPublicOperations) {
+        if ($operation -cnotmatch '^[a-z0-9_]+(?:\.[a-z0-9_]+)+@[1-9][0-9]*
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $document.entries) {
+        $reference = $entry.contract.reference
+        if ($reference.id -cnotmatch '^[a-z0-9_]+(?:\.[a-z0-9_]+)+$' -or
+            ($reference.revision -isnot [int] -and $reference.revision -isnot [long]) -or
+            $reference.revision -lt 1 -or $reference.revision -gt [uint32]::MaxValue -or
+            $entry.route.operation.id -cne $reference.id -or
+            $entry.route.operation.revision -ne $reference.revision -or
+            $entry.route.owner -cne $entry.contract.owner -or
+            [string]::IsNullOrWhiteSpace($entry.contract.owner) -or
+            $entry.route.build_id -cne $ExpectedSha -or
+            $null -eq $entry.owner_schema -or
+            -not $ids.Add($reference.id + '@' + $reference.revision)) {
+            throw 'Release catalog contains a duplicate, incomplete or mismatched native route'
+        }
+    }
+    foreach ($operation in $expected) {
+        if (-not $ids.Contains($operation)) {
+            throw "Release catalog missing canonical public operation: $operation"
+        }
+    }
+    return [pscustomobject]@{
+        Path = $path
+        Text = $text
+        Sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        RouteCount = $ids.Count
+    }
+}
+ -or
+            -not $expected.Add($operation)) {
+            throw 'Invalid or duplicate canonical public operation'
+        }
+    }
+    if ($expected.Count -eq 0) { throw 'Canonical public inventory is empty' }
     $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($entry in $document.entries) {
         $reference = $entry.contract.reference
