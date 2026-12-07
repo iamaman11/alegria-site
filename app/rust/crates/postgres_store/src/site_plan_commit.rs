@@ -305,8 +305,7 @@ pub async fn commit_site_plan_typed(
     }
     let current = load_site_plan_snapshot_in_tx(&mut tx, &signature).await?;
     let mut prepared = prepare_site_plan_write(&changes, &current)?;
-    let shared =
-        check_site_plan_write_identities_in_tx(&mut tx, &signature, &changes).await?;
+    let shared = check_site_plan_write_identities_in_tx(&mut tx, &signature, &changes).await?;
     prepared
         .ia
         .page_blueprints
@@ -330,8 +329,7 @@ pub async fn commit_site_plan_typed(
         .iter()
         .map(|page| page.page_node_key.clone())
         .collect::<Vec<_>>();
-    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &signature, &page_keys)
-        .await?;
+    retire_opaque_unpublished_plans_in_tx(&mut tx, &run, &signature, &page_keys).await?;
     let retired_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM site.page_nodes
          WHERE scope_signature=$1 AND page_node_key=ANY($2) AND lifecycle_state='deprecated'",
@@ -346,8 +344,7 @@ pub async fn commit_site_plan_typed(
     }
     // The existing market/locale-wide navigation owner runs in this same
     // transaction only after the SQL capability has checked its whole scope.
-    persist_global_navigation_from_active_pages_in_tx(&mut tx, market, locale)
-        .await?;
+    persist_global_navigation_from_active_pages_in_tx(&mut tx, market, locale).await?;
     let pages = i32::try_from(prepared.ia.page_nodes.len())
         .map_err(|_| contract_violation("site plan page count overflow"))?;
     let links = i32::try_from(prepared.links.link_recommendations.len())
