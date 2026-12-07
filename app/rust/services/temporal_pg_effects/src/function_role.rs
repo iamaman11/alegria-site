@@ -33,7 +33,10 @@ pub(crate) async fn connect_exact_role(
     let effect_login: String = sqlx::query_scalar("SELECT session_user::text")
         .fetch_one(effect_pool)
         .await?;
-    ensure!(login != effect_login, "Function-only PostgreSQL owner requires separate LOGIN");
+    ensure!(
+        login != effect_login,
+        "Function-only PostgreSQL owner requires separate LOGIN"
+    );
     let rights: bool = sqlx::query_scalar(
         "SELECT has_function_privilege(current_user,$1,'EXECUTE')
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
@@ -55,6 +58,9 @@ pub(crate) async fn connect_exact_role(
     .bind(function)
     .fetch_one(&pool)
     .await?;
-    ensure!(rights, "PostgreSQL owner requires exact function-only capability");
+    ensure!(
+        rights,
+        "PostgreSQL owner requires exact function-only capability"
+    );
     Ok(Some(pool))
 }

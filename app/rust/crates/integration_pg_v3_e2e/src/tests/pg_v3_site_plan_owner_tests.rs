@@ -23,6 +23,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         KnowledgeEvidenceQueryV1, ObservationFailureV1, ObservationPageV1, ObservationScopeV1,
         QueryKnowledgeEvidence, RecordedRuleStatusV1,
     };
+    use truth_domain::knowledge_model::{
+        CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
+    };
+    use truth_domain::knowledge_schema_store::{
+        CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
+        KnowledgeSchemaFailureV1, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
+        KnowledgeSchemaVersionV1, ReadKnowledgeSchema,
+    };
     use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::OpenOptionsExt};
     use temporalio_client::WorkflowDescribeOptions;
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
@@ -70,6 +78,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
 
+    let schema_export=Command::new(&worker_bin).arg("--export-knowledge-schema-catalog")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(schema_export.status.success(),"knowledge schema catalog export failed");
+    let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),2);
+    for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract()] {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        let failure=descriptor::<KnowledgeSchemaFailureV1>(
+            &ArtifactSchema {id:"knowledge.schema_store.failure".into(),revision:1}, WireRole::SerializeFailure
+        ).unwrap();
+        let schema=if contract.reference==CommitKnowledgeSchema::contract().reference {
+            owner_schema::<CommitKnowledgeSchema>(failure).unwrap()
+        } else { owner_schema::<ReadKnowledgeSchema>(failure).unwrap() };
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
+
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -112,7 +141,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let reserver = "plan_reserver";
     let reader="plan_observation_reader";
     let foreign_reader="plan_observation_foreign";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader] {
+    let schema_writer="plan_schema_writer";
+    let schema_reader="plan_schema_reader";
+    let schema_foreign="plan_schema_foreign";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
+        schema_writer,schema_reader,schema_foreign] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -123,7 +156,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .unwrap();
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role)
-            .bind(if role == foreign || role == foreign_reader { "foreign-tenant" } else { tenant })
+            .bind(if role == foreign || role == foreign_reader || role == schema_foreign { "foreign-tenant" } else { tenant })
             .execute(&pg.pool).await.unwrap();
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -173,6 +206,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let start_pg = pool_for(reserver);
     let reader_pg=pool_for(reader);
     let foreign_reader_pg=pool_for(foreign_reader);
+    let schema_writer_pg=pool_for(schema_writer);
+    let schema_reader_pg=pool_for(schema_reader);
+    let schema_foreign_pg=pool_for(schema_foreign);
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM site.page_nodes")
         .fetch_one(&reader_pg).await.is_err());
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM extracted.rule_candidates")
@@ -398,8 +434,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for migration in [
         include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
         include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
+        include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
+        include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+    }
+    // Disposable fixture grants only. Production role provisioning remains explicit.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea) TO {schema_reader},{schema_foreign};"
+    ))).execute(&pg.pool).await.unwrap();
+    for pool in [&schema_writer_pg,&schema_reader_pg,&schema_foreign_pg] {
+        assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM kb.knowledge_schema_revisions_v1")
+            .fetch_one(pool).await.is_err());
     }
     let foreign_navigation: (String,String,String) = sqlx::query_as(
         "SELECT i.navigation_tree_key,i.label,g.scope_signature
@@ -528,17 +575,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         "postgres://postgres:postgres_password@",
         &format!("postgres://{reader}:{password}@"),1,
     );
-    struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,source:PathBuf,history:PathBuf}
+    struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,schema_writer_dsn:PathBuf,
+        schema_reader_dsn:PathBuf,source:PathBuf,history:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.reader_dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.source,&self.history] { let _=fs::remove_file(path); }
         }
     }
     let files=Files {
         catalog:PathBuf::from(format!("/etc/alegria/ci-site-plan-{marker}.json")),
         dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-site-plan-{marker}.dsn")),
         reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-observation-{marker}.dsn")),
+        schema_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-write-{marker}.dsn")),
+        schema_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-read-{marker}.dsn")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
         history:env::temp_dir().join(format!("ci-site-plan-{marker}.history")),
     };
@@ -549,6 +599,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
+    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn)] {
+        let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
+            &format!("postgres://{role}:{password}@"),1);
+        fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+            .open(path).unwrap().write_all(url.as_bytes()).unwrap();
+    }
     let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
     let temporal=TemporalHarness::start().await.unwrap();
     let mut parent_process=ChildGuard {child:Command::new(&parent_bin)
@@ -563,6 +619,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE",&files.dsn)
         .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
+        .env("PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
+        .env("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -864,6 +922,23 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let evidence_request=|kind| KnowledgeEvidenceQueryV1 {
         scope:observation_scope.clone(),kind,page:ObservationPageV1 {after:None,limit:10},
     };
+    let schema_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:"furniture-shop".into(),topic_key:"warranty".into()};
+    let schema_v1=KnowledgeSchemaV1 {
+        scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,
+        entity_types:vec!["table".into()],units:Vec::new(),applicability_dimensions:Vec::new(),
+        predicates:vec![PredicateSpecV1 {key:"material".into(),subject_type:"table".into(),
+            value_type:KnowledgeValueTypeV1::Text,cardinality:CardinalityV1::Single,
+            applicability_dimensions:Vec::new(),global_allowed:true}],
+    };
+    let mut schema_v2=schema_v1.clone();
+    schema_v2.revision=2;
+    schema_v2.entity_types.push("chair".into());
+    let schema_read=|version| serde_json::to_vec(&KnowledgeSchemaReadRequestV1 {
+        scope:schema_scope.clone(),schema_key:"warranty".into(),version,
+    }).unwrap();
+    let schema_commit=|schema:KnowledgeSchemaV1| serde_json::to_vec(&KnowledgeSchemaCommitRequestV1 {
+        expected_revision:schema.revision-1,schema,
+    }).unwrap();
     for (contract,bytes,case) in [
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
@@ -874,8 +949,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }).unwrap(),"site_topic"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Candidate)).unwrap(),"candidate"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Rule)).unwrap(),"rule"),
+        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_missing"),
+        (CommitKnowledgeSchema::contract(),schema_commit(schema_v1.clone()),"schema_commit_1"),
+        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_1"),
+        (CommitKnowledgeSchema::contract(),schema_commit(schema_v2.clone()),"schema_commit_2"),
+        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Exact {revision:1}),"schema_exact_1"),
+        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_2"),
+        (CommitKnowledgeSchema::contract(),schema_commit(schema_v1.clone()),"schema_conflict"),
     ] {
-        let context=if case=="site_topic" {topic.context_key()} else {context};
+        let is_schema=case.starts_with("schema_");
+        let context=if case=="site_topic" || is_schema {topic.context_key()} else {context};
         let run_id=Uuid::new_v4();
         let run_scope=RunScope {tenant_id:tenant.into(),run_id:run_id.to_string()};
         let input_schema=contract.inputs[&"input".into()].clone();
@@ -965,8 +1048,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
             .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha).fetch_one(&start_pg).await.unwrap());
         let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
-            .await.expect("independent observation timeout").expect("independent observation failed");
-        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            .await.expect("independent observation timeout");
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let children=events.iter().filter_map(|event|match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+            _=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(children.len(),2);
+        let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),vec![if is_schema {
+            "execute_knowledge_schema_owner_v1".to_string()
+        } else { "read_scoped_observation_owner_v1".to_string() }]);
+        if case=="schema_conflict" {
+            assert!(completed.is_err(),"stale schema must fail");
+            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(count,0);
+        } else {
+        let receipt:OperationDagReceiptV1=completed.expect("independent observation failed").to_value(&PayloadConverter::serde_json());
         let output=&receipt.artifacts[&"result".into()];
         assert_eq!(receipt.order,vec!["read".into()]);
         assert_eq!(output.schema,contract.outputs[&"output".into()]);
@@ -975,7 +1077,47 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             run_id,instance:"read",parent_run:&parent_run,plan_hash:run.plan.hash.as_str(),
             parent_start:parent_bytes,input_bytes,
         };
-        if case.starts_with("site_") {
+        if is_schema {
+            let schema_run=|input_bytes| postgres_store::knowledge_schema_store::KnowledgeSchemaRun {
+                run_id,parent_run:&parent_run,parent_start:parent_bytes,input_bytes,tenant_id:tenant,
+            };
+            if case.starts_with("schema_commit_") {
+                let input:KnowledgeSchemaCommitRequestV1=serde_json::from_slice(&bytes).unwrap();
+                let observed:KnowledgeSchemaCommitReceiptV1=serde_json::from_slice(&output.payload).unwrap();
+                let dispatch=&receipt.owner_results[&"read".into()].dispatch_execution_key;
+                observed.validate_for(&input,dispatch).unwrap();
+                let persisted:(String,i64)=sqlx::query_as(
+                    "SELECT dispatch_key,revision FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(persisted,(dispatch.clone(),input.schema.revision as i64));
+                let repeated=postgres_store::knowledge_schema_store::commit(
+                    &schema_writer_pg,&input,schema_run(&bytes),dispatch).await.unwrap();
+                assert_eq!(observed,repeated);
+                assert!(postgres_store::knowledge_schema_store::commit(
+                    &schema_reader_pg,&input,schema_run(&bytes),dispatch).await.is_err());
+                assert!(postgres_store::knowledge_schema_store::commit(
+                    &schema_writer_pg,&input,schema_run(b"{}"),dispatch).await.is_err());
+            } else {
+                let input:KnowledgeSchemaReadRequestV1=serde_json::from_slice(&bytes).unwrap();
+                let observed:KnowledgeSchemaReadResultV1=serde_json::from_slice(&output.payload).unwrap();
+                observed.validate_for(&input).unwrap();
+                let expected=match case {
+                    "schema_missing"=>KnowledgeSchemaReadResultV1::NotFound,
+                    "schema_current_1"|"schema_exact_1"=>KnowledgeSchemaReadResultV1::Found {schema:schema_v1.clone()},
+                    "schema_current_2"=>KnowledgeSchemaReadResultV1::Found {schema:schema_v2.clone()},
+                    _=>panic!("unexpected schema read case"),
+                };
+                assert_eq!(observed,expected);
+                assert_eq!(postgres_store::knowledge_schema_store::read(
+                    &schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
+                assert_eq!(postgres_store::knowledge_schema_store::read(
+                    &schema_foreign_pg,&input,schema_run(&bytes)).await,Err(KnowledgeSchemaFailureV1::AdmissionDenied));
+                assert!(postgres_store::knowledge_schema_store::read(
+                    &schema_writer_pg,&input,schema_run(&bytes)).await.is_err());
+                assert!(postgres_store::knowledge_schema_store::read(
+                    &schema_reader_pg,&input,schema_run(b"{}")).await.is_err());
+            }
+        } else if case.starts_with("site_") {
             let input:SiteStateRequestV1=serde_json::from_slice(&bytes).unwrap();
             let observed:SiteStateSnapshotV1=serde_json::from_slice(&output.payload).unwrap();
             observed.validate_for(&input).unwrap();
@@ -1019,30 +1161,36 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 Err(ObservationFailureV1::ReadDenied));
             assert!(postgres_store::scoped_observation::query_knowledge_evidence(&reader_pg,&input,read_run(b"{}")).await.is_err());
         }
-        gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
-        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
-        let children=events.iter().filter_map(|event|match &event.attributes {
-            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
-            _=>None,
-        }).collect::<Vec<_>>();
-        assert_eq!(children.len(),2);
-        let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
-        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
-        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
-        assert_eq!(scheduled_temporal_activities(&history),vec!["read_scoped_observation_owner_v1".to_string()]);
+        if is_schema {
+            assert_pg_child_readback(&client,&receipt).await;
+        } else {
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        }
+        }
         for bytes in [validation_history,history] {
             fs::write(&files.history,bytes).unwrap();
             let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
                 .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+                .env_remove("PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE")
                 .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
                 .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
                 .output().unwrap();
             assert!(replay.status.success(),"observation SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
             assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
         }
-        gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
-        eprintln!("CI_PG_SCOPED_OBSERVATION=PASS case={case}");
+        if is_schema {
+            eprintln!("CI_AUTHORED_KNOWLEDGE_SCHEMA_NATIVE=PASS case={case}");
+        } else {
+            gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+            eprintln!("CI_PG_SCOPED_OBSERVATION=PASS case={case}");
+        }
     }
+    let count:(i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM kb.knowledge_schema_revisions_v1 WHERE context_key=$1),
+                (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE context_key=$1)")
+        .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(count,(2,2));
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }
 
@@ -1054,12 +1202,6 @@ async fn verify_authored_schema_storage_constraints(pool: &sqlx::PgPool, tenant:
     };
     use truth_domain::knowledge_schema_store::KnowledgeSchemaCommitRequestV1;
 
-    sqlx::raw_sql(include_str!(
-        "../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"
-    ))
-    .execute(pool)
-    .await
-    .unwrap();
     let context = "topic|knowledge-fixture|products";
     sqlx::query(
         "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)",

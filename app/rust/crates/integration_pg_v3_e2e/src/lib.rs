@@ -72,6 +72,14 @@ mod tests {
         operation: &operation_protocol::OperationRef,
         receipt: &operation_protocol::OperationDagReceiptV1,
     ) {
+        assert_pg_child_readback(client, receipt).await;
+        gate_a_pg_evidence(operation, "one_node_typed_result_child_readback");
+    }
+
+    async fn assert_pg_child_readback(
+        client: &Client,
+        receipt: &operation_protocol::OperationDagReceiptV1,
+    ) {
         use operation_protocol::{canonical_owner_result_hash, owner_content_hash, OwnerResultV1};
         use temporalio_common::data_converters::PayloadConverter;
 
@@ -115,7 +123,6 @@ mod tests {
         let actual: OwnerResultV1 = completed.to_value(&PayloadConverter::serde_json());
         assert_eq!(canonical_owner_result_hash(&actual).unwrap(), hash);
         assert_eq!(actual.receipt_bytes, expected.receipt_bytes);
-        gate_a_pg_evidence(operation, "one_node_typed_result_child_readback");
     }
 
     // Read the immutable validation request directly from the actual Child
