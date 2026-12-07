@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn scope_wire_conversion_keeps_explicit_identity_and_optional_fields() {
-        let scope = PlanningScopeV1 {
+        let scope = PlanningScopeV1::Visa(VisaPlanningScopeV1 {
             market: "alegria-site".into(),
             locale: "ru-RU".into(),
             country_code: "ES".into(),
@@ -298,8 +298,8 @@ mod tests {
             applicant_profile: "standard".into(),
             raw_scope_tuple: None,
             scope_signature: Some("exact-scope".into()),
-        };
-        let wire = SeoScopePayload::from(&scope);
+        });
+        let wire = scope.visa_payload().unwrap();
         assert!(wire.raw_scope_tuple.is_empty());
         assert_eq!(wire.scope_signature, "exact-scope");
         assert_eq!(wire.country_code, "ES");
