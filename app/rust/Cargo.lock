@@ -3348,6 +3348,7 @@ name = "operation_protocol"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "hex",
  "hmac",
  "schemars 1.2.3",
  "serde",
@@ -5606,7 +5607,9 @@ name = "temporal_orchestrator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "futures-util",
+ "hex",
  "operation_protocol",
  "prost",
  "qdrant_contracts",

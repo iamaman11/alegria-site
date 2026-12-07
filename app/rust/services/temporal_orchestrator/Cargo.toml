@@ -14,6 +14,8 @@ legacy-workflows = ["dep:seo_application"]
 legacy-qdrant-v1 = ["dep:qdrant_contracts"]
 
 [dependencies]
+axum = { version = "0.8.8", default-features = false, features = ["http1", "tokio", "json"] }
+hex = "0.4.3"
 # Temporal macros resolve these packages by their canonical crate names.
 temporalio-sdk = { workspace = true }
 temporalio-client = { workspace = true }

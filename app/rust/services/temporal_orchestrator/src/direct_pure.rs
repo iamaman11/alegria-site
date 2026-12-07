@@ -180,7 +180,7 @@ fn report_application_error(error: PureApplicationError) -> anyhow::Error {
     error.into()
 }
 
-fn ensure_enabled() -> Result<()> {
+pub(super) fn ensure_enabled() -> Result<()> {
     ensure!(
         env::var(ENABLE_ENV).ok().as_deref() == Some("true"),
         "local pure operations are not enabled"
@@ -188,12 +188,12 @@ fn ensure_enabled() -> Result<()> {
     Ok(())
 }
 
-fn installed_tenant() -> Result<TenantId> {
+pub(super) fn installed_tenant() -> Result<TenantId> {
     let value = env::var(TENANT_ENV).context("missing installed pure operation tenant")?;
     TenantId::parse(&value).map_err(report_application_error)
 }
 
-fn installed_application() -> Result<PureApplication> {
+pub(super) fn installed_application() -> Result<PureApplication> {
     let tenant = installed_tenant()?;
     let path = env::var(CATALOG_ENV).context("missing installed trusted owner catalog")?;
     PureApplication::load(tenant, Path::new(&path)).map_err(report_application_error)
@@ -227,10 +227,15 @@ fn read_request(recipe_mode: bool) -> Result<PureRequest> {
         MAX_COMMAND_BYTES
     };
     let bytes = read_bounded_stdin(max_command)?;
+    decode_request(&bytes, recipe_mode)
+}
+
+/// One strict authoring decoder for stdin and authenticated native transport.
+pub(super) fn decode_request(bytes: &[u8], recipe_mode: bool) -> Result<PureRequest> {
     if recipe_mode {
-        Ok(PureRequest::Recipe(decode_recipe(&bytes)?))
+        Ok(PureRequest::Recipe(decode_recipe(bytes)?))
     } else {
-        let command = decode_command(&bytes)?;
+        let command = decode_command(bytes)?;
         Ok(PureRequest::Single {
             operation: command.operation,
             input: serde_json::to_vec(&command.input)?,
@@ -305,7 +310,7 @@ impl InstalledRunContext {
     }
 }
 
-fn installed_temporal_config() -> Result<TemporalConfig> {
+pub(super) fn installed_temporal_config() -> Result<TemporalConfig> {
     let temporal_url = env::var("TEMPORAL_URL").context("missing configured Temporal URL")?;
     let namespace =
         env::var("TEMPORAL_NAMESPACE").context("missing configured Temporal namespace")?;

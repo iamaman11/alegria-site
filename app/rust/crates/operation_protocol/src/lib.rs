@@ -27,6 +27,7 @@ mod owner_schema_json;
 pub mod owner_schema_v3;
 pub mod owner_validation;
 pub mod signed_mcp_admission_v1;
+pub mod signed_native_mcp_v1;
 pub use dag_machine::{GenericDagError, OperationDagMachine, OperationDagReceiptV1};
 pub use dag_read_trace::{
     ObservedFailureKind, ObservedStepOutcome, ObservedStepState, OperationDagReadChildPhaseV2,
