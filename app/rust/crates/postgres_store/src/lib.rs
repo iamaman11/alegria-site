@@ -10,6 +10,7 @@ pub mod planning_write;
 pub mod raw_snapshot_write;
 pub mod runtime_outbox_write;
 pub mod scoped_observation;
+pub mod monitoring_observations;
 pub mod site_plan_commit;
 pub mod sqlx_adapter;
 pub mod sqlx_error;

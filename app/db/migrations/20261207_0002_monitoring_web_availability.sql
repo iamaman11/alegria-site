@@ -6,7 +6,7 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE pipeline.web_owner_policies_v1
     DROP CONSTRAINT web_owner_policies_v1_operation_id_check,
     ADD CONSTRAINT web_owner_policies_v1_operation_id_check
-        CHECK (operation_id IN ('web.public_page.fetch','web.site.crawl','monitoring.availability.observe')),
+        CHECK (operation_id IN ('web.public_page.fetch','web.site.crawl','quality.browser.observe','monitoring.availability.observe')),
     ADD CONSTRAINT web_owner_availability_single_page
         CHECK (operation_id<>'monitoring.availability.observe' OR (max_pages=1 AND max_depth=0));
 ALTER TABLE pipeline.web_owner_attempts_v1

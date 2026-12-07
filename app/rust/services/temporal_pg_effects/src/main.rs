@@ -59,6 +59,7 @@ mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
 mod raw_source_owner;
 mod scoped_observation_owner;
+mod monitoring_owner;
 mod serp_snapshot_owner;
 mod site_plan_owner;
 mod truth_review_request_owner;
@@ -151,6 +152,7 @@ struct PgTruthReviewActivities {
     cms_review: Option<cms_review_owner::CmsReviewOwner>,
     verified_support: Option<verified_support_owner::VerifiedSupportOwner>,
     scoped_observation: Option<scoped_observation_owner::ObservationOwner>,
+    monitoring: Option<monitoring_owner::MonitoringOwner>,
     verified_commit: Option<verified_truth_commit_owner::VerifiedCommitOwner>,
 }
 
@@ -219,6 +221,19 @@ impl PgTruthReviewActivities {
             .as_ref()
             .ok_or_else(|| activity_terminal("observation.owner_not_installed"))?;
         owner.read(&ctx, &invocation).await
+    }
+
+    #[activity(name = "execute_monitoring_owner_v1")]
+    async fn execute_monitoring_owner_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let owner = self
+            .monitoring
+            .as_ref()
+            .ok_or_else(|| activity_terminal("monitoring.owner_not_installed"))?;
+        owner.execute(&ctx, &invocation).await
     }
 
     #[activity(name = "read_verified_support_owner_v1")]
@@ -529,6 +544,8 @@ impl AlegriaOwnerValidateV1Workflow {
             truth_review_request_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == verified_truth_commit_owner::OPERATION_ID {
             verified_truth_commit_owner::validate_preflight(&request)
+        } else if monitoring_owner::supports(&request.operation) {
+            monitoring_owner::validate_preflight(&request)
         } else if scoped_observation_owner::supports(&request.operation) {
             scoped_observation_owner::validate_preflight(&request)
         } else if request.operation.id.as_str() == verified_support_owner::OPERATION_ID {
@@ -629,6 +646,27 @@ impl AlegriaOwnerOperationV1Workflow {
             return Ok(ctx
                 .execute_activity(
                     PgTruthReviewActivities::read_scoped_observation_owner_v1,
+                    invocation,
+                    options,
+                )
+                .await?);
+        }
+        if monitoring_owner::supports(&invocation.checked_dispatch.operation) {
+            monitoring_owner::prepare_invocation(&invocation).map_err(|failure| {
+                temporalio_sdk::WorkflowTermination::failed_application(
+                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                )
+            })?;
+            let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
+            options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
+            options.retry_policy = Some(
+                temporalio_common::RetryPolicy::builder()
+                    .maximum_attempts(3)
+                    .build(),
+            );
+            return Ok(ctx
+                .execute_activity(
+                    PgTruthReviewActivities::execute_monitoring_owner_v1,
                     invocation,
                     options,
                 )
@@ -1133,6 +1171,12 @@ async fn main() -> Result<()> {
             println!("{}", scoped_observation_owner::catalog_document(&build_id)?);
             return Ok(());
         }
+        if argument == std::ffi::OsStr::new("--export-monitoring-catalog") {
+            anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
+            let build_id = std::env::var("WORKER_BUILD_ID")?;
+            println!("{}", monitoring_owner::catalog_document(&build_id)?);
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--export-verified-support-catalog") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             let build_id = std::env::var("WORKER_BUILD_ID")?;
@@ -1532,6 +1576,12 @@ async fn main() -> Result<()> {
         scoped_observation.is_none() || generic_enabled,
         "Scoped observation requires the existing generic PG owner queue"
     );
+    let monitoring =
+        monitoring_owner::MonitoringOwner::from_env(&pool, client.clone(), &namespace).await?;
+    anyhow::ensure!(
+        monitoring.is_none() || generic_enabled,
+        "Monitoring requires the existing generic PG owner queue"
+    );
     let cms_review =
         cms_review_owner::CmsReviewOwner::from_env(&pool, client.clone(), &namespace).await?;
     anyhow::ensure!(
@@ -1552,6 +1602,7 @@ async fn main() -> Result<()> {
             cms_review,
             verified_support,
             scoped_observation,
+            monitoring,
         })
         .build();
     let mut activity_worker = Worker::new(&runtime, client, activity_options)
