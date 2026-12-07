@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::generated::alegria::temporal::v1::{
-    ContentGapState, GraphPlanningContextState, GraphPlanningTopicSignalState, KeywordClusterState,
+    ContentGapState, GraphPlanningContextState, GraphPlanningTopicSignalState, KeywordClusterState, SerpPatternState,
     OpportunityBuildInputPayload, OpportunityBuildOutputPayload,
 };
 use primitives::errors::DomainError;
@@ -13,7 +13,7 @@ fn topic_tokens(value: &str) -> BTreeSet<String> {
     value
         .split(|c: char| !c.is_alphanumeric())
         .filter(|part| !part.trim().is_empty())
-        .map(|part| part.to_ascii_lowercase())
+        .map(|part| part.to_lowercase().replace('ё', "е"))
         .collect()
 }
 
@@ -41,6 +41,7 @@ fn best_topic_family<'a>(
                         .graph_confidence
                         .total_cmp(&rhs_signal.graph_confidence)
                 })
+                .then_with(|| rhs_signal.topic_key.cmp(&lhs_signal.topic_key))
             })
             .map(|(_, signal)| signal)
     })
@@ -71,12 +72,10 @@ pub fn execute(
     let graph_context = input.graph_context.as_ref();
     let mut keyword_clusters = Vec::new();
     let mut content_gaps = Vec::new();
-    let mut seen_cluster_families = BTreeSet::new();
-    let mut cluster_topics_by_family: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    // A cluster_ref is an internal family identity, never a human search query.
-    // Pick the same representative real SERP phrase regardless of input order.
-    let mut representative_queries = BTreeMap::<(String, String), (String, f64)>::new();
+    // Select a complete representative rather than combining its query with
+    // the intent and confidence of whichever input arrived first.
+    let mut families = BTreeMap::<(String, String), (String, &SerpPatternState)>::new();
     for pattern in &input.serp_patterns {
         let scope = if pattern.scope_signature.is_empty() {
             fallback_scope.clone()
@@ -87,48 +86,31 @@ pub fn execute(
         if query.is_empty() {
             continue;
         }
-        let topic_signal = best_topic_family(&query, graph_context);
+        let topic = best_topic_family(&query, graph_context);
         let family = cluster_ref_from_evidence(&pattern.evidence_ref)
-            .unwrap_or_else(|| seed_or_topic_key(&query, topic_signal));
-        match representative_queries.entry((scope, family)) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert((query, pattern.reliability_score));
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                let (best_query, best_score) = entry.get();
-                if pattern.reliability_score > *best_score
-                    || (pattern.reliability_score == *best_score && query < *best_query)
-                {
-                    entry.insert((query, pattern.reliability_score));
-                }
-            }
+            .unwrap_or_else(|| seed_or_topic_key(&query, topic));
+        let key = (scope, family);
+        let replace = families.get(&key).is_none_or(|(previous_query, previous)| {
+            pattern
+                .reliability_score
+                .total_cmp(&previous.reliability_score)
+                .then_with(|| previous_query.cmp(&query))
+                .then_with(|| previous.dominant_intent.cmp(&pattern.dominant_intent))
+                .then_with(|| previous.evidence_ref.cmp(&pattern.evidence_ref))
+                .then_with(|| previous.serp_pattern_key.cmp(&pattern.serp_pattern_key))
+                .is_gt()
+        });
+        if replace {
+            families.insert(key, (query, pattern));
         }
     }
 
-    for pattern in &input.serp_patterns {
-        let scope = if pattern.scope_signature.is_empty() {
-            fallback_scope.clone()
-        } else {
-            pattern.scope_signature.clone()
-        };
-        let seed_keyword = pattern.query.trim().to_lowercase();
-        if seed_keyword.is_empty() {
-            continue;
-        }
+    for ((scope, family_key), (seed_keyword, pattern)) in families {
         let topic_signal = best_topic_family(&seed_keyword, graph_context);
-        let family_key = cluster_ref_from_evidence(&pattern.evidence_ref)
-            .unwrap_or_else(|| seed_or_topic_key(&seed_keyword, topic_signal));
-        cluster_topics_by_family
-            .entry(family_key.clone())
-            .or_default()
-            .extend(
-                topic_signal
-                    .into_iter()
-                    .map(|signal| signal.topic_key.clone()),
-            );
-        if !seen_cluster_families.insert((scope.clone(), family_key.clone())) {
-            continue;
-        }
+        let topic_keys = topic_signal
+            .into_iter()
+            .map(|signal| signal.topic_key.clone())
+            .collect::<Vec<_>>();
         let cluster_key = artifact_key(
             "keyword_cluster",
             &[
@@ -138,10 +120,6 @@ pub fn execute(
                 "seo_cluster@1",
             ],
         );
-        let topic_keys = cluster_topics_by_family
-            .get(&family_key)
-            .cloned()
-            .unwrap_or_default();
         let triple_refs = graph_context
             .into_iter()
             .flat_map(|context| context.triple_signals.iter())
@@ -161,10 +139,7 @@ pub fn execute(
         keyword_clusters.push(KeywordClusterState {
             cluster_key: cluster_key.clone(),
             scope_signature: scope.clone(),
-            seed_keyword: representative_queries
-                .get(&(scope.clone(), family_key.clone()))
-                .map(|(query, _)| query.clone())
-                .unwrap_or_else(|| seed_keyword.clone()),
+            seed_keyword: seed_keyword.clone(),
             dominant_intent: if pattern.dominant_intent.is_empty() {
                 "informational".to_string()
             } else {
@@ -186,10 +161,7 @@ pub fn execute(
         });
         if pattern.reliability_score < 0.5 {
             let detector = ContentGapDetector::SerpReliability;
-            let missing_topic = representative_queries
-                .get(&(scope.clone(), family_key.clone()))
-                .map(|(query, _)| query.clone())
-                .unwrap_or_else(|| seed_keyword.clone());
+            let missing_topic = seed_keyword.clone();
             content_gaps.push(ContentGapState {
                 content_gap_key: detector.key(&scope, "", &missing_topic),
                 scope_signature: scope.clone(),
@@ -448,6 +420,37 @@ mod tests {
             result.keyword_clusters[0].seed_keyword,
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         );
+    }
+
+    #[test]
+    fn representative_keeps_its_own_intent_and_confidence() {
+        let mut input = OpportunityBuildInputPayload {
+            serp_patterns: vec![
+                SerpPatternState {
+                    query: "furniture guide".into(),
+                    dominant_intent: "informational".into(),
+                    evidence_ref: "cluster_ref:woodwork".into(),
+                    reliability_score: 0.4,
+                    ..Default::default()
+                },
+                SerpPatternState {
+                    query: "compare furniture prices".into(),
+                    dominant_intent: "comparison".into(),
+                    evidence_ref: "cluster_ref:woodwork".into(),
+                    reliability_score: 0.9,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let forward = execute(&input).unwrap();
+        input.serp_patterns.reverse();
+        assert_eq!(forward, execute(&input).unwrap());
+        let cluster = &forward.keyword_clusters[0];
+        assert_eq!(cluster.seed_keyword, "compare furniture prices");
+        assert_eq!(cluster.dominant_intent, "comparison");
+        assert_eq!(cluster.graph_confidence, 0.9);
+        assert!(forward.content_gaps.is_empty());
     }
 
     #[test]
