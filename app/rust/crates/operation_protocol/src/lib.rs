@@ -89,7 +89,9 @@ pub use owner_schema_v3::{
 };
 pub use owner_validation::{
     owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationRequestV1,
-    OwnerValidationResultV1, OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    OwnerValidationReportV1, OwnerValidationResultV1, OwnerValidationStepV1,
+    OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_PARENT_TYPE_V1,
+    OWNER_VALIDATION_SCHEMA_REVISION_V1,
 };
 pub use signed_mcp_admission_v1::{
     decode_admission_signing_key_v1, seal_inline_pure_approval_for_private_fixture_v1,

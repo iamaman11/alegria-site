@@ -21,6 +21,9 @@ use crate::{
 
 pub const OWNER_VALIDATION_CHILD_TYPE_V1: &str = "AlegriaOwnerValidateV1Workflow";
 pub const OWNER_VALIDATION_SCHEMA_REVISION_V1: u16 = 1;
+/// Separate history-visible completion type on the existing V2 parent queue.
+/// Never reinterpret an executable V2 parent as a validation-only run.
+pub const OWNER_VALIDATION_PARENT_TYPE_V1: &str = "AlegriaOwnerValidationParentV1Workflow";
 
 /// One pure validation Child per DAG operation, pinned to the same owner
 /// Task Queue as the eventual effect Child. There is no generic SQL/RPC
@@ -270,5 +273,74 @@ impl OwnerValidationResultV1 {
             return Err(OwnerValidationError::InvalidResult);
         }
         Ok(())
+    }
+}
+
+
+/// A report contains only exact accepted validation decisions. Produced
+/// ports remain deferred until an actual upstream payload exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerValidationStepV1 {
+    pub operation: OperationRef,
+    pub owner: OperationOwnerId,
+    pub contract_hash: ContractHash,
+    pub request_hash: String,
+    pub deferred_input_ports: BTreeSet<PortId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerValidationReportV1 {
+    pub schema_revision: u16,
+    pub plan_hash: PlanHash,
+    pub steps: BTreeMap<OperationInstanceId, OwnerValidationStepV1>,
+}
+
+impl OwnerValidationReportV1 {
+    /// Reconstruct the report from exact requests and successful typed
+    /// decisions. It is not effect admission and contains no business output.
+    pub fn from_observed(
+        run: &OperationDagRunV6,
+        parent: &TemporalExecutionIdentityV4,
+        observations: &[(OwnerValidationRequestV1, OwnerValidationResultV1)],
+    ) -> Result<Self, OwnerValidationError> {
+        if observations.len() != run.plan.nodes.len()
+            || observations.is_empty()
+            || !run.plan.allowed_effects.is_empty()
+            || run
+                .plan
+                .nodes
+                .iter()
+                .any(|node| !node.permitted_effects.is_empty())
+        {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        let mut steps = BTreeMap::new();
+        for (request, result) in observations {
+            request.verify_against_run(run)?;
+            if &request.parent != parent {
+                return Err(OwnerValidationError::InvalidRequest);
+            }
+            result.verify_success(request)?;
+            let previous = steps.insert(
+                request.instance.clone(),
+                OwnerValidationStepV1 {
+                    operation: request.operation.clone(),
+                    owner: request.owner.clone(),
+                    contract_hash: request.contract_hash.clone(),
+                    request_hash: result.request_hash.clone(),
+                    deferred_input_ports: request.produced_input_ports.clone(),
+                },
+            );
+            if previous.is_some() {
+                return Err(OwnerValidationError::InvalidResult);
+            }
+        }
+        Ok(Self {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            plan_hash: run.plan.hash.clone(),
+            steps,
+        })
     }
 }

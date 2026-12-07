@@ -565,12 +565,34 @@ pub(super) async fn execute(
     prepared: &PreparedPureRun,
     await_result: bool,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
+    start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
+}
+
+pub(super) async fn start_owner_validation(
+    client: &Client,
+    prepared: &PreparedPureRun,
+) -> std::result::Result<PureExecution, PureApplicationError> {
+    start_prepared(
+        client,
+        prepared,
+        operation_protocol::OWNER_VALIDATION_PARENT_TYPE_V1,
+        false,
+    )
+    .await
+}
+
+async fn start_prepared(
+    client: &Client,
+    prepared: &PreparedPureRun,
+    workflow_type: &'static str,
+    await_result: bool,
+) -> std::result::Result<PureExecution, PureApplicationError> {
     let workflow_id = prepared.workflow_id();
     let run = &prepared.0;
     let handle = timeout(
         Duration::from_secs(20),
         client.start_workflow(
-            UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            UntypedWorkflow::new(workflow_type),
             RawValue::from_value(run, &PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, workflow_id)
                 .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
