@@ -42,7 +42,7 @@
           {
             "role": "FEE_ITEM",
             "concept_canonical_key": "consular_fee",
-            "raw_mention": "The archived notice lists the fee as 80 EUR.",
+            "raw_mention": "Mandatory consular fee is 80 EUR.",
             "params": {
               "amount": 80,
               "currency": "EUR"
@@ -60,9 +60,9 @@
             "is_incomplete": false,
             "confidence": 0.95,
             "evidence_section_id": 0,
-            "evidence_quote": "The archived notice lists the fee as 80 EUR.",
+            "evidence_quote": "Mandatory consular fee is 80 EUR.",
             "span_start": 0,
-            "span_end": 44,
+            "span_end": 33,
             "uncertainty_flags": [
               "stale_source"
             ]

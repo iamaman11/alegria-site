@@ -417,6 +417,25 @@ mod tests {
     }
 
     #[test]
+    fn reported_or_qualified_fee_claims_require_review_instead_of_inventing_obligations() {
+        for raw_text in [
+            "The agency states that the consular fee is 80 EUR.\nThis is a commercial summary and not an authoritative instruction.",
+            "Consular fee is 80 EUR according to our experience.",
+            "The archived notice lists the fee as 80 EUR.\nThis page is retained for record-keeping only and may be outdated.",
+            "Agency summary says the consular fee is 80 EUR.\nThis page is an agency summary and not a primary authority notice.",
+            "Second agency summary says the consular fee is 80 EUR.\nThis page is also an agency summary rather than an official source.",
+        ] {
+            let output = execute(&ProceduralExtractionInput {
+                section_id: "section".into(),
+                raw_text: raw_text.into(),
+                mentions: vec![mention("80 EUR", "fee", true)],
+            });
+            assert!(output.rules.is_empty(), "{raw_text}");
+            assert!(!output.review_required.is_empty(), "{raw_text}");
+        }
+    }
+
+    #[test]
     fn conflicting_scalar_amounts_are_not_collapsed_to_first_value() {
         let mut input = ProceduralExtractionInput {
             section_id: "section".into(),
