@@ -32,9 +32,11 @@ pub fn execute(
             || text.has_prefix("сравн")
         {
             "comparison"
-        } else if ["problem", "problems", "refusal", "error", "repair", "naprawa"]
-            .iter()
-            .any(|word| text.has(word))
+        } else if [
+            "problem", "problems", "refusal", "error", "repair", "naprawa",
+        ]
+        .iter()
+        .any(|word| text.has(word))
             || text.has_prefix("отказ")
             || text.has_prefix("ошибк")
         {
