@@ -195,6 +195,27 @@ pub struct OperationContract {
 }
 
 impl OperationContract {
+    /// Construct a deterministic single-input/single-output contract.
+    /// The caller still owns the versioned identities and schemas; this
+    /// declares neither an executable route nor admission. Multi-port
+    /// operations must declare their exact ports explicitly.
+    pub fn pure_single_port(
+        reference: OperationRef,
+        owner: OperationOwnerId,
+        input: ArtifactSchema,
+        output: ArtifactSchema,
+    ) -> Self {
+        Self {
+            reference,
+            owner,
+            inputs: BTreeMap::from([(PortId::from("input"), input)]),
+            outputs: BTreeMap::from([(PortId::from("output"), output)]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::new(),
+            idempotency: IdempotencyPolicy::Pure,
+        }
+    }
+
     /// Canonical owner-contract fingerprint shared with independently
     /// credentialed operator proof. Equality pins the declared schema only;
     /// it is NOT operator admission or authorization to run an Activity.
