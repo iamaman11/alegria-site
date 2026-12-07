@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use primitives::lexical::LexicalText;
 use regex::Regex;
 use runtime_models::RuleRoleType;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,9 +22,49 @@ pub struct ProceduralRule {
     pub confidence: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A bounded reason for abstention, never a factual rule or an authority decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProceduralReviewReasonV1 {
+    AmbiguousApplicability,
+    UnsupportedScalarStatement,
+    CompetingScalarValues,
+    MissingOrMismatchedMention,
+    UnmodeledDocumentMention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProceduralReviewV1 {
+    pub reason: ProceduralReviewReasonV1,
+    /// UTF-8 byte range of the assessed section, not an asserted claim span.
+    pub source_byte_start: usize,
+    pub source_byte_end: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProceduralExtractionOutput {
     pub rules: Vec<ProceduralRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_required: Vec<ProceduralReviewV1>,
+}
+
+fn finish(
+    input: &ProceduralExtractionInput,
+    rules: Vec<ProceduralRule>,
+    reasons: BTreeSet<ProceduralReviewReasonV1>,
+) -> ProceduralExtractionOutput {
+    ProceduralExtractionOutput {
+        rules,
+        review_required: reasons
+            .into_iter()
+            .map(|reason| ProceduralReviewV1 {
+                reason,
+                source_byte_start: 0,
+                source_byte_end: input.raw_text.len(),
+            })
+            .collect(),
+    }
 }
 
 fn normalized(s: &str) -> String {
@@ -89,7 +130,8 @@ fn numeric_candidate(
     kind: &str,
     unit_pattern: &Regex,
     prefixes: &[&str],
-) -> Vec<String> {
+) -> Result<Option<String>, ProceduralReviewReasonV1> {
+    use ProceduralReviewReasonV1 as Review;
     let mut values = BTreeSet::new();
     for clause in clauses {
         if let Some(value) = prefixes
@@ -97,7 +139,7 @@ fn numeric_candidate(
             .find_map(|prefix| clause.strip_prefix(*prefix))
         {
             if !unit_pattern.is_match(value) {
-                return Vec::new();
+                return Err(Review::UnsupportedScalarStatement);
             }
             let number = value.split_whitespace().next().unwrap_or_default();
             let valid_number = if kind == "fee" {
@@ -109,33 +151,48 @@ fn numeric_candidate(
                 number.parse::<i64>().is_ok()
             };
             if !valid_number {
-                return Vec::new();
+                return Err(Review::UnsupportedScalarStatement);
             }
             values.insert(value);
         }
     }
     // Examine the source independently of the caller's mention list. A
     // missing second mention must not hide a second source amount.
-    if values.len() != 1 {
-        return Vec::new();
+    if values.len() > 1 {
+        return Err(Review::CompetingScalarValues);
     }
-    let value = *values.first().expect("one checked source value");
+    let Some(value) = values.first() else {
+        return if input
+            .mentions
+            .iter()
+            .any(|mention| mention.entity_type == kind && mention.has_numeric)
+        {
+            Err(Review::UnsupportedScalarStatement)
+        } else {
+            Ok(None)
+        };
+    };
     input
         .mentions
         .iter()
         .find(|mention| {
             mention.entity_type == kind
                 && mention.has_numeric
-                && normalized(&mention.raw_text) == value
+                && mention.confidence > 0.0
+                && mention.confidence <= 1.0
+                && normalized(&mention.raw_text) == *value
         })
-        .map(|mention| vec![mention.raw_text.clone()])
-        .unwrap_or_default()
+        .map(|mention| Some(mention.raw_text.clone()))
+        .ok_or(Review::MissingOrMismatchedMention)
 }
 
 pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput {
+    use ProceduralReviewReasonV1 as Review;
     let mut rules = Vec::new();
+    let mut reasons = BTreeSet::new();
     if ambiguous_section(&input.raw_text) {
-        return ProceduralExtractionOutput { rules };
+        reasons.insert(Review::AmbiguousApplicability);
+        return finish(input, rules, reasons);
     }
     let clauses = clauses(&input.raw_text);
     static FEE: OnceLock<Regex> = OnceLock::new();
@@ -154,13 +211,17 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
             "обязательный консульский сбор ",
         ],
     );
-    if !fee_tokens.is_empty() {
-        rules.push(ProceduralRule {
+    match fee_tokens {
+        Ok(Some(token)) => rules.push(ProceduralRule {
             rule_key: "consular_fee".to_string(),
             role_type: RuleRoleType::MustPay,
-            numeric_tokens: fee_tokens,
+            numeric_tokens: vec![token],
             confidence: 0.9,
-        });
+        }),
+        Ok(None) => {}
+        Err(reason) => {
+            reasons.insert(reason);
+        }
     }
 
     let day_tokens = numeric_candidate(
@@ -172,18 +233,24 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
         }),
         &["processing time is ", "processing time ", "срок обработки "],
     );
-    if !day_tokens.is_empty() {
-        rules.push(ProceduralRule {
+    match day_tokens {
+        Ok(Some(token)) => rules.push(ProceduralRule {
             rule_key: "processing_time".to_string(),
             role_type: RuleRoleType::Timeline,
-            numeric_tokens: day_tokens,
+            numeric_tokens: vec![token],
             confidence: 0.86,
-        });
+        }),
+        Ok(None) => {}
+        Err(reason) => {
+            reasons.insert(reason);
+        }
     }
 
     let has_concept = |aliases: &[&str]| {
         input.mentions.iter().any(|mention| {
             mention.entity_type == "concept"
+                && mention.confidence > 0.0
+                && mention.confidence <= 1.0
                 && aliases.contains(&normalized(&mention.raw_text).as_str())
         })
     };
@@ -192,40 +259,48 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
             .iter()
             .any(|clause| labels.contains(&clause.as_str()))
     };
-    if has_concept(&["паспорт", "passport"])
-        && has_clause(&[
+    let passport_mentioned = has_concept(&["паспорт", "passport"]);
+    let passport_required = has_clause(&[
             "passport required",
             "passport is required",
             "passport is required for the visa application",
             "must provide passport",
             "паспорт обязателен",
             "необходимо предоставить паспорт",
-        ])
-    {
+        ]);
+    if passport_mentioned && passport_required {
         rules.push(ProceduralRule {
             rule_key: "passport_required".to_string(),
             role_type: RuleRoleType::MustProvide,
             numeric_tokens: Vec::new(),
             confidence: 0.84,
         });
+    } else if passport_required {
+        reasons.insert(Review::MissingOrMismatchedMention);
+    } else if passport_mentioned {
+        reasons.insert(Review::UnmodeledDocumentMention);
     }
-    if has_concept(&["страхов", "страховка", "insurance", "medical insurance"])
-        && has_clause(&[
+    let insurance_mentioned = has_concept(&["страхов", "страховка", "insurance", "medical insurance"]);
+    let insurance_required = has_clause(&[
             "medical insurance required",
             "medical insurance is required",
             "must provide medical insurance",
             "медицинская страховка обязательна",
-        ])
-    {
+        ]);
+    if insurance_mentioned && insurance_required {
         rules.push(ProceduralRule {
             rule_key: "insurance_required".to_string(),
             role_type: RuleRoleType::MustProvide,
             numeric_tokens: Vec::new(),
             confidence: 0.82,
         });
+    } else if insurance_required {
+        reasons.insert(Review::MissingOrMismatchedMention);
+    } else if insurance_mentioned {
+        reasons.insert(Review::UnmodeledDocumentMention);
     }
 
-    ProceduralExtractionOutput { rules }
+    finish(input, rules, reasons)
 }
 
 #[cfg(test)]
@@ -290,6 +365,7 @@ mod tests {
             mentions,
         });
         assert_eq!(output.rules.len(), 3);
+        assert!(output.review_required.is_empty());
     }
 
     #[test]
@@ -318,7 +394,13 @@ mod tests {
                     mention("15 days", "timeline", true),
                 ],
             };
-            assert!(execute(&input).rules.is_empty(), "{raw_text}");
+            let output = execute(&input);
+            assert!(output.rules.is_empty(), "{raw_text}");
+            assert!(!output.review_required.is_empty(), "{raw_text}");
+            assert!(output.review_required.iter().all(|review| {
+                review.source_byte_start == 0
+                    && review.source_byte_end == raw_text.len()
+            }));
         }
     }
 
@@ -342,9 +424,26 @@ mod tests {
                 mention("120 EUR", "fee", true),
             ],
         };
-        assert!(execute(&input).rules.is_empty());
+        let first = execute(&input);
+        assert!(first.rules.is_empty());
+        assert_eq!(first.review_required[0].reason, ProceduralReviewReasonV1::CompetingScalarValues);
         let _ = input.mentions.pop();
-        assert!(execute(&input).rules.is_empty());
+        let second = execute(&input);
+        assert!(second.rules.is_empty());
+        assert_eq!(first.review_required, second.review_required);
+    }
+
+    #[test]
+    fn a_valid_duration_does_not_hide_an_unmodeled_fee() {
+        let input = ProceduralExtractionInput {
+            section_id: "section".into(),
+            raw_text: "Consular fee is 80 EUR. Processing time is 15 days.".into(),
+            mentions: vec![mention("80 EUR", "fee", true), mention("15 days", "timeline", true)],
+        };
+        let output = execute(&input);
+        assert_eq!(output.rules.len(), 1);
+        assert_eq!(output.rules[0].rule_key, "processing_time");
+        assert_eq!(output.review_required[0].reason, ProceduralReviewReasonV1::UnsupportedScalarStatement);
     }
 
     #[test]

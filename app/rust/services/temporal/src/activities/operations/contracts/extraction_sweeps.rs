@@ -37,6 +37,8 @@ pub struct ProceduralExtractionSectionState {
     pub section_id: i64,
     pub page_id: i64,
     pub rules: Vec<seo_steps::procedural_extraction_step::ProceduralRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_required: Vec<seo_steps::procedural_extraction_step::ProceduralReviewV1>,
     pub blocked_by_gate: bool,
     pub skipped: bool,
     pub decision: String,

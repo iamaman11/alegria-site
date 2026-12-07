@@ -75,8 +75,8 @@ pub(crate) async fn procedural_extraction_sweep_impl(
             // path can build candidates, which weakens expert extraction and turns
             // ontology ambiguity into a false hard skip.
             let skipped = !gates.allow_procedural_extraction(section.id);
-            let rules = if blocked_by_gate || skipped {
-                Vec::new()
+            let extracted = if blocked_by_gate || skipped {
+                seo_steps::procedural_extraction_step::ProceduralExtractionOutput::default()
             } else {
                 let entity = entity_by_section.get(&section.id).copied().unwrap();
                 seo_steps::procedural_extraction_step::execute(
@@ -86,7 +86,6 @@ pub(crate) async fn procedural_extraction_sweep_impl(
                         mentions: entity.mentions.clone(),
                     },
                 )
-                .rules
             };
             let decision = if blocked_by_gate {
                 "blocked_by_gate"
@@ -98,7 +97,8 @@ pub(crate) async fn procedural_extraction_sweep_impl(
             ProceduralExtractionSectionState {
                 section_id: section.id,
                 page_id: section.page_id,
-                rules,
+                rules: extracted.rules,
+                review_required: extracted.review_required,
                 blocked_by_gate,
                 skipped,
                 decision: decision.to_string(),

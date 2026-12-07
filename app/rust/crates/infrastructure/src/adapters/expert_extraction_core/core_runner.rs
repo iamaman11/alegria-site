@@ -277,7 +277,7 @@ pub fn run_expert_extraction_core(
             mentions: entity_output.mentions.clone(),
         };
         let procedural_output = if blocked_by_gate || !page_utility.allow_procedural_extraction {
-            seo_steps::procedural_extraction_step::ProceduralExtractionOutput { rules: Vec::new() }
+            seo_steps::procedural_extraction_step::ProceduralExtractionOutput::default()
         } else {
             seo_steps::procedural_extraction_step::execute(&procedural_input)
         };

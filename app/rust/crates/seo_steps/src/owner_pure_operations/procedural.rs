@@ -96,6 +96,7 @@ impl From<RuleRoleType> for ProceduralRoleV1 {
 #[serde(deny_unknown_fields)]
 pub struct ProceduralRulesOutputV1 {
     pub rules: Vec<ProceduralRuleV1>,
+    pub review_required: Vec<procedural_extraction_step::ProceduralReviewV1>,
 }
 
 pub struct ExtractProceduralRules;
@@ -124,6 +125,7 @@ impl OwnerPureOperation for ExtractProceduralRules {
             },
         );
         Ok(ProceduralRulesOutputV1 {
+            review_required: result.review_required,
             rules: result
                 .rules
                 .into_iter()
