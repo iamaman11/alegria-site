@@ -163,7 +163,11 @@ so callers do not have to guess whether an effect supports native Start.
 Common owner preflight and single external DTO binding checks now live
 in the existing operation protocol and are used by Knowledge Schema,
 Monitoring and Scoped Observation; their business validation, History
-attestation, SQL fences and domain failures remain independent.
+attestation, SQL fences and domain failures remain independent. The same
+three owners use one common single-output envelope and payload receipt
+constructor. Output schema and port come from the trusted contract; the
+owner retains its typed DTO and durable evidence. The existing receipt
+wire fields and provenance namespace are preserved.
 Registration is not permission or runtime evidence: SQL evaluates the
 installed principal/context/effect policy and the actual owner still
 verifies the exact Temporal History, domain scope, durable transaction

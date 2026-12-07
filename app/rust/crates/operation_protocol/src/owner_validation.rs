@@ -449,7 +449,12 @@ mod contract_tests {
         changed.reference.revision += 1;
         assert!(request.verify_contract(&changed, b"{}").is_err());
         let mut changed = request.clone();
-        changed.external_inputs.get_mut(&port).unwrap().scope.tenant_id = "foreign".into();
+        changed
+            .external_inputs
+            .get_mut(&port)
+            .unwrap()
+            .scope
+            .tenant_id = "foreign".into();
         assert!(changed.verify_contract(&contract, b"{}").is_err());
 
         // Produced input is structurally compatible, but the external-only

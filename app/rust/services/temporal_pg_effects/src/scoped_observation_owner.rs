@@ -1,15 +1,15 @@
 //! Native PG owner for two independent scoped observations. One protected
 //! read-only LOGIN, existing command/Activity queues and exact History proof.
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
-    decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
-    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
-    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
+    OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1};
 use postgres_store::{
@@ -183,16 +183,6 @@ pub(crate) struct ObservationOwner {
     routes: TrustedRouteCatalog,
 }
 
-#[derive(Serialize)]
-struct ObservationReceipt<'a> {
-    schema_revision: u16,
-    operation: &'a OperationRef,
-    dispatch_execution_key: &'a str,
-    plan_hash: &'a str,
-    observed_at: &'a str,
-    payload_hash: String,
-}
-
 impl ObservationOwner {
     pub(crate) async fn from_env(
         effect_pool: &PgPool,
@@ -330,36 +320,20 @@ impl ObservationOwner {
             }
         };
         let payload = payload.map_err(|_| terminal(Failure::WireInvalid))?;
-        let receipt_bytes = serde_json::to_vec(&ObservationReceipt {
-            schema_revision: 1,
-            operation: &checked.operation,
-            dispatch_execution_key: &checked.execution_key,
-            plan_hash: checked.plan_hash.as_str(),
-            observed_at: &observed_at,
-            payload_hash: owner_content_hash(&payload),
+        OwnerResultV1::from_single_payload(
+            checked,
+            &self.routes,
+            payload,
+            "pg.scoped_observation.read_v1",
+            Some(&observed_at),
+        )
+        .map_err(|error| {
+            terminal(match error {
+                OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
+                OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
+                OwnerPayloadResultError::Integrity(_) => Failure::EvidenceInvalid,
+            })
         })
-        .map_err(|_| terminal(Failure::WireInvalid))?;
-        let contract = contract_for(&checked.operation).map_err(terminal)?;
-        let port = PortId::from("output");
-        let result = OwnerResultV1 {
-            dispatch_execution_key: checked.execution_key.clone(),
-            outputs: BTreeMap::from([(
-                port.clone(),
-                AdmittedArtifactV1 {
-                    schema: contract.outputs[&port].clone(),
-                    scope: checked.scope.clone(),
-                    provenance: format!("pg.scoped_observation.read_v1:{}", checked.execution_key),
-                    payload,
-                },
-            )]),
-            receipt_bytes,
-        };
-        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Observation result")
-            .map_err(|_| terminal(Failure::ResultTooLarge))?;
-        result
-            .verify_integrity(checked, &self.routes)
-            .map_err(|_| terminal(Failure::EvidenceInvalid))?;
-        Ok(result)
     }
 }
 

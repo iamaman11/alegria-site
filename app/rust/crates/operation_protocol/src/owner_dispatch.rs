@@ -429,7 +429,83 @@ impl OwnerInvocationV1 {
     }
 }
 
+/// Failure to construct a transport envelope, not a business failure.
+#[derive(Debug, Error)]
+pub enum OwnerPayloadResultError {
+    #[error("owner payload receipt serialization failed")]
+    Wire(#[from] serde_json::Error),
+    #[error(transparent)]
+    Budget(#[from] crate::JsonBudgetError),
+    #[error(transparent)]
+    Integrity(#[from] RouteCatalogError),
+}
+
+/// Common payload receipt for owners that have already performed their
+/// subject-specific work. This is not a durable transaction receipt and
+/// does not replace independent readback or server History verification.
+#[derive(Serialize)]
+struct OwnerPayloadReceiptV1<'a> {
+    schema_revision: u16,
+    operation: &'a OperationRef,
+    dispatch_execution_key: &'a str,
+    plan_hash: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_at: Option<&'a str>,
+    payload_hash: String,
+}
+
 impl OwnerResultV1 {
+    /// Materialize a single typed output with the common payload receipt.
+    /// The caller serializes its concrete Output DTO, and retains ownership
+    /// of all domain validation, durable evidence and effect semantics.
+    pub fn from_single_payload(
+        dispatch: &CheckedDispatch,
+        catalog: &TrustedRouteCatalog,
+        payload: Vec<u8>,
+        provenance_namespace: &str,
+        observed_at: Option<&str>,
+    ) -> Result<Self, OwnerPayloadResultError> {
+        let contract = catalog
+            .catalog()
+            .contract(&dispatch.operation)
+            .ok_or_else(|| RouteCatalogError::Unregistered(dispatch.operation.clone()))?;
+        if contract.outputs.len() != 1
+            || provenance_namespace.trim().is_empty()
+            || observed_at.is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(RouteCatalogError::InvalidOwnerResult.into());
+        }
+        let (port, schema) = contract
+            .outputs
+            .iter()
+            .next()
+            .ok_or(RouteCatalogError::InvalidOwnerResult)?;
+        let receipt_bytes = serde_json::to_vec(&OwnerPayloadReceiptV1 {
+            schema_revision: 1,
+            operation: &dispatch.operation,
+            dispatch_execution_key: &dispatch.execution_key,
+            plan_hash: dispatch.plan_hash.as_str(),
+            observed_at,
+            payload_hash: owner_content_hash(&payload),
+        })?;
+        let result = Self {
+            dispatch_execution_key: dispatch.execution_key.clone(),
+            outputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: schema.clone(),
+                    scope: dispatch.scope.clone(),
+                    provenance: format!("{provenance_namespace}:{}", dispatch.execution_key),
+                    payload,
+                },
+            )]),
+            receipt_bytes,
+        };
+        crate::enforce_json_budget(&result, crate::DAG_MAX_RESULT_BYTES, "Owner result")?;
+        result.verify_integrity(dispatch, catalog)?;
+        Ok(result)
+    }
+
     /// Actual owner state is confirmed by its own server History/receipt.
     /// This checks the *shape* before materializing outputs into the DAG.
     pub fn verify_integrity(
