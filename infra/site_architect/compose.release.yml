@@ -1,0 +1,237 @@
+# Canonical full release activation topology, not a second application.
+# All images and the complete read-only catalog must have been imported from
+# the same attested accepted-main release. No build, grants, or Workflow Start.
+# Pure owners are the default group. Effect profiles are explicit opt-ins;
+# native owners still independently validate the role, catalog and admission.
+name: alegria-site-architect-release
+
+x-owner: &owner
+  user: "65532:65532"
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+  pull_policy: never
+  volumes:
+    - trusted-catalog:/etc/alegria:ro
+  networks: [temporal-control]
+
+x-context: &context
+  WORKER_BUILD_ID: ${SITE_ARCHITECT_OWNER_IMAGE_SHA:?Attested exact GitHub SHA required}
+  TEMPORAL_URL: http://temporal-server:7233
+  TEMPORAL_NAMESPACE: site-architect-release
+  TEMPORAL_OPERATION_DAG_CATALOG_PATH: /etc/alegria/trusted-owner-catalog.json
+
+x-publication: &publication
+  <<: *owner
+  image: ${SITE_ARCHITECT_WORKER_IMAGE_ID:?Verified same-source Worker image ID required}
+  profiles: [publishing]
+  env_file:
+    - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR:?Private operator configuration directory required}/publishing.env
+      format: raw
+  volumes:
+    - trusted-catalog:/etc/alegria:ro
+    - publishing-secrets:/run/alegria/publishing:ro
+    - publication-data:/var/lib/alegria/releases
+  # The existing browser sandbox and official Cloudflare CLI still require
+  # physical acceptance. Never disable Chromium's sandbox or kernel egress guard.
+  tmpfs:
+    - /tmp:uid=65532,gid=65532,mode=0700
+  networks: [temporal-pg, publication-egress]
+  environment:
+    <<: *context
+    ALEGRIA_ENABLE_PUBLISHING_OWNER_V1: "true"
+    PUBLISHING_AUTHORITY_DATABASE_URL_FILE: /run/alegria/publishing/authority.dsn
+    SEO_STATIC_RELEASE_ROOT: /var/lib/alegria/releases
+
+services:
+  orchestrator:
+    <<: *owner
+    image: alegria-site-architect-orchestrator:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION: "true"
+      TEMPORAL_ORCHESTRATOR_TASK_QUEUE: alegria-operation-dag-v2
+      TEMPORAL_WORKER_VERSIONING: "false"
+  acquisition:
+    <<: *owner
+    image: alegria-site-architect-acquisition:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_ACQUISITION_PURE_OWNER_V1: "true"
+      TEMPORAL_ACQUISITION_OWNER_QUEUE: alegria-acquisition-pure-owner-v1
+  semantic:
+    <<: *owner
+    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: semantic
+      ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1: "true"
+  seo-signals:
+    <<: *owner
+    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: seo_signals
+      ALEGRIA_ENABLE_SEO_SIGNAL_PURE_OWNER_V1: "true"
+  commercial-signals:
+    <<: *owner
+    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: commercial_signals
+      ALEGRIA_ENABLE_COMMERCIAL_SIGNAL_PURE_OWNER_V1: "true"
+  seo-steps:
+    <<: *owner
+    image: alegria-site-architect-seo-steps:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1: "true"
+      TEMPORAL_SEO_STEPS_OWNER_QUEUE: alegria-seo-steps-pure-owner-v1
+  truth:
+    <<: *owner
+    image: alegria-site-architect-truth:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_TRUTH_PURE_OWNER_V1: "true"
+      TEMPORAL_TRUTH_OWNER_QUEUE: alegria-truth-pure-owner-v1
+
+  pg:
+    <<: *owner
+    profiles: [postgres]
+    image: alegria-site-architect-pg:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    networks: [temporal-pg]
+    volumes:
+      - trusted-catalog:/etc/alegria:ro
+      - pg-secrets:/run/alegria/pg:ro
+      - web-archive:/var/lib/alegria/web:ro
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_PG_EFFECT_V3: "true"
+      ALEGRIA_ENABLE_PG_OWNER_V1: "true"
+      PG_EFFECT_WORKER_DATABASE_URL_FILE: /run/alegria/pg/effect.dsn
+      PG_TRUTH_SOURCE_READER_DATABASE_URL_FILE: /run/alegria/pg/truth-source.dsn
+      PG_MANUAL_EDITORIAL_DATABASE_URL_FILE: /run/alegria/pg/manual-editorial.dsn
+      PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE: /run/alegria/pg/truth-review-request.dsn
+      PG_TRUTH_REVIEW_SUBMIT_DATABASE_URL_FILE: /run/alegria/pg/truth-review-submit.dsn
+      PG_RAW_SOURCE_DATABASE_URL_FILE: /run/alegria/pg/raw-source.dsn
+      PG_RAW_SOURCE_ARCHIVE_ROOT: /var/lib/alegria/web
+      PG_VERIFIED_TRUTH_COMMIT_DATABASE_URL_FILE: /run/alegria/pg/verified-truth-commit.dsn
+      PG_VERIFIED_TRUTH_READER_DATABASE_URL_FILE: /run/alegria/pg/verified-truth-reader.dsn
+      PG_SERP_SNAPSHOT_DATABASE_URL_FILE: /run/alegria/pg/serp-snapshot.dsn
+      PG_SITE_PLAN_WRITER_DATABASE_URL_FILE: /run/alegria/pg/site-plan.dsn
+      PG_VERIFIED_SUPPORT_READER_DATABASE_URL_FILE: /run/alegria/pg/verified-support.dsn
+      PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE: /run/alegria/pg/scoped-observation.dsn
+      PG_MONITORING_WRITER_DATABASE_URL_FILE: /run/alegria/pg/monitoring-writer.dsn
+      PG_MONITORING_READER_DATABASE_URL_FILE: /run/alegria/pg/monitoring-reader.dsn
+      PG_CMS_REVIEW_DATABASE_URL_FILE: /run/alegria/pg/cms-review.dsn
+
+  web:
+    <<: *owner
+    profiles: [web]
+    image: alegria-site-architect-web:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    env_file:
+      - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/web.env
+        format: raw
+    networks: [temporal-pg, web-egress]
+    volumes:
+      - trusted-catalog:/etc/alegria:ro
+      - web-archive:/var/lib/alegria/web
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_WEB_OWNER_V1: "true"
+      WEB_OWNER_ARCHIVE_ROOT: /var/lib/alegria/web
+  dataforseo:
+    <<: *owner
+    profiles: [dataforseo]
+    image: alegria-site-architect-dataforseo:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    env_file:
+      - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/dataforseo.env
+        format: raw
+    networks: [temporal-pg, dataforseo-egress]
+    volumes:
+      - trusted-catalog:/etc/alegria:ro
+      - dataforseo-secrets:/run/alegria/dataforseo:ro
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2: "true"
+      ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1: "false"
+      DATAFORSEO_OWNER_DATABASE_URL_FILE: /run/alegria/dataforseo/owner.dsn
+      DATAFORSEO_PAID_CREDENTIALS_FILE: /run/alegria/dataforseo/provider.json
+  knowledge-vector:
+    <<: *owner
+    profiles: [vector]
+    image: alegria-site-architect-knowledge-vector:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    env_file:
+      - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/knowledge-vector.env
+        format: raw
+    networks: [temporal-pg, vector-data, vector-egress]
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_KNOWLEDGE_VECTOR_OWNER_V1: "true"
+  editorial-provider:
+    <<: *owner
+    profiles: [editorial]
+    image: alegria-site-architect-editorial-provider:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    env_file:
+      - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/editorial-provider.env
+        format: raw
+    networks: [temporal-pg, editorial-egress]
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1: "true"
+  google:
+    <<: *owner
+    profiles: [google]
+    image: alegria-site-architect-google:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    env_file:
+      - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/google.env
+        format: raw
+    networks: [temporal-pg, google-egress]
+    environment:
+      <<: *context
+      ALEGRIA_ENABLE_GOOGLE_OWNER_V1: "true"
+  publishing-admission:
+    <<: *publication
+    command: ["--publishing-owner", "postgres_store"]
+  publishing-runtime:
+    <<: *publication
+    command: ["--publishing-owner", "publication_runtime"]
+
+volumes:
+  trusted-catalog:
+    external: true
+    name: alegria_site_architect_catalog_release_${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+  pg-secrets:
+    external: true
+    name: alegria_site_architect_pg_secrets
+  web-archive:
+    external: true
+    name: alegria_site_architect_web_archive
+  dataforseo-secrets:
+    external: true
+    name: alegria_site_architect_dataforseo_secrets
+  publishing-secrets:
+    external: true
+    name: alegria_site_architect_publishing_secrets
+  publication-data:
+    external: true
+    name: alegria_site_architect_publication_data
+
+networks:
+  temporal-control:
+    external: true
+    name: ${SITE_ARCHITECT_TEMPORAL_CONTROL_NETWORK:?Existing internal Temporal-only network required}
+  temporal-pg:
+    external: true
+    name: ${SITE_ARCHITECT_TEMPORAL_PG_NETWORK:?Existing internal Temporal-PG network required}
+  vector-data:
+    external: true
+    name: ${SITE_ARCHITECT_VECTOR_DATA_NETWORK:?Operator-provisioned Qdrant data network required}
+  # Separate provider egress planes; no default shared network or host ports.
+  web-egress: {}
+  dataforseo-egress: {}
+  vector-egress: {}
+  editorial-egress: {}
+  google-egress: {}
+  publication-egress: {}

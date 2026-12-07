@@ -30,7 +30,7 @@ function Read-SiteArchitect-Verified-ImageArchive {
     }
 
     $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
-    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')
     $revisionNumeric = $manifest.schema_revision -is [int] -or $manifest.schema_revision -is [long]
     if (-not $revisionNumeric -or $manifest.schema_revision -ne 3 -or
         $manifest.source_sha -cne $ExpectedSha -or $manifest.images -isnot [array] -or
@@ -50,11 +50,64 @@ function Read-SiteArchitect-Verified-ImageArchive {
         }
     }
     if (@($manifest.images | ForEach-Object { $_.image_id } | Sort-Object -Unique).Count -ne $owners.Count) {
-        throw 'siteArchitect owners must have thirteen distinct native image IDs'
+        throw 'siteArchitect owners must have fourteen distinct native image IDs'
     }
     return [pscustomobject]@{
         Archive = $archive
         SourceSha = $ExpectedSha
         Images = @($manifest.images)
+    }
+}
+
+# The signed native assembler owns the exact operation IDs and complete DTO
+# validation. This is only a bounded, data-only Windows release envelope check;
+# the caller must independently verify the GitHub attestation over these bytes.
+function Read-SiteArchitect-ReleaseCatalog {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ArtifactDirectory,
+        [Parameter(Mandatory)][string]$ExpectedSha
+    )
+    if ($ExpectedSha -cnotmatch '^[a-f0-9]{40}$') {
+        throw 'Invalid release catalog source SHA'
+    }
+    $path = Join-Path $ArtifactDirectory 'trusted-owner-catalog.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw 'Complete attested native owner catalog is missing'
+    }
+    $length = (Get-Item -LiteralPath $path).Length
+    # Same deployment-file bound as trusted_owner_catalog::MAX_CATALOG_BYTES.
+    if ($length -lt 1 -or $length -gt 4MB) {
+        throw 'Release catalog file size outside native trust-root budget'
+    }
+    $bytes = [IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -ne $length) { throw 'Release catalog changed while reading' }
+    $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $document = $text | ConvertFrom-Json -AsHashtable
+    if ($document.schema_revision -ne 3 -or $document.entries -isnot [array] -or
+        @($document.entries).Count -ne 79 -or
+        ($document.Contains('schema_entries') -and @($document.schema_entries).Count -ne 0)) {
+        throw 'Complete V3 release requires 76 public and three internal pinned routes'
+    }
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $document.entries) {
+        $reference = $entry.contract.reference
+        if ($reference.id -cnotmatch '^[a-z0-9_]+(?:\.[a-z0-9_]+)+$' -or
+            $reference.revision -ne 1 -or
+            $entry.route.operation.id -cne $reference.id -or
+            $entry.route.operation.revision -ne $reference.revision -or
+            $entry.route.owner -cne $entry.contract.owner -or
+            [string]::IsNullOrWhiteSpace($entry.contract.owner) -or
+            $entry.route.build_id -cne $ExpectedSha -or
+            $null -eq $entry.owner_schema -or
+            -not $ids.Add($reference.id + '@' + $reference.revision)) {
+            throw 'Release catalog contains a duplicate, incomplete or mismatched native route'
+        }
+    }
+    return [pscustomobject]@{
+        Path = $path
+        Text = $text
+        Sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        RouteCount = $ids.Count
     }
 }

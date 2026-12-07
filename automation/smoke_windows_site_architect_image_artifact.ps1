@@ -10,7 +10,7 @@ try {
     [IO.File]::WriteAllBytes($archive, [byte[]](1, 2, 3, 4, 5))
     $checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $root 'site-architect-images.tar.gz.sha256'), "$checksum  site-architect-images.tar.gz`n")
-    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')
     $images = @(for ($i = 0; $i -lt $owners.Count; $i++) {
         $owner = $owners[$i]
         [ordered]@{owner=$owner;tag=('alegria-site-architect-' + $owner + ':' + $source);image_id=('sha256:' + (($i + 1).ToString('x64')))}
@@ -25,7 +25,7 @@ try {
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
 
     $ok = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
-    if ($ok.Images.Count -ne 13) { throw 'Positive fixture did not pass' }
+    if ($ok.Images.Count -ne 14) { throw 'Positive fixture did not pass' }
 
     $manifest.schema_revision = 1
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
@@ -46,7 +46,7 @@ try {
         if ($_.Exception.Message -eq 'Incomplete former six-owner manifest was accepted') { throw }
     }
     $manifest.schema_revision = 3
-    $manifest.images = @($images[0..11])
+    $manifest.images = @($images[0..12])
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
     try {
         $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
@@ -55,7 +55,7 @@ try {
         if ($_.Exception.Message -eq 'Missing native owner was accepted') { throw }
     }
     $manifest.images = $images
-    $manifest.images[12].image_id = $manifest.images[11].image_id
+    $manifest.images[13].image_id = $manifest.images[12].image_id
     [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 7))
     try {
         $null = Read-SiteArchitect-Verified-ImageArchive -ArtifactDirectory $root -ExpectedSha $source
@@ -63,7 +63,7 @@ try {
     } catch {
         if ($_.Exception.Message -eq 'Duplicate native owner image ID was accepted') { throw }
     }
-    $manifest.images[12].image_id = 'sha256:' + (13).ToString('x64')
+    $manifest.images[13].image_id = 'sha256:' + (14).ToString('x64')
 
     # Even if the detached SHA256 receipt remains valid, the sidecar must
     # cryptographically identify these exact gzip archive bytes.
@@ -106,7 +106,49 @@ try {
     } catch {
         if ($_.Exception.Message -eq 'Tampered archive was accepted') { throw }
     }
+    # Only the native signed assembler authenticates the real DTOs. This
+    # synthetic envelope tests the installer guards, not native readiness.
+    $catalogPath = Join-Path $root 'trusted-owner-catalog.json'
+    $catalogEntries = @(for ($i = 1; $i -le 79; $i++) {
+        $reference = [ordered]@{ id = "test.operation_$i"; revision = 1 }
+        [ordered]@{
+            contract = [ordered]@{ reference = $reference; owner = 'test_owner' }
+            route = [ordered]@{ operation = $reference; owner = 'test_owner'; build_id = $source }
+            owner_schema = [ordered]@{ fixture = $true }
+        }
+    })
+    $catalogDocument = [ordered]@{ schema_revision = 3; entries = $catalogEntries }
+    function Write-CatalogFixture {
+        [IO.File]::WriteAllText($catalogPath, ($catalogDocument | ConvertTo-Json -Depth 10))
+    }
+    function Assert-CatalogRejected([string]$Message) {
+        try {
+            $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source
+            throw $Message
+        } catch {
+            if ($_.Exception.Message -eq $Message) { throw }
+        }
+    }
+    Assert-CatalogRejected 'Missing release catalog was accepted'
+    Write-CatalogFixture
+    $catalog = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source
+    if ($catalog.RouteCount -ne 79 -or
+        $catalog.Sha256 -cne (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
+        throw 'Exact release catalog bytes were not preserved'
+    }
+    $catalogDocument.entries = @($catalogEntries[0..77])
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Incomplete release catalog was accepted'
+    $catalogDocument.entries = $catalogEntries
+    $catalogEntries[78].route.build_id = 'b' * 40
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Wrong catalog build SHA was accepted'
+    $catalogEntries[78].route.build_id = $source
+    $catalogEntries[78] = $catalogEntries[77]
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Duplicate release catalog route was accepted'
     Write-Output 'SITE_ARCHITECT_IMAGE_ARCHIVE_GUARDS=PASS'
+    Write-Output 'SITE_ARCHITECT_RELEASE_CATALOG_GUARDS=PASS'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

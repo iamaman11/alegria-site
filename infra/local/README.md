@@ -39,7 +39,7 @@ set +a
 actions on Docker Desktop (Hyper-V, B:). It never compiles an image on Windows.
 The two application Workers are pulled as exact-source GitHub Actions artifacts,
 SHA256 checked, and GitHub-attestation verified **before container deletion**.
-The five siteArchitect native-owner release images are imported independently
+The fourteen siteArchitect native-owner release images are imported independently
 with `windows_site_architect_images.ps1`; importing them is not permission to
 start protected pilot effects or alter Cloudflare policies.
 
@@ -270,3 +270,11 @@ drill. The two `restore_*_pg.sh` commands reject invocation without
 and dump loading run in one transaction and roll back on SQL errors.
 Only use that explicit confirmation in a supervised maintenance/incident
 procedure with a separate verified backup, never in a routine chat health check.
+
+The complete release deployment topology is `infra/site_architect/compose.release.yml`.
+The original pilot scripts remain scoped to `site-architect-pilot`; the release
+uses the separate `site-architect-release` namespace and the attested catalog
+volume from the existing image importer. Seven provider-free processes are the
+default group; effects require explicit profiles and their separately provisioned
+roles/configuration. See `docs/OPS_SITE_ARCHITECT_OPERATOR_V1.md` before activation.
+No role grants or Workflow Starts are issued by Compose.

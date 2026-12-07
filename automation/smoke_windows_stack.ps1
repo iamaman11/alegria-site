@@ -602,7 +602,9 @@ if (-not $imageSource.Contains('B:\Alegria\docker\app\resources\bin\docker.exe')
 foreach ($required in @('Read-SiteArchitect-Verified-ImageArchive',
         'gh attestation verify', '--signer-workflow', '--deny-self-hosted-runners',
         '.github/workflows/ci.yml', 'merge-base --is-ancestor',
-        'Read-InstalledImage', 'SITE_ARCHITECT_IMAGE_INSTALL=UNCHANGED',
+        'Read-InstalledImage', 'SITE_ARCHITECT_IMAGE_INSTALL=$imageState',
+        '$imageState = ''UNCHANGED''', '$imageState = ''PASS''',
+        'SITE_ARCHITECT_CATALOG_INSTALL=$catalogState', 'OWNER_ACTIVATION=NOT_CHECKED',
         'TIMEOUT_UNKNOWN_EFFECT', 'Assert-ImageDocker', "'image', 'load'",
         'by.alegria.site-architect-healthcheck-v1',
         'HEALTHCHECK_CAPABILITY=', 'LEGACY_NO_GO', 'PILOT_ADMISSION=NOT_CHECKED')) {
@@ -613,16 +615,18 @@ foreach ($required in @('Read-SiteArchitect-Verified-ImageArchive',
 $verifyPos = $imageSource.IndexOf('gh attestation verify')
 $archiveVerifyPos = $imageSource.IndexOf('gh attestation verify $receipt.Archive')
 $manifestVerifyPos = $imageSource.IndexOf('gh attestation verify $manifestPath')
+$catalogVerifyPos = $imageSource.IndexOf('gh attestation verify $catalog.Path')
 $noopPos = $imageSource.IndexOf('if ($alreadyImported -eq $receipt.Images.Count)')
 $loadPos = $imageSource.IndexOf("'image', 'load'")
 if ($verifyPos -lt 0 -or $archiveVerifyPos -lt 0 -or
-    $manifestVerifyPos -le $archiveVerifyPos -or $noopPos -le $manifestVerifyPos -or
+    $manifestVerifyPos -le $archiveVerifyPos -or $catalogVerifyPos -le $manifestVerifyPos -or
+    $noopPos -le $catalogVerifyPos -or
     $loadPos -lt $noopPos -or
-    [regex]::Matches($imageSource, '--signer-workflow').Count -lt 2 -or
-    [regex]::Matches($imageSource, '--source-digest').Count -lt 2 -or
-    [regex]::Matches($imageSource, '--source-ref').Count -lt 2 -or
-    [regex]::Matches($imageSource, '--deny-self-hosted-runners').Count -lt 2) {
-    throw 'No-op or Docker load may not bypass independent signed archive + complete image-ID manifest provenance'
+    [regex]::Matches($imageSource, '--signer-workflow').Count -lt 3 -or
+    [regex]::Matches($imageSource, '--source-digest').Count -lt 3 -or
+    [regex]::Matches($imageSource, '--source-ref').Count -lt 3 -or
+    [regex]::Matches($imageSource, '--deny-self-hosted-runners').Count -lt 3) {
+    throw 'No-op or Docker load may not bypass independent signed archive, image-ID manifest and complete catalog provenance'
 }
 $mutexAcquirePos = $imageSource.IndexOf("[System.Threading.Mutex]::new(`$false, 'Global\AlegriaSiteArchitectImageImport')")
 $cacheLookupPos = $imageSource.IndexOf('$destination = Join-Path $downloadRoot')

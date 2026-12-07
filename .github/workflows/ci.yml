@@ -2883,6 +2883,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Validate all Compose services and current image syntax
         run: docker compose config --quiet
+      - name: Validate complete native release activation topology without starting owners
+        run: python3 automation/check_site_architect_release_compose.py
       - name: Verify standalone Compose secret permissions
         run: sudo bash infra/temporal/check_compose_secret_readiness.sh
       - name: Boot supported PostgreSQL 18 + Temporal 1.32 and initialize namespace
@@ -3614,6 +3616,7 @@ jobs:
           expected = {
               "web.public_page.fetch@1": "public_https_native_child_sql_receipt_both_replays",
               "web.site.crawl@1": "public_https_native_child_sql_receipt_both_replays",
+              "monitoring.availability.observe@1": "public_https_native_child_sql_receipt_both_replays",
               "evidence.raw_source.register@1": "verified_archive_registration_sql_receipt_both_replays",
           }
           observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
@@ -3630,7 +3633,7 @@ jobs:
           Path("automation/reports/public_web_acceptance.json").write_text(
               json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
           )
-          print("CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=3 deployed_user_acceptance=false")
+          print("CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=4 deployed_user_acceptance=false")
           PY
       - name: Preserve exact-source public Web acceptance evidence
         uses: actions/upload-artifact@v7
@@ -4098,7 +4101,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google)
+          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver)
           for owner in "${owners[@]}"; do
             tag="alegria-site-architect-${owner}:${SOURCE_SHA}"
             # All targets share one Rust builder in this runner. Export its
@@ -4117,7 +4120,7 @@ jobs:
             test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' "$tag")" = "$SOURCE_SHA"
           done
 
-      - name: Smoke-test all thirteen immutable runtime entrypoints without network access
+      - name: Smoke-test all fourteen immutable runtime entrypoints without network access
         shell: bash
         run: |
           set -euo pipefail
@@ -4134,7 +4137,8 @@ jobs:
             web:temporal_web_fetch \
             knowledge-vector:temporal_knowledge_vector \
             editorial-provider:temporal_editorial_provider \
-            google:gsc_sync; do
+            google:gsc_sync \
+            access-approver:one_step_access_approver; do
             owner="${pair%%:*}"
             binary="${pair#*:}"
             entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' "alegria-site-architect-${owner}:${SOURCE_SHA}")"
@@ -4190,7 +4194,7 @@ jobs:
 
           source = os.environ['SOURCE_SHA']
           root = Path(os.environ['ARTIFACT_DIR'])
-          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google')
+          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')
           images = []
           for owner in owners:
               tag = f'alegria-site-architect-{owner}:{source}'
@@ -4205,7 +4209,7 @@ jobs:
           }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
           PY
           tags=()
-          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google; do
+          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver; do
             tags+=("alegria-site-architect-${owner}:${SOURCE_SHA}")
           done
           docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"

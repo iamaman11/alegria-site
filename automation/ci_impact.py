@@ -214,6 +214,8 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     # Native pilot Compose deployment topology does not enter Worker images.
     "infra/site_architect/compose.transport-pilot.yml",
     "infra/site_architect/compose.pure-owners-pilot.yml",
+    "infra/site_architect/compose.release.yml",
+    "automation/check_site_architect_release_compose.py",
     "docs/ci-fast-path.md",
     "docs/ARCHITECTURE_BOUNDARIES.md",
 }) | WORKER_NONDELIVERY_FILES | AUTOMATION_SOURCE_DOCUMENTS | PHYSICAL_STUDY_ONLY_FILES
@@ -1610,7 +1612,9 @@ def ci_jobs_for_change(
     if "temporal-worker" in images:
         require("windows-operator-smoke", "changed Worker delivery artifact")
 
-    if any(path == "docker-compose.yml" or path.startswith("infra/temporal/") for path in changed):
+    if any(path in {"docker-compose.yml", "infra/site_architect/compose.release.yml",
+                    "automation/check_site_architect_release_compose.py"}
+           or path.startswith("infra/temporal/") for path in changed):
         require("stack-temporal-postgres18", "Temporal/Compose deployment configuration")
     if any(path == "docker-compose.yml" or path.startswith("infra/postgres/") or
            path.startswith("infra/qdrant/") or path.startswith("infra/neo4j/") for path in changed):
