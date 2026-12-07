@@ -19,7 +19,7 @@ use crate::{opportunity_build_step, serp_normalize_step};
 
 // PL-02: SERP query normalization is an independent pure algorithm. It does
 // not read the Google API or infer that a SERP result was fetched or verified.
-pub use planning_contracts::PlanningScopeV1;
+pub use planning_contracts::{PlanningScopeV1, TopicPlanningScopeV1, VisaPlanningScopeV1};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
