@@ -671,7 +671,7 @@ mod tests {
             "ES|tourist||BY",
             &[section(
                 1,
-                "Passport required. Fee 80 EUR. Processing time 15 days. FAQ: что делать при отказе. Appointment schedule applies.",
+                "Passport required. Mandatory visa fee is 80 EUR. Processing time 15 days. FAQ: что делать при отказе. Appointment schedule applies.",
             )],
         );
 
@@ -715,25 +715,33 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_high_confidence_values_are_rejected() {
+    fn competing_source_amounts_cannot_become_verified_rules() {
         let report = run_expert_extraction_core(
             "run-3",
             "ES|tourist||BY",
             &[section(
                 3,
-                "Consular fee is 80 EUR. Another paragraph says fee is 120 EUR. Passport required.",
+                "Mandatory consular fee is 80 EUR. Mandatory consular fee is 120 EUR. Passport required.",
             )],
         );
 
         assert_eq!(report.section_count, 1);
-        assert!(report.contradiction_conflict_count >= 1);
-        assert_eq!(report.sections[0].final_status, ExpertStageStatus::Rejected);
+        // The procedural DTO cannot express an ambiguous scalar. Both
+        // competing amounts must remain unresolved rather than selecting one
+        // or inventing two unconditional verified obligations.
+        assert_eq!(report.procedural_rule_count, 1);
+        assert_eq!(report.verified_ready_section_count, 0);
+        assert_eq!(report.sections[0].final_status, ExpertStageStatus::NeedsHitl);
+        assert!(report.sections[0].stage_records.iter().any(|record| {
+            record.stage_name == "completeness_judge"
+                && record.status == ExpertStageStatus::NeedsHitl
+        }));
     }
 
     #[test]
     fn section_order_permutation_does_not_change_truth_ready_counts() {
         let sections = vec![
-            section(1, "Passport required. Fee 80 EUR."),
+            section(1, "Passport required. Mandatory visa fee is 80 EUR."),
             section(2, "Processing time 15 days. Appointment schedule applies."),
         ];
         let forward = run_expert_extraction_core("run-a", "ES|tourist||BY", &sections);
@@ -758,14 +766,14 @@ mod tests {
         let base = run_expert_extraction_core(
             "run-footer-base",
             "ES|tourist||BY",
-            &[section(1, "Passport required. Fee 80 EUR.")],
+            &[section(1, "Passport required. Mandatory visa fee is 80 EUR.")],
         );
         let with_footer = run_expert_extraction_core(
             "run-footer-injected",
             "ES|tourist||BY",
             &[section(
                 1,
-                "Passport required. Fee 80 EUR.\nFooter: contact us for updates and newsletter.",
+                "Passport required. Mandatory visa fee is 80 EUR.\nFooter: contact us for updates and newsletter.",
             )],
         );
         assert!(with_footer.procedural_rule_count >= base.procedural_rule_count);
