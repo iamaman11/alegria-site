@@ -255,8 +255,8 @@ impl PureTruthOperation for ClassifyKnowledgeConflicts {
 mod tests {
     use super::*;
     use crate::knowledge_model::{
-        CardinalityV1, ClaimEvidenceV1, ClaimValidityV1, DecimalV1, EntityRefV1,
-        KnowledgeScopeV1, KnowledgeValueTypeV1, KnowledgeValueV1, PredicateSpecV1, UnitSpecV1,
+        CardinalityV1, ClaimEvidenceV1, ClaimValidityV1, DecimalV1, EntityRefV1, KnowledgeScopeV1,
+        KnowledgeValueTypeV1, KnowledgeValueV1, PredicateSpecV1, UnitSpecV1,
     };
     use crate::operations::{FactApplicabilityV1, FactSourceV1};
 
@@ -343,7 +343,10 @@ mod tests {
         let report = ClassifyKnowledgeConflicts::evaluate(&input);
         assert!(report.comparison_complete);
         assert_eq!(report.pairs.len(), 1);
-        assert_eq!(report.pairs[0].comparison, ClaimComparisonV1::SingleValueConflict);
+        assert_eq!(
+            report.pairs[0].comparison,
+            ClaimComparisonV1::SingleValueConflict
+        );
         input.claims.reverse();
         assert_eq!(report, ClassifyKnowledgeConflicts::evaluate(&input));
     }

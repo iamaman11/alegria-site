@@ -1002,8 +1002,7 @@ pub fn validate_knowledge_tenant(
         let input = decode_unique_input::<KnowledgeClaimSetV1>(payload)?;
         input.schema.scope.tenant_id == tenant_id
             && input.claims.iter().all(|item| {
-                item.claim.scope.tenant_id == tenant_id
-                    && item.section.scope.tenant_id == tenant_id
+                item.claim.scope.tenant_id == tenant_id && item.section.scope.tenant_id == tenant_id
             })
     } else {
         return Ok(());

@@ -29,12 +29,12 @@ use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
+use truth_domain::knowledge_operations::{
+    ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
+};
 use truth_domain::operation_owner_schema_json::{
     execute_truth_pure_ports, truth_pure_operation_owner_schemas, validate_knowledge_tenant,
     validate_truth_pure_port,
-};
-use truth_domain::knowledge_operations::{
-    ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
 };
 use truth_domain::operations::{
     AdjudicateFactsV1, BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1,
@@ -115,8 +115,12 @@ fn verify_owner_validation_with_produced(
     for (port, external) in &request.external_inputs {
         validate_truth_pure_port(&request.operation, port, &external.payload)
             .map_err(|error| anyhow::anyhow!("invalid Truth typed input: {error:?}"))?;
-        validate_knowledge_tenant(&request.operation, &external.payload, &request.scope.tenant_id)
-            .map_err(|error| anyhow::anyhow!("invalid Truth knowledge tenant: {error:?}"))?;
+        validate_knowledge_tenant(
+            &request.operation,
+            &external.payload,
+            &request.scope.tenant_id,
+        )
+        .map_err(|error| anyhow::anyhow!("invalid Truth knowledge tenant: {error:?}"))?;
     }
     Ok(())
 }
@@ -715,7 +719,8 @@ mod tests {
 
     #[test]
     fn generic_knowledge_rejects_foreign_payload_tenant_at_native_boundaries() {
-        let _catalog = TRUSTED_TRUTH.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let _catalog =
+            TRUSTED_TRUTH.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         for (contract, payload) in knowledge_operation_samples("foreign-tenant") {
             let invocation = admitted_one_node_invocation(&contract.reference, &payload);
             assert!(verify_owner_invocation(&invocation).is_err());
