@@ -508,6 +508,27 @@
       "operations": [
         "knowledge.evidence.query@1"
       ]
+    },
+    {
+      "id": "KGEN-01",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.schema.validate@1"
+      ]
+    },
+    {
+      "id": "KGEN-04",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.claims.validate@1"
+      ]
+    },
+    {
+      "id": "KGEN-07",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.conflicts.classify@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -586,7 +607,10 @@
     "monitoring.series.compare@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
     "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs",
     "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
-    "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs"
+    "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
+    "knowledge.schema.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    "knowledge.claims.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

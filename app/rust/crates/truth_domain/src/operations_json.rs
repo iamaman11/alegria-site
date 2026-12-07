@@ -124,8 +124,14 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 6);
+    assert_eq!(trusted.len(), 9);
+    use crate::knowledge_operations::{
+        ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
+    };
     for operation in [
+        ValidateKnowledgeSchema::contract(),
+        ValidateKnowledgeClaims::contract(),
+        ClassifyKnowledgeConflicts::contract(),
         JudgeCompletenessV1::contract(),
         DetectContradictionsV1::contract(),
         ValidateTruthCandidateV1::contract(),
@@ -601,4 +607,17 @@ fn adjudication_ports_reuse_exact_assertion_set_and_preserve_rejections() {
         .decisions
         .iter()
         .all(|decision| decision.status == FactAdjudicationStatusV1::Rejected));
+}
+
+#[test]
+fn generic_knowledge_wire_rejects_unknown_nested_fields_and_untyped_values() {
+    use crate::knowledge_model::KnowledgeValueV1;
+    assert!(serde_json::from_str::<KnowledgeValueV1>(
+        r#"{"kind":"quantity","value":{"coefficient":1,"scale":0,"unknown":true},"unit_key":"mm"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"integer","value":"1"}"#).is_err());
+    assert!(
+        serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"truth","verified":true}"#).is_err()
+    );
 }

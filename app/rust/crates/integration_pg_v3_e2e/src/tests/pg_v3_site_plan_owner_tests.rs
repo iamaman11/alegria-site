@@ -1043,4 +1043,117 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
         eprintln!("CI_PG_SCOPED_OBSERVATION=PASS case={case}");
     }
+    verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
+}
+
+// DBA-only fixture verifies relational storage, not native schema Start.
+async fn verify_authored_schema_storage_constraints(pool: &sqlx::PgPool, tenant: &str, reader: &str) {
+    use sqlx::types::Json;
+    use truth_domain::knowledge_model::{
+        CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
+    };
+    use truth_domain::knowledge_schema_store::KnowledgeSchemaCommitRequestV1;
+
+    sqlx::raw_sql(include_str!(
+        "../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    let context = "topic|knowledge-fixture|products";
+    sqlx::query(
+        "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)",
+    )
+    .bind(context)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut schema = KnowledgeSchemaV1 {
+        scope: KnowledgeScopeV1 {
+            tenant_id: tenant.into(),
+            site_key: "knowledge-fixture".into(),
+            topic_key: "products".into(),
+        },
+        schema_key: "catalog".into(),
+        revision: 1,
+        entity_types: vec!["table".into()],
+        units: Vec::new(),
+        applicability_dimensions: Vec::new(),
+        predicates: vec![PredicateSpecV1 {
+            key: "material".into(),
+            subject_type: "table".into(),
+            value_type: KnowledgeValueTypeV1::Text,
+            cardinality: CardinalityV1::Single,
+            applicability_dimensions: Vec::new(),
+            global_allowed: true,
+        }],
+    };
+    let request = KnowledgeSchemaCommitRequestV1 {
+        expected_revision: 0,
+        schema: schema.clone(),
+    };
+    assert!(request.validate(tenant).is_ok());
+    assert!(request.validate("foreign-tenant").is_err());
+    let insert = "INSERT INTO kb.knowledge_schema_revisions_v1
+                  (context_key,schema_key,revision,schema_doc) VALUES($1,'catalog',$2,$3)";
+    sqlx::query(insert)
+        .bind(context)
+        .bind(1_i64)
+        .bind(Json(&schema))
+        .execute(pool)
+        .await
+        .unwrap();
+    schema.revision = 3;
+    assert!(sqlx::query(insert)
+        .bind(context)
+        .bind(3_i64)
+        .bind(Json(&schema))
+        .execute(pool)
+        .await
+        .is_err());
+    schema.revision = 2;
+    schema.scope.tenant_id = "foreign-tenant".into();
+    assert!(sqlx::query(insert)
+        .bind(context)
+        .bind(2_i64)
+        .bind(Json(&schema))
+        .execute(pool)
+        .await
+        .is_err());
+    schema.scope.tenant_id = tenant.into();
+    schema.predicates[0].cardinality = CardinalityV1::Multiple;
+    sqlx::query(insert)
+        .bind(context)
+        .bind(2_i64)
+        .bind(Json(&schema))
+        .execute(pool)
+        .await
+        .unwrap();
+    let stored: Vec<Json<KnowledgeSchemaV1>> = sqlx::query_scalar(
+        "SELECT schema_doc FROM kb.knowledge_schema_revisions_v1
+         WHERE context_key=$1 ORDER BY revision",
+    )
+    .bind(context)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].0.predicates[0].cardinality, CardinalityV1::Single);
+    assert_eq!(stored[1].0, schema);
+    assert!(sqlx::query("DELETE FROM kb.knowledge_schema_revisions_v1 WHERE context_key=$1")
+        .bind(context)
+        .execute(pool)
+        .await
+        .is_err());
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege($1,
+          'pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)','EXECUTE')",
+    )
+    .bind(reader)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(!allowed);
+    eprintln!("CI_AUTHORED_KNOWLEDGE_SCHEMA_STORAGE=PASS revisions=2");
 }
