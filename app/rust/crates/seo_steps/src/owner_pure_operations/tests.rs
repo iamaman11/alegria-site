@@ -569,6 +569,28 @@ fn independently_extracts_rules_from_typed_mentions() {
     assert_eq!(output.rules[0].rule_key, "consular_fee");
     assert_eq!(output.rules[0].role_type, ProceduralRoleV1::MustPay);
     assert_eq!(output.rules[0].numeric_tokens, vec!["80 EUR"]);
+    assert!(output.review_required.is_empty());
+
+    let raw_text = "Passport required if applying from abroad.";
+    let unresolved = ExtractProceduralRules::evaluate(&ProceduralRulesInputV1 {
+        section_id: "section".into(),
+        raw_text: raw_text.into(),
+        mentions: vec![StrictEntityMentionV1 {
+            raw_text: "passport".into(),
+            entity_type: "concept".into(),
+            has_numeric: false,
+            is_central: true,
+            confidence: 0.9,
+        }],
+    })
+    .unwrap();
+    assert!(unresolved.rules.is_empty());
+    assert_eq!(unresolved.review_required.len(), 1);
+    assert_eq!(
+        unresolved.review_required[0].reason,
+        crate::procedural_extraction_step::ProceduralReviewReasonV1::AmbiguousApplicability
+    );
+    assert_eq!(unresolved.review_required[0].source_byte_end, raw_text.len());
 }
 
 #[test]

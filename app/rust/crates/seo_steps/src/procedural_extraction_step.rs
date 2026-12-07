@@ -23,7 +23,9 @@ pub struct ProceduralRule {
 }
 
 /// A bounded reason for abstention, never a factual rule or an authority decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ProceduralReviewReasonV1 {
     AmbiguousApplicability,
@@ -261,13 +263,13 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
     };
     let passport_mentioned = has_concept(&["паспорт", "passport"]);
     let passport_required = has_clause(&[
-            "passport required",
-            "passport is required",
-            "passport is required for the visa application",
-            "must provide passport",
-            "паспорт обязателен",
-            "необходимо предоставить паспорт",
-        ]);
+        "passport required",
+        "passport is required",
+        "passport is required for the visa application",
+        "must provide passport",
+        "паспорт обязателен",
+        "необходимо предоставить паспорт",
+    ]);
     if passport_mentioned && passport_required {
         rules.push(ProceduralRule {
             rule_key: "passport_required".to_string(),
@@ -280,13 +282,14 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
     } else if passport_mentioned {
         reasons.insert(Review::UnmodeledDocumentMention);
     }
-    let insurance_mentioned = has_concept(&["страхов", "страховка", "insurance", "medical insurance"]);
+    let insurance_mentioned =
+        has_concept(&["страхов", "страховка", "insurance", "medical insurance"]);
     let insurance_required = has_clause(&[
-            "medical insurance required",
-            "medical insurance is required",
-            "must provide medical insurance",
-            "медицинская страховка обязательна",
-        ]);
+        "medical insurance required",
+        "medical insurance is required",
+        "must provide medical insurance",
+        "медицинская страховка обязательна",
+    ]);
     if insurance_mentioned && insurance_required {
         rules.push(ProceduralRule {
             rule_key: "insurance_required".to_string(),
@@ -398,8 +401,7 @@ mod tests {
             assert!(output.rules.is_empty(), "{raw_text}");
             assert!(!output.review_required.is_empty(), "{raw_text}");
             assert!(output.review_required.iter().all(|review| {
-                review.source_byte_start == 0
-                    && review.source_byte_end == raw_text.len()
+                review.source_byte_start == 0 && review.source_byte_end == raw_text.len()
             }));
         }
     }
@@ -426,7 +428,10 @@ mod tests {
         };
         let first = execute(&input);
         assert!(first.rules.is_empty());
-        assert_eq!(first.review_required[0].reason, ProceduralReviewReasonV1::CompetingScalarValues);
+        assert_eq!(
+            first.review_required[0].reason,
+            ProceduralReviewReasonV1::CompetingScalarValues
+        );
         let _ = input.mentions.pop();
         let second = execute(&input);
         assert!(second.rules.is_empty());
@@ -438,12 +443,18 @@ mod tests {
         let input = ProceduralExtractionInput {
             section_id: "section".into(),
             raw_text: "Consular fee is 80 EUR. Processing time is 15 days.".into(),
-            mentions: vec![mention("80 EUR", "fee", true), mention("15 days", "timeline", true)],
+            mentions: vec![
+                mention("80 EUR", "fee", true),
+                mention("15 days", "timeline", true),
+            ],
         };
         let output = execute(&input);
         assert_eq!(output.rules.len(), 1);
         assert_eq!(output.rules[0].rule_key, "processing_time");
-        assert_eq!(output.review_required[0].reason, ProceduralReviewReasonV1::UnsupportedScalarStatement);
+        assert_eq!(
+            output.review_required[0].reason,
+            ProceduralReviewReasonV1::UnsupportedScalarStatement
+        );
     }
 
     #[test]
