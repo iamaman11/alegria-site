@@ -525,7 +525,7 @@
     },
     {
       "id": "KGEN-03",
-      "decision": "KEEP",
+      "decision": "SPLIT",
       "operations": [
         "knowledge.schema.read@1",
         "knowledge.entities.read@1"
