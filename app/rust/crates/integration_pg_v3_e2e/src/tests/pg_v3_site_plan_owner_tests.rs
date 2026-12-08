@@ -1157,6 +1157,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut incompatible=request_a.clone();
         incompatible.profile.dimension=EmbeddingDimensionV1::D512;
         let input_incompatible=serde_json::to_vec(&incompatible).unwrap();
+        let mut overlap=request_b.clone();
+        let EmbeddingCorpusV1::Text {items}=&mut overlap.corpus else {unreachable!()};
+        items[0].key="different-key".into();
+        items.push(EmbeddingTextV1 {key:"other".into(),text:"other material".into(),source:None});
+        items.reverse();
+        let input_overlap=serde_json::to_vec(&overlap).unwrap();
+        let mut overlap_other_profile=overlap.clone();
+        overlap_other_profile.profile.dimension=EmbeddingDimensionV1::D512;
+        let input_overlap_other_profile=serde_json::to_vec(&overlap_other_profile).unwrap();
         let mut vector=vec![0.0;256];vector[0]=1.0;
         let result=EmbeddingSetV1 {
             scope:request_a.scope.clone(),profile:request_a.profile,
@@ -1174,6 +1183,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("incompatible_profile",&input_incompatible,false,"transport_unavailable"),
             ("uncertain",&input_b,true,"started"),
             ("uncertain_again",&input_b,true,"prior_unconfirmed"),
+            ("uncertain_overlap",&input_overlap,true,"prior_unconfirmed"),
+            ("overlap_other_profile",&input_overlap_other_profile,false,"transport_unavailable"),
             ("other",&input_c,false,"transport_unavailable"),
         ] {
             let run=Uuid::new_v4();
@@ -1318,15 +1329,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(counts,(3,1,1,110));
         let payload_columns:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.columns
             WHERE table_schema='pipeline' AND table_name='knowledge_vector_paid_dispatches_v2'
-              AND column_name<>'reference_manifest'
+              AND column_name NOT IN ('reference_manifest','input_units')
               AND (data_type IN ('bytea','json','jsonb','ARRAY') OR column_name IN ('input_bytes','result_bytes'))")
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(payload_columns,0);
+        let invalid_units:i64=sqlx::query_scalar("SELECT count(*)
+            FROM pipeline.knowledge_vector_paid_dispatches_v2 a,
+                 unnest(a.input_units) unit_hash
+            WHERE unit_hash IS NULL OR unit_hash !~ '^[0-9a-f]{64}$'")
+            .fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(invalid_units,0);
         let manifests:Vec<serde_json::Value>=sqlx::query_scalar("SELECT reference_manifest
             FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE reference_manifest IS NOT NULL")
             .fetch_all(&pg.pool).await.unwrap();
         assert_eq!(manifests,vec![serde_json::to_value(&reference).unwrap()]);
-        eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse uncertain_blocks_resend no_provider");
+        eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse uncertain_blocks_resend overlapping_units_denied no_provider");
     }
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,

@@ -31,6 +31,7 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     dispatch_key TEXT NOT NULL UNIQUE CHECK(dispatch_key ~ '^[0-9a-f]{64}$'),
     parent_sha TEXT NOT NULL CHECK(parent_sha ~ '^[0-9a-f]{64}$'),
     input_sha TEXT NOT NULL CHECK(input_sha ~ '^[0-9a-f]{64}$'),
+    input_units TEXT[] NOT NULL CHECK(cardinality(input_units) BETWEEN 1 AND 16),
     operation_id TEXT NOT NULL CHECK(operation_id='knowledge.embeddings.compute'),
     source_prepared BOOLEAN NOT NULL,
     model TEXT NOT NULL REFERENCES pipeline.site_architect_voyage_tariffs_v1(model),
@@ -73,6 +74,12 @@ CREATE INDEX knowledge_vector_paid_exact_request_v2
     ON pipeline.knowledge_vector_paid_dispatches_v2
     (tenant_id,context_key,model,input_sha)
     WHERE reused_from_dispatch_key IS NULL;
+
+-- Unconfirmed overlapping work is never sent again, even if the request
+-- grouping or item labels changed. Only digests are retained.
+CREATE INDEX knowledge_vector_pending_units_v1
+    ON pipeline.knowledge_vector_paid_dispatches_v2 USING GIN (input_units)
+    WHERE confirmed_at IS NULL;
 
 -- Discover previously paid input units only inside an admitted request.
 CREATE INDEX knowledge_vector_reuse_items_v1
@@ -144,7 +151,8 @@ DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
     a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
     t pipeline.site_architect_voyage_tariffs_v1%ROWTYPE;
     v_scope JSONB;v_sha TEXT;v_input_sha TEXT;v_budget BIGINT;v_reserved BIGINT;v_total NUMERIC;
-    v_nonce UUID;v_source_prepared BOOLEAN;v_parent JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_nonce UUID;v_source_prepared BOOLEAN;v_parent JSONB;
+    v_units TEXT[];v_unit TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF NOT pipeline.knowledge_vector_worker_identity_v1()
        OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
@@ -216,11 +224,36 @@ BEGIN
         WHERE model=p_model AND enabled FOR SHARE;
     IF NOT FOUND
     THEN RAISE EXCEPTION 'Embedding installed tariff mismatch' USING ERRCODE='AV001'; END IF;
-    -- Serialize exact requests across runs. A prior uncertain send is not
-    -- permission to issue another paid request under a new business run.
-    PERFORM pg_advisory_xact_lock(hashtextextended(
-        'voyage-embedding|'||jsonb_build_array(v_tenant,b.context_key,p_model,
-            v_input_sha)::text,0));
+    -- Hash the actual provider input units of the admitted request, not
+    -- caller labels, source revisions or the request's batch arrangement.
+    -- Contextual documents are indivisible ordered units.
+    IF v_scope#>>'{corpus,kind}'='text' THEN
+        SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
+            SELECT encode(public.digest(convert_to(jsonb_build_array(
+                'knowledge.embedding.unit.v1',v_scope->'profile','text',
+                item->'text')::text,'UTF8'),'sha256'),'hex') AS h
+            FROM jsonb_array_elements(v_scope#>'{corpus,items}') item
+        ) units;
+    ELSIF v_scope#>>'{corpus,kind}'='contextual' THEN
+        SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
+            SELECT encode(public.digest(convert_to(jsonb_build_array(
+                'knowledge.embedding.unit.v1',v_scope->'profile','contextual',
+                (SELECT jsonb_agg(chunk.value->'text' ORDER BY chunk.ordinality)
+                    FROM jsonb_array_elements(doc->'chunks') WITH ORDINALITY
+                        AS chunk(value,ordinality)))::text,'UTF8'),'sha256'),'hex') AS h
+            FROM jsonb_array_elements(v_scope#>'{corpus,documents}') doc
+        ) units;
+    ELSE
+        RAISE EXCEPTION 'Embedding input units invalid' USING ERRCODE='AV001';
+    END IF;
+    IF coalesce(cardinality(v_units),0) NOT BETWEEN 1 AND 16
+    THEN RAISE EXCEPTION 'Embedding input unit bound exceeded' USING ERRCODE='AV001'; END IF;
+    -- All overlapping requests take the same unit locks in the same order.
+    -- Independent inputs do not share a global model/tenant lock.
+    FOREACH v_unit IN ARRAY v_units LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            'voyage-embedding-unit|'||jsonb_build_array(v_tenant,b.context_key,v_unit)::text,0));
+    END LOOP;
     SELECT * INTO a FROM pipeline.knowledge_vector_paid_dispatches_v2 x
         WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key AND x.model=p_model
           AND x.reused_from_dispatch_key IS NULL
@@ -229,10 +262,10 @@ BEGIN
     IF FOUND THEN
         INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
             run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
-            input_sha,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost,
+            input_sha,input_units,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost,
             reused_from_dispatch_key,result_sha,used_tokens,actual_cost,confirmed_at)
         VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-            v_input_sha,'knowledge.embeddings.compute',v_source_prepared,p_model,a.token_limit,a.rate_micros_per_million,0,
+            v_input_sha,v_units,'knowledge.embeddings.compute',v_source_prepared,p_model,a.token_limit,a.rate_micros_per_million,0,
             a.dispatch_key,a.result_sha,a.used_tokens,0,clock_timestamp());
         RETURN QUERY SELECT 'reused'::text,NULL::uuid,coalesce(a.reused_from_dispatch_key,a.dispatch_key),a.result_sha,
             a.used_tokens,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,a.dispatch_key;
@@ -241,7 +274,7 @@ BEGIN
     IF EXISTS(SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 x
         WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key AND x.model=p_model
           AND x.reused_from_dispatch_key IS NULL
-          AND x.input_sha=v_input_sha AND x.confirmed_at IS NULL)
+          AND x.input_units && v_units AND x.confirmed_at IS NULL)
     THEN
         RETURN QUERY SELECT 'prior_unconfirmed'::text,NULL::uuid,NULL::text,NULL::text,
             NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text;
@@ -263,9 +296,9 @@ BEGIN
     THEN RAISE EXCEPTION 'Embedding run monetary budget exceeded' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
         run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
-        input_sha,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost)
+        input_sha,input_units,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost)
     VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-        v_input_sha,'knowledge.embeddings.compute',v_source_prepared,p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
+        v_input_sha,v_units,'knowledge.embeddings.compute',v_source_prepared,p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
     RETURNING nonce INTO v_nonce;
     RETURN QUERY SELECT 'started'::text,v_nonce,NULL::text,NULL::text,
         NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million,NULL::text;
@@ -308,30 +341,30 @@ BEGIN
           IS DISTINCT FROM a.context_key
        OR v_ref#>>'{profile,model}' IS DISTINCT FROM a.model
        OR jsonb_typeof(v_ref->'items') IS DISTINCT FROM 'array'
-       OR (v_ref - ARRAY['scope','profile','origin','request_sha256','result_sha256','items']) <> '{}'::jsonb
+       OR (v_ref - ARRAY['scope','profile','origin','request_sha256','result_sha256','items']::text[]) <> '{}'::jsonb
        OR jsonb_typeof(v_ref->'scope') IS DISTINCT FROM 'object'
        OR jsonb_typeof(v_ref->'profile') IS DISTINCT FROM 'object'
-       OR (v_ref->'scope' - ARRAY['tenant_id','site_key','topic_key']) <> '{}'::jsonb
-       OR (v_ref->'profile' - ARRAY['model','dimension','mode']) <> '{}'::jsonb
+       OR ((v_ref->'scope') - ARRAY['tenant_id','site_key','topic_key']::text[]) <> '{}'::jsonb
+       OR ((v_ref->'profile') - ARRAY['model','dimension','mode']::text[]) <> '{}'::jsonb
        OR coalesce(v_ref#>>'{profile,dimension}','') NOT IN ('256','512','1024','2048')
        OR coalesce(v_ref#>>'{profile,mode}','') NOT IN ('query','document','peer')
     THEN RAISE EXCEPTION 'Embedding receipt manifest identity denied' USING ERRCODE='AV001'; END IF;
     IF jsonb_array_length(v_ref->'items') NOT BETWEEN 1 AND 16
        OR EXISTS(SELECT 1 FROM jsonb_array_elements(v_ref->'items') i WHERE
            jsonb_typeof(i) IS DISTINCT FROM 'object'
-           OR (i - ARRAY['key','text_hash','source','context']) <> '{}'::jsonb
+           OR (i - ARRAY['key','text_hash','source','context']::text[]) <> '{}'::jsonb
            OR jsonb_typeof(i->'key') IS DISTINCT FROM 'string'
            OR coalesce(i->>'text_hash','') !~ '^[0-9a-f]{64}$'
            OR NOT (i ? 'source' AND i ? 'context')
            OR (i->'source'<>'null'::jsonb AND (
                jsonb_typeof(i->'source') IS DISTINCT FROM 'object'
-               OR (i->'source' - ARRAY['source_key','snapshot_ref','section_id']) <> '{}'::jsonb
+               OR ((i->'source') - ARRAY['source_key','snapshot_ref','section_id']::text[]) <> '{}'::jsonb
                OR jsonb_typeof(i#>'{source,source_key}') IS DISTINCT FROM 'string'
                OR jsonb_typeof(i#>'{source,snapshot_ref}') IS DISTINCT FROM 'string'
                OR jsonb_typeof(i#>'{source,section_id}') IS DISTINCT FROM 'string'))
            OR (i->'context'<>'null'::jsonb AND (
                jsonb_typeof(i->'context') IS DISTINCT FROM 'object'
-               OR (i->'context' - ARRAY['document_key','document_hash','chunk_order']) <> '{}'::jsonb
+               OR ((i->'context') - ARRAY['document_key','document_hash','chunk_order']::text[]) <> '{}'::jsonb
                OR jsonb_typeof(i#>'{context,document_key}') IS DISTINCT FROM 'string'
                OR coalesce(i#>>'{context,document_hash}','') !~ '^[0-9a-f]{64}$'
                OR jsonb_typeof(i#>'{context,chunk_order}') IS DISTINCT FROM 'number')))

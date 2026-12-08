@@ -214,7 +214,11 @@ PostgreSQL stores SHA-256 request/result digests, original dispatch identity,
 state, usage and the typed reference manifest of each confirmed original receipt;
 never embedding coordinates or duplicate request text. Scoped reuse discovery
 returns at most one original locator per requested computational input unit.
-The owner must verify the exact Qdrant result before any reuse. The
+The owner must verify the exact Qdrant result before any reuse. The same
+ledger records ordered-input-unit digests (one text or whole contextual
+document). An unresolved overlapping paid attempt blocks another send even
+when the item keys or batch arrangement differ. Unit-level admission locks
+are acquired in stable order; unrelated requests remain independent. The
 existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
 Qdrant Dot collection, reads them back before confirming SQL, and resolves reuse
 from the original dispatch without a new provider call. Source indexing only
