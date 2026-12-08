@@ -156,9 +156,8 @@ fn utf8_captured_byte_count_is_not_character_count() {
 #[test]
 fn full_visible_utf8_text_is_preserved_in_derived_inputs() {
     let text = "Ж".repeat(MAX_VISIBLE_TEXT_BYTES_V1 / 2);
-    let html = format!(
-        "<html><head><title>Valid</title></head><body><main>{text}</main></body></html>"
-    );
+    let html =
+        format!("<html><head><title>Valid</title></head><body><main>{text}</main></body></html>");
     let captured = snapshot(&html);
     let page = classify_source_page_payload_from_pinned_html_v1(&captured).unwrap();
     let dom = dom_block_relevance_payload_from_pinned_html_v1(&captured).unwrap();
