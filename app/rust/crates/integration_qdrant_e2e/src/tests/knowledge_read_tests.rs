@@ -419,3 +419,37 @@ async fn knowledge_a13_canonical_vector_retrieval_uses_real_qdrant_and_hitl_gate
         vec!["raw_chunks_ctx:empty", "semantic_neighbors_empty"]
     );
 }
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+async fn knowledge_source_vector_exact_grpc_readback() {
+    use vector_qdrant::{
+        connect_qdrant, ensure_default_dense_collection, upsert_embedding_points,
+        verify_dense_embedding_points, DenseEmbeddingPoint,
+    };
+    let qdrant = QdrantHarness::start().await.unwrap();
+    let client = connect_qdrant(&qdrant.qdrant_url).await.unwrap();
+    let collection = "source_vectors_exact_readback";
+    ensure_default_dense_collection(&client, collection, 2).await.unwrap();
+    let expected = vec![DenseEmbeddingPoint {
+        point_id: Uuid::new_v4().to_string(),
+        vector: vec![3.0, 4.0],
+        payload: std::collections::BTreeMap::from([
+            ("source_key".into(), "https://example.test/one".into()),
+            ("snapshot_ref".into(), "revision-one".into()),
+            ("section_id".into(), "1".into()),
+        ]),
+    }];
+    assert!(!verify_dense_embedding_points(&client, collection, &expected).await.unwrap());
+    upsert_embedding_points(&client, collection, expected.clone()).await.unwrap();
+    assert!(verify_dense_embedding_points(&client, collection, &expected).await.unwrap());
+    let mut wrong = expected.clone();
+    wrong[0].payload.insert("snapshot_ref".into(), "revision-two".into());
+    assert!(!verify_dense_embedding_points(&client, collection, &wrong).await.unwrap());
+    wrong = expected.clone();
+    wrong[0].vector = vec![4.0, 3.0];
+    assert!(!verify_dense_embedding_points(&client, collection, &wrong).await.unwrap());
+    upsert_embedding_points(&client, collection, expected.clone()).await.unwrap();
+    assert!(verify_dense_embedding_points(&client, collection, &expected).await.unwrap());
+}

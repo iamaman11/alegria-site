@@ -46,9 +46,10 @@ pub fn source_projection_points(
                 .source
                 .as_ref()
                 .context("missing source identity")?;
+            let point_id = source_point_id(&embeddings.scope, embeddings.profile, identity)?;
             let mut payload = partition(&embeddings.scope, embeddings.profile);
             payload.extend([
-                ("item_key".into(), identity.key.clone()),
+                ("item_key".into(), point_id.clone()),
                 ("text_hash".into(), identity.text_hash.clone()),
                 ("source_key".into(), source.source_key.clone()),
                 ("snapshot_ref".into(), source.snapshot_ref.clone()),
@@ -62,7 +63,7 @@ pub fn source_projection_points(
                 ]);
             }
             Ok(DenseEmbeddingPoint {
-                point_id: source_point_id(&embeddings.scope, embeddings.profile, identity)?,
+                point_id,
                 vector: item.vector.clone(),
                 payload,
             })

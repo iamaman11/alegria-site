@@ -198,7 +198,6 @@ pub fn source_point_id(
     add(&source.snapshot_ref);
     add(&source.section_id);
     add(&identity.text_hash);
-    add(&identity.key);
     if let Some(context) = &identity.context {
         add(&context.document_key);
         add(&context.document_hash);
@@ -265,6 +264,9 @@ mod tests {
         assert!(verify_source_projection(&request, &set, &[section], "tenant").is_err());
         let identity = &set.items[0].identity;
         let first = source_point_id(&scope, profile, identity).unwrap();
+        let mut relabeled = identity.clone();
+        relabeled.key = "another-label".into();
+        assert_eq!(first, source_point_id(&scope, profile, &relabeled).unwrap());
         assert_eq!(first, source_point_id(&scope, profile, identity).unwrap());
         let mut other = scope;
         other.topic_key = "chairs".into();
