@@ -26,6 +26,7 @@ pub mod semantic_truth_write;
 pub mod site_scope;
 pub mod source_derivation;
 pub mod source_observation_contract;
+pub mod source_fragment_decisions;
 pub mod source_policy;
 pub mod support_applicability;
 pub mod truth_candidates;
