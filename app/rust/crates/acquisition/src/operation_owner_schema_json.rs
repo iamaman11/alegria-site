@@ -22,9 +22,7 @@ use crate::operations::{
     PureAcquisitionOperation, SectionHtml,
 };
 
-use crate::source_version_comparison::{
-    CompareSourceVersions, SourceVersionComparisonInputV1,
-};
+use crate::source_version_comparison::{CompareSourceVersions, SourceVersionComparisonInputV1};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcquisitionPureWireError {

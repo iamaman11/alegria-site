@@ -184,9 +184,7 @@ fn digest_valid(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn sections(
-    version: &SourceVersionSnapshotV1,
-) -> Option<BTreeMap<usize, SectionVersionRefV1>> {
+fn sections(version: &SourceVersionSnapshotV1) -> Option<BTreeMap<usize, SectionVersionRefV1>> {
     if !identity_valid(&version.source_key)
         || !identity_valid(&version.snapshot_ref)
         || !digest_valid(&version.content_hash)
@@ -210,8 +208,7 @@ fn sections(
     }
     // Complete inputs from the existing HTML/PDF parsers are contiguous.
     // A partial observation may deliberately omit positions.
-    if version.coverage == SectionCoverageV1::Complete
-        && result.keys().copied().ne(0..result.len())
+    if version.coverage == SectionCoverageV1::Complete && result.keys().copied().ne(0..result.len())
     {
         return None;
     }

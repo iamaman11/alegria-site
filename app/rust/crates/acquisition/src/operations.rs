@@ -75,7 +75,11 @@ pub(crate) fn artifact_v1(id: &str) -> ArtifactSchema {
     }
 }
 
-pub(crate) fn pure_contract(id: &str, input_type: &str, output: ArtifactSchema) -> OperationContract {
+pub(crate) fn pure_contract(
+    id: &str,
+    input_type: &str,
+    output: ArtifactSchema,
+) -> OperationContract {
     OperationContract::pure_single_port(
         OperationRef {
             id: OperationId::from(id),
