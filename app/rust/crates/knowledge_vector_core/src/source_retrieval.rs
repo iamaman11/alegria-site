@@ -10,8 +10,8 @@ use truth_domain::vector_embedding_contract::{
     EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, SourceVectorHitV1, SourceVectorIndexReceiptV1,
-    SourceTextMatchesV1, SourceTextSearchV1, SourceVectorMatchesV1, SourceVectorScoreKindV1,
+    exact_source_read, source_point_id, SourceTextMatchesV1, SourceTextSearchV1, SourceVectorHitV1,
+    SourceVectorIndexReceiptV1, SourceVectorMatchesV1, SourceVectorScoreKindV1,
     SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
@@ -86,7 +86,8 @@ fn parse_hit(
             .all(|(key, value)| payload.get(key) == Some(value))
             && match score_kind {
                 SourceVectorScoreKindV1::DenseDot => (-1.0001..=1.0001).contains(&score),
-                SourceVectorScoreKindV1::ReciprocalRankFusion | SourceVectorScoreKindV1::LexicalBm25 => {
+                SourceVectorScoreKindV1::ReciprocalRankFusion
+                | SourceVectorScoreKindV1::LexicalBm25 => {
                     score.is_finite() && score >= 0.0
                 }
             },
@@ -161,9 +162,8 @@ fn parse_hit(
         },
         score: match score_kind {
             SourceVectorScoreKindV1::DenseDot => score.clamp(-1.0, 1.0),
-            SourceVectorScoreKindV1::ReciprocalRankFusion | SourceVectorScoreKindV1::LexicalBm25 => {
-                score
-            }
+            SourceVectorScoreKindV1::ReciprocalRankFusion
+            | SourceVectorScoreKindV1::LexicalBm25 => score,
         },
         read: exact_source_read(scope, source),
     })

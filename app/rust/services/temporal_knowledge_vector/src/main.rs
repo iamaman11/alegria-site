@@ -723,7 +723,9 @@ async fn run_worker() -> Result<()> {
     let text_search = source_search::text_contract();
     ensure!(
         bundle.routes.catalog().contract(&text_search.reference) == Some(&text_search)
-            && bundle.routes.trusted_snapshot_for([&text_search.reference])?
+            && bundle
+                .routes
+                .trusted_snapshot_for([&text_search.reference])?
                 == vec![route_for(&build, text_search.clone())?]
             && bundle.native_start_mode(&text_search.reference)
                 == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),

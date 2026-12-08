@@ -497,8 +497,8 @@ pub fn encode_source_search_matches(
     Ok(bytes)
 }
 
-pub fn source_text_search_owner_schema(
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+pub fn source_text_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+{
     let contract = SearchSourceText::contract();
     let input = PortId::from("input");
     let output = PortId::from("output");
