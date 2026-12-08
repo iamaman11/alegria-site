@@ -890,19 +890,20 @@ pub async fn commit_research_question(
 ) -> Result<ResearchQuestionCommitResultV1, Failure> {
     request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let result: Json<ResearchQuestionCommitResultV1> = sqlx::query_scalar(
-        "SELECT pipeline.commit_research_question_v1($1,$2,$3,$4,$5,$6)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(dispatch_key)
-    .bind(run.instance)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
-    result.0.validate_for(request, dispatch_key, run.tenant_id)?;
+    let result: Json<ResearchQuestionCommitResultV1> =
+        sqlx::query_scalar("SELECT pipeline.commit_research_question_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    result
+        .0
+        .validate_for(request, dispatch_key, run.tenant_id)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(result.0)
 }

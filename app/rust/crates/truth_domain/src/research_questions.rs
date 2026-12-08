@@ -158,7 +158,10 @@ impl ResearchQuestionQueryV1 {
             return Err(Failure::AdmissionDenied);
         }
         if !(1..=16).contains(&self.limit)
-            || self.question_key.as_ref().is_some_and(|key| !key_valid(key))
+            || self
+                .question_key
+                .as_ref()
+                .is_some_and(|key| !key_valid(key))
             || self.after.as_ref().is_some_and(|cursor| {
                 !key_valid(&cursor.question_key)
                     || !(1..=i64::MAX as u64).contains(&cursor.revision)
