@@ -33,25 +33,30 @@ pub(super) fn descriptors(
             };
             let point_id = embedding_result_point_id(origin, ordinal)?;
             let mut payload = BTreeMap::from([
-                    ("kind".into(), "knowledge.paid_embedding.v1".into()),
-                    ("origin".into(), origin.into()),
-                    ("ordinal".into(), ordinal.to_string()),
-                    ("tenant_id".into(), request.scope.tenant_id.clone()),
-                    ("site_key".into(), request.scope.site_key.clone()),
-                    ("topic_key".into(), request.scope.topic_key.clone()),
-                    ("model".into(), request.profile.model.id().into()),
-                    (
-                        "dimension".into(),
-                        request.profile.dimension.size().to_string(),
-                    ),
-                    ("mode".into(), mode.into()),
-                    ("text_hash".into(), identity.text_hash.clone()),
-                ]);
-            if let Some(source) = identity.source.as_ref().filter(|_| {
-                request.profile.mode == EmbeddingModeV1::Document
-            }) {
+                ("kind".into(), "knowledge.paid_embedding.v1".into()),
+                ("origin".into(), origin.into()),
+                ("ordinal".into(), ordinal.to_string()),
+                ("tenant_id".into(), request.scope.tenant_id.clone()),
+                ("site_key".into(), request.scope.site_key.clone()),
+                ("topic_key".into(), request.scope.topic_key.clone()),
+                ("model".into(), request.profile.model.id().into()),
+                (
+                    "dimension".into(),
+                    request.profile.dimension.size().to_string(),
+                ),
+                ("mode".into(), mode.into()),
+                ("text_hash".into(), identity.text_hash.clone()),
+            ]);
+            if let Some(source) = identity
+                .source
+                .as_ref()
+                .filter(|_| request.profile.mode == EmbeddingModeV1::Document)
+            {
                 payload.extend([
-                    ("item_key".into(), source_point_id(&request.scope, request.profile, &identity)?),
+                    (
+                        "item_key".into(),
+                        source_point_id(&request.scope, request.profile, &identity)?,
+                    ),
                     ("source_key".into(), source.source_key.clone()),
                     ("snapshot_ref".into(), source.snapshot_ref.clone()),
                     ("section_id".into(), source.section_id.clone()),

@@ -7,8 +7,7 @@ use truth_domain::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use truth_domain::operations::FactSourceV1;
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1,
-    EmbeddingProfileV1,
-    EmbeddingRequestV1, EmbeddingSetV1,
+    EmbeddingProfileV1, EmbeddingRequestV1, EmbeddingSetV1,
 };
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, verify_source_projection, SourceVectorHitV1,
@@ -52,7 +51,10 @@ pub async fn index_source_vectors(
     let vectors =
         vector_qdrant::read_indexable_dense_vectors(client, &collection, &expected, true).await?;
     ensure!(
-        vectors.iter().zip(&stored.items).all(|(vector, item)| vector == &item.vector),
+        vectors
+            .iter()
+            .zip(&stored.items)
+            .all(|(vector, item)| vector == &item.vector),
         "source index altered paid vectors"
     );
     Ok(SourceVectorIndexReceiptV1 {
@@ -165,12 +167,19 @@ pub async fn search_source_vectors(
             .collect::<Vec<_>>(),
     );
     let vector = &query.query.items[0].vector;
-    let norm = vector.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>().sqrt();
+    let norm = vector
+        .iter()
+        .map(|&v| f64::from(v).powi(2))
+        .sum::<f64>()
+        .sqrt();
     ensure!(norm.is_finite() && norm > 0.0, "invalid source query norm");
     let points = vector_qdrant::search_dense_grouped(
         client,
         collection,
-        vector.iter().map(|&v| (f64::from(v) / norm) as f32).collect(),
+        vector
+            .iter()
+            .map(|&v| (f64::from(v) / norm) as f32)
+            .collect(),
         u64::from(query.limit),
         "item_key",
         filter,
@@ -189,17 +198,22 @@ pub async fn search_source_vectors(
         let hit = parse_hit(query, &payload, point.score)?;
         let key = source_point_id(&query.query.scope, profile, &hit.identity)?;
         let origin = payload.get("origin").context("missing paid dispatch")?;
-        let ordinal: usize = payload.get("ordinal").context("missing paid ordinal")?.parse()?;
+        let ordinal: usize = payload
+            .get("ordinal")
+            .context("missing paid ordinal")?
+            .parse()?;
         let point_id = embedding_result_point_id(origin, ordinal)?;
         ensure!(
-            hit.identity.key == key
-                && point.id == Some(point_id.into())
-                && seen.insert(key),
+            hit.identity.key == key && point.id == Some(point_id.into()) && seen.insert(key),
             "foreign or duplicate source vector point identity"
         );
         hits.push(hit);
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.identity.key.cmp(&b.identity.key)));
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.identity.key.cmp(&b.identity.key))
+    });
     Ok(SourceVectorMatchesV1 {
         query: query.query.items[0].identity.clone(),
         profile: query.query.profile,

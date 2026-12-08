@@ -107,17 +107,19 @@ impl VectorActivities {
             "topic|{}|{}",
             input.request.scope.site_key, input.request.scope.topic_key
         );
-        let origin: String = sqlx::query_scalar("SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6,$7)")
-            .bind(run)
-            .bind(&invocation.parent.run_id)
-            .bind(proof.parent_start_bytes())
-            .bind(checked.instance.as_str())
-            .bind(&context)
-            .bind(embedding_result_sha256(&request.artifact.payload))
-            .bind(embedding_result_sha256(&embeddings.artifact.payload))
-            .fetch_one(&self.pool)
-            .await
-            .map_err(read_error)?;
+        let origin: String = sqlx::query_scalar(
+            "SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(run)
+        .bind(&invocation.parent.run_id)
+        .bind(proof.parent_start_bytes())
+        .bind(checked.instance.as_str())
+        .bind(&context)
+        .bind(embedding_result_sha256(&request.artifact.payload))
+        .bind(embedding_result_sha256(&embeddings.artifact.payload))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(read_error)?;
         let qdrant = connect_qdrant(&self.provider.qdrant_url)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.index_transport_unavailable"))?;
