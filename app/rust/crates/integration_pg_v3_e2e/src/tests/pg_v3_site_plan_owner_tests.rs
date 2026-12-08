@@ -157,8 +157,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let policy_start="plan_policy_start";
     let entity_writer="plan_entity_writer";
     let entity_reader="plan_entity_reader";
+    let source_writer="plan_source_writer";
+    let source_reader="plan_source_reader";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start,entity_writer,entity_reader] {
+        schema_writer,schema_reader,schema_foreign,policy_start,entity_writer,entity_reader,source_writer,source_reader] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -452,6 +454,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
         include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
         include_str!("../../../../../db/migrations/20261208_0003_authored_entity_dictionary.sql"),
+        include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -461,13 +464,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {entity_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {entity_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text) TO {source_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text) TO {source_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read'],524288,5,600)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.authored_source.read'],524288,5,600)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -606,11 +611,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         &format!("postgres://{reader}:{password}@"),1,
     );
     struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,schema_writer_dsn:PathBuf,
-        schema_reader_dsn:PathBuf,entity_writer_dsn:PathBuf,entity_reader_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf}
+        schema_reader_dsn:PathBuf,entity_writer_dsn:PathBuf,entity_reader_dsn:PathBuf,source_writer_dsn:PathBuf,source_reader_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.entity_writer_dsn,&self.entity_reader_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.entity_writer_dsn,&self.entity_reader_dsn,&self.source_writer_dsn,&self.source_reader_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history] { let _=fs::remove_file(path); }
         }
     }
     let files=Files {
@@ -621,6 +626,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         schema_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-read-{marker}.dsn")),
         entity_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-entity-write-{marker}.dsn")),
         entity_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-entity-read-{marker}.dsn")),
+        source_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-source-write-{marker}.dsn")),
+        source_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-source-read-{marker}.dsn")),
         policy_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-policy-{marker}.dsn")),
         native_key:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-key-{marker}.hex")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
@@ -633,7 +640,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
-    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(entity_writer,&files.entity_writer_dsn),(entity_reader,&files.entity_reader_dsn),(policy_start,&files.policy_dsn)] {
+    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(entity_writer,&files.entity_writer_dsn),(entity_reader,&files.entity_reader_dsn),(source_writer,&files.source_writer_dsn),(source_reader,&files.source_reader_dsn),(policy_start,&files.policy_dsn)] {
         let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{role}:{password}@"),1);
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
@@ -657,6 +664,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
         .env("PG_KNOWLEDGE_ENTITY_WRITER_DATABASE_URL_FILE",&files.entity_writer_dsn)
         .env("PG_KNOWLEDGE_ENTITY_READER_DATABASE_URL_FILE",&files.entity_reader_dsn)
+        .env("PG_AUTHORED_SOURCE_WRITER_DATABASE_URL_FILE",&files.source_writer_dsn)
+        .env("PG_AUTHORED_SOURCE_READER_DATABASE_URL_FILE",&files.source_reader_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -1571,6 +1580,81 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,(2,2));
         eprintln!("CI_AUTHORED_ENTITY_DICTIONARY=PASS independent_commit_read ambiguous_alias revision_fence no_approval_no_grant");
+    }
+    // Authored-source independent starts: duplicate import retains one immutable
+    // snapshot, distinct missing section/snapshot, conflict cannot replace bytes.
+    {
+        use operation_protocol::compile_unadmitted_inline_step_v1;
+        use truth_domain::authored_source::{
+            AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReadV1,
+            AuthoredSourceReadResultV1,AuthoredSourceReceiptV1,DeclaredMaterialPermissionV1,
+            ImportAuthoredSource,ReadAuthoredSource,
+        };
+        let material=AuthoredSourceImportV1 {
+            scope:schema_scope.clone(),source_key:"customer-interviews".into(),
+            snapshot_key:"first".into(),origin:AuthoredSourceOriginV1::CustomerQuestion,
+            origin_reference:"interview 1".into(),
+            permission:DeclaredMaterialPermissionV1::InternalResearch,
+            observed_at_utc_seconds:123,text:"  Exact question\r\nСколько стоит стол?  ".into(),
+        };
+        let read=|section_order| AuthoredSourceReadV1 {
+            scope:material.scope.clone(),source_key:material.source_key.clone(),
+            snapshot_key:material.snapshot_key.clone(),section_order,
+        };
+        let mut conflict=material.clone();conflict.text="replacement denied".into();
+        for (case,contract,bytes) in [
+            ("missing",ReadAuthoredSource::contract(),serde_json::to_vec(&read(0)).unwrap()),
+            ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("conflict",ImportAuthoredSource::contract(),serde_json::to_vec(&conflict).unwrap()),
+            ("exact",ReadAuthoredSource::contract(),serde_json::to_vec(&read(0)).unwrap()),
+            ("missing_section",ReadAuthoredSource::contract(),serde_json::to_vec(&read(9)).unwrap()),
+        ] {
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap();
+            if case=="conflict" {
+                assert!(completed.is_err());
+                continue;
+            }
+            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+            let output=&receipt.artifacts[&"result".into()].payload;
+            if contract.reference==ImportAuthoredSource::contract().reference {
+                let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(result.source,material.summary());
+            } else {
+                let result:AuthoredSourceReadResultV1=serde_json::from_slice(output).unwrap();
+                let expected=match case {
+                    "missing"=>AuthoredSourceReadResultV1::SnapshotNotFound,
+                    "exact"=>AuthoredSourceReadResultV1::Found {source:material.summary(),section:material.section(0).unwrap()},
+                    "missing_section"=>AuthoredSourceReadResultV1::SectionNotFound {source:material.summary()},
+                    _=>panic!("unknown read case"),
+                };
+                assert_eq!(result,expected);
+            }
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        }
+        let count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
+                    (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE context_key=$1)")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,(1,2));
+        eprintln!("CI_AUTHORED_SOURCE=PASS import repeated_snapshot conflict exact_section missing no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }

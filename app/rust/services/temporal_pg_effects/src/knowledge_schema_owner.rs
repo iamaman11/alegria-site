@@ -11,7 +11,8 @@ use operation_protocol::{
 };
 use postgres_store::{
     knowledge_schema_store::{
-        commit, commit_dictionary, read, read_dictionary, KnowledgeSchemaRun,
+        commit, commit_dictionary, import_authored_source, read, read_authored_source,
+        read_dictionary, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -21,6 +22,10 @@ use temporalio_client::Client;
 use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
+};
+use truth_domain::authored_source::{
+    AuthoredSourceImportV1, AuthoredSourceReadV1, AuthoredSourceReceiptV1, ImportAuthoredSource,
+    ReadAuthoredSource,
 };
 use truth_domain::knowledge_entities::{
     CommitEntityDictionary, EntityDictionaryCommitRequestV1, EntityDictionaryReadRequestV1,
@@ -36,12 +41,14 @@ const COMMIT_ID: &str = "knowledge.schema.commit";
 const READ_ID: &str = "knowledge.schema.read";
 const ENTITY_COMMIT_ID: &str = "knowledge.entities.commit";
 const ENTITY_READ_ID: &str = "knowledge.entities.read";
+const SOURCE_IMPORT_ID: &str = "evidence.authored_source.import";
+const SOURCE_READ_ID: &str = "evidence.authored_source.read";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
     operation.revision == 1
         && matches!(
             operation.id.as_str(),
-            COMMIT_ID | READ_ID | ENTITY_COMMIT_ID | ENTITY_READ_ID
+            COMMIT_ID | READ_ID | ENTITY_COMMIT_ID | ENTITY_READ_ID | SOURCE_IMPORT_ID | SOURCE_READ_ID
         )
 }
 
@@ -83,6 +90,8 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
         READ_ID => owner_schema::<ReadKnowledgeSchema>(failure)?,
         ENTITY_COMMIT_ID => owner_schema::<CommitEntityDictionary>(failure)?,
         ENTITY_READ_ID => owner_schema::<ReadEntityDictionary>(failure)?,
+        SOURCE_IMPORT_ID => owner_schema::<ImportAuthoredSource>(failure)?,
+        SOURCE_READ_ID => owner_schema::<ReadAuthoredSource>(failure)?,
         _ => unreachable!("checked supported knowledge operation"),
     })
 }
@@ -110,12 +119,14 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn contracts() -> [OperationContract; 4] {
+fn contracts() -> [OperationContract; 6] {
     [
         CommitKnowledgeSchema::contract(),
         ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),
         ReadEntityDictionary::contract(),
+        ImportAuthoredSource::contract(),
+        ReadAuthoredSource::contract(),
     ]
 }
 
@@ -147,6 +158,8 @@ pub(crate) enum Request {
     Read(KnowledgeSchemaReadRequestV1),
     CommitEntities(EntityDictionaryCommitRequestV1),
     ReadEntities(EntityDictionaryReadRequestV1),
+    ImportSource(AuthoredSourceImportV1),
+    ReadSource(AuthoredSourceReadV1),
 }
 
 fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
@@ -169,11 +182,21 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
             .map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::CommitEntities(request))
-    } else {
+    } else if operation.id.as_str() == ENTITY_READ_ID {
         let request =
             EntityDictionaryReadRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::ReadEntities(request))
+    } else if operation.id.as_str() == SOURCE_IMPORT_ID {
+        let request =
+            AuthoredSourceImportV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::ImportSource(request))
+    } else {
+        let request =
+            AuthoredSourceReadV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::ReadSource(request))
     }
 }
 
@@ -205,6 +228,8 @@ pub(crate) struct KnowledgeSchemaOwner {
     reader: Option<PgPool>,
     entity_writer: Option<PgPool>,
     entity_reader: Option<PgPool>,
+    source_writer: Option<PgPool>,
+    source_reader: Option<PgPool>,
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
@@ -240,10 +265,24 @@ impl KnowledgeSchemaOwner {
             "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",
         )
         .await?;
+        let source_writer = super::function_role::connect_exact_role(
+            effect_pool,
+            "PG_AUTHORED_SOURCE_WRITER_DATABASE_URL_FILE",
+            "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text)",
+        )
+        .await?;
+        let source_reader = super::function_role::connect_exact_role(
+            effect_pool,
+            "PG_AUTHORED_SOURCE_READER_DATABASE_URL_FILE",
+            "pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text)",
+        )
+        .await?;
         if writer.is_none()
             && reader.is_none()
             && entity_writer.is_none()
             && entity_reader.is_none()
+            && source_writer.is_none()
+            && source_reader.is_none()
         {
             return Ok(None);
         }
@@ -279,6 +318,8 @@ impl KnowledgeSchemaOwner {
             reader,
             entity_writer,
             entity_reader,
+            source_writer,
+            source_reader,
             client,
             namespace: namespace.into(),
             routes: bundle.routes,
@@ -350,6 +391,34 @@ impl KnowledgeSchemaOwner {
                     .as_ref()
                     .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = read_dictionary(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ImportSource(input) => {
+                let pool = self
+                    .source_writer
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let expected = AuthoredSourceReceiptV1 {
+                    source: input.summary(),
+                    dispatch_key: checked.execution_key.clone(),
+                };
+                let result = self.result(invocation, &expected)?;
+                let stored = import_authored_source(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                if stored != expected {
+                    return Err(terminal(Failure::ReceiptInvalid));
+                }
+                Ok(result)
+            }
+            Request::ReadSource(input) => {
+                let pool = self
+                    .source_reader
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let output = read_authored_source(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)
