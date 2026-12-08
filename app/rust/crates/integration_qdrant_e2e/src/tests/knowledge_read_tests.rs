@@ -493,4 +493,85 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     mark_source_points_indexed(&client,paid,&ids).await.unwrap();
     assert_eq!(read_indexable_dense_vectors(&client,paid,&descriptors,true).await.unwrap(),original);
     assert_eq!(search_dense_grouped(&client,paid,vec![0.6,0.8],10,"item_key",filter).await.unwrap().len(),1);
+
+    // Exercise the actual Stage 3 adapters against the real Qdrant server.
+    // Synthetic unit vectors isolate storage and provenance from paid HTTP.
+    use knowledge_vector_core::embedding_storage::{
+        prepare_embedding_storage,persist_embedding_result,read_embedding_reference,
+    };
+    use knowledge_vector_core::source_retrieval::{index_source_vectors,search_source_vectors};
+    use truth_domain::knowledge_model::KnowledgeScopeV1;
+    use truth_domain::operations::FactSourceV1;
+    use truth_domain::vector_embedding_contract::{
+        EmbeddingRequestV1,EmbeddingProfileV1,EmbeddingModelV1,EmbeddingModeV1,
+        EmbeddingDimensionV1,EmbeddingCorpusV1,EmbeddingTextV1,EmbeddingSetV1,
+        EmbeddedItemV1,EmbeddingReferenceV1,embedding_result_point_id,
+    };
+    use truth_domain::vector_sources::{source_vector_collection,SourceVectorSearchV1};
+    let scope=KnowledgeScopeV1 {
+        tenant_id:"tenant".into(),site_key:"catalog".into(),topic_key:"furniture".into(),
+    };
+    let source=FactSourceV1 {
+        source_key:"https://example.test/manual".into(),snapshot_ref:"rev-1".into(),section_id:"1".into(),
+    };
+    let request=EmbeddingRequestV1 {
+        scope:scope.clone(),
+        profile:EmbeddingProfileV1 {model:EmbeddingModelV1::Voyage4,
+            dimension:EmbeddingDimensionV1::D256,mode:EmbeddingModeV1::Document},
+        corpus:EmbeddingCorpusV1::Text {items:vec![EmbeddingTextV1 {
+            key:"fragment".into(),text:"Solid oak table".into(),source:Some(source.clone()),
+        }]},
+    };
+    let mut unit=vec![0.0;256];unit[0]=1.0;
+    let set=EmbeddingSetV1 {
+        scope:scope.clone(),profile:request.profile,
+        items:vec![EmbeddedItemV1 {
+            identity:request.identities("tenant").unwrap().remove(0),vector:unit.clone(),
+        }],
+    };
+    let origin="a".repeat(64);
+    let request_bytes=serde_json::to_vec(&request).unwrap();
+    let reference=EmbeddingReferenceV1::from_result(&request_bytes,&set,&origin,"tenant").unwrap();
+    prepare_embedding_storage(&client,&request).await.unwrap();
+    assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());
+    let saved=persist_embedding_result(&client,&request,&set,&origin,"tenant").await.unwrap();
+    assert_eq!(saved,set);
+    assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
+    let mut query_request=request.clone();
+    query_request.profile.mode=EmbeddingModeV1::Query;
+    query_request.corpus=EmbeddingCorpusV1::Text {items:vec![EmbeddingTextV1 {
+        key:"query".into(),text:"oak table".into(),source:None,
+    }]};
+    let query=EmbeddingSetV1 {
+        scope:scope.clone(),profile:query_request.profile,
+        items:vec![EmbeddedItemV1 {
+            identity:query_request.identities("tenant").unwrap().remove(0),vector:unit,
+        }],
+    };
+    let query_origin="b".repeat(64);
+    let query_reference=EmbeddingReferenceV1::from_result(
+        &serde_json::to_vec(&query_request).unwrap(),&query,&query_origin,"tenant").unwrap();
+    persist_embedding_result(&client,&query_request,&query,&query_origin,"tenant").await.unwrap();
+    let search=SourceVectorSearchV1 {
+        query:read_embedding_reference(&client,&query_reference,"tenant").await.unwrap(),limit:10,
+    };
+    let collection=source_vector_collection(request.profile);
+    assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
+    let receipt=index_source_vectors(&client,&reference,"tenant").await.unwrap();
+    assert_eq!(receipt.point_ids,vec![embedding_result_point_id(&origin,0).unwrap()]);
+    assert_eq!(index_source_vectors(&client,&reference,"tenant").await.unwrap(),receipt);
+    assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
+    let found=search_source_vectors(&client,&collection,&search,"tenant").await.unwrap();
+    assert_eq!(found.hits.len(),1);
+    assert_eq!(found.hits[0].identity.source.as_ref(),Some(&source));
+    assert_eq!(found.hits[0].score,1.0);
+    let mut changed=reference.clone();changed.result_sha256="c".repeat(64);
+    assert!(read_embedding_reference(&client,&changed,"tenant").await.is_err());
+    changed=reference.clone();changed.items[0].text_hash="d".repeat(64);
+    assert!(read_embedding_reference(&client,&changed,"tenant").await.is_err());
+    assert!(read_embedding_reference(&client,&reference,"foreign").await.is_err());
+    vector_qdrant::delete_point_ids(&client,&collection,receipt.point_ids).await.unwrap();
+    assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());
+    assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
+    eprintln!("CI_EMBEDDING_REFERENCE_QDRANT=PASS exact_storage reference_read index_in_place query source_lineage tamper_denied missing_denied");
 }
