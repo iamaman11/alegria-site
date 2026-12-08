@@ -204,8 +204,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_reader="plan_schema_reader";
     let schema_foreign="plan_schema_foreign";
     let policy_start="plan_policy_start";
+    let vector_owner="plan_vector_owner";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start] {
+        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -270,6 +271,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_reader_pg=pool_for(schema_reader);
     let schema_foreign_pg=pool_for(schema_foreign);
     let policy_start_pg=pool_for(policy_start);
+    let vector_owner_pg=pool_for(vector_owner);
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM site.page_nodes")
         .fetch_one(&reader_pg).await.is_err());
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM extracted.rule_candidates")
@@ -509,7 +511,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql"),
         include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql"),
         include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql"),
+        include_str!("../../../../../db/migrations/20261208_0014_native_voyage_paid_dispatch.sql"),
+        include_str!("../../../../../db/migrations/20261208_0015_native_source_vector_search.sql"),
         include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql"),
+        include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -537,7 +542,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
-         GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
+         GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
+         GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean),
+             pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,bytea,bigint,bigint),
+             pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text),
+             pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea,bytea) TO {vector_owner};"
     ))).execute(&pg.pool).await.unwrap();
     // Prove the two grouped logins retain exact, mutually exclusive
     // function capabilities. Neither gets direct table access.
@@ -589,8 +598,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     eprintln!("CI_KNOWLEDGE_GROUPED_CAPABILITIES=PASS two_logins exact_functions no_direct_tables");
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
-            (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read'],524288,5,600)")
+            (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -1087,6 +1096,147 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         scope:observation_scope.clone(),kind,page:ObservationPageV1 {after:None,limit:10},
     };
     let schema_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:"furniture-shop".into(),topic_key:"warranty".into()};
+    // Real SQL ledger fixture. The vectors and token usage are synthetic;
+    // no Voyage key, provider HTTP call or live acceptance is involved.
+    {
+        use truth_domain::vector_embedding_contract::{
+            ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
+            EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
+            EmbeddingSetV1,EmbeddedItemV1,
+        };
+        use operation_protocol::compile_unadmitted_inline_step_v1;
+        let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
+        let exported=Command::new(vector_bin).arg("--export-trusted-catalog-v3")
+            .env("WORKER_BUILD_ID",&build).output().unwrap();
+        assert!(exported.status.success());
+        let exported:serde_json::Value=serde_json::from_slice(&exported.stdout).unwrap();
+        let contract=ComputeEmbeddings::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        let mut vector_routes=TrustedRouteCatalog::default();
+        vector_routes.register(contract.clone(),route).unwrap();
+        sqlx::query("INSERT INTO pipeline.site_architect_voyage_tariffs_v1
+            (model,token_limit,rate_micros_per_million) VALUES('voyage-4',100,1000000)")
+            .execute(&pg.pool).await.unwrap();
+        for signature in [
+            "pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)",
+            "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,bytea,bigint,bigint)",
+        ] {
+            for (pool,expected) in [(&vector_owner_pg,true),(&schema_reader_pg,false),
+                (&policy_start_pg,false)] {
+                let allowed:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
+                    .bind(signature).fetch_one(pool).await.unwrap();
+                assert_eq!(allowed,expected);
+            }
+        }
+        assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2")
+            .fetch_one(&vector_owner_pg).await.is_err());
+        let request=|text:&str| EmbeddingRequestV1 {
+            scope:schema_scope.clone(),
+            profile:EmbeddingProfileV1 {model:EmbeddingModelV1::Voyage4,
+                dimension:EmbeddingDimensionV1::D256,mode:EmbeddingModeV1::Query},
+            corpus:EmbeddingCorpusV1::Text {items:vec![EmbeddingTextV1 {
+                key:"query".into(),text:text.into(),source:None,
+            }]},
+        };
+        let request_a=request("table warranty");
+        let request_b=request("different warranty");
+        let request_c=request("third warranty");
+        let input_a=serde_json::to_vec(&request_a).unwrap();
+        let input_b=serde_json::to_vec(&request_b).unwrap();
+        let input_c=serde_json::to_vec(&request_c).unwrap();
+        let mut vector=vec![0.0;256];vector[0]=1.0;
+        let result=EmbeddingSetV1 {scope:request_a.scope.clone(),profile:request_a.profile,
+            items:vec![EmbeddedItemV1 {
+                identity:request_a.identities(tenant).unwrap().remove(0),vector,
+            }]};
+        result.validate_for(&request_a,tenant).unwrap();
+        let result_bytes=serde_json::to_vec(&result).unwrap();
+        let mut origin=None;
+        let mut send_count=0;
+        for (case,input,can_send,expected) in [
+            ("unavailable",&input_a,false,"transport_unavailable"),
+            ("first",&input_a,true,"started"),
+            ("reuse",&input_a,false,"reused"),
+            ("uncertain",&input_b,true,"started"),
+            ("uncertain_again",&input_b,true,"prior_unconfirmed"),
+            ("other",&input_c,false,"transport_unavailable"),
+        ] {
+            let run=Uuid::new_v4();
+            let parent_run=Uuid::new_v4().to_string();
+            let child_run=Uuid::new_v4().to_string();
+            let dispatch=blake3::hash(run.as_bytes()).to_hex().to_string();
+            let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+                &run.to_string(),&contract.reference,input).unwrap();
+            let instance=plan.plan.nodes[0].instance.as_str();
+            let parent=serde_json::to_vec(&plan).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run).bind(topic.context_key()).bind("ci-native-principal")
+                .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
+            // Only the admitted bytes may open a reservation.
+            let bad=if input==&input_a {&input_b} else {&input_a};
+            assert!(sqlx::query("SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                .bind(&parent).bind(bad).bind("voyage-4").bind(true)
+                .execute(&vector_owner_pg).await.is_err());
+            let begin=|| sqlx::query_as::<_,(String,Option<Uuid>,Option<Vec<u8>>,Option<String>,
+                Option<i64>,Option<i64>,i64,i64,i64,Option<String>)>(
+                "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                .bind(&parent).bind(input).bind("voyage-4").bind(can_send);
+            let row=begin().fetch_one(&vector_owner_pg).await.unwrap();
+            assert_eq!(row.0,expected,"{case}");
+            match case {
+                "first"=>{
+                    send_count+=1;
+                    assert_eq!(row.6,100);
+                    let nonce=row.1.unwrap();
+                    assert_eq!(begin().fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                    let confirm=|cost:i64| sqlx::query_scalar::<_,String>(
+                        "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7)")
+                        .bind(run).bind(instance).bind(nonce).bind(&dispatch)
+                        .bind(&result_bytes).bind(10_i64).bind(cost);
+                    assert!(confirm(11).fetch_one(&vector_owner_pg).await.is_err());
+                    let hash=confirm(10).fetch_one(&vector_owner_pg).await.unwrap();
+                    assert_eq!(confirm(10).fetch_one(&vector_owner_pg).await.unwrap(),hash);
+                    let confirmed=begin().fetch_one(&vector_owner_pg).await.unwrap();
+                    assert_eq!(confirmed.0,"confirmed");
+                    assert_eq!(confirmed.2.as_ref(),Some(&result_bytes));
+                    assert_eq!(confirmed.3.as_ref(),Some(&hash));
+                    assert_eq!(confirmed.5,Some(10));
+                    origin=Some(dispatch.clone());
+                }
+                "reuse"=>{
+                    assert!(row.1.is_none());
+                    assert_eq!(row.2.as_ref(),Some(&result_bytes));
+                    assert_eq!(row.4,Some(10));
+                    assert_eq!(row.5,Some(0));
+                    assert_eq!(row.6,0);
+                    assert_eq!(row.9,origin);
+                    assert_eq!(begin().fetch_one(&vector_owner_pg).await.unwrap().0,"reused");
+                }
+                "uncertain"=>{
+                    send_count+=1;
+                    assert!(row.1.is_some());
+                    assert_eq!(begin().fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                }
+                _=>{
+                    assert!(row.1.is_none() && row.2.is_none());
+                    assert_eq!(row.6,0);
+                }
+            }
+        }
+        assert_eq!(send_count,2);
+        let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT count(*),
+            count(*) FILTER(WHERE reused_from_dispatch_key IS NOT NULL),
+            count(*) FILTER(WHERE confirmed_at IS NULL),
+            coalesce(sum(coalesce(actual_cost,reserved_cost)),0)::bigint
+            FROM pipeline.knowledge_vector_paid_dispatches_v2")
+            .fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(3,1,1,110));
+        eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse uncertain_blocks_resend no_provider");
+    }
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,
         entity_types:vec!["table".into()],units:Vec::new(),applicability_dimensions:Vec::new(),
