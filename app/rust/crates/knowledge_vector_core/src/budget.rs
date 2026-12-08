@@ -12,7 +12,7 @@ pub struct ModelTariff {
 }
 
 impl ModelTariff {
-    fn cost(&self, tokens: u64) -> Result<u64> {
+    pub(crate) fn cost(&self, tokens: u64) -> Result<u64> {
         ensure!(
             tokens > 0
                 && tokens <= self.max_tokens_per_request

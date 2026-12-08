@@ -1,0 +1,385 @@
+//! Subject-neutral V06 data contract. Source references are declared lineage,
+//! not independent proof of source authenticity. No provider SDK or database.
+use std::collections::BTreeSet;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::knowledge_model::KnowledgeScopeV1;
+use crate::operations::FactSourceV1;
+
+pub const MAX_EMBEDDING_ITEMS: usize = 16;
+pub const MAX_EMBEDDING_TEXT_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmbeddingModelV1 {
+    #[serde(rename = "voyage-4-large")]
+    Voyage4Large,
+    #[serde(rename = "voyage-4")]
+    Voyage4,
+    #[serde(rename = "voyage-4-lite")]
+    Voyage4Lite,
+    #[serde(rename = "voyage-context-4")]
+    VoyageContext4,
+}
+
+impl EmbeddingModelV1 {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Voyage4Large => "voyage-4-large",
+            Self::Voyage4 => "voyage-4",
+            Self::Voyage4Lite => "voyage-4-lite",
+            Self::VoyageContext4 => "voyage-context-4",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum EmbeddingDimensionV1 {
+    #[serde(rename = "256")]
+    D256,
+    #[serde(rename = "512")]
+    D512,
+    #[serde(rename = "1024")]
+    D1024,
+    #[serde(rename = "2048")]
+    D2048,
+}
+
+impl EmbeddingDimensionV1 {
+    pub const fn size(self) -> usize {
+        match self {
+            Self::D256 => 256,
+            Self::D512 => 512,
+            Self::D1024 => 1024,
+            Self::D2048 => 2048,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingModeV1 {
+    Query,
+    Document,
+    Peer,
+}
+
+/// V1 deliberately uses float32 vectors, with no silent dimension conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingProfileV1 {
+    pub model: EmbeddingModelV1,
+    pub dimension: EmbeddingDimensionV1,
+    pub mode: EmbeddingModeV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingTextV1 {
+    pub key: String,
+    pub text: String,
+    pub source: Option<FactSourceV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingDocumentV1 {
+    pub key: String,
+    pub chunks: Vec<EmbeddingTextV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EmbeddingCorpusV1 {
+    Text { items: Vec<EmbeddingTextV1> },
+    Contextual { documents: Vec<EmbeddingDocumentV1> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingRequestV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub corpus: EmbeddingCorpusV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingFailureV1 {
+    InvalidScope,
+    InvalidCorpus,
+    InvalidProfile,
+    BudgetExceeded,
+    ProviderUnavailable,
+    ReceiptInvalid,
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key.trim() == key
+        && !key.chars().any(char::is_control)
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextIdentityV1 {
+    pub document_key: String,
+    pub document_hash: String,
+    pub chunk_order: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingIdentityV1 {
+    pub key: String,
+    pub text_hash: String,
+    pub source: Option<FactSourceV1>,
+    pub context: Option<ContextIdentityV1>,
+}
+
+impl EmbeddingIdentityV1 {
+    fn new(item: &EmbeddingTextV1, context: Option<ContextIdentityV1>) -> Self {
+        Self {
+            key: item.key.clone(),
+            text_hash: blake3::hash(item.text.as_bytes()).to_hex().to_string(),
+            source: item.source.clone(),
+            context,
+        }
+    }
+}
+
+impl EmbeddingRequestV1 {
+    pub fn identities(&self, tenant: &str) -> Result<Vec<EmbeddingIdentityV1>, EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::InvalidScope);
+        }
+        let contextual = self.profile.model == EmbeddingModelV1::VoyageContext4;
+        if contextual != matches!(&self.corpus, EmbeddingCorpusV1::Contextual { .. }) {
+            return Err(Failure::InvalidProfile);
+        }
+        let mut keys = BTreeSet::new();
+        let mut total_bytes = 0usize;
+        let mut identities = Vec::new();
+        let mut append = |item: &EmbeddingTextV1, context| {
+            if !valid_key(&item.key)
+                || !keys.insert(item.key.clone())
+                || item.text.trim().is_empty()
+                || item.text.contains('\0')
+                || item.source.as_ref().is_some_and(|source| !source.reference_valid())
+            {
+                return Err(Failure::InvalidCorpus);
+            }
+            total_bytes = total_bytes
+                .checked_add(item.text.len())
+                .ok_or(Failure::BudgetExceeded)?;
+            if identities.len() >= MAX_EMBEDDING_ITEMS || total_bytes > MAX_EMBEDDING_TEXT_BYTES {
+                return Err(Failure::BudgetExceeded);
+            }
+            identities.push(EmbeddingIdentityV1::new(item, context));
+            Ok(())
+        };
+        match &self.corpus {
+            EmbeddingCorpusV1::Text { items } => {
+                for item in items {
+                    append(item, None)?;
+                }
+            }
+            EmbeddingCorpusV1::Contextual { documents } => {
+                let mut document_keys = BTreeSet::new();
+                for document in documents {
+                    if !valid_key(&document.key)
+                        || !document_keys.insert(&document.key)
+                        || document.chunks.is_empty()
+                        || (self.profile.mode == EmbeddingModeV1::Query
+                            && document.chunks.len() != 1)
+                    {
+                        return Err(Failure::InvalidCorpus);
+                    }
+                    // Ordered, length-prefixed text; different boundaries or
+                    // neighboring chunks change the contextual identity.
+                    let mut digest = blake3::Hasher::new();
+                    for chunk in &document.chunks {
+                        digest.update(&(chunk.text.len() as u64).to_le_bytes());
+                        digest.update(chunk.text.as_bytes());
+                    }
+                    let document_hash = digest.finalize().to_hex().to_string();
+                    for (chunk_order, chunk) in document.chunks.iter().enumerate() {
+                        append(
+                            chunk,
+                            Some(ContextIdentityV1 {
+                                document_key: document.key.clone(),
+                                document_hash: document_hash.clone(),
+                                chunk_order,
+                            }),
+                        )?;
+                    }
+                }
+            }
+        }
+        if identities.is_empty() {
+            return Err(Failure::InvalidCorpus);
+        }
+        Ok(identities)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddedItemV1 {
+    pub identity: EmbeddingIdentityV1,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingSetV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub items: Vec<EmbeddedItemV1>,
+}
+
+impl EmbeddingSetV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::InvalidScope);
+        }
+        let mut keys = BTreeSet::new();
+        let contextual = self.profile.model == EmbeddingModelV1::VoyageContext4;
+        if self.items.is_empty()
+            || self.items.len() > MAX_EMBEDDING_ITEMS
+            || self.items.iter().any(|item| {
+                !valid_key(&item.identity.key)
+                    || !keys.insert(&item.identity.key)
+                    || !valid_digest(&item.identity.text_hash)
+                    || item
+                        .identity
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| !source.reference_valid())
+                    || contextual != item.identity.context.is_some()
+                    || item.identity.context.as_ref().is_some_and(|context| {
+                        !valid_key(&context.document_key) || !valid_digest(&context.document_hash)
+                    })
+                    || item.vector.len() != self.profile.dimension.size()
+                    || !item.vector.iter().all(|value| value.is_finite())
+                    || !item.vector.iter().any(|value| *value != 0.0)
+            })
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+
+    pub fn validate_for(
+        &self,
+        request: &EmbeddingRequestV1,
+        tenant: &str,
+    ) -> Result<(), EmbeddingFailureV1> {
+        let identities = request.identities(tenant)?;
+        self.validate(tenant)?;
+        if self.scope != request.scope
+            || self.profile != request.profile
+            || self
+                .items
+                .iter()
+                .map(|item| &item.identity)
+                .ne(identities.iter())
+        {
+            return Err(EmbeddingFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(key: &str, value: &str) -> EmbeddingTextV1 {
+        EmbeddingTextV1 {
+            key: key.into(),
+            text: value.into(),
+            source: None,
+        }
+    }
+
+    fn request() -> EmbeddingRequestV1 {
+        EmbeddingRequestV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            profile: EmbeddingProfileV1 {
+                model: EmbeddingModelV1::VoyageContext4,
+                dimension: EmbeddingDimensionV1::D256,
+                mode: EmbeddingModeV1::Document,
+            },
+            corpus: EmbeddingCorpusV1::Contextual {
+                documents: vec![EmbeddingDocumentV1 {
+                    key: "manual".into(),
+                    chunks: vec![text("first", "Стол"), text("second", "Table")],
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn exact_context_and_vector_identity() {
+        let mut request = request();
+        let identities = request.identities("tenant").unwrap();
+        let mut set = EmbeddingSetV1 {
+            scope: request.scope.clone(),
+            profile: request.profile,
+            items: identities
+                .into_iter()
+                .map(|identity| EmbeddedItemV1 {
+                    identity,
+                    vector: vec![0.1; 256],
+                })
+                .collect(),
+        };
+        assert_eq!(set.validate_for(&request, "tenant"), Ok(()));
+        assert_eq!(
+            set.validate_for(&request, "other"),
+            Err(EmbeddingFailureV1::InvalidScope)
+        );
+        set.items.swap(0, 1);
+        assert!(set.validate_for(&request, "tenant").is_err());
+        set.items.swap(0, 1);
+        let EmbeddingCorpusV1::Contextual { documents } = &mut request.corpus else {
+            unreachable!()
+        };
+        documents[0].chunks[1].text = "Chair".into();
+        assert!(set.validate_for(&request, "tenant").is_err());
+        set.items[0].vector[0] = f32::NAN;
+        assert!(set.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn incompatible_profile_and_grouped_queries_are_rejected() {
+        let mut request = request();
+        request.profile.mode = EmbeddingModeV1::Query;
+        assert_eq!(
+            request.identities("tenant"),
+            Err(EmbeddingFailureV1::InvalidCorpus)
+        );
+        request.profile.model = EmbeddingModelV1::Voyage4;
+        assert_eq!(
+            request.identities("tenant"),
+            Err(EmbeddingFailureV1::InvalidProfile)
+        );
+    }
+}

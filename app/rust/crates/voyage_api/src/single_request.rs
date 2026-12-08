@@ -160,7 +160,9 @@ impl<'a> SingleRequestVoyage<'a> {
         ensure!(
             self.embedding_model == "voyage-context-4"
                 && !documents.is_empty()
-                && documents.iter().all(|document| !document.is_empty()),
+                && documents.iter().all(|document| !document.is_empty())
+                && (input_type != Some(VoyageInputType::Query)
+                    || documents.iter().all(|document| document.len() == 1)),
             "Voyage contextual profile requires an active contextual model"
         );
         let chunk_counts: Vec<_> = documents.iter().map(Vec::len).collect();

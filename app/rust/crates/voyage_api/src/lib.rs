@@ -603,8 +603,7 @@ mod single_request_wire_tests {
         assert_eq!(result.value, vec![vec![0.0; 256], vec![1.0; 256]]);
         for invalid in [vec![0], vec![0, 0], vec![0, 2]] {
             assert!(
-                decode_metered_embeddings(&response(&invalid), "voyage-4-large", 2, 256)
-                    .is_err()
+                decode_metered_embeddings(&response(&invalid), "voyage-4-large", 2, 256).is_err()
             );
         }
     }
@@ -630,14 +629,12 @@ mod single_request_wire_tests {
         };
         let valid = response(vec![document(1, &[0]), document(0, &[1, 0])]);
         let result =
-            decode_metered_contextual_embeddings(&valid, "voyage-context-4", &[2, 1], 256)
-                .unwrap();
+            decode_metered_contextual_embeddings(&valid, "voyage-context-4", &[2, 1], 256).unwrap();
         assert_eq!(result.total_tokens, 20);
         assert_eq!(result.value[0], vec![vec![0.0; 256], vec![1.0; 256]]);
         assert_eq!(result.value[1], vec![vec![0.0; 256]]);
         assert!(
-            decode_metered_contextual_embeddings(&valid, "voyage-context-3", &[2, 1], 256)
-                .is_err()
+            decode_metered_contextual_embeddings(&valid, "voyage-context-3", &[2, 1], 256).is_err()
         );
         for invalid in [
             vec![document(0, &[0, 1])],

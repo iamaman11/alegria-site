@@ -11,6 +11,7 @@ use truth_domain::vector_candidates_contract::{
 use voyage_api::single_request::SingleRequestVoyage;
 
 pub mod budget;
+pub mod embedding;
 
 pub struct SearchConfig<'a> {
     pub qdrant_url: &'a str,
