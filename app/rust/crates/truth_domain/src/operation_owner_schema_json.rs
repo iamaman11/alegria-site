@@ -133,6 +133,45 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
     .seal(&contract)
 }
 
+/// Two independent peer-analysis ports, derived from the native DTOs.
+pub fn peer_similarity_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    use crate::vector_embedding_contract::{EmbeddingFailureV1, EmbeddingSetV1};
+    use crate::vector_similarity::{AnalyzePeerSimilarity, SimilarityPolicyV1, SimilarityReportV1};
+
+    let contract = AnalyzePeerSimilarity::contract();
+    let embeddings = PortId::from("embeddings");
+    let policy = PortId::from("policy");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                embeddings.clone(),
+                descriptor::<EmbeddingSetV1>(&contract.inputs[&embeddings], false)?,
+            ),
+            (
+                policy.clone(),
+                descriptor::<SimilarityPolicyV1>(&contract.inputs[&policy], false)?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<SimilarityReportV1>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<EmbeddingFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.embedding_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
 /// Independent vector owner schema. Both the caller and native owner consume
 /// this exact descriptor generated from the same provider-free DTOs.
 pub fn knowledge_vector_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {

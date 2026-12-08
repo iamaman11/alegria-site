@@ -88,6 +88,69 @@ pub fn execute_canonical_enrichment(
     encode(&EnrichCanonicalMappings::evaluate(&input)?)
 }
 
+pub use truth_domain::operation_owner_schema_json::peer_similarity_owner_schema;
+use truth_domain::vector_embedding_contract::{EmbeddingFailureV1, EmbeddingModeV1, EmbeddingSetV1};
+use truth_domain::vector_similarity::{AnalyzePeerSimilarity, SimilarityInputV1, SimilarityPolicyV1};
+
+pub fn peer_similarity_contract() -> OperationContract {
+    AnalyzePeerSimilarity::contract()
+}
+
+fn decode_peer<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EmbeddingFailureV1::InvalidCorpus);
+    }
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    serde_json::from_value(value).map_err(|_| EmbeddingFailureV1::InvalidCorpus)
+}
+
+pub fn validate_peer_port(
+    port: &PortId,
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<(), EmbeddingFailureV1> {
+    match port.as_str() {
+        "embeddings" => {
+            let set: EmbeddingSetV1 = decode_peer(bytes)?;
+            set.validate(tenant)?;
+            if set.profile.mode != EmbeddingModeV1::Peer {
+                return Err(EmbeddingFailureV1::InvalidProfile);
+            }
+        }
+        "policy" => {
+            let policy: SimilarityPolicyV1 = decode_peer(bytes)?;
+            if policy.threshold_bps > 10_000 {
+                return Err(EmbeddingFailureV1::InvalidProfile);
+            }
+        }
+        _ => return Err(EmbeddingFailureV1::InvalidCorpus),
+    }
+    Ok(())
+}
+
+pub fn execute_peer_similarity(
+    inputs: &BTreeMap<PortId, Vec<u8>>,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    if inputs.len() != 2 || inputs.values().map(Vec::len).sum::<usize>() > DAG_MAX_INPUT_BYTES {
+        return Err(EmbeddingFailureV1::InvalidCorpus);
+    }
+    for (port, payload) in inputs {
+        validate_peer_port(port, payload, tenant)?;
+    }
+    let input = SimilarityInputV1 {
+        embeddings: decode_peer(&inputs[&PortId::from("embeddings")])?,
+        policy: decode_peer(&inputs[&PortId::from("policy")])?,
+    };
+    let report = AnalyzePeerSimilarity::evaluate(&input)?;
+    let bytes = serde_json::to_vec(&report).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

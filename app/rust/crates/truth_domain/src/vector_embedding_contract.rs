@@ -116,6 +116,15 @@ pub enum EmbeddingFailureV1 {
     ReceiptInvalid,
 }
 
+impl std::fmt::Display for EmbeddingFailureV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for EmbeddingFailureV1 {}
+
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.trim() == key && !key.chars().any(char::is_control)
 }

@@ -1,5 +1,6 @@
 //! Provider-free peer analysis of an explicitly supplied embedding set.
 //! Similarity is advisory evidence, never verified Truth or proof of duplicate content.
+use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -36,14 +37,53 @@ pub struct SimilarityReportV1 {
     pub groups: Vec<Vec<String>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SimilarityInputV1 {
+    pub embeddings: EmbeddingSetV1,
+    pub policy: SimilarityPolicyV1,
+}
+
+pub struct AnalyzePeerSimilarity;
+
+impl Operation for AnalyzePeerSimilarity {
+    type Input = SimilarityInputV1;
+    type Output = SimilarityReportV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.vector_similarity.analyze",
+            "semantic_extraction",
+            &[
+                ("embeddings", "knowledge.embedding_set"),
+                ("policy", "knowledge.similarity_policy"),
+            ],
+            ("output", "knowledge.similarity_report"),
+            None,
+        )
+    }
+}
+
+impl OwnerPureOperation for AnalyzePeerSimilarity {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        analyze_peer_similarity(
+            &input.embeddings,
+            &input.embeddings.scope.tenant_id,
+            input.policy,
+        )
+    }
+}
+
 fn cosine(left: &EmbeddedItemV1, right: &EmbeddedItemV1) -> f64 {
-    let (dot, a, b) = left.vector.iter().zip(&right.vector).fold(
-        (0.0, 0.0, 0.0),
-        |(dot, a, b), (&x, &y)| {
-            let (x, y) = (f64::from(x), f64::from(y));
-            (dot + x * y, a + x * x, b + y * y)
-        },
-    );
+    let (dot, a, b) =
+        left.vector
+            .iter()
+            .zip(&right.vector)
+            .fold((0.0, 0.0, 0.0), |(dot, a, b), (&x, &y)| {
+                let (x, y) = (f64::from(x), f64::from(y));
+                (dot + x * y, a + x * x, b + y * y)
+            });
     (dot / (a.sqrt() * b.sqrt())).clamp(-1.0, 1.0)
 }
 

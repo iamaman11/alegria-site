@@ -690,6 +690,13 @@
       "operations": [
         "evidence.source_policy.read@1"
       ]
+    },
+    {
+      "id": "KN-VEC-01",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.vector_similarity.analyze@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -794,7 +801,8 @@
     "knowledge.research_question.commit@1": "app/rust/crates/truth_domain/src/research_questions.rs",
     "knowledge.research_questions.query@1": "app/rust/crates/truth_domain/src/research_questions.rs",
     "knowledge.source_fragment_decision.record@1": "app/rust/crates/truth_domain/src/source_fragment_decisions.rs",
-    "knowledge.source_fragment_decision.read@1": "app/rust/crates/truth_domain/src/source_fragment_decisions.rs"
+    "knowledge.source_fragment_decision.read@1": "app/rust/crates/truth_domain/src/source_fragment_decisions.rs",
+    "knowledge.vector_similarity.analyze@1": "app/rust/crates/truth_domain/src/vector_similarity.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
