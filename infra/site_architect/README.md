@@ -334,7 +334,17 @@ pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action
 pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action Run -CommandJson $step
 ```
 
-The same installed orchestrator also accepts a bounded, typed DAG recipe:
+The same installed orchestrator also accepts a bounded, typed DAG recipe.
+The native GetOperation response derives `structural_port_compatibility` from
+the installed route contracts: exact schema ID and revision matches for
+each input and output, including empty match lists. Schema-only declarations
+without an installed route have no such projection. A match is not proof of
+live execution, producer provenance, scope or effect authority. The compiler
+rejects incompatible Produced bindings at the port boundary before sealing
+the graph. Installed-policy Knowledge PG writes still require their exact
+External SQL fence; do not infer Produced admission from schema equality.
+
+Example:
 
 ```powershell
 $recipe = @{

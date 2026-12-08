@@ -99,6 +99,7 @@ pub(super) struct PureCatalogOperation {
     operation: TrustedOperationDeclarationV1,
     operation_readiness: TrustedOperationReadinessV1,
     owner_schema: Option<OwnerSchemaView>,
+    structural_port_compatibility: Option<operation_protocol::OperationPortCompatibilityV1>,
     readiness: &'static str,
 }
 
@@ -179,6 +180,11 @@ impl PureApplication {
                 .map(OwnerSchemaView::from_pin)
                 .transpose()
                 .map_err(PureApplicationError::CatalogUnavailable)?,
+            structural_port_compatibility: self
+                .catalog
+                .routes
+                .catalog()
+                .port_compatibility(operation),
             readiness: "declaration_only; runtime_not_attested",
         })
     }

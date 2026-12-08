@@ -249,6 +249,25 @@ pub trait OwnerPureOperation: Operation {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure>;
 }
 
+/// A port on another instance of an installed operation. This describes
+/// exact schema equality only, not a live producer, authority or execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompatibleOperationPortV1 {
+    pub operation: OperationRef,
+    pub port: PortId,
+}
+
+/// Derived on demand from the same contracts used by ExecutionPlan::seal.
+/// Empty lists explicitly distinguish inputs with no matching producer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationPortCompatibilityV1 {
+    pub schema_revision: u16,
+    pub producers_by_input: BTreeMap<PortId, Vec<CompatibleOperationPortV1>>,
+    pub consumers_by_output: BTreeMap<PortId, Vec<CompatibleOperationPortV1>>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ContractCatalog {
     contracts: BTreeMap<OperationRef, OperationContract>,
@@ -278,6 +297,46 @@ impl ContractCatalog {
 
     pub fn contracts(&self) -> impl Iterator<Item = &OperationContract> {
         self.contracts.values()
+    }
+
+    /// Discover structural matches without a second registry or handwritten
+    /// compatibility list. The DAG still validates dependencies and scope;
+    /// each receiving owner validates actual provenance and authority.
+    pub fn port_compatibility(
+        &self,
+        operation: &OperationRef,
+    ) -> Option<OperationPortCompatibilityV1> {
+        let contract = self.contract(operation)?;
+        let matching = |schema: &ArtifactSchema, producer: bool| {
+            self.contracts()
+                .flat_map(|candidate| {
+                    let ports = if producer {
+                        &candidate.outputs
+                    } else {
+                        &candidate.inputs
+                    };
+                    ports.iter().filter_map(move |(port, candidate_schema)| {
+                        (candidate_schema == schema).then(|| CompatibleOperationPortV1 {
+                            operation: candidate.reference.clone(),
+                            port: port.clone(),
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        Some(OperationPortCompatibilityV1 {
+            schema_revision: 1,
+            producers_by_input: contract
+                .inputs
+                .iter()
+                .map(|(port, schema)| (port.clone(), matching(schema, true)))
+                .collect(),
+            consumers_by_output: contract
+                .outputs
+                .iter()
+                .map(|(port, schema)| (port.clone(), matching(schema, false)))
+                .collect(),
+        })
     }
 }
 

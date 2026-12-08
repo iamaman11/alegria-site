@@ -1852,6 +1852,87 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert!(summary==material.summary() || summary==second.summary());
         }
         eprintln!("CI_AUTHORED_SOURCE=PASS import automatic_identity repeated_observation changed_snapshot exact_section keyset_pages missing no_approval_no_grant");
+
+        // A real multi-node installed-policy DAG, not three unrelated Starts.
+        // Authored input is known before execution; ordering does not falsely
+        // label the read requests as Produced output of the import.
+        use operation_protocol::{compile_unadmitted_inline_recipe, InlinePureRecipe,
+            InlinePureRecipeStep, InlinePureSource, OwnerResultV1};
+        let mut composed=material.clone();
+        composed.origin_reference="composition interview".into();
+        let reference=SourceSnapshotRefV1 {
+            source_key:format!("authored:{}",composed.source_key()),
+            snapshot_ref:composed.snapshot_key(),
+        };
+        let exact=SourceCatalogReadV1 {
+            scope:composed.scope.clone(),selection:SourceCatalogSelectionV1::ExactSection {
+                reference:reference.fragment("0".into()),
+            },
+        };
+        let observations=SourceCatalogReadV1 {
+            scope:composed.scope.clone(),selection:SourceCatalogSelectionV1::ListObservations {
+                source_key:reference.source_key.clone(),after:None,limit:2,
+            },
+        };
+        let steps=[
+            ("save",ImportAuthoredSource::contract(),serde_json::to_vec(&composed).unwrap(),BTreeSet::new()),
+            ("section",ReadSourceCatalog::contract(),serde_json::to_vec(&exact).unwrap(),BTreeSet::from(["save".into()])),
+            ("history",ReadSourceCatalog::contract(),serde_json::to_vec(&observations).unwrap(),BTreeSet::from(["save".into()])),
+        ].into_iter().map(|(id,contract,payload,after)| InlinePureRecipeStep {
+            id:id.into(),operation:contract.reference,
+            inputs:BTreeMap::from([(contract.inputs.keys().next().unwrap().clone(),InlinePureSource::Literal {payload})]),
+            after,
+        }).collect();
+        let run_id=Uuid::new_v4();
+        let (run,_)=compile_unadmitted_inline_recipe(&routes,tenant,&run_id.to_string(),&InlinePureRecipe {steps}).unwrap();
+        let start=serde_json::to_vec(&run).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                operation_dag_parent_workflow_id_v2(&run_id.to_string())).build()).await.unwrap();
+        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.plan_hash,run.plan.hash);
+        assert_eq!(receipt.owner_results.len(),3);
+        assert_eq!(receipt.order[0].as_str(),"save");
+        for (instance,result) in &receipt.owner_results {
+            let child=client.get_workflow_handle::<UntypedWorkflow>(
+                operation_protocol::owner_child_workflow_id_v2(&result.dispatch_execution_key));
+            let completed=timeout(Duration::from_secs(90),child.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let actual:OwnerResultV1=completed.to_value(&PayloadConverter::serde_json());
+            assert_eq!(operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+                operation_protocol::canonical_owner_result_hash(result).unwrap());
+            let payload=&result.outputs.values().next().unwrap().payload;
+            match instance.as_str() {
+                "save"=>{
+                    let saved:AuthoredSourceReceiptV1=serde_json::from_slice(payload).unwrap();
+                    assert_eq!(saved.source,composed.summary());
+                }
+                "section"=>{
+                    let read:SourceCatalogReadResultV1=serde_json::from_slice(payload).unwrap();
+                    assert!(matches!(read,SourceCatalogReadResultV1::Found {section,..}
+                        if section==composed.section(0).unwrap()));
+                }
+                "history"=>{
+                    let read:SourceCatalogReadResultV1=serde_json::from_slice(payload).unwrap();
+                    assert!(matches!(read,SourceCatalogReadResultV1::Observations {observations,next_after}
+                        if observations.len()==1 && observations[0].reference==reference && next_after.is_none()));
+                }
+                _=>panic!("unexpected composed node"),
+            }
+        }
+        let counts:(i64,i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(1,0,0));
+        eprintln!("CI_KNOWLEDGE_COMPOSITION=PASS one_parent three_native_children external_ordering independent_readback no_approval_no_grant");
     }
     // Versioned source policy does not mutate prior decisions or source content.
     {
