@@ -11,10 +11,10 @@ use operation_protocol::{
 };
 use postgres_store::{
     knowledge_schema_store::{
-        commit, commit_candidate, commit_dictionary, commit_source_policy,
-        commit_verified_knowledge, import_authored_source, query_expert_decisions, read,
-        read_admissibility, read_authored_source, read_candidate, read_dictionary,
-        read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
+        commit, commit_candidate, commit_dictionary, commit_research_question, commit_source_policy,
+        commit_verified_knowledge, import_authored_source, query_expert_decisions,
+        query_research_questions, read, read_admissibility, read_authored_source, read_candidate,
+        read_dictionary, read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
         search_verified_knowledge, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
@@ -38,6 +38,7 @@ use truth_domain::knowledge_schema_store::{
     CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaFailureV1 as Failure,
     ReadKnowledgeSchema,
 };
+use truth_domain::research_questions::{CommitResearchQuestion, QueryResearchQuestions};
 use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
 use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 use uuid::Uuid;
@@ -124,6 +125,10 @@ knowledge_operations! {
         "pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)";
     SearchVerified: SearchVerifiedKnowledge, Reader,
         "pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)";
+    CommitQuestion: CommitResearchQuestion, Writer,
+        "pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)";
+    QueryQuestions: QueryResearchQuestions, Reader,
+        "pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)";
 }
 
 fn registration(operation: &OperationRef) -> Option<&'static Registration> {
@@ -455,6 +460,18 @@ impl KnowledgeSchemaOwner {
             }
             Request::SearchVerified(input) => {
                 let output = search_verified_knowledge(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitQuestion(input) => {
+                let output = commit_research_question(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::QueryQuestions(input) => {
+                let output = query_research_questions(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

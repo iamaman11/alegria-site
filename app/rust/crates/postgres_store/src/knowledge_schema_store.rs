@@ -29,6 +29,10 @@ use truth_domain::knowledge_schema_store::{
     KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
 };
+use truth_domain::research_questions::{
+    RecordedResearchQuestionV1, ResearchQuestionCommitResultV1, ResearchQuestionCommitV1,
+    ResearchQuestionPageV1, ResearchQuestionQueryV1,
+};
 use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
@@ -876,6 +880,50 @@ pub async fn search_verified_knowledge(
         });
     }
     request.page(hits)
+}
+
+pub async fn commit_research_question(
+    pool: &PgPool,
+    request: &ResearchQuestionCommitV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<ResearchQuestionCommitResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let result: Json<ResearchQuestionCommitResultV1> = sqlx::query_scalar(
+        "SELECT pipeline.commit_research_question_v1($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(run.run_id)
+    .bind(run.parent_run)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .bind(dispatch_key)
+    .bind(run.instance)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    result.0.validate_for(request, dispatch_key, run.tenant_id)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(result.0)
+}
+
+pub async fn query_research_questions(
+    pool: &PgPool,
+    request: &ResearchQuestionQueryV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<ResearchQuestionPageV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let records: Json<Vec<RecordedResearchQuestionV1>> =
+        sqlx::query_scalar("SELECT pipeline.query_research_questions_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    request.page(records.0, run.tenant_id)
 }
 
 fn db_error(error: sqlx::Error) -> Failure {

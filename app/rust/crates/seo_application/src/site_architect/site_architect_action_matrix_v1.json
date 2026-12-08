@@ -601,6 +601,20 @@
       ]
     },
     {
+      "id": "KGEN-08",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.research_question.commit@1"
+      ]
+    },
+    {
+      "id": "KGEN-13b",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.research_questions.query@1"
+      ]
+    },
+    {
       "id": "KGEN-06",
       "decision": "KEEP",
       "operations": [
@@ -762,7 +776,9 @@
     "knowledge.admissibility.assess@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.verified.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.verified.read@1": "app/rust/crates/truth_domain/src/verified_knowledge_read.rs",
-    "knowledge.verified.search@1": "app/rust/crates/truth_domain/src/verified_knowledge_read.rs"
+    "knowledge.verified.search@1": "app/rust/crates/truth_domain/src/verified_knowledge_read.rs",
+    "knowledge.research_question.commit@1": "app/rust/crates/truth_domain/src/research_questions.rs",
+    "knowledge.research_questions.query@1": "app/rust/crates/truth_domain/src/research_questions.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
