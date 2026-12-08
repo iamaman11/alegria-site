@@ -1783,6 +1783,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(source.observation_count,if original {2} else {1});
                     assert!(source.recorded_at_utc_seconds>0);
                     assert_eq!(source.published_at_utc_seconds,None);
+                    assert!(source.assessment.policy.is_none());
+                    assert!(source.assessment.assessed_at_utc_seconds>0);
+                    assert_eq!(source.assessment.freshness,truth_domain::source_catalog::SourceFreshnessV1::PolicyUnknown);
                     assert_eq!(source.first_section,expected.section(0).map(|s|s.source));
                     assert_eq!(source.provenance,SourceProvenanceV1::Authored {
                         origin:summary.origin,origin_reference:summary.origin_reference,permission:summary.permission});
@@ -1865,13 +1868,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let read=|version| SourcePolicyReadV1 {
             scope:schema_scope.clone(),source:source.clone(),version,
         };
+        let catalog=truth_domain::source_catalog::SourceCatalogReadV1 {
+            scope:schema_scope.clone(),selection:truth_domain::source_catalog::SourceCatalogSelectionV1::ListSnapshots {
+                source_key:Some(format!("authored:{}",truth_domain::authored_source::AuthoredSourceOriginV1::CustomerQuestion.source_key("interview 1"))),
+                filter:None,after:None,limit:2,
+            },
+        };
         let mut recorded_first=None;
         let mut recorded_second=None;
         for (case,contract,bytes) in [
             ("missing",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Current)).unwrap()),
             ("absent_source",CommitSourcePolicy::contract(),serde_json::to_vec(&missing).unwrap()),
             ("commit",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
+            ("catalog_enabled",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
             ("withdraw",CommitSourcePolicy::contract(),serde_json::to_vec(&withdrawn).unwrap()),
+            ("catalog_withdrawn",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
             ("conflict",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
             ("old",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Exact {revision:1})).unwrap()),
             ("current",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Current)).unwrap()),
@@ -1905,6 +1916,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 } else {
                     assert_eq!(result.recorded.policy,withdrawn.policy);
                     recorded_second=Some(result.recorded);
+                }
+            } else if contract.reference==ReadSourceCatalog::contract().reference {
+                use truth_domain::source_catalog::{SourceCatalogReadResultV1,SourceFreshnessV1};
+                let result:SourceCatalogReadResultV1=serde_json::from_slice(output).unwrap();
+                let SourceCatalogReadResultV1::Listed {sources,next_after}=result else {panic!("expected policy catalog")};
+                assert_eq!(sources.len(),2);assert!(next_after.is_none());
+                for source in sources {
+                    let expected=if case=="catalog_enabled" {recorded_first.as_ref()} else {recorded_second.as_ref()};
+                    assert_eq!(source.assessment.policy.as_ref(),expected);
+                    if case=="catalog_enabled" {
+                        assert!(matches!(source.assessment.freshness,SourceFreshnessV1::Stale {..}));
+                    } else {
+                        assert_eq!(source.assessment.freshness,SourceFreshnessV1::Withdrawn);
+                    }
                 }
             } else {
                 let result:SourcePolicyReadResultV1=serde_json::from_slice(output).unwrap();

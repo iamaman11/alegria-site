@@ -31,8 +31,8 @@ use truth_domain::research_questions::{
     ResearchQuestionPageV1, ResearchQuestionQueryV1,
 };
 use truth_domain::source_catalog::{
-    SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1, SourceProvenanceV1,
-    SourceSnapshotRefV1, SourceSnapshotSummaryV1,
+    SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1,
+    SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1, SourceSnapshotSummaryV1,
 };
 use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
@@ -245,6 +245,7 @@ pub async fn import_authored_source(
 enum CatalogRow {
     Authored {
         material: AuthoredSourceImportV1,
+        policy: Option<RecordedSourcePolicyV1>,
         latest_observed_at_utc_seconds: u64,
         observation_count: u64,
         recorded_at_utc_seconds: u64,
@@ -256,6 +257,7 @@ enum CatalogRow {
         redirect_chain: Vec<String>,
         content_type: String,
         content_hash: String,
+        policy: Option<RecordedSourcePolicyV1>,
         observed_at_utc_seconds: u64,
         recorded_at_utc_seconds: u64,
         section_ids: Vec<i64>,
@@ -267,10 +269,12 @@ impl CatalogRow {
         &self,
         scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
         tenant: &str,
+        assessed_at: u64,
     ) -> Result<SourceSnapshotSummaryV1, Failure> {
         let summary = match self {
             Self::Authored {
                 material,
+                policy,
                 latest_observed_at_utc_seconds,
                 observation_count,
                 recorded_at_utc_seconds,
@@ -279,11 +283,19 @@ impl CatalogRow {
                     return Err(Failure::ReceiptInvalid);
                 }
                 let summary = material.summary();
+                let reference = SourceSnapshotRefV1 {
+                    source_key: format!("authored:{}", summary.source_key),
+                    snapshot_ref: summary.snapshot_key,
+                };
                 SourceSnapshotSummaryV1 {
-                    reference: SourceSnapshotRefV1 {
-                        source_key: format!("authored:{}", summary.source_key),
-                        snapshot_ref: summary.snapshot_key,
-                    },
+                    assessment: SourcePolicyAssessmentV1::assess(
+                        scope,
+                        &reference,
+                        *latest_observed_at_utc_seconds,
+                        assessed_at,
+                        policy.clone(),
+                    )?,
+                    reference,
                     provenance: SourceProvenanceV1::Authored {
                         origin: summary.origin,
                         origin_reference: summary.origin_reference,
@@ -306,6 +318,7 @@ impl CatalogRow {
                 redirect_chain,
                 content_type,
                 content_hash,
+                policy,
                 observed_at_utc_seconds,
                 recorded_at_utc_seconds,
                 section_ids,
@@ -327,6 +340,13 @@ impl CatalogRow {
                     return Err(Failure::ReceiptInvalid);
                 }
                 SourceSnapshotSummaryV1 {
+                    assessment: SourcePolicyAssessmentV1::assess(
+                        scope,
+                        &reference,
+                        *observed_at_utc_seconds,
+                        assessed_at,
+                        policy.clone(),
+                    )?,
                     first_section: section_ids
                         .first()
                         .map(|id| reference.fragment(id.to_string())),
@@ -393,6 +413,7 @@ struct CatalogReadState {
     rows: Vec<CatalogRow>,
     material: Option<FragmentMaterial>,
     observations: Option<Vec<truth_domain::source_catalog::SourceObservationV1>>,
+    assessed_at_utc_seconds: u64,
 }
 
 pub async fn read_source_catalog(
@@ -425,7 +446,9 @@ pub async fn read_source_catalog(
             let summaries = state
                 .rows
                 .iter()
-                .map(|row| row.summary(&request.scope, run.tenant_id))
+                .map(|row| {
+                    row.summary(&request.scope, run.tenant_id, state.assessed_at_utc_seconds)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             request.page(summaries)
         }
@@ -440,7 +463,8 @@ pub async fn read_source_catalog(
                 return Err(Failure::ReceiptInvalid);
             }
             let row = &state.rows[0];
-            let source = row.summary(&request.scope, run.tenant_id)?;
+            let source =
+                row.summary(&request.scope, run.tenant_id, state.assessed_at_utc_seconds)?;
             if source.reference.source_key != reference.source_key
                 || source.reference.snapshot_ref != reference.snapshot_ref
             {

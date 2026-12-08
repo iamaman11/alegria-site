@@ -228,9 +228,6 @@ mod tests {
         next = original.clone();
         next.origin = AuthoredSourceOriginV1::SuppliedDocument;
         assert_ne!(original.source_key(), next.source_key());
-        let mut forged = serde_json::to_value(&original).unwrap();
-        forged["snapshot_key"] = "manual".into();
-        assert!(serde_json::from_value::<AuthoredSourceImportV1>(forged).is_err());
     }
 
     #[test]

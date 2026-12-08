@@ -623,3 +623,23 @@ fn generic_knowledge_wire_rejects_unknown_nested_fields_and_untyped_values() {
         serde_json::from_str::<KnowledgeValueV1>(r#"{"kind":"truth","verified":true}"#).is_err()
     );
 }
+
+#[test]
+fn authored_source_wire_rejects_manual_identity() {
+    use crate::authored_source::AuthoredSourceImportV1;
+    let input = json!({
+        "scope": {"tenant_id":"tenant","site_key":"catalog","topic_key":"furniture"},
+        "origin":"customer_question",
+        "origin_reference":"interview 1",
+        "permission":"internal_research",
+        "observed_at_utc_seconds":123,
+        "text":"Exact material"
+    });
+    let valid: AuthoredSourceImportV1 = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(valid.validate("tenant"), Ok(()));
+    for field in ["source_key", "snapshot_key"] {
+        let mut forged = input.clone();
+        forged[field] = json!("manual");
+        assert!(serde_json::from_value::<AuthoredSourceImportV1>(forged).is_err());
+    }
+}

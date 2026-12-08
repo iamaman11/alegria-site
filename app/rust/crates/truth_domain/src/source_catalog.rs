@@ -9,6 +9,7 @@ use crate::authored_source::{AuthoredSourceOriginV1, DeclaredMaterialPermissionV
 use crate::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
 use crate::operations::FactSourceV1;
+use crate::source_policy::{PolicySourceV1, RecordedSourcePolicyV1, SourcePolicyStatusV1};
 
 fn bounded(value: &str, max: usize) -> bool {
     !value.is_empty()
@@ -54,11 +55,82 @@ pub enum SourceProvenanceV1 {
     },
 }
 
+/// Policy-based freshness is not a truth verdict or a publication date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceFreshnessV1 {
+    PolicyUnknown,
+    Withdrawn,
+    ObservationInFuture,
+    Current { valid_until_utc_seconds: u64 },
+    Stale { valid_until_utc_seconds: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePolicyAssessmentV1 {
+    pub policy: Option<RecordedSourcePolicyV1>,
+    pub assessed_at_utc_seconds: u64,
+    pub freshness: SourceFreshnessV1,
+}
+
+impl SourcePolicyAssessmentV1 {
+    pub fn assess(
+        scope: &KnowledgeScopeV1,
+        reference: &SourceSnapshotRefV1,
+        latest_observed: u64,
+        assessed_at: u64,
+        policy: Option<RecordedSourcePolicyV1>,
+    ) -> Result<Self, Failure> {
+        if assessed_at == 0 || latest_observed == 0 {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let freshness = if let Some(record) = &policy {
+            let expected = match reference.source_key.strip_prefix("authored:") {
+                Some(key) => PolicySourceV1::Authored { key: key.into() },
+                None => PolicySourceV1::Captured {
+                    key: reference.source_key.clone(),
+                },
+            };
+            record.validate(&scope.tenant_id)?;
+            if &record.policy.scope != scope || record.policy.source != expected {
+                return Err(Failure::ReceiptInvalid);
+            }
+            if record.policy.status == SourcePolicyStatusV1::Withdrawn {
+                SourceFreshnessV1::Withdrawn
+            } else if latest_observed > assessed_at {
+                SourceFreshnessV1::ObservationInFuture
+            } else {
+                let valid_until_utc_seconds = latest_observed
+                    .checked_add(u64::from(record.policy.freshness_ttl_days) * 86_400)
+                    .ok_or(Failure::ReceiptInvalid)?;
+                if assessed_at < valid_until_utc_seconds {
+                    SourceFreshnessV1::Current {
+                        valid_until_utc_seconds,
+                    }
+                } else {
+                    SourceFreshnessV1::Stale {
+                        valid_until_utc_seconds,
+                    }
+                }
+            }
+        } else {
+            SourceFreshnessV1::PolicyUnknown
+        };
+        Ok(Self {
+            policy,
+            assessed_at_utc_seconds: assessed_at,
+            freshness,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceSnapshotSummaryV1 {
     pub reference: SourceSnapshotRefV1,
     pub provenance: SourceProvenanceV1,
+    pub assessment: SourcePolicyAssessmentV1,
     /// Observation is declared for authored input, measured for capture.
     pub observed_at_utc_seconds: u64,
     /// Latest known observation of this exact snapshot, not publication time.
@@ -411,6 +483,11 @@ mod tests {
                 origin_reference: "customer interview".into(),
                 permission: DeclaredMaterialPermissionV1::InternalResearch,
             },
+            assessment: SourcePolicyAssessmentV1 {
+                policy: None,
+                assessed_at_utc_seconds: 456,
+                freshness: SourceFreshnessV1::PolicyUnknown,
+            },
             observed_at_utc_seconds: 123,
             latest_observed_at_utc_seconds: 123,
             observation_count: 1,
@@ -419,6 +496,63 @@ mod tests {
             content_hash: "a".repeat(64),
             section_count: 1,
         }
+    }
+
+    #[test]
+    fn freshness_uses_explicit_policy_and_latest_observation() {
+        use crate::operations::{FactAuthorityClassV1, FactSourcePolicyV1};
+        use crate::source_policy::SourcePolicyV1;
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "catalog".into(),
+            topic_key: "furniture".into(),
+        };
+        let reference = summary("authored:a").reference;
+        let mut record = RecordedSourcePolicyV1 {
+            policy: SourcePolicyV1 {
+                scope: scope.clone(),
+                source: PolicySourceV1::Authored { key: "a".into() },
+                revision: 1,
+                status: SourcePolicyStatusV1::Enabled,
+                authority: FactSourcePolicyV1 {
+                    authority_class: FactAuthorityClassV1::Unknown,
+                    trust_level: 0,
+                    independence_group_key: Some("a".into()),
+                },
+                freshness_ttl_days: 1,
+                reason: "Daily review".into(),
+            },
+            recorded_by: "expert".into(),
+            recorded_at_utc_seconds: 100,
+        };
+        let assess = |at, record| {
+            SourcePolicyAssessmentV1::assess(&scope, &reference, 123, at, record)
+                .map(|assessment| assessment.freshness)
+        };
+        assert_eq!(assess(456, None), Ok(SourceFreshnessV1::PolicyUnknown));
+        assert_eq!(
+            assess(456, Some(record.clone())),
+            Ok(SourceFreshnessV1::Current {
+                valid_until_utc_seconds: 86_523
+            })
+        );
+        assert_eq!(
+            assess(86_523, Some(record.clone())),
+            Ok(SourceFreshnessV1::Stale {
+                valid_until_utc_seconds: 86_523
+            })
+        );
+        assert_eq!(
+            assess(122, Some(record.clone())),
+            Ok(SourceFreshnessV1::ObservationInFuture)
+        );
+        record.policy.status = SourcePolicyStatusV1::Withdrawn;
+        assert_eq!(
+            assess(456, Some(record.clone())),
+            Ok(SourceFreshnessV1::Withdrawn)
+        );
+        record.policy.source = PolicySourceV1::Authored { key: "b".into() };
+        assert_eq!(assess(456, Some(record)), Err(Failure::ReceiptInvalid));
     }
 
     #[test]

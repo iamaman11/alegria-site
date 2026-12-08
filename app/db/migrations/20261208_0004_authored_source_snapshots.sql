@@ -275,6 +275,7 @@ SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_rows JSONB;
     v_selection JSONB;v_kind TEXT;v_after_source TEXT;v_after_snapshot TEXT;v_limit INTEGER;
     v_material JSONB;v_filter JSONB;v_observations JSONB;v_after_time BIGINT;
+    v_assessed_at BIGINT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 32768
@@ -355,7 +356,13 @@ BEGIN
         THEN RAISE EXCEPTION 'Source catalog date range denied' USING ERRCODE='AV001'; END IF;
         v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,NULL,v_after_source,v_after_snapshot,v_limit+1,v_filter);
     END IF;
-    RETURN jsonb_build_object('rows',v_rows,'material',v_material,'observations',v_observations);
+    v_assessed_at:=floor(extract(epoch FROM statement_timestamp()))::bigint;
+    -- The policy helper is installed in the immediately following migration.
+    IF jsonb_array_length(v_rows)>0 THEN
+        v_rows:=pipeline.source_catalog_with_policies_v1(v_context,v_rows);
+    END IF;
+    RETURN jsonb_build_object('rows',v_rows,'material',v_material,'observations',v_observations,
+        'assessed_at_utc_seconds',v_assessed_at);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_source_catalog_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

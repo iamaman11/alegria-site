@@ -179,4 +179,22 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_source_policy_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+-- Attach only the current scoped policy to each already authorized catalog row.
+CREATE FUNCTION pipeline.source_catalog_with_policies_v1(v_context TEXT,v_rows JSONB)
+RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(jsonb_agg(item.doc||jsonb_build_object('policy',policy.record) ORDER BY item.ordinality),'[]'::jsonb)
+    FROM jsonb_array_elements(v_rows) WITH ORDINALITY AS item(doc,ordinality)
+    LEFT JOIN LATERAL (
+        SELECT jsonb_build_object('policy',p.policy_doc,'recorded_by',p.recorded_by,
+            'recorded_at_utc_seconds',floor(extract(epoch FROM p.recorded_at))::bigint) AS record
+        FROM kb.source_policy_revisions_v1 p
+        WHERE p.context_key=v_context AND p.source_kind=item.doc->>'kind'
+          AND p.source_key=CASE WHEN item.doc->>'kind'='authored' THEN
+              encode(public.digest(convert_to((item.doc#>>'{material,origin}')||':'||
+                  (item.doc#>>'{material,origin_reference}'),'UTF8'),'sha256'),'hex')
+              ELSE item.doc->>'source_key' END
+        ORDER BY p.revision DESC LIMIT 1
+    ) policy ON true
+$$;
+REVOKE ALL ON FUNCTION pipeline.source_catalog_with_policies_v1(TEXT,JSONB) FROM PUBLIC;
 COMMIT;
