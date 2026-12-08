@@ -17,7 +17,7 @@ const MAX_TEXT_BYTES: usize = 16_384;
 const MAX_EVIDENCE_BYTES: usize = 262_144;
 const MAX_DECIMAL_SCALE: u8 = 9;
 
-fn key_valid(value: &str) -> bool {
+pub(crate) fn key_valid(value: &str) -> bool {
     (1..=MAX_KEY_BYTES).contains(&value.len())
         && value
             .as_bytes()
@@ -456,7 +456,7 @@ pub struct ClaimAssessmentV1 {
     pub issues: Vec<ClaimIssueCodeV1>,
 }
 
-fn entity_valid(entity: &EntityRefV1) -> bool {
+pub(crate) fn entity_valid(entity: &EntityRefV1) -> bool {
     key_valid(&entity.entity_key) && key_valid(&entity.entity_type)
 }
 
@@ -496,7 +496,7 @@ fn value_issue(
     (!valid).then_some(Issue::InvalidValue)
 }
 
-fn applicability_issue(
+pub(crate) fn applicability_issue(
     applicability: &FactApplicabilityV1,
     predicate: &PredicateSpecV1,
     schema: &KnowledgeSchemaV1,

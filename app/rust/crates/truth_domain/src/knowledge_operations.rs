@@ -9,11 +9,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::knowledge_model::{
-    assess_claim, assess_schema, compare_assessed_claims, ClaimAssessmentStatusV1,
-    ClaimAssessmentV1, ClaimComparisonV1, EvidenceSectionV1, KnowledgeClaimV1, KnowledgeSchemaV1,
-    SchemaAssessmentV1,
+    applicability_issue, assess_claim, assess_schema, compare_assessed_claims, entity_valid,
+    key_valid, CalendarDateV1, CardinalityV1, ClaimAssessmentStatusV1, ClaimAssessmentV1,
+    ClaimComparisonV1, ClaimValidityV1, EntityRefV1, EvidenceSectionV1, KnowledgeClaimV1,
+    KnowledgeSchemaV1, SchemaAssessmentV1,
 };
-use crate::operations::{PureTruthOperation, TRUTH_PURE_OWNER};
+use crate::operations::{FactApplicabilityV1, PureTruthOperation, TRUTH_PURE_OWNER};
 
 /// Bound the quadratic pair report: at most 2,016 pairs, with bounded claim
 /// identifiers. The existing DAG byte budgets also apply independently.
@@ -108,15 +109,19 @@ impl Operation for ValidateKnowledgeClaims {
 }
 
 fn assess_set(input: &KnowledgeClaimSetV1) -> ClaimSetAssessmentV1 {
+    assess_claims(&input.schema, &input.claims)
+}
+
+fn assess_claims(schema: &KnowledgeSchemaV1, claims: &[ClaimWithEvidenceV1]) -> ClaimSetAssessmentV1 {
     let mut batch_issues = Vec::new();
-    if input.claims.is_empty() {
+    if claims.is_empty() {
         batch_issues.push(ClaimSetIssueV1::Empty);
     }
-    if input.claims.len() > MAX_COMPARABLE_CLAIMS {
+    if claims.len() > MAX_COMPARABLE_CLAIMS {
         batch_issues.push(ClaimSetIssueV1::TooManyClaims);
     }
-    let tenant = &input.schema.scope.tenant_id;
-    if !assess_schema(&input.schema, tenant).is_valid() {
+    let tenant = schema.scope.tenant_id;
+    if !assess_schema(schema, tenant).is_valid() {
         batch_issues.push(ClaimSetIssueV1::InvalidSchema);
     }
     if !batch_issues.is_empty() {
@@ -130,7 +135,7 @@ fn assess_set(input: &KnowledgeClaimSetV1) -> ClaimSetAssessmentV1 {
     let mut sections = BTreeMap::new();
     let mut duplicate = false;
     let mut inconsistent = false;
-    for item in &input.claims {
+    for item in claims {
         duplicate |= !ids.insert(item.claim.claim_key.as_str());
         let source = &item.section.source;
         let key = (
@@ -148,10 +153,9 @@ fn assess_set(input: &KnowledgeClaimSetV1) -> ClaimSetAssessmentV1 {
     if inconsistent {
         batch_issues.push(ClaimSetIssueV1::InconsistentSourceSection);
     }
-    let mut assessments = input
-        .claims
+    let mut assessments = claims
         .iter()
-        .map(|item| assess_claim(&input.schema, &item.claim, &item.section, tenant))
+        .map(|item| assess_claim(schema, &item.claim, &item.section, tenant))
         .collect::<Vec<_>>();
     assessments.sort_by(|a, b| a.claim_key.cmp(&b.claim_key));
     ClaimSetAssessmentV1 {
@@ -251,6 +255,257 @@ impl PureTruthOperation for ClassifyKnowledgeConflicts {
     }
 }
 
+/// An authored expectation, not a claim that the subject is actually
+/// applicable or that a source is authoritative.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CoverageExpectationV1 {
+    Required,
+    NotApplicable { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageRequirementV1 {
+    pub requirement_key: String,
+    pub subject: EntityRefV1,
+    pub predicate_key: String,
+    pub applicability: FactApplicabilityV1,
+    pub expectation: CoverageExpectationV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCoverageInputV1 {
+    pub schema: KnowledgeSchemaV1,
+    pub claims: Vec<ClaimWithEvidenceV1>,
+    pub as_of: CalendarDateV1,
+    pub requirements: Vec<CoverageRequirementV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageIssueV1 {
+    InvalidDate,
+    InvalidRequirementCount,
+    InvalidRequirement,
+    DuplicateRequirementIdentity,
+    InvalidClaimSet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageStatusV1 {
+    Missing,
+    NeedsReview,
+    Conflicting,
+    CoveredBySuppliedClaims,
+    DeclaredNotApplicable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageFindingV1 {
+    pub requirement: CoverageRequirementV1,
+    pub status: CoverageStatusV1,
+    pub matching_claim_keys: Vec<String>,
+    pub uncertain_claim_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCoverageReportV1 {
+    pub as_of: CalendarDateV1,
+    pub claim_assessment: ClaimSetAssessmentV1,
+    pub issues: Vec<CoverageIssueV1>,
+    /// Complete only for the explicit supplied requirements and claims.
+    /// No finding authenticates a source or establishes verified truth.
+    pub evaluation_complete: bool,
+    pub findings: Vec<CoverageFindingV1>,
+}
+
+pub struct AssessKnowledgeCoverage;
+
+impl Operation for AssessKnowledgeCoverage {
+    type Input = KnowledgeCoverageInputV1;
+    type Output = KnowledgeCoverageReportV1;
+    type Failure = Infallible;
+
+    fn contract() -> OperationContract {
+        contract(
+            "knowledge.coverage.assess",
+            "knowledge.coverage_input",
+            "knowledge.coverage_report",
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoverageMatch {
+    Yes,
+    No,
+    Uncertain,
+}
+
+fn applicability_match(
+    actual: &FactApplicabilityV1,
+    expected: &FactApplicabilityV1,
+) -> CoverageMatch {
+    use CoverageMatch as Match;
+    use FactApplicabilityV1 as Scope;
+    match (actual, expected) {
+        (Scope::Unknown, _) | (_, Scope::Unknown) => Match::Uncertain,
+        (Scope::Global, _) => Match::Yes,
+        (Scope::Scoped { .. }, Scope::Global) => Match::Uncertain,
+        (Scope::Scoped { dimensions: a }, Scope::Scoped { dimensions: b }) => {
+            if a.iter()
+                .any(|(key, value)| b.get(key).is_some_and(|other| other != value))
+            {
+                Match::No
+            } else if a == b {
+                Match::Yes
+            } else {
+                // Partial dimensions do not prove a broader assertion.
+                Match::Uncertain
+            }
+        }
+    }
+}
+
+fn validity_match(validity: &ClaimValidityV1, as_of: CalendarDateV1) -> CoverageMatch {
+    match validity {
+        ClaimValidityV1::Timeless => CoverageMatch::Yes,
+        ClaimValidityV1::Unknown => CoverageMatch::Uncertain,
+        ClaimValidityV1::Interval { interval } => {
+            if interval.start <= as_of && as_of < interval.end_exclusive {
+                CoverageMatch::Yes
+            } else {
+                CoverageMatch::No
+            }
+        }
+    }
+}
+
+impl PureTruthOperation for AssessKnowledgeCoverage {
+    fn evaluate(input: &Self::Input) -> Self::Output {
+        let mut assessment = assess_claims(&input.schema, &input.claims);
+        // An empty observation set is valid for finding missing knowledge.
+        assessment
+            .batch_issues
+            .retain(|issue| *issue != ClaimSetIssueV1::Empty);
+        let mut issues = Vec::new();
+        if !input.as_of.is_valid() {
+            issues.push(CoverageIssueV1::InvalidDate);
+        }
+        if input.requirements.is_empty() || input.requirements.len() > MAX_COMPARABLE_CLAIMS {
+            issues.push(CoverageIssueV1::InvalidRequirementCount);
+        }
+        if !assessment.batch_issues.is_empty()
+            || assessment
+                .assessments
+                .iter()
+                .any(|claim| claim.status == ClaimAssessmentStatusV1::Invalid)
+        {
+            issues.push(CoverageIssueV1::InvalidClaimSet);
+        }
+        let mut keys = BTreeSet::new();
+        for requirement in input.requirements.iter().take(MAX_COMPARABLE_CLAIMS) {
+            let valid = key_valid(&requirement.requirement_key)
+                && entity_valid(&requirement.subject)
+                && input.schema.predicates.iter().any(|predicate| {
+                    predicate.key == requirement.predicate_key
+                        && predicate.subject_type == requirement.subject.entity_type
+                        && applicability_issue(&requirement.applicability, predicate, &input.schema)
+                            .is_none()
+                })
+                && match &requirement.expectation {
+                    CoverageExpectationV1::Required => true,
+                    CoverageExpectationV1::NotApplicable { reason } => {
+                        !reason.trim().is_empty()
+                            && reason.len() <= 512
+                            && !reason.chars().any(char::is_control)
+                    }
+                };
+            if !valid && !issues.contains(&CoverageIssueV1::InvalidRequirement) {
+                issues.push(CoverageIssueV1::InvalidRequirement);
+            }
+            if !keys.insert(&requirement.requirement_key)
+                && !issues.contains(&CoverageIssueV1::DuplicateRequirementIdentity)
+            {
+                issues.push(CoverageIssueV1::DuplicateRequirementIdentity);
+            }
+        }
+        let mut report = KnowledgeCoverageReportV1 {
+            as_of: input.as_of,
+            claim_assessment: assessment,
+            evaluation_complete: issues.is_empty(),
+            issues,
+            findings: Vec::new(),
+        };
+        if !report.evaluation_complete {
+            return report;
+        }
+        for requirement in &input.requirements {
+            let mut matching = Vec::new();
+            let mut uncertain = Vec::new();
+            for item in &input.claims {
+                let claim = &item.claim;
+                if claim.subject != requirement.subject
+                    || claim.predicate_key != requirement.predicate_key
+                {
+                    continue;
+                }
+                let applicability = applicability_match(&claim.applicability, &requirement.applicability);
+                let validity = validity_match(&claim.validity, input.as_of);
+                if applicability == CoverageMatch::No || validity == CoverageMatch::No {
+                    continue;
+                }
+                if applicability == CoverageMatch::Yes && validity == CoverageMatch::Yes {
+                    matching.push(claim);
+                } else {
+                    uncertain.push(claim.claim_key.clone());
+                }
+            }
+            let single = input.schema.predicates.iter().any(|predicate| {
+                predicate.key == requirement.predicate_key
+                    && predicate.cardinality == CardinalityV1::Single
+            });
+            let conflict = single
+                && matching
+                    .first()
+                    .is_some_and(|first| matching.iter().any(|claim| claim.value != first.value));
+            let status = if conflict {
+                CoverageStatusV1::Conflicting
+            } else if !uncertain.is_empty() {
+                CoverageStatusV1::NeedsReview
+            } else {
+                match (&requirement.expectation, matching.is_empty()) {
+                    (CoverageExpectationV1::Required, true) => CoverageStatusV1::Missing,
+                    (CoverageExpectationV1::Required, false) => CoverageStatusV1::CoveredBySuppliedClaims,
+                    (CoverageExpectationV1::NotApplicable { .. }, true) => CoverageStatusV1::DeclaredNotApplicable,
+                    (CoverageExpectationV1::NotApplicable { .. }, false) => CoverageStatusV1::NeedsReview,
+                }
+            };
+            let mut matching_claim_keys = matching
+                .iter()
+                .map(|claim| claim.claim_key.clone())
+                .collect::<Vec<_>>();
+            matching_claim_keys.sort();
+            uncertain.sort();
+            report.findings.push(CoverageFindingV1 {
+                requirement: requirement.clone(),
+                status,
+                matching_claim_keys,
+                uncertain_claim_keys: uncertain,
+            });
+        }
+        report
+            .findings
+            .sort_by(|a, b| a.requirement.requirement_key.cmp(&b.requirement.requirement_key));
+        report
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +590,76 @@ mod tests {
             })
             .collect();
         KnowledgeClaimSetV1 { schema, claims }
+    }
+
+    fn coverage_sample() -> KnowledgeCoverageInputV1 {
+        let sample = sample();
+        KnowledgeCoverageInputV1 {
+            schema: sample.schema,
+            requirements: vec![CoverageRequirementV1 {
+                requirement_key: "width".into(),
+                subject: sample.claims[0].claim.subject.clone(),
+                predicate_key: "width".into(),
+                applicability: FactApplicabilityV1::Global,
+                expectation: CoverageExpectationV1::Required,
+            }],
+            claims: sample.claims,
+            as_of: CalendarDateV1 {
+                year: 2026,
+                month: 12,
+                day: 8,
+            },
+        }
+    }
+
+    #[test]
+    fn coverage_distinguishes_conflict_support_missing_and_explicit_nonapplicability() {
+        let mut input = coverage_sample();
+        let report = AssessKnowledgeCoverage::evaluate(&input);
+        assert!(report.evaluation_complete);
+        assert_eq!(report.findings[0].status, CoverageStatusV1::Conflicting);
+        input.claims.reverse();
+        assert_eq!(report, AssessKnowledgeCoverage::evaluate(&input));
+        input.claims.pop();
+        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::CoveredBySuppliedClaims);
+        input.requirements[0].expectation = CoverageExpectationV1::NotApplicable {
+            reason: "Width is outside this review".into(),
+        };
+        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::NeedsReview);
+        input.claims.clear();
+        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::DeclaredNotApplicable);
+        input.requirements[0].expectation = CoverageExpectationV1::Required;
+        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::Missing);
+    }
+
+    #[test]
+    fn coverage_never_turns_unknown_or_invalid_evidence_into_missing() {
+        let mut input = coverage_sample();
+        input.claims.truncate(1);
+        input.claims[0].claim.validity = ClaimValidityV1::Unknown;
+        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::NeedsReview);
+        input.claims[0].claim.validity = ClaimValidityV1::Interval {
+            interval: crate::knowledge_model::CalendarIntervalV1 {
+                start: CalendarDateV1 { year: 2026, month: 1, day: 1 },
+                end_exclusive: input.as_of,
+            },
+        };
+        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::Missing);
+        input.claims[0].claim.evidence.quote = "forged".into();
+        let invalid = AssessKnowledgeCoverage::evaluate(&input);
+        assert!(!invalid.evaluation_complete);
+        assert!(invalid.findings.is_empty());
+        assert!(invalid.issues.contains(&CoverageIssueV1::InvalidClaimSet));
+        input.claims.clear();
+        input.requirements.push(input.requirements[0].clone());
+        assert!(AssessKnowledgeCoverage::evaluate(&input).issues
+            .contains(&CoverageIssueV1::DuplicateRequirementIdentity));
     }
 
     #[test]

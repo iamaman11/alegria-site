@@ -369,7 +369,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
             assert!(report.assessments.iter().all(|item|
                 item.status == truth_domain::knowledge_model::ClaimAssessmentStatusV1::StructurallyValid
             ));
-        } else {
+        } else if index == 8 {
             let report: truth_domain::knowledge_operations::KnowledgeConflictReportV1 =
                 serde_json::from_slice(payload).unwrap();
             assert!(report.comparison_complete);
@@ -378,6 +378,16 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
                 report.pairs[0].comparison,
                 truth_domain::knowledge_model::ClaimComparisonV1::SingleValueConflict
             );
+        } else {
+            let report: truth_domain::knowledge_operations::KnowledgeCoverageReportV1 =
+                serde_json::from_slice(payload).unwrap();
+            assert!(report.evaluation_complete);
+            assert_eq!(report.findings.len(), 1);
+            assert_eq!(
+                report.findings[0].status,
+                truth_domain::knowledge_operations::CoverageStatusV1::Conflicting
+            );
+            assert_eq!(report.findings[0].matching_claim_keys, vec!["a", "b"]);
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())

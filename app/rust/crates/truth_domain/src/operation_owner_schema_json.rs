@@ -18,8 +18,8 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::knowledge_model::KnowledgeSchemaV1;
 use crate::knowledge_operations::{
-    ClassifyKnowledgeConflicts, KnowledgeClaimSetV1, ValidateKnowledgeClaims,
-    ValidateKnowledgeSchema,
+    AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, KnowledgeClaimSetV1,
+    KnowledgeCoverageInputV1, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
 };
 use crate::operations::{
     AdjudicateFactsPortsV1, AdjudicateFactsV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
@@ -929,6 +929,7 @@ pub fn truth_pure_operation_owner_schemas(
         pinned::<ValidateKnowledgeSchema>()?,
         pinned::<ValidateKnowledgeClaims>()?,
         pinned::<ClassifyKnowledgeConflicts>()?,
+        pinned::<AssessKnowledgeCoverage>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -981,6 +982,9 @@ pub fn validate_truth_pure_input(
     {
         return decode_unique_input::<KnowledgeClaimSetV1>(payload).map(|_| ());
     }
+    if operation == &AssessKnowledgeCoverage::contract().reference {
+        return decode_unique_input::<KnowledgeCoverageInputV1>(payload).map(|_| ());
+    }
     Err(TruthPureWireError::UnknownOperation)
 }
 
@@ -1000,6 +1004,12 @@ pub fn validate_knowledge_tenant(
         || operation == &ClassifyKnowledgeConflicts::contract().reference
     {
         let input = decode_unique_input::<KnowledgeClaimSetV1>(payload)?;
+        input.schema.scope.tenant_id == tenant_id
+            && input.claims.iter().all(|item| {
+                item.claim.scope.tenant_id == tenant_id && item.section.scope.tenant_id == tenant_id
+            })
+    } else if operation == &AssessKnowledgeCoverage::contract().reference {
+        let input = decode_unique_input::<KnowledgeCoverageInputV1>(payload)?;
         input.schema.scope.tenant_id == tenant_id
             && input.claims.iter().all(|item| {
                 item.claim.scope.tenant_id == tenant_id && item.section.scope.tenant_id == tenant_id
@@ -1073,6 +1083,11 @@ pub fn execute_truth_pure(
     }
     if operation == &ClassifyKnowledgeConflicts::contract().reference {
         return encode_output(&ClassifyKnowledgeConflicts::evaluate(&decode_unique_input(
+            payload,
+        )?));
+    }
+    if operation == &AssessKnowledgeCoverage::contract().reference {
+        return encode_output(&AssessKnowledgeCoverage::evaluate(&decode_unique_input(
             payload,
         )?));
     }
