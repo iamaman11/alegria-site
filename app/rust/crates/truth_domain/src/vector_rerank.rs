@@ -7,7 +7,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::knowledge_model::KnowledgeScopeV1;
+use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
 use crate::operations::FactSourceV1;
+use crate::source_catalog::{SourceCatalogReadResultV1, SourceFreshnessV1};
 
 pub const MAX_RERANK_DOCUMENTS: usize = 32;
 pub const MAX_RERANK_TEXT_BYTES: usize = 128 * 1024;
@@ -213,6 +215,144 @@ impl RerankResultV1 {
             return Err(Failure::InvalidRanking);
         }
         Ok(())
+    }
+}
+
+/// A current policy is required by default for research about the present.
+/// Historical/unassessed materials are only used by explicit selection.
+/// Withdrawn and future observations are never eligible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RerankSourceFreshnessV1 {
+    CurrentOnly,
+    IncludeHistorical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareSourceRerankV1 {
+    pub scope: KnowledgeScopeV1,
+    pub model: RerankModelV1,
+    pub query: String,
+    pub sections: Vec<FactSourceV1>,
+    pub freshness: RerankSourceFreshnessV1,
+}
+
+impl PrepareSourceRerankV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        let mut seen = BTreeSet::new();
+        if self.query.trim().is_empty()
+            || self.query.len() > MAX_RERANK_TEXT_BYTES
+            || self.sections.is_empty()
+            || self.sections.len() > MAX_RERANK_DOCUMENTS
+            || self.sections.iter().any(|source| {
+                !source.reference_valid()
+                    || !seen.insert((
+                        &source.source_key,
+                        &source.snapshot_ref,
+                        &source.section_id,
+                    ))
+            })
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+
+    /// The caller selects exact saved sections. Only the PostgreSQL owner
+    /// provides their bytes, actual identity and policy assessment.
+    pub fn prepare(
+        &self,
+        reads: Vec<SourceCatalogReadResultV1>,
+        tenant: &str,
+    ) -> Result<RerankRequestV1, KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        self.validate(tenant)?;
+        if reads.len() != self.sections.len() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut documents = Vec::with_capacity(reads.len());
+        for (reference, read) in self.sections.iter().zip(reads) {
+            let SourceCatalogReadResultV1::Found {
+                source,
+                section,
+                section_content_hash,
+                ..
+            } = read
+            else {
+                return Err(Failure::ReceiptInvalid);
+            };
+            if section.scope != self.scope
+                || &section.source != reference
+                || source.reference.source_key != reference.source_key
+                || source.reference.snapshot_ref != reference.snapshot_ref
+                || section_content_hash != hash(&section.text)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            if source.latest_observed_at_utc_seconds > source.assessment.assessed_at_utc_seconds
+                || matches!(
+                    source.assessment.freshness,
+                    SourceFreshnessV1::Withdrawn | SourceFreshnessV1::ObservationInFuture
+                )
+                || (self.freshness == RerankSourceFreshnessV1::CurrentOnly
+                    && !matches!(
+                        source.assessment.freshness,
+                        SourceFreshnessV1::Current { .. }
+                    ))
+            {
+                return Err(Failure::AdmissionDenied);
+            }
+            let mut identity = blake3::Hasher::new();
+            for part in [
+                &reference.source_key,
+                &reference.snapshot_ref,
+                &reference.section_id,
+            ] {
+                identity.update(&(part.len() as u64).to_le_bytes());
+                identity.update(part.as_bytes());
+            }
+            documents.push(RerankDocumentV1 {
+                key: identity.finalize().to_hex().to_string(),
+                text: section.text,
+                source: Some(section.source),
+            });
+        }
+        let request = RerankRequestV1 {
+            scope: self.scope.clone(),
+            model: self.model,
+            query: self.query.clone(),
+            documents,
+        };
+        request.validate(tenant).map_err(|error| match error {
+            RerankFailureV1::BudgetExceeded => Failure::ResultTooLarge,
+            _ => Failure::InvalidInput,
+        })?;
+        Ok(request)
+    }
+}
+
+/// Independently prepare a ranking input from saved evidence without a paid
+/// call. Temporal composes this output with the existing rerank operation.
+pub struct PrepareSourceRerank;
+
+impl Operation for PrepareSourceRerank {
+    type Input = PrepareSourceRerankV1;
+    type Output = RerankRequestV1;
+    type Failure = KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "evidence.sources.prepare_rerank",
+            "postgres_store",
+            &[("input", "evidence.source_rerank_preparation")],
+            ("output", "knowledge.rerank_request"),
+            Some("postgres.evidence.sources.prepare_rerank"),
+        )
     }
 }
 

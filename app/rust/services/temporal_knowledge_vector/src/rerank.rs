@@ -7,7 +7,7 @@ use truth_domain::operation_owner_schema_json::{
     RerankReceiptV1,
 };
 use truth_domain::vector_embedding_contract::embedding_result_sha256;
-use truth_domain::vector_rerank::RerankDocuments;
+use truth_domain::vector_rerank::{PrepareSourceRerank, RerankDocuments};
 
 pub(super) fn contract() -> OperationContract {
     RerankDocuments::contract()
@@ -64,17 +64,28 @@ impl VectorActivities {
             || checked.idempotency != installed.idempotency
             || invocation.command_bytes != b"{}"
             || invocation.bound_inputs.len() != 1
-            || matches!(&bound.source, ArtifactBinding::Produced { .. })
         {
             return Err(denied());
         }
+        let input_port = PortId::from("input");
+        let output_port = PortId::from("output");
+        let producer = PrepareSourceRerank::contract().reference;
+        let required = if matches!(&bound.source, ArtifactBinding::Produced { .. }) {
+            vec![temporal_owner_history::RequiredProducer {
+                consumer_port: &input_port,
+                operation: &producer,
+                output_port: &output_port,
+            }]
+        } else {
+            Vec::new()
+        };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
             &self.client,
             &self.namespace,
             invocation,
             &execution,
             &self.routes,
-            &[],
+            &required,
         )
         .await
         .map_err(|_| terminal("knowledge.rerank.history_unverified"))?;
@@ -83,6 +94,37 @@ impl VectorActivities {
         let request = decode_rerank_request(source, tenant).map_err(|_| denied())?;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
         let instance = checked.instance.as_str();
+        let source_prepared = if let Some(evidence) = proof
+            .verified_produced_input(invocation, &input_port)
+            .map_err(|_| denied())?
+        {
+            let history_writer = self
+                .history_writer
+                .as_ref()
+                .ok_or_else(|| terminal("knowledge.rerank.history_writer_not_installed"))?;
+            let revision = i32::try_from(bound.artifact.schema.revision).map_err(|_| denied())?;
+            let saved: bool = sqlx::query_scalar(
+                "SELECT pipeline.record_site_architect_produced_input_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            )
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(instance)
+            .bind(input_port.as_str())
+            .bind(bound.artifact.schema.id.as_str())
+            .bind(revision)
+            .bind(source)
+            .bind(sqlx::types::Json(evidence))
+            .fetch_one(history_writer)
+            .await
+            .map_err(read_error)?;
+            if !saved {
+                return Err(denied());
+            }
+            true
+        } else {
+            false
+        };
         let key = self.provider.api_key.as_deref();
         let mut tx = self.pool.begin().await.map_err(read_error)?;
         let reservation: Reservation = sqlx::query_as(
@@ -192,6 +234,7 @@ impl VectorActivities {
             return Err(unknown());
         }
         let receipt = encode_rerank_receipt(&RerankReceiptV1 {
+            source_prepared,
             dispatch_execution_key: &checked.execution_key,
             source_content_hash: &owner_content_hash(source),
             result_sha256: &hash,

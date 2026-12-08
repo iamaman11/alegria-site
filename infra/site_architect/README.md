@@ -121,6 +121,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
@@ -214,8 +215,13 @@ additional candidates, compute embeddings or read Qdrant. It shares the
 same installed tariff and per-run Voyage budget ledger. Exact confirmed
 requests can be read with zero new tokens and no provider credential.
 Only ranking IDs, hashes, scores and declared source references are
-persisted; no document text or coordinates. Source-catalog preparation
-and produced-input composition for reranking are still to be completed.
+persisted; no document text or coordinates. The existing PostgreSQL reader supplies exact saved source sections through
+`evidence.sources.prepare_rerank`. Its output is the same typed rerank input.
+The caller selects current-policy-only or explicitly historical/unassessed
+materials; withdrawn, future or missing sections are rejected. Current means
+policy freshness of the selected snapshot, not automatically latest revision.
+The Temporal owner attests the exact producer History before paid admission;
+externally authored inputs retain declared-only provenance. No direct owner RPC.
 
 The explicit `knowledge.embeddings.read` operation materializes a bounded
 coordinate set for pure mathematics; it never invokes Voyage.

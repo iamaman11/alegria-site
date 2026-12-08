@@ -13,7 +13,8 @@ use postgres_store::{
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
-        prepare_source_embeddings, query_expert_decisions, query_research_questions, read,
+        prepare_source_embeddings, prepare_source_rerank, query_expert_decisions,
+        query_research_questions, read,
         read_admissibility, read_candidate, read_dictionary, read_source_catalog,
         read_source_fragment_decision, read_source_policy, read_verified_knowledge,
         record_candidate_expert_decision, record_source_fragment_decision,
@@ -44,6 +45,7 @@ use truth_domain::source_fragment_decisions::{
     ReadSourceFragmentDecision, RecordSourceFragmentDecision,
 };
 use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
+use truth_domain::vector_rerank::PrepareSourceRerank;
 use truth_domain::vector_sources::PrepareSourceEmbeddings;
 use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 use uuid::Uuid;
@@ -112,6 +114,8 @@ knowledge_operations! {
         "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
     PrepareSourceEmbeddings: PrepareSourceEmbeddings, Reader,
         "pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)";
+    PrepareSourceRerank: PrepareSourceRerank, Reader,
+        "pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
         "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
     ReadPolicy: ReadSourcePolicy, Reader,
@@ -431,6 +435,12 @@ impl KnowledgeSchemaOwner {
             }
             Request::PrepareSourceEmbeddings(input) => {
                 let output = prepare_source_embeddings(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PrepareSourceRerank(input) => {
+                let output = prepare_source_rerank(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

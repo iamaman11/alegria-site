@@ -549,15 +549,15 @@ pub fn validate_rerank_request(
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidInput)?
         || request.input_schemas != contract.inputs
         || request.command_bytes != b"{}"
-        || !request.produced_input_ports.is_empty()
     {
         return Err(Failure::InvalidInput);
     }
-    let input = request
-        .external_inputs
-        .get(&PortId::from("input"))
-        .ok_or(Failure::InvalidInput)?;
-    decode_rerank_request(&input.payload, &request.scope.tenant_id)?;
+    let port = PortId::from("input");
+    if let Some(input) = request.external_inputs.get(&port) {
+        decode_rerank_request(&input.payload, &request.scope.tenant_id)?;
+    } else if !request.produced_input_ports.contains(&port) {
+        return Err(Failure::InvalidInput);
+    }
     operation_protocol::OwnerValidationResultV1::accepted(request)
         .map_err(|_| Failure::InvalidInput)
 }
@@ -591,6 +591,7 @@ pub fn decode_rerank_result(
 
 #[derive(Debug, Serialize)]
 pub struct RerankReceiptV1<'a> {
+    pub source_prepared: bool,
     pub dispatch_execution_key: &'a str,
     pub source_content_hash: &'a str,
     pub result_sha256: &'a str,

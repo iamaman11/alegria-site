@@ -45,6 +45,7 @@ use truth_domain::source_policy::{
     SourcePolicyReceiptV1,
 };
 use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
+use truth_domain::vector_rerank::{PrepareSourceRerankV1, RerankRequestV1};
 use truth_domain::vector_sources::PrepareSourceEmbeddingsV1;
 use truth_domain::verified_knowledge_read::{
     validity_contains, CurrentKnowledgeAssessmentV1, VerifiedKnowledgeEvidenceV1,
@@ -537,22 +538,56 @@ pub async fn prepare_source_embeddings(
         .iter()
         .flat_map(|document| document.sections.iter())
         .collect();
+    let reads = resolve_prepared_sections(&request.scope, references, states, run.tenant_id)?;
+    request.prepare(reads, run.tenant_id)
+}
+
+fn resolve_prepared_sections(
+    scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
+    references: Vec<&truth_domain::operations::FactSourceV1>,
+    states: Vec<CatalogReadState>,
+    tenant: &str,
+) -> Result<Vec<SourceCatalogReadResultV1>, Failure> {
     if states.len() != references.len() {
         return Err(Failure::ReceiptInvalid);
     }
-    let reads = references
+    references
         .into_iter()
         .zip(states)
         .map(|(reference, state)| {
             let read = SourceCatalogReadV1 {
-                scope: request.scope.clone(),
+                scope: scope.clone(),
                 selection: SourceCatalogSelectionV1::ExactSection {
                     reference: reference.clone(),
                 },
             };
-            resolve_catalog_read(&read, state, run.tenant_id)
+            resolve_catalog_read(&read, state, tenant)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+pub async fn prepare_source_rerank(
+    pool: &PgPool,
+    request: &PrepareSourceRerankV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<RerankRequestV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(states): Json<Vec<CatalogReadState>> =
+        sqlx::query_scalar("SELECT pipeline.prepare_source_rerank_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let reads = resolve_prepared_sections(
+        &request.scope,
+        request.sections.iter().collect(),
+        states,
+        run.tenant_id,
+    )?;
     request.prepare(reads, run.tenant_id)
 }
 
