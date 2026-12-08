@@ -7,12 +7,15 @@ use truth_domain::authored_source::{
     AuthoredSourceImportV1, AuthoredSourceReadResultV1, AuthoredSourceReadV1,
     AuthoredSourceReceiptV1,
 };
+use truth_domain::knowledge_candidate_store::{
+    KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReceiptV1,
+};
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
     EntityDictionaryCommitRequestV1, EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1,
     EntityDictionaryReadResultV1, EntityDictionaryV1,
 };
-use truth_domain::knowledge_model::KnowledgeSchemaV1;
+use truth_domain::knowledge_model::{EvidenceSectionV1, KnowledgeSchemaV1};
 use truth_domain::knowledge_schema_store::{
     KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
@@ -287,6 +290,105 @@ pub async fn read_source_policy(
         return Err(Failure::ReceiptInvalid);
     }
     Ok(SourcePolicyReadResultV1::Found { recorded })
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct CandidateWriteState {
+    schema: Option<KnowledgeSchemaV1>,
+    dictionary: Option<EntityDictionaryV1>,
+    authored: Option<AuthoredSourceImportV1>,
+    captured: Option<EvidenceSectionV1>,
+    captured_hash: Option<String>,
+    committed: bool,
+}
+
+impl CandidateWriteState {
+    fn section(
+        &self,
+        request: &KnowledgeCandidateCommitV1,
+        tenant: &str,
+    ) -> Result<Option<EvidenceSectionV1>, Failure> {
+        let identity = &request.claim.evidence.source;
+        match (&self.authored, &self.captured, &self.captured_hash) {
+            (Some(material), None, None) => {
+                if material.validate(tenant).is_err() || material.scope != request.claim.scope {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                let Ok(order) = identity.section_id.parse::<usize>() else {
+                    return Ok(None);
+                };
+                if order.to_string() != identity.section_id {
+                    return Ok(None);
+                }
+                Ok(material.section(order))
+            }
+            (None, Some(section), Some(hash)) => {
+                if section.scope != request.claim.scope
+                    || &section.source != identity
+                    || blake3::hash(section.text.as_bytes()).to_hex().as_str() != hash.as_str()
+                {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                Ok(Some(section.clone()))
+            }
+            (None, None, None) => Ok(None),
+            _ => Err(Failure::ReceiptInvalid),
+        }
+    }
+}
+
+pub async fn commit_candidate(
+    pool: &PgPool,
+    request: &KnowledgeCandidateCommitV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<KnowledgeCandidateCommitResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let query = |write: bool| {
+        sqlx::query_scalar::<_, Json<CandidateWriteState>>(
+            "SELECT pipeline.write_knowledge_candidate_v1($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(write)
+    };
+    let mut state = query(false).fetch_one(&mut *tx).await.map_err(db_error)?.0;
+    let section = state.section(request, run.tenant_id)?;
+    let assessment = match request.assess(
+        state.schema.as_ref(),
+        state.dictionary.as_ref(),
+        section.as_ref(),
+        run.tenant_id,
+    ) {
+        Ok(assessment) => assessment,
+        Err(finding) => {
+            if state.committed {
+                return Err(Failure::ReceiptInvalid);
+            }
+            tx.rollback().await.map_err(db_error)?;
+            return Ok(KnowledgeCandidateCommitResultV1::Rejected { finding });
+        }
+    };
+    if !state.committed {
+        let committed = query(true).fetch_one(&mut *tx).await.map_err(db_error)?.0;
+        state.committed = true;
+        if committed != state {
+            return Err(Failure::ReceiptInvalid);
+        }
+    }
+    let receipt = KnowledgeCandidateReceiptV1 {
+        candidate: request.clone(),
+        assessment,
+        dispatch_key: dispatch_key.into(),
+    };
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(KnowledgeCandidateCommitResultV1::Committed { receipt })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
