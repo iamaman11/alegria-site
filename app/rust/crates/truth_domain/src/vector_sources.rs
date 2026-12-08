@@ -8,12 +8,165 @@ use serde::{Deserialize, Serialize};
 
 use crate::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use crate::operations::FactSourceV1;
-use crate::source_catalog::{SourceCatalogReadV1, SourceCatalogSelectionV1};
+use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
+use crate::source_catalog::{
+    SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1, SourceFreshnessV1,
+};
+use crate::vector_embedding_contract::{
+    EmbeddingCorpusV1, EmbeddingDocumentV1, EmbeddingModelV1, EmbeddingProfileV1, EmbeddingTextV1,
+    MAX_EMBEDDING_ITEMS,
+};
 use crate::vector_embedding_contract::{
     EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingRequestV1, EmbeddingSetV1,
 };
 
 pub const MAX_SOURCE_HITS: u16 = 32;
+
+/// Ordered contiguous sections of one immutable source snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceEmbeddingDocumentV1 {
+    pub sections: Vec<FactSourceV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareSourceEmbeddingsV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub documents: Vec<SourceEmbeddingDocumentV1>,
+}
+
+impl PrepareSourceEmbeddingsV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if self.profile.mode != EmbeddingModeV1::Document
+            || self.documents.is_empty()
+            || self.documents.len() > MAX_EMBEDDING_ITEMS
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let mut snapshots = BTreeSet::new();
+        let mut sections = BTreeSet::new();
+        for document in &self.documents {
+            let first = document.sections.first().ok_or(Failure::InvalidInput)?;
+            if !snapshots.insert((&first.source_key, &first.snapshot_ref)) {
+                return Err(Failure::InvalidInput);
+            }
+            for section in &document.sections {
+                if !section.reference_valid()
+                    || section.source_key != first.source_key
+                    || section.snapshot_ref != first.snapshot_ref
+                    || !sections.insert(source_key(section))
+                    || sections.len() > MAX_EMBEDDING_ITEMS
+                {
+                    return Err(Failure::InvalidInput);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The PG owner supplies exact catalog reads in requested order. No
+    /// caller-authored text or arbitrary vector is used by this operation.
+    pub fn prepare(
+        &self,
+        reads: Vec<SourceCatalogReadResultV1>,
+        tenant: &str,
+    ) -> Result<EmbeddingRequestV1, KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        self.validate(tenant)?;
+        let mut reads = reads.into_iter();
+        let mut documents = Vec::new();
+        let mut item_order = 0usize;
+        for document in &self.documents {
+            let mut chunks = Vec::new();
+            for (order, reference) in document.sections.iter().enumerate() {
+                let Some(SourceCatalogReadResultV1::Found {
+                    source,
+                    section,
+                    section_content_hash,
+                    next_section,
+                }) = reads.next()
+                else {
+                    return Err(Failure::ReceiptInvalid);
+                };
+                if section.scope != self.scope
+                    || &section.source != reference
+                    || source.reference.source_key != reference.source_key
+                    || source.reference.snapshot_ref != reference.snapshot_ref
+                    || section_content_hash != blake3::hash(section.text.as_bytes()).to_hex().as_str()
+                    || matches!(
+                        source.assessment.freshness,
+                        SourceFreshnessV1::Withdrawn | SourceFreshnessV1::ObservationInFuture
+                    )
+                    || (self.profile.model == EmbeddingModelV1::VoyageContext4
+                        && document.sections.get(order + 1).is_some()
+                        && next_section.as_ref() != document.sections.get(order + 1))
+                {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                chunks.push(EmbeddingTextV1 {
+                    key: format!("section-{item_order}"),
+                    text: section.text,
+                    source: Some(section.source),
+                });
+                item_order += 1;
+            }
+            // Stable per source snapshot, independent of user labels or
+            // the order in which different documents are requested.
+            let reference = &document.sections[0];
+            let mut digest = blake3::Hasher::new();
+            for part in [&reference.source_key, &reference.snapshot_ref] {
+                digest.update(&(part.len() as u64).to_le_bytes());
+                digest.update(part.as_bytes());
+            }
+            let key = digest.finalize().to_hex().to_string();
+            documents.push(EmbeddingDocumentV1 { key, chunks });
+        }
+        if reads.next().is_some() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let corpus = if self.profile.model == EmbeddingModelV1::VoyageContext4 {
+            EmbeddingCorpusV1::Contextual { documents }
+        } else {
+            EmbeddingCorpusV1::Text {
+                items: documents.into_iter().flat_map(|doc| doc.chunks).collect(),
+            }
+        };
+        let request = EmbeddingRequestV1 {
+            scope: self.scope.clone(),
+            profile: self.profile,
+            corpus,
+        };
+        request
+            .identities(tenant)
+            .map_err(|_| Failure::ResultTooLarge)?;
+        Ok(request)
+    }
+}
+
+pub struct PrepareSourceEmbeddings;
+
+impl Operation for PrepareSourceEmbeddings {
+    type Input = PrepareSourceEmbeddingsV1;
+    type Output = EmbeddingRequestV1;
+    type Failure = KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "evidence.sources.prepare_embeddings",
+            "postgres_store",
+            &[("input", "evidence.source_embedding_preparation")],
+            ("output", "knowledge.embedding_request"),
+            Some("postgres.evidence.sources.prepare_embeddings"),
+        )
+    }
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +370,35 @@ mod tests {
         EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingDimensionV1, EmbeddingModelV1,
         EmbeddingProfileV1, EmbeddingTextV1,
     };
+
+    #[test]
+    fn preparation_rejects_duplicate_sources_and_foreign_scope() {
+        let reference = FactSourceV1 {
+            source_key: "authored:one".into(),
+            snapshot_ref: "revision-one".into(),
+            section_id: "0".into(),
+        };
+        let mut input = PrepareSourceEmbeddingsV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "tables".into(),
+            },
+            profile: EmbeddingProfileV1 {
+                model: EmbeddingModelV1::VoyageContext4,
+                dimension: EmbeddingDimensionV1::D256,
+                mode: EmbeddingModeV1::Document,
+            },
+            documents: vec![SourceEmbeddingDocumentV1 {
+                sections: vec![reference.clone()],
+            }],
+        };
+        assert!(input.validate("tenant").is_ok());
+        assert!(input.validate("foreign").is_err());
+        assert!(input.prepare(Vec::new(), "tenant").is_err());
+        input.documents[0].sections.push(reference);
+        assert!(input.validate("tenant").is_err());
+    }
 
     #[test]
     fn projection_pins_saved_section_scope_and_text() {

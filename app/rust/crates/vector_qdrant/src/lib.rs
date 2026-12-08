@@ -361,11 +361,14 @@ pub async fn verify_dense_embedding_points(
     collection: &str,
     expected: &[DenseEmbeddingPoint],
 ) -> Result<bool> {
-    use qdrant_client::qdrant::vector::Vector;
+    use qdrant_client::qdrant::vector_output::Vector;
     if expected.is_empty() {
         return Ok(false);
     }
-    let ids = expected.iter().map(|point| point.point_id.clone().into()).collect();
+    let ids = expected
+        .iter()
+        .map(|point| point.point_id.clone().into())
+        .collect();
     let response = client
         .get_points(
             GetPointsBuilder::new(collection, ids)

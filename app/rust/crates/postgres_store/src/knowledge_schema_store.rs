@@ -50,6 +50,8 @@ use truth_domain::verified_knowledge_read::{
     VerifiedKnowledgeSearchHitV1, VerifiedKnowledgeSearchPageV1, VerifiedKnowledgeSearchV1,
     VerifiedKnowledgeSelectionV1, VerifiedKnowledgeUseV1,
 };
+use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
+use truth_domain::vector_sources::PrepareSourceEmbeddingsV1;
 use uuid::Uuid;
 
 pub struct KnowledgeSchemaRun<'a> {
@@ -440,6 +442,14 @@ pub async fn read_source_catalog(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
+    resolve_catalog_read(request, state, run.tenant_id)
+}
+
+fn resolve_catalog_read(
+    request: &SourceCatalogReadV1,
+    state: CatalogReadState,
+    tenant: &str,
+) -> Result<SourceCatalogReadResultV1, Failure> {
     match &request.selection {
         SourceCatalogSelectionV1::ListObservations { .. } => {
             if state.material.is_some() || !state.rows.is_empty() {
@@ -455,7 +465,7 @@ pub async fn read_source_catalog(
                 .rows
                 .iter()
                 .map(|row| {
-                    row.summary(&request.scope, run.tenant_id, state.assessed_at_utc_seconds)
+                    row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             request.page(summaries)
@@ -472,7 +482,7 @@ pub async fn read_source_catalog(
             }
             let row = &state.rows[0];
             let source =
-                row.summary(&request.scope, run.tenant_id, state.assessed_at_utc_seconds)?;
+                row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
             if source.reference.source_key != reference.source_key
                 || source.reference.snapshot_ref != reference.snapshot_ref
             {
@@ -492,7 +502,7 @@ pub async fn read_source_catalog(
                 material.captured.as_ref(),
                 material.captured_hash.as_deref(),
                 material.observed_at_utc_seconds,
-                run.tenant_id,
+                tenant,
             )?;
             Ok(match section {
                 Some(section) => SourceCatalogReadResultV1::Found {
@@ -507,6 +517,46 @@ pub async fn read_source_catalog(
             })
         }
     }
+}
+
+pub async fn prepare_source_embeddings(
+    pool: &PgPool,
+    request: &PrepareSourceEmbeddingsV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<EmbeddingRequestV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(states): Json<Vec<CatalogReadState>> =
+        sqlx::query_scalar("SELECT pipeline.prepare_source_embeddings_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let references: Vec<_> = request
+        .documents
+        .iter()
+        .flat_map(|document| document.sections.iter())
+        .collect();
+    if states.len() != references.len() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let reads = references
+        .into_iter()
+        .zip(states)
+        .map(|(reference, state)| {
+            let read = SourceCatalogReadV1 {
+                scope: request.scope.clone(),
+                selection: SourceCatalogSelectionV1::ExactSection {
+                    reference: reference.clone(),
+                },
+            };
+            resolve_catalog_read(&read, state, run.tenant_id)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    request.prepare(reads, run.tenant_id)
 }
 
 pub async fn commit_source_policy(
