@@ -1149,6 +1149,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let input_a=serde_json::to_vec(&request_a).unwrap();
         let input_b=serde_json::to_vec(&request_b).unwrap();
         let input_c=serde_json::to_vec(&request_c).unwrap();
+        let mut partial=request_a.clone();
+        let EmbeddingCorpusV1::Text {items}=&mut partial.corpus else {unreachable!()};
+        items[0].key="renamed".into();
+        items.push(EmbeddingTextV1 {key:"new".into(),text:"new material".into(),source:None});
+        let input_partial=serde_json::to_vec(&partial).unwrap();
+        let mut incompatible=request_a.clone();
+        incompatible.profile.dimension=EmbeddingDimensionV1::D512;
+        let input_incompatible=serde_json::to_vec(&incompatible).unwrap();
         let mut vector=vec![0.0;256];vector[0]=1.0;
         let result=EmbeddingSetV1 {
             scope:request_a.scope.clone(),profile:request_a.profile,
@@ -1162,6 +1170,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("unavailable",&input_a,false,"transport_unavailable"),
             ("first",&input_a,true,"started"),
             ("reuse",&input_a,false,"reused"),
+            ("partial_lookup",&input_partial,false,"transport_unavailable"),
+            ("incompatible_profile",&input_incompatible,false,"transport_unavailable"),
             ("uncertain",&input_b,true,"started"),
             ("uncertain_again",&input_b,true,"prior_unconfirmed"),
             ("other",&input_c,false,"transport_unavailable"),
@@ -1191,8 +1201,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(bytes.clone()).bind(sqlx::types::Json(identities.clone()));
             assert!(lookup(bad).fetch_all(&vector_owner_pg).await.is_err());
             let found=lookup(input).fetch_all(&vector_owner_pg).await.unwrap();
-            assert_eq!(found.len(),usize::from(case=="reuse"),"{case}");
-            if case=="reuse" {
+            let expects_match=matches!(case,"reuse"|"partial_lookup");
+            assert_eq!(found.len(),if expects_match {1} else {0},"{case}");
+            if expects_match {
                 assert_eq!(found[0]["origin"].as_str(),origin.as_deref());
                 assert_eq!(found[0]["result_sha256"].as_str(),Some(result_hash.as_str()));
             }
@@ -1212,13 +1223,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let manifest=EmbeddingReferenceV1::from_result(
                         input,&result,&dispatch,tenant).unwrap();
                     let manifest_bytes=serde_json::to_vec(&manifest).unwrap();
-                    let confirm=|cost:i64| sqlx::query_scalar::<_,String>(
+                    let confirm=|cost:i64,bytes:Vec<u8>| sqlx::query_scalar::<_,String>(
                         "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
                         .bind(run).bind(instance).bind(nonce).bind(&dispatch)
-                        .bind(&result_hash).bind(10_i64).bind(cost).bind(&manifest_bytes);
-                    assert!(confirm(11).fetch_one(&vector_owner_pg).await.is_err());
-                    let hash=confirm(10).fetch_one(&vector_owner_pg).await.unwrap();
-                    assert_eq!(confirm(10).fetch_one(&vector_owner_pg).await.unwrap(),hash);
+                        .bind(&result_hash).bind(10_i64).bind(cost).bind(bytes);
+                    assert!(confirm(11,manifest_bytes.clone()).fetch_one(&vector_owner_pg).await.is_err());
+                    let mut with_vector=serde_json::to_value(&manifest).unwrap();
+                    with_vector["items"][0]["vector"]=serde_json::json!([1.0,0.0]);
+                    assert!(confirm(10,serde_json::to_vec(&with_vector).unwrap())
+                        .fetch_one(&vector_owner_pg).await.is_err());
+                    let hash=confirm(10,manifest_bytes.clone()).fetch_one(&vector_owner_pg).await.unwrap();
+                    assert_eq!(confirm(10,manifest_bytes).fetch_one(&vector_owner_pg).await.unwrap(),hash);
                     let confirmed=begin().fetch_one(&vector_owner_pg).await.unwrap();
                     assert_eq!(confirmed.0,"confirmed");
                     assert_eq!(confirmed.2.as_ref(),Some(&dispatch));
