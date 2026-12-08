@@ -34,7 +34,8 @@ use crate::vector_embedding_contract::{
 };
 use crate::vector_similarity::SimilarityPolicyV1;
 use crate::vector_sources::{
-    SearchSourceVectors, SourceVectorMatchesV1, SourceVectorSearchPolicyV1,
+    IndexSourceVectors, SearchSourceVectors, SourceVectorIndexReceiptV1, SourceVectorMatchesV1,
+    SourceVectorSearchPolicyV1,
 };
 use crate::verified_support_contract::KnowledgeFailureV1;
 
@@ -279,6 +280,68 @@ pub fn validate_embedding_request(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
+pub fn source_vector_index_owner_schema(
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = IndexSourceVectors::contract();
+    let request = PortId::from("request");
+    let embeddings = PortId::from("embeddings");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                request.clone(),
+                descriptor::<EmbeddingRequestV1>(&contract.inputs[&request], false)?,
+            ),
+            (
+                embeddings.clone(),
+                descriptor::<EmbeddingSetV1>(&contract.inputs[&embeddings], false)?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<SourceVectorIndexReceiptV1>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<EmbeddingFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.embedding_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn validate_source_index_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    let contract = IndexSourceVectors::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.external_inputs.is_empty()
+        || request.produced_input_ports != contract.inputs.keys().cloned().collect()
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidCorpus)
+}
+
+pub fn encode_source_index_receipt(
+    receipt: &SourceVectorIndexReceiptV1,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    serde_json::to_vec(receipt).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)
+}
+
 pub fn source_vector_search_owner_schema(
 ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     let contract = SearchSourceVectors::contract();
@@ -438,6 +501,7 @@ pub fn encode_vector_search_catalog(
     route: &operation_protocol::PinnedOwnerRouteV1,
     embedding_route: &operation_protocol::PinnedOwnerRouteV1,
     source_search_route: &operation_protocol::PinnedOwnerRouteV1,
+    source_index_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
@@ -446,6 +510,8 @@ pub fn encode_vector_search_catalog(
     let embedding_schema = embedding_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let source_schema =
         source_vector_search_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let index_schema =
+        source_vector_index_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -464,6 +530,12 @@ pub fn encode_vector_search_catalog(
             "route": source_search_route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": source_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": IndexSourceVectors::contract(),
+            "route": source_index_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": index_schema,
             "native_effect_admission": "local_policy_v1",
         }],
     }))

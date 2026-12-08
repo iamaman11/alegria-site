@@ -35,6 +35,7 @@ use url::Url;
 use uuid::Uuid;
 
 mod embeddings;
+mod source_index;
 mod source_search;
 
 const QUEUE: &str = "alegria-knowledge-vector-owner-v1";
@@ -525,6 +526,8 @@ impl VectorActivities {
             self.execute_embedding(&ctx, &invocation).await
         } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
             self.execute_source_search(&ctx, &invocation).await
+        } else if source_index::is_source_index(&invocation.checked_dispatch.operation) {
+            self.execute_source_index(&ctx, &invocation).await
         } else {
             self.execute(&ctx, &invocation).await
         }
@@ -557,6 +560,13 @@ impl AlegriaOwnerValidateV1Workflow {
                 .map_err(|error| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
                         std::io::Error::other(format!("knowledge.source_vectors.invalid: {error}")),
+                    ))
+                })
+        } else if source_index::is_source_index(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_index_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_vectors.index: {error}")),
                     ))
                 })
         } else {
@@ -637,6 +647,21 @@ async fn run_worker() -> Result<()> {
     bundle.verify_caller_schema(
         &source_search.reference,
         &truth_domain::operation_owner_schema_json::source_vector_search_owner_schema()?,
+    )?;
+    let source_index = source_index::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&source_index.reference) == Some(&source_index)
+            && bundle
+                .routes
+                .trusted_snapshot_for([&source_index.reference])?
+                == vec![route_for(&build, source_index.clone())?]
+            && bundle.native_start_mode(&source_index.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source vector index route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &source_index.reference,
+        &truth_domain::operation_owner_schema_json::source_vector_index_owner_schema()?,
     )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
@@ -732,6 +757,7 @@ async fn main() -> Result<()> {
                     &route(&build)?,
                     &route_for(&build, embeddings::contract())?,
                     &route_for(&build, source_search::contract())?,
+                    &route_for(&build, source_index::contract())?,
                 )?
             );
             return Ok(());

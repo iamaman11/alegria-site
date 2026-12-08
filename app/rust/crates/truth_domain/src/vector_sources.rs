@@ -264,6 +264,60 @@ pub struct SourceVectorIndexReceiptV1 {
     pub point_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceVectorIndexV1 {
+    pub request: EmbeddingRequestV1,
+    pub embeddings: EmbeddingSetV1,
+}
+
+impl SourceVectorIndexV1 {
+    /// Use only after authenticating the prepared request's producer History.
+    pub fn sections(&self, tenant: &str) -> Result<Vec<EvidenceSectionV1>, EmbeddingFailureV1> {
+        let items: Vec<_> = match &self.request.corpus {
+            EmbeddingCorpusV1::Text { items } => items.iter().collect(),
+            EmbeddingCorpusV1::Contextual { documents } => {
+                documents.iter().flat_map(|doc| doc.chunks.iter()).collect()
+            }
+        };
+        let sections = items
+            .into_iter()
+            .map(|item| {
+                Ok(EvidenceSectionV1 {
+                    scope: self.request.scope.clone(),
+                    source: item.source.clone().ok_or(EmbeddingFailureV1::InvalidCorpus)?,
+                    text: item.text.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, EmbeddingFailureV1>>()?;
+        verify_source_projection(&self.request, &self.embeddings, &sections, tenant)?;
+        Ok(sections)
+    }
+}
+
+pub struct IndexSourceVectors;
+
+impl Operation for IndexSourceVectors {
+    type Input = SourceVectorIndexV1;
+    type Output = SourceVectorIndexReceiptV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.source_vectors.index",
+            "knowledge_vector",
+            &[
+                ("request", "knowledge.embedding_request"),
+                ("embeddings", "knowledge.embedding_set"),
+            ],
+            ("output", "knowledge.source_vector_index_receipt"),
+            Some("qdrant.knowledge.source_vectors.index"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
 /// The original request, actual embedded result and exact saved sections must
 /// agree. A runtime must also attest their respective owner histories before
 /// calling the index adapter; matching supplied bytes alone is not authority.
