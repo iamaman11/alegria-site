@@ -86,6 +86,13 @@ ordered document identity across its chunks. Do not mix document revisions or
 query incompatible vector spaces. A source hit is a candidate, not verified
 truth. Reuse the saved source catalog for exact material and dates.
 
+The provider-free peer-analysis core compares cosine similarity within one
+validated embedding profile, returns exact item identities and qualifying
+pairs, and groups by deterministic complete-link membership. It includes
+singletons and does not infer duplication or Truth. V1 uses the existing
+embedding batch bound; larger corpus analysis and native owner routing still
+require implementation and acceptance.
+
 These are acceptance requirements, not evidence that the operations or live
 provider calls have already been accepted.
 

@@ -34,6 +34,7 @@ pub mod truth_candidates;
 pub mod truth_governance;
 pub mod vector_candidates_contract;
 pub mod vector_embedding_contract;
+pub mod vector_similarity;
 pub mod verified_commit_contract;
 pub mod verified_knowledge_read;
 pub mod verified_support_contract;
