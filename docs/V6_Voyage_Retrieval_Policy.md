@@ -47,7 +47,7 @@ Retrieval may widen analysis. It may not redefine truth authority.
 
 ## 3. Canonical Model Policy
 
-### 3.1 Active defaults
+### 3.1 Historical runtime defaults awaiting replacement
 
 - general embeddings: `voyage-4-large`
 - contextualized chunk embeddings: `voyage-context-3`
@@ -55,21 +55,45 @@ Retrieval may widen analysis. It may not redefine truth authority.
 
 Historical defaults such as `voyage-3-large` and `voyage-multilingual-2` are not current target policy.
 
-### 3.2 Stage 3 target profiles (checked 08 December 2026)
+### 3.2 Stage 3 target profiles (checked 09 December 2026)
 
 The provider's [model lifecycle](https://docs.voyageai.com/docs/choose-a-model)
 lists the following active models: `voyage-4-large`, `voyage-4`,
-`voyage-4-lite`, `voyage-context-4`, `voyage-multimodal-3.5`,
+`voyage-4-lite`, `voyage-code-4`, `voyage-context-4`, `voyage-multimodal-3.5`,
 `rerank-3` and `rerank-3-lite`. The current runtime defaults above
 remain descriptive until the corresponding owner, tariff and collection
 migration are accepted. In particular, never query an existing contextual
 index with a different embedding model solely because its dimension matches.
 
-Stage 3 starts with the existing single-send, metered Voyage transport:
+The native Stage 3 target server is Qdrant 1.20.3, with Rust SDK 1.20.0.
+Use `voyage-4-large`, `voyage-context-4` and `rerank-3` as explicit quality
+profiles; `voyage-4` and lite profiles are available for deliberate selection,
+never automatic fallback. `voyage-code-4` is a distinct code retrieval profile.
+General 4-series embeddings are provider-compatible at equal dimensions;
+explicit typed query/document profile selection must preserve model identity.
+Do not infer compatibility of code, contextual and multimodal vector spaces.
+
+Stage 3 uses the existing single-send, metered Voyage transport:
 text batches and contextual documents use exact response indexes, dimensions,
 model identity and provider usage. The contextual request disables provider
-auto-chunking for already identified fragments. These transport methods are
-not yet public Site Architect operations and do not grant paid-call authority.
+auto-chunking for already identified fragments. The native embedding owner is implemented and its physical SQL/Qdrant
+fixtures passed CI #1717. Live provider and independent mixed Temporal
+acceptance remain pending; transport alone never grants paid-call authority.
+Independent rerank is implemented at the subject-contract/adapter level only.
+
+### 3.3 Full native retrieval capabilities
+
+Use Qdrant Query API, payload indexes, scoped filters, grouping, dense and
+BM25/full-text or sparse search, hybrid rank fusion and example-based discovery
+for actual search tasks. Use exact source readback and freshness checks before
+returning evidence. Preserve full-precision canonical vectors; evaluate native
+quantization/rescoring, dimensions, latency, memory and recall on the same
+labeled corpus. Named vectors and multivectors require a justified real
+representation. Support multilingual/code retrieval, contextual passages,
+text/image/video multimodal retrieval, duplicate/cannibalization analysis and
+clustering. Large corpora use bounded typed composition and supported batch
+inference, not an arbitrary global record ceiling or hidden truncation.
+Acceptance follows #150 (2026-12-09 clarification), not a new workflow.
 
 ### User-facing acceptance of Stage 3
 
