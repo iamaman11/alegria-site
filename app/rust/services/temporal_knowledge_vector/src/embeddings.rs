@@ -308,7 +308,9 @@ impl VectorActivities {
                 let result = read_embedding_reference(&qdrant, &reference, tenant)
                     .await
                     .map_err(|_| terminal("knowledge.embeddings.stored_result_unavailable"))?;
-                result.validate_for(&request, tenant).map_err(|_| unknown())?;
+                result
+                    .validate_for(&request, tenant)
+                    .map_err(|_| unknown())?;
                 if reference.origin != address
                     || reference.request_sha256 != embedding_result_sha256(source)
                     || reference.result_sha256 != hash
