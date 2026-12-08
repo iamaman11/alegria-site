@@ -7,7 +7,7 @@ use temporal_owner_history::RequiredProducer;
 use truth_domain::operation_owner_schema_json::{
     decode_embedding_request, decode_embedding_set, encode_source_index_receipt,
 };
-use truth_domain::vector_embedding_contract::ComputeEmbeddings;
+use truth_domain::vector_embedding_contract::{embedding_result_sha256, ComputeEmbeddings};
 use truth_domain::vector_sources::{
     IndexSourceVectors, PrepareSourceEmbeddings, SourceVectorIndexV1,
 };
@@ -113,8 +113,8 @@ impl VectorActivities {
             .bind(proof.parent_start_bytes())
             .bind(checked.instance.as_str())
             .bind(&context)
-            .bind(&request.artifact.payload)
-            .bind(&embeddings.artifact.payload)
+            .bind(embedding_result_sha256(&request.artifact.payload))
+            .bind(embedding_result_sha256(&embeddings.artifact.payload))
             .execute(&self.pool)
             .await
             .map_err(read_error)?;

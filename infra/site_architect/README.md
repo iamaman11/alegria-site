@@ -149,6 +149,55 @@ from the distinct login for Produced. Domain scope, revision and source
 checks remain unchanged. Actual compatible product edges still require
 native History acceptance under #150.
 
+## Technology authority and interaction boundaries
+
+This is the deployment interpretation of the accepted #150 plan, not a second
+architecture or execution plan. The GitHub main source and trusted owner
+catalog define code, contracts and releases. An installed runtime holds
+business data, not source-code authority.
+
+| Technology | Owns | Must not own |
+|---|---|---|
+| PostgreSQL business database / CMS | Original sources, factual evidence, decisions, immutable revisions, site state, policy, usage and effect receipts | Vector coordinates, graph projections, provider execution, orchestration |
+| Voyage AI | Embedding and rerank computation under a metered owner | Durable project state, source truth, publishing or independent workflows |
+| Qdrant | Exact paid vector artifacts and scoped semantic indexes | Original source bodies, verified knowledge decisions, CMS revisions or financial authority |
+| Neo4j / GDS | Derived scoped graph, graph traversal and analytical results | Authoritative knowledge/CMS changes or replacement for PostgreSQL |
+| Temporal | Typed independent operation execution, compatible DAG edges, History, replay and failure evidence | Business truth, direct provider calls in the generic workflow, a second CMS or permanent vector query store |
+| Rust owners | Typed subject contracts, deterministic algorithms and the authorized effects of their resources | Hidden cross-owner RPC, untyped arbitrary SQL/Cypher or implicit workflow chains |
+| ChatGPT / native MCP | Discovery, typed inputs, research, expert decisions and composition | Bypassing the owner or editing storage directly |
+| Astro | Reproducible site build from an exact approved CMS snapshot | Durable CMS or runtime orchestration |
+| Cloudflare | Public static delivery, DNS/TLS/CDN/security; separate authenticated MCP transport | Private authoritative CMS storage or unapproved public deployment |
+
+Use the same Temporal execution path for one node and compatible DAGs.
+The vector owner's restricted SQL calls are technical metering/admission, not
+a PostgreSQL subject-owner call. Source preparation reads the authoritative
+version in PostgreSQL; subsequent vector operations consume typed artifacts.
+Index authorization uses input/result digests, not copies of vector arrays.
+Qdrant returns references to exact source revisions; source reads and factual
+decisions belong to the PostgreSQL/Truth owners. Neo4j receives checked scoped
+projections and returns graph observations, not verified claims. Publishing
+consumes exact CMS/revision artifacts and commits published state only after
+independent public readback. The public static site must not need the CMS.
+
+Bounded inline DTOs currently include vector arrays in Temporal History for
+replay and pure computation. The Temporal service's persistence database is
+not the business vector store. Before large-scale clustering/multimodal work,
+review artifact sizes and prefer typed immutable Qdrant references for large
+results; do not make a new storage service. The exact paid Dot representation
+and normalized source-search projection currently coexist in Qdrant. Their
+different identity/metric requirements are explicit; consolidate only if
+readback, independent execution and source lineage remain exact.
+
+Current code audit: the native PG owner has an explicit forbidden provider
+dependency fence; the default generic orchestrator does not link site domain
+or provider crates. Its optional native-policy binary is a Start client, not a
+second worker. The existing mixed legacy `temporal_worker` and
+`projection_delivery` / `outbox_worker` still exist in the source tree.
+They are not the target native release execution path and must not be used
+to add new cross-owner composition. The remaining graph/publishing cutovers
+are stages 4 and 8 of #150; their existence in source is not proof of readiness
+or permission to retain a second production renderer.
+
 ## Stage 3 vector owner (development acceptance)
 
 The existing Knowledge Vector owner receives the prepared
@@ -171,7 +220,7 @@ present legacy candidate-search functions:
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)`
 - `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint)`
 - `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text)`
-- `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea,bytea)`
+- `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,text,text)`
 
 The existing History evidence login must remain distinct from that vector
 effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the

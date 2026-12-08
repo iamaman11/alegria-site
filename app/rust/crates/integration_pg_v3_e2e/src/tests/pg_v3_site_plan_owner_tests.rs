@@ -546,7 +546,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean),
              pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint),
              pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text),
-             pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea,bytea) TO {vector_owner};"
+             pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,text,text) TO {vector_owner};"
     ))).execute(&pg.pool).await.unwrap();
     // Prove the two grouped logins retain exact, mutually exclusive
     // function capabilities. Neither gets direct table access.

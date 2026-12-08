@@ -5,7 +5,7 @@ SET LOCAL lock_timeout='5s';
 
 CREATE FUNCTION pipeline.authorize_source_vector_index_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_context TEXT,
-    p_request BYTEA,p_embeddings BYTEA)
+    p_request_sha TEXT,p_embeddings_sha TEXT)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_parent JSONB;v_node JSONB;v_compute JSONB;v_prepare JSONB;
@@ -15,8 +15,8 @@ BEGIN
     IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
        OR p_run IS NULL OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
        OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
-       OR coalesce(octet_length(p_request),0) NOT BETWEEN 1 AND 524288
-       OR coalesce(octet_length(p_embeddings),0) NOT BETWEEN 1 AND 524288
+       OR coalesce(p_request_sha,'') !~ '^[0-9a-f]{64}$'
+       OR coalesce(p_embeddings_sha,'') !~ '^[0-9a-f]{64}$'
     THEN RAISE EXCEPTION 'Source index identity denied' USING ERRCODE='AV001'; END IF;
     v_parent:=convert_from(p_parent,'UTF8')::jsonb;
     IF v_parent->>'schema_revision' IS DISTINCT FROM '6'
@@ -50,8 +50,7 @@ BEGIN
            WHERE a.run_id=p_run AND a.instance=v_compute_id AND a.tenant_id=v_tenant
              AND a.context_key=p_context AND a.parent_run=p_parent_run
              AND a.parent_sha=encode(public.digest(p_parent,'sha256'),'hex')
-             AND a.input_sha=encode(public.digest(p_request,'sha256'),'hex')
-             AND a.result_sha=encode(public.digest(p_embeddings,'sha256'),'hex')
+             AND a.input_sha=p_request_sha AND a.result_sha=p_embeddings_sha
              AND a.confirmed_at IS NOT NULL)
     THEN RAISE EXCEPTION 'Source index exact paid receipt denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_policy_start_v1(
@@ -59,5 +58,5 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_source_vector_index_v1(
-    UUID,TEXT,BYTEA,TEXT,TEXT,BYTEA,BYTEA) FROM PUBLIC;
+    UUID,TEXT,BYTEA,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
 COMMIT;
