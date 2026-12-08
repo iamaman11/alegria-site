@@ -106,6 +106,7 @@ mod tests {
             value: vec![VoyageRerankEntry {
                 index,
                 relevance_score: 0.8,
+                document: None,
             }],
         };
         let result = assemble(&request, "tenant", &budget, response(7, 0)).unwrap();
