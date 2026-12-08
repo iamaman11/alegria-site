@@ -329,35 +329,61 @@ impl CandidateWriteState {
         request: &KnowledgeCandidateCommitV1,
         tenant: &str,
     ) -> Result<Option<EvidenceSectionV1>, Failure> {
-        let identity = &request.claim.evidence.source;
-        match (&self.authored, &self.captured, &self.captured_hash) {
-            (Some(material), None, None) => {
-                if material.validate(tenant).is_err()
-                    || material.scope != request.claim.scope
-                    || self.observed_at_utc_seconds != Some(material.observed_at_utc_seconds)
-                {
-                    return Err(Failure::ReceiptInvalid);
-                }
-                let Ok(order) = identity.section_id.parse::<usize>() else {
-                    return Ok(None);
-                };
-                if order.to_string() != identity.section_id {
-                    return Ok(None);
-                }
-                Ok(material.section(order))
+        resolve_section(
+            &request.claim.scope,
+            &request.claim.evidence.source,
+            self.authored.as_ref(),
+            self.captured.as_ref(),
+            self.captured_hash.as_deref(),
+            self.observed_at_utc_seconds,
+            tenant,
+        )
+    }
+}
+
+fn resolve_section(
+    scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
+    identity: &truth_domain::operations::FactSourceV1,
+    authored: Option<&AuthoredSourceImportV1>,
+    captured: Option<&EvidenceSectionV1>,
+    captured_hash: Option<&str>,
+    observed_at: Option<u64>,
+    tenant: &str,
+) -> Result<Option<EvidenceSectionV1>, Failure> {
+    match (authored, captured, captured_hash) {
+        (Some(material), None, None) => {
+            if material.validate(tenant).is_err()
+                || &material.scope != scope
+                || observed_at != Some(material.observed_at_utc_seconds)
+            {
+                return Err(Failure::ReceiptInvalid);
             }
-            (None, Some(section), Some(hash)) => {
-                if section.scope != request.claim.scope
-                    || &section.source != identity
-                    || blake3::hash(section.text.as_bytes()).to_hex().as_str() != hash.as_str()
-                {
-                    return Err(Failure::ReceiptInvalid);
-                }
-                Ok(Some(section.clone()))
+            let Ok(order) = identity.section_id.parse::<usize>() else {
+                return Ok(None);
+            };
+            if order.to_string() != identity.section_id {
+                return Ok(None);
             }
-            (None, None, None) => Ok(None),
-            _ => Err(Failure::ReceiptInvalid),
+            let section = material.section(order);
+            if section
+                .as_ref()
+                .is_some_and(|section| &section.source != identity)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            Ok(section)
         }
+        (None, Some(section), Some(hash)) => {
+            if &section.scope != scope
+                || &section.source != identity
+                || blake3::hash(section.text.as_bytes()).to_hex().as_str() != hash
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            Ok(Some(section.clone()))
+        }
+        (None, None, None) => Ok(None),
+        _ => Err(Failure::ReceiptInvalid),
     }
 }
 

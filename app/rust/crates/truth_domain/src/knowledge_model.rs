@@ -536,6 +536,17 @@ fn source_identity_valid(source: &FactSourceV1) -> bool {
         })
 }
 
+/// Exact byte evidence validation shared by claims and independent fragment
+/// judgments. It does not establish semantic truth or source authority.
+pub fn evidence_matches_section(evidence: &ClaimEvidenceV1, section: &EvidenceSectionV1) -> bool {
+    source_identity_valid(&evidence.source)
+        && evidence.source == section.source
+        && text_valid(&section.text, MAX_EVIDENCE_BYTES)
+        && text_valid(&evidence.quote, MAX_TEXT_BYTES)
+        && section.text.get(evidence.byte_start..evidence.byte_end) == Some(evidence.quote.as_str())
+        && blake3::hash(section.text.as_bytes()).to_hex().as_str() == evidence.section_content_hash
+}
+
 pub fn assess_claim(
     schema: &KnowledgeSchemaV1,
     claim: &KnowledgeClaimV1,
@@ -582,12 +593,7 @@ pub fn assess_claim(
     if !source_identity_valid(&evidence.source) || !source_identity_valid(&section.source) {
         issues.push(Issue::InvalidSourceIdentity);
     }
-    if evidence.source != section.source
-        || !text_valid(&section.text, MAX_EVIDENCE_BYTES)
-        || !text_valid(&evidence.quote, MAX_TEXT_BYTES)
-        || section.text.get(evidence.byte_start..evidence.byte_end) != Some(evidence.quote.as_str())
-        || blake3::hash(section.text.as_bytes()).to_hex().as_str() != evidence.section_content_hash
-    {
+    if !evidence_matches_section(evidence, section) {
         issues.push(Issue::EvidenceMismatch);
     }
     let status = if issues

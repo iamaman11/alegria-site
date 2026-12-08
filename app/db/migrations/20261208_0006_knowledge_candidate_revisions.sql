@@ -52,24 +52,14 @@ CREATE TRIGGER knowledge_candidate_receipt_immutable BEFORE UPDATE OR DELETE
 CREATE TRIGGER knowledge_candidate_receipt_no_truncate BEFORE TRUNCATE
     ON pipeline.knowledge_candidate_receipts_v1 FOR EACH STATEMENT EXECUTE FUNCTION kb.guard_knowledge_candidate_immutable_v1();
 
--- Shared internal resolver. It runs with the invoking SECURITY DEFINER
--- owner's rights, never as a public or separately granted operation.
-CREATE FUNCTION pipeline.resolve_knowledge_candidate_basis_v1(
-    v_context TEXT,v_tenant TEXT,v_req JSONB)
+-- Shared source resolution, independent of any claim or schema.
+CREATE FUNCTION pipeline.resolve_knowledge_source_section_v1(
+    v_context TEXT,v_tenant TEXT,v_scope JSONB,v_identity JSONB)
 RETURNS JSONB LANGUAGE plpgsql STABLE STRICT SET search_path=pg_catalog AS $$
-DECLARE v_claim JSONB:=v_req->'claim';v_schema_key TEXT:=v_claim->>'schema_key';
-    v_schema_revision BIGINT:=(v_claim->>'schema_revision')::bigint;
-    v_dict_revision BIGINT:=(v_req->>'dictionary_revision')::bigint;
-    v_source TEXT:=v_claim#>>'{evidence,source,source_key}';
-    v_snapshot TEXT:=v_claim#>>'{evidence,source,snapshot_ref}';
-    v_section TEXT:=v_claim#>>'{evidence,source,section_id}';
-    v_schema JSONB;v_dictionary JSONB;v_authored JSONB;v_captured JSONB;v_captured_hash TEXT;
-    v_observed BIGINT;
+DECLARE v_source TEXT:=v_identity->>'source_key';v_snapshot TEXT:=v_identity->>'snapshot_ref';
+    v_section TEXT:=v_identity->>'section_id';v_authored JSONB;v_captured JSONB;
+    v_captured_hash TEXT;v_observed BIGINT;
 BEGIN
-    SELECT schema_doc INTO v_schema FROM kb.knowledge_schema_revisions_v1
-        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_schema_revision;
-    SELECT dictionary INTO v_dictionary FROM kb.knowledge_entity_dictionary_revisions_v1
-        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_dict_revision;
     IF v_source LIKE 'authored:%' THEN
         SELECT material INTO v_authored FROM kb.authored_source_snapshots_v1
             WHERE context_key=v_context AND source_key=substring(v_source FROM 10) AND snapshot_key=v_snapshot;
@@ -77,7 +67,7 @@ BEGIN
         IF v_section::numeric<=9223372036854775807 THEN
             -- Existing exact capture registration plus immutable raw section.
             -- Redirected identity needs a separate generic read path first.
-            SELECT jsonb_build_object('scope',v_claim->'scope','source',
+            SELECT jsonb_build_object('scope',v_scope,'source',
                 jsonb_build_object('source_key',p.url,'snapshot_ref',format('pg-page:%s:%s',p.id,p.content_hash),
                     'section_id',s.id::text),'text',s.content_md),s.content_hash,
                 floor(extract(epoch FROM p.snapshot_at))::bigint
@@ -95,9 +85,29 @@ BEGIN
     IF v_authored IS NOT NULL THEN
         v_observed:=(v_authored->>'observed_at_utc_seconds')::bigint;
     END IF;
-    RETURN jsonb_build_object('schema',v_schema,'dictionary',v_dictionary,
-        'authored',v_authored,'captured',v_captured,'captured_hash',v_captured_hash,
-        'observed_at_utc_seconds',v_observed,'committed',false);
+    RETURN jsonb_build_object('authored',v_authored,'captured',v_captured,
+        'captured_hash',v_captured_hash,'observed_at_utc_seconds',v_observed);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.resolve_knowledge_source_section_v1(TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
+
+-- Shared internal resolver. It runs with the invoking SECURITY DEFINER
+-- owner's rights, never as a public or separately granted operation.
+CREATE FUNCTION pipeline.resolve_knowledge_candidate_basis_v1(
+    v_context TEXT,v_tenant TEXT,v_req JSONB)
+RETURNS JSONB LANGUAGE plpgsql STABLE STRICT SET search_path=pg_catalog AS $$
+DECLARE v_claim JSONB:=v_req->'claim';v_schema_key TEXT:=v_claim->>'schema_key';
+    v_schema_revision BIGINT:=(v_claim->>'schema_revision')::bigint;
+    v_dict_revision BIGINT:=(v_req->>'dictionary_revision')::bigint;
+    v_schema JSONB;v_dictionary JSONB;
+BEGIN
+    SELECT schema_doc INTO v_schema FROM kb.knowledge_schema_revisions_v1
+        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_schema_revision;
+    SELECT dictionary INTO v_dictionary FROM kb.knowledge_entity_dictionary_revisions_v1
+        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_dict_revision;
+    RETURN jsonb_build_object('schema',v_schema,'dictionary',v_dictionary,'committed',false)
+        || pipeline.resolve_knowledge_source_section_v1(
+            v_context,v_tenant,v_claim->'scope',v_claim#>'{evidence,source}');
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.resolve_knowledge_candidate_basis_v1(TEXT,TEXT,JSONB) FROM PUBLIC;
