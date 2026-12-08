@@ -2514,6 +2514,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 filter:None,after:None,limit:2,
             },
         };
+        let source_material=truth_domain::authored_source::AuthoredSourceImportV1 {
+            scope:schema_scope.clone(),origin:truth_domain::authored_source::AuthoredSourceOriginV1::CustomerQuestion,
+            origin_reference:"interview 1".into(),
+            permission:truth_domain::authored_source::DeclaredMaterialPermissionV1::InternalResearch,
+            observed_at_utc_seconds:123,text:"  Exact question\r\nСколько стоит стол?  ".into(),
+        };
+        let historical_rank=truth_domain::vector_rerank::PrepareSourceRerankV1 {
+            scope:schema_scope.clone(),model:truth_domain::vector_rerank::RerankModelV1::Rerank3,
+            query:"warranty".into(),sections:vec![source_material.section(0).unwrap().source],
+            freshness:truth_domain::vector_rerank::RerankSourceFreshnessV1::IncludeHistorical,
+        };
+        let mut current_rank=historical_rank.clone();
+        current_rank.freshness=truth_domain::vector_rerank::RerankSourceFreshnessV1::CurrentOnly;
         let mut recorded_first=None;
         let mut recorded_second=None;
         for (case,contract,bytes) in [
@@ -2521,8 +2534,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("absent_source",CommitSourcePolicy::contract(),serde_json::to_vec(&missing).unwrap()),
             ("commit",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
             ("catalog_enabled",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
+            ("rank_stale_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&current_rank).unwrap()),
+            ("rank_stale_explicit",PrepareSourceRerank::contract(),serde_json::to_vec(&historical_rank).unwrap()),
             ("withdraw",CommitSourcePolicy::contract(),serde_json::to_vec(&withdrawn).unwrap()),
             ("catalog_withdrawn",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
+            ("rank_withdrawn_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&historical_rank).unwrap()),
             ("conflict",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
             ("old",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Exact {revision:1})).unwrap()),
             ("current",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Current)).unwrap()),
@@ -2540,7 +2556,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
-            if case=="absent_source" || case=="conflict" {
+            if matches!(case,"absent_source"|"conflict"|"rank_stale_denied"|"rank_withdrawn_denied") {
                 assert!(completed.is_err());
                 continue;
             }
@@ -2557,6 +2573,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(result.recorded.policy,withdrawn.policy);
                     recorded_second=Some(result.recorded);
                 }
+            } else if contract.reference==PrepareSourceRerank::contract().reference {
+                let ranked_input:truth_domain::vector_rerank::RerankRequestV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(case,"rank_stale_explicit");
+                assert_eq!(ranked_input.documents.len(),1);
+                assert_eq!(ranked_input.documents[0].text,source_material.section(0).unwrap().text);
+                assert_eq!(ranked_input.documents[0].source.as_ref(),Some(&historical_rank.sections[0]));
             } else if contract.reference==ReadSourceCatalog::contract().reference {
                 use truth_domain::source_catalog::{SourceCatalogReadResultV1,SourceFreshnessV1};
                 let result:SourceCatalogReadResultV1=serde_json::from_slice(output).unwrap();

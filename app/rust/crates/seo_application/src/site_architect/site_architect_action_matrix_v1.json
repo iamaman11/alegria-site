@@ -714,10 +714,16 @@
     },
     {
       "id": "KN-VEC-07",
-      "decision": "SPLIT",
+      "decision": "KEEP",
       "operations": [
-        "evidence.sources.prepare_rerank@1",
         "knowledge.rerank@1"
+      ]
+    },
+    {
+      "id": "KN-VEC-08",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.sources.prepare_rerank@1"
       ]
     },
     {

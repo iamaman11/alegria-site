@@ -446,6 +446,90 @@ mod tests {
     }
 
     #[test]
+    fn policy_freshness_is_explicit_and_never_admits_withdrawn_or_future_material() {
+        use crate::authored_source::{AuthoredSourceOriginV1, DeclaredMaterialPermissionV1};
+        use crate::knowledge_model::EvidenceSectionV1;
+        use crate::source_catalog::{
+            SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1,
+            SourceSnapshotSummaryV1,
+        };
+
+        let request = request();
+        let reference = FactSourceV1 {
+            source_key: "authored:one".into(),
+            snapshot_ref: "revision-one".into(),
+            section_id: "0".into(),
+        };
+        let text = "Exact warranty statement".to_owned();
+        let mut preparation = PrepareSourceRerankV1 {
+            scope: request.scope,
+            model: request.model,
+            query: request.query,
+            sections: vec![reference.clone()],
+            freshness: RerankSourceFreshnessV1::CurrentOnly,
+        };
+        let reads = |freshness, observed| {
+            vec![SourceCatalogReadResultV1::Found {
+                source: SourceSnapshotSummaryV1 {
+                    reference: SourceSnapshotRefV1 {
+                        source_key: reference.source_key.clone(),
+                        snapshot_ref: reference.snapshot_ref.clone(),
+                    },
+                    provenance: SourceProvenanceV1::Authored {
+                        origin: AuthoredSourceOriginV1::SuppliedDocument,
+                        origin_reference: "manual".into(),
+                        permission: DeclaredMaterialPermissionV1::InternalResearch,
+                    },
+                    assessment: SourcePolicyAssessmentV1 {
+                        policy: None,
+                        assessed_at_utc_seconds: 100,
+                        freshness,
+                    },
+                    observed_at_utc_seconds: observed,
+                    latest_observed_at_utc_seconds: observed,
+                    observation_count: 1,
+                    recorded_at_utc_seconds: 100,
+                    published_at_utc_seconds: None,
+                    content_hash: hash(&text),
+                    section_count: 1,
+                    first_section: Some(reference.clone()),
+                },
+                section: EvidenceSectionV1 {
+                    scope: preparation.scope.clone(),
+                    source: reference.clone(),
+                    text: text.clone(),
+                },
+                section_content_hash: hash(&text),
+                next_section: None,
+            }]
+        };
+        let current = SourceFreshnessV1::Current {
+            valid_until_utc_seconds: 120,
+        };
+        let stale = SourceFreshnessV1::Stale {
+            valid_until_utc_seconds: 90,
+        };
+        assert!(preparation.prepare(reads(current, 50), "tenant").is_ok());
+        assert!(preparation.prepare(reads(stale, 50), "tenant").is_err());
+        assert!(preparation
+            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 50), "tenant")
+            .is_err());
+        preparation.freshness = RerankSourceFreshnessV1::IncludeHistorical;
+        let prepared = preparation.prepare(reads(stale, 50), "tenant").unwrap();
+        assert_eq!(prepared.documents[0].source.as_ref(), Some(&reference));
+        assert_eq!(prepared.documents[0].text, text);
+        assert!(preparation
+            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 50), "tenant")
+            .is_ok());
+        assert!(preparation
+            .prepare(reads(SourceFreshnessV1::Withdrawn, 50), "tenant")
+            .is_err());
+        assert!(preparation
+            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 101), "tenant")
+            .is_err());
+    }
+
+    #[test]
     fn malformed_rankings_and_inputs_fail_closed() {
         let mut request = request();
         for scores in [
