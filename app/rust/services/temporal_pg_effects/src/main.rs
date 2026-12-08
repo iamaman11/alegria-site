@@ -723,7 +723,9 @@ impl AlegriaOwnerOperationV1Workflow {
             options.task_queue = Some(PG_EFFECT_TASK_QUEUE.to_string());
             options.retry_policy = Some(
                 temporalio_common::RetryPolicy::builder()
-                    .maximum_attempts(3)
+                    .maximum_attempts(native_effect_maximum_attempts(
+                        invocation.checked_dispatch.idempotency,
+                    ))
                     .build(),
             );
             return Ok(ctx

@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub struct MonitoringRun<'a> {
     pub run_id: Uuid,
+    pub instance: &'a str,
     pub parent_run: &'a str,
     pub parent_start: &'a [u8],
     pub input_bytes: &'a [u8],
@@ -22,12 +23,13 @@ pub async fn persist(
     request.validate(&request.scope.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let result: Json<MonitoringPersistReceiptV1> =
-        sqlx::query_scalar("SELECT pipeline.persist_monitoring_observations_v1($1,$2,$3,$4,$5)")
+        sqlx::query_scalar("SELECT pipeline.persist_monitoring_observations_v2($1,$2,$3,$4,$5,$6)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
             .bind(run.input_bytes)
             .bind(run.dispatch_key)
+            .bind(run.instance)
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
@@ -43,12 +45,13 @@ pub async fn query(
 ) -> Result<MonitoringObservationPageV1, Failure> {
     request.validate(&request.scope.tenant_id)?;
     let result: Json<MonitoringObservationPageV1> =
-        sqlx::query_scalar("SELECT pipeline.query_monitoring_observations_v1($1,$2,$3,$4,$5)")
+        sqlx::query_scalar("SELECT pipeline.query_monitoring_observations_v2($1,$2,$3,$4,$5,$6)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
             .bind(run.input_bytes)
             .bind(run.dispatch_key)
+            .bind(run.instance)
             .fetch_one(pool)
             .await
             .map_err(db_error)?;

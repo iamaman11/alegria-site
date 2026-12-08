@@ -129,12 +129,12 @@ reservation. The independently attested owner binds the real Temporal parent Run
 inside its effect transaction in the existing governance evidence table. Exact input,
 scope, idempotency, revocation and revision checks remain mandatory.
 
-Knowledge Schema Commit/Read and Scoped Observation (site state and knowledge
-evidence) use the same installed policy. Their SQL paths do not consult one-step
+Knowledge Schema Commit/Read, Scoped Observation (site state and knowledge
+evidence), and Monitoring persist/query use the same installed policy. Their SQL paths do not consult one-step
 approvals or grants, even if a historical grant exists. Scoped reads use one
 read-committed function-only transaction to bind technical governance; lineage
 checks and returned data share one SQL snapshot. The native PostgreSQL CI
-fixture exercises all four operations under the installed policy. The
+fixtures exercise all six operations under the installed policy. The
 native MCP and CLI Start share an automatic policy admission path in the
 client-only `native-policy` build. The default Temporal worker is built without
 this optional SQL dependency. Configure the function-only Start DSN via
@@ -162,7 +162,7 @@ unknown capability versions cannot enter the local native Start path.
 Idempotency is independent of permission: an at-most-once contract may
 Start under installed policy, but its effect Activity has one attempt;
 idempotent effects may retry with the same execution key. Knowledge Schema
-and Scoped Observation emit the capability in their existing owner exports
+Scoped Observation and Monitoring emit the capability in their existing owner exports
 and check it at boot. Their existing contracts and fingerprints remain unchanged.
 The catalog readiness projection exposes the derived `native_start_mode`
 so callers do not have to guess whether an effect supports native Start.
@@ -189,10 +189,12 @@ The native command client's single policy adapter records a new request or retur
 typed denial, exact duplicate, or unknown-outcome diagnostics. Exact duplicates
 and uncertain SQL outcomes require original run reconciliation, never a new Start;
 a changed payload with the same run ID is denied. The SQL function is the sole policy authority; neither transport replaces owner preflight. The initial
-gate supports the marked Knowledge Schema and Scoped Observation effects, not other local
+gate supports the marked Knowledge Schema, Scoped Observation and Monitoring effects, not other local
 effects, provider spend or publication. The owner supplies the exact node
 identity from independently attested History; SQL binds that node to its input.
-Commit receipts are keyed by run and instance, not the entire run. Repeated
+Knowledge Schema and Monitoring write receipts are keyed by run and instance,
+not the entire run. All three owners share the exact single external DTO
+SQL fence; their domain validators and transactions remain independent. Repeated
 commits and identical read inputs are covered by an actual Temporal DAG fixture.
 Produced inputs remain unsupported pending producer attestation, not a fallback
 to legacy admission. The superseded run-wide SQL interfaces are removed; existing

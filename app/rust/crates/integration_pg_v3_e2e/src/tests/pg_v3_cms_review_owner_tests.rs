@@ -169,6 +169,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
         include_str!("../../../../../db/migrations/20261207_0003_monitoring_observations.sql"),
         include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
+        include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
+        include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
+        include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
+        include_str!("../../../../../db/migrations/20261208_0002_monitoring_installed_policy.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -200,7 +204,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let google_writer = "google_writer";
     let monitoring_writer="monitoring_writer";
     let monitoring_reader="monitoring_reader";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, monitoring_writer, monitoring_reader] {
+    let policy_start="cms_policy_start";
+    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, monitoring_writer, monitoring_reader, policy_start] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -233,8 +238,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
          GRANT EXECUTE ON FUNCTION pipeline.read_google_owner_authority_v1(uuid,text,bytea,text,bytea),
              pipeline.begin_google_owner_v1(uuid,text,text,text,bytea,text,bytea,jsonb),
              pipeline.confirm_google_owner_v1(uuid,text,uuid,bytea) TO {google_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v1(uuid,text,bytea,bytea,text) TO {monitoring_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v1(uuid,text,bytea,bytea,text) TO {monitoring_reader};"
+         GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
+         GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
     let pool_for = |role: &str| {
         sqlx::PgPool::connect_lazy(&pg.database_url.replacen(
@@ -249,6 +256,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let approval_pg = pool_for(approval);
     let issuer_pg = pool_for(issuer);
     let start_pg = pool_for(reserver);
+    let policy_start_pg = pool_for(policy_start);
 
     sqlx::raw_sql(r###"
         INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
@@ -278,6 +286,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             VALUES ('native-cms-page','native-cms-scope','/review/','en','country_hub_page',
                 'informational','native-cms-document','native-cms-live','published',now());
     "###).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+        (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+        VALUES($1::name,$2,$3,'ci-cms-editor',1,ARRAY['postgres.monitoring.persist','postgres.monitoring.query'],524288,4,600)")
+        .bind(policy_start).bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
     // Real normalized wire DTO; still a private SQL transaction test.
     let draft: EditorialDraftInputV1 = serde_json::from_slice(
         br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"{\"@type\":\"Article\"}","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
@@ -734,13 +746,23 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             pinned_routes:routes.trusted_snapshot_for([&contract.reference]).unwrap(),plan,
         };
         let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        if monitoring {
+            if granted {
+                assert!(sqlx::query_scalar::<_,bool>(
+                    "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                    .bind(run_id).bind(context).bind("ci-cms-editor")
+                    .bind(serde_json::to_vec(&run).unwrap())
+                    .fetch_one(&policy_start_pg).await.unwrap());
+            }
+        } else {
         sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
             VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
             .bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
             .execute(&business_pg).await.unwrap();
+        }
         let request_id=Uuid::new_v4();let event_id=Uuid::new_v4();let nonce=Uuid::new_v4();
-        if granted {
+        if granted && !monitoring {
             let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1{
                 schema_revision:operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
                 plan_hash:run.plan.hash.clone(),
@@ -784,6 +806,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(payloads.len(),1);
         let bytes=&payloads[0].data;
         assert_eq!(*bytes,serde_json::to_vec(&run).unwrap());
+        if !monitoring {
         let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
             .bind(bytes).fetch_one(&pg.pool).await.unwrap();
         sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
@@ -797,6 +820,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
                 .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
                 .fetch_one(&start_pg).await.unwrap());
+        }
         }
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.expect("native CMS timeout");
@@ -846,6 +870,22 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0),"missing credentials cannot reserve or send");
         }
+        if monitoring {
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            if !granted {
+                assert!(result.is_err());
+                assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.admission_denied"));
+            }
+            if succeeds {
+                let bound:String=sqlx::query_scalar("SELECT parent_workflow_run_id FROM pipeline.operation_dag_run_governance_v2 WHERE canonical_run_id=$1")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(bound,parent_run);
+            }
+        }
         if case==40 {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
@@ -868,7 +908,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert_eq!(value.newly_inserted,if case==35 {2} else {0});
                     assert_eq!(value.observations.len(),2);
                     let stored:serde_json::Value=sqlx::query_scalar(
-                        "SELECT receipt FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
+                        "SELECT receipt FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1 AND instance='one_step'")
                         .bind(run_id).fetch_one(&pg.pool).await.unwrap();
                     assert_eq!(stored,serde_json::to_value(&value).unwrap());
                 },
@@ -1129,6 +1169,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     }
     assert!(sqlx::query("UPDATE monitoring.series_observations_v1 SET stored_at_utc_seconds=1").execute(&pg.pool).await.is_err());
     eprintln!("CI_TEMPORAL_MONITORING_ATOMIC_WRITE_SCOPED_QUERY_CONFLICT_BOTH_REPLAYS=PASS");
+    eprintln!("CI_INSTALLED_POLICY_MONITORING=PASS no_approval_no_grant atomic_receipt scoped_query conflict refusal");
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM pipeline.cms_review_receipts_v1),
             (SELECT count(*) FROM site.cms_approval_decisions),

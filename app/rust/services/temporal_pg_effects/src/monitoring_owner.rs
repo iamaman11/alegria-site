@@ -91,6 +91,7 @@ struct CatalogEntry {
     route: PinnedOwnerRouteV1,
     parameter_schema: ParameterSchema,
     owner_schema: PinnedOwnerOperationSchemaV3,
+    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
 }
 
 #[derive(Serialize)]
@@ -113,6 +114,8 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schema(&contract.reference)?,
+                native_effect_admission:
+                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -190,13 +193,13 @@ impl MonitoringOwner {
         let writer = super::function_role::connect_exact_role(
             effect_pool,
             "PG_MONITORING_WRITER_DATABASE_URL_FILE",
-            "pipeline.persist_monitoring_observations_v1(uuid,text,bytea,bytea,text)",
+            "pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)",
         )
         .await?;
         let reader = super::function_role::connect_exact_role(
             effect_pool,
             "PG_MONITORING_READER_DATABASE_URL_FILE",
-            "pipeline.query_monitoring_observations_v1(uuid,text,bytea,bytea,text)",
+            "pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)",
         )
         .await?;
         if writer.is_none() && reader.is_none() {
@@ -222,7 +225,9 @@ impl MonitoringOwner {
             ensure!(
                 bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                     && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                        == vec![route(&contract, &build)?],
+                        == vec![route(&contract, &build)?]
+                    && bundle.native_start_mode(&contract.reference)
+                        == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
                 "Observation route differs from compiled owner"
             );
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
@@ -250,6 +255,7 @@ impl MonitoringOwner {
         let run = MonitoringRun {
             run_id: Uuid::parse_str(&checked.scope.run_id)
                 .map_err(|_| terminal(Failure::InvalidInput))?,
+            instance: checked.instance.as_str(),
             parent_run: &invocation.parent.run_id,
             parent_start: proof.parent_start_bytes(),
             input_bytes: bytes,

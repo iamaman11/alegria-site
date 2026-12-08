@@ -235,6 +235,53 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.require_site_architect_policy_start_v1(UUID,TEXT,BYTEA,TEXT,TEXT) FROM PUBLIC;
 
+-- Common exact single external DTO binding. Only private owner functions
+-- call this helper with their compiled operation/owner/effect/schema identity.
+CREATE FUNCTION pipeline.require_site_architect_single_external_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT,
+    p_context TEXT,p_operation TEXT,p_owner TEXT,p_effect TEXT,p_schema TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_parent JSONB;v_node JSONB;v_artifact TEXT;v_source JSONB;
+BEGIN
+    IF v_tenant IS NULL OR p_run IS NULL OR p_instance IS NULL
+       OR octet_length(p_instance) NOT BETWEEN 1 AND 128
+       OR p_parent IS NULL OR octet_length(p_parent) NOT BETWEEN 1 AND 8388608
+       OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Installed policy node identity denied' USING ERRCODE='AV001'; END IF;
+    v_parent:=convert_from(p_parent,'UTF8')::jsonb;
+    IF v_parent->>'schema_revision' IS DISTINCT FROM '6'
+       OR v_parent#>>'{plan,scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR v_parent#>>'{plan,scope,run_id}' IS DISTINCT FROM p_run::text
+       OR jsonb_typeof(v_parent#>'{plan,nodes}') IS DISTINCT FROM 'array'
+       OR ((v_parent#>'{plan,allowed_effects}') @> jsonb_build_array(p_effect)) IS DISTINCT FROM TRUE
+       OR (SELECT count(*) FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+           WHERE n->>'instance'=p_instance)<>1
+    THEN RAISE EXCEPTION 'Installed policy exact parent denied' USING ERRCODE='AV001'; END IF;
+    SELECT n INTO v_node FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+        WHERE n->>'instance'=p_instance;
+    v_artifact:=v_node#>>'{inputs,input,artifact}';
+    SELECT jsonb_agg(get_byte(p_input,idx) ORDER BY idx) INTO v_source
+        FROM generate_series(0,octet_length(p_input)-1) AS bytes(idx);
+    IF v_artifact IS NULL
+       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
+       OR v_node->'permitted_effects' IS DISTINCT FROM jsonb_build_array(p_effect)
+       OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('input',
+           jsonb_build_object('source','external','artifact',v_artifact))
+       OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM p_owner
+       OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
+       OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
+       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',p_schema,'revision',1)
+       OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
+       OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_source
+    THEN RAISE EXCEPTION 'Installed policy exact node input denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_policy_start_v1(
+        p_run,p_parent_run,p_parent,p_context,p_effect);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.require_site_architect_single_external_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
+
 -- Replace the former run-wide receipt identity with one receipt per node.
 -- Historical receipts remain intact, with their original dispatch key.
 ALTER TABLE pipeline.knowledge_schema_commit_receipts_v1
@@ -251,9 +298,9 @@ CREATE FUNCTION pipeline.knowledge_schema_request_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_operation TEXT,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_scope JSONB;v_source JSONB;v_context TEXT;
+DECLARE v_req JSONB;v_scope JSONB;v_context TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
-    v_parent JSONB;v_node JSONB;v_instance TEXT;v_artifact TEXT;v_effect TEXT;v_schema TEXT;
+    v_effect TEXT;v_schema TEXT;
 BEGIN
     IF p_instance IS NULL OR octet_length(p_instance) NOT BETWEEN 1 AND 128
        OR p_operation IS NULL OR p_operation NOT IN ('knowledge.schema.commit','knowledge.schema.read')
@@ -271,38 +318,9 @@ BEGIN
     v_effect:='postgres.'||p_operation;
     v_schema:=CASE WHEN p_operation='knowledge.schema.commit' THEN 'knowledge.schema_commit_request'
         ELSE 'knowledge.schema_read_request' END;
-    v_parent:=convert_from(p_parent,'UTF8')::jsonb;
-    IF v_parent->>'schema_revision' IS DISTINCT FROM '6'
-       OR v_parent#>>'{plan,scope,tenant_id}' IS DISTINCT FROM v_tenant
-       OR v_parent#>>'{plan,scope,run_id}' IS DISTINCT FROM p_run::text
-       OR jsonb_typeof(v_parent#>'{plan,allowed_effects}') IS DISTINCT FROM 'array'
-       OR NOT (v_parent#>'{plan,allowed_effects}' @> jsonb_build_array(v_effect))
-       OR jsonb_typeof(v_parent#>'{plan,nodes}') IS DISTINCT FROM 'array'
-    THEN RAISE EXCEPTION 'Knowledge schema exact parent denied' USING ERRCODE='AV001'; END IF;
-    SELECT jsonb_agg(get_byte(p_input,idx) ORDER BY idx) INTO v_source
-        FROM generate_series(0,octet_length(p_input)-1) AS bytes(idx);
-    SELECT n INTO v_node
-      FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
-      WHERE n->>'instance'=p_instance;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Knowledge schema node absent' USING ERRCODE='AV001';
-    END IF;
-    v_instance:=p_instance;
-    v_artifact:=v_node#>>'{inputs,input,artifact}';
-    IF v_instance IS NULL OR octet_length(v_instance) NOT BETWEEN 1 AND 128 OR v_artifact IS NULL
-       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
-       OR v_node->'permitted_effects' IS DISTINCT FROM jsonb_build_array(v_effect)
-       OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('input',
-           jsonb_build_object('source','external','artifact',v_artifact))
-       OR v_parent->'owner_commands'->v_instance->>'owner' IS DISTINCT FROM 'postgres_store'
-       OR v_parent->'owner_commands'->v_instance->'operation' IS DISTINCT FROM v_node->'operation'
-       OR v_parent->'owner_commands'->v_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',v_schema,'revision',1)
-       OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
-       OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_source
-    THEN RAISE EXCEPTION 'Knowledge schema exact input denied' USING ERRCODE='AV001'; END IF;
-    PERFORM pipeline.require_site_architect_policy_start_v1(
-        p_run,p_parent_run,p_parent,v_context,v_effect);
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,p_operation,
+        'postgres_store',v_effect,v_schema);
     RETURN v_req;
 END;
 $$;
@@ -407,7 +425,7 @@ CREATE OR REPLACE FUNCTION pipeline.require_scoped_observation_run_v1(
     p_owner TEXT,p_effect TEXT,p_schema TEXT
 ) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $observation$
-DECLARE v_parent JSONB;v_node JSONB;v_artifact TEXT;v_input JSONB;
+DECLARE v_parent JSONB;v_input JSONB;
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
        OR current_setting('transaction_read_only')<>'off'
@@ -434,24 +452,9 @@ BEGIN
        OR COALESCE(jsonb_typeof(v_input #> '{page,after}'),'null') NOT IN ('null','string')
        OR octet_length(v_input #>> '{page,after}')>512
     THEN RAISE EXCEPTION 'observation exact scope denied' USING ERRCODE='AV001'; END IF;
-    SELECT n INTO v_node FROM jsonb_array_elements(v_parent #> '{plan,nodes}') n
-        WHERE n->>'instance'=p_instance;
-    v_artifact:=v_node #>> '{inputs,input,artifact}';
-    IF v_artifact IS NULL
-       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
-       OR v_node->'permitted_effects' IS DISTINCT FROM jsonb_build_array(p_effect)
-       OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('input',
-            jsonb_build_object('source','external','artifact',v_artifact))
-       OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM p_owner
-       OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
-       OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',p_schema,'revision',1)
-       OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent #> '{plan,scope}'
-       OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM to_jsonb(ARRAY(
-          SELECT get_byte(p_input,i) FROM generate_series(0,octet_length(p_input)-1) i))
-    THEN RAISE EXCEPTION 'observation exact artifact denied' USING ERRCODE='AV001'; END IF;
-    PERFORM pipeline.require_site_architect_policy_start_v1(
-        p_run,p_parent_run,p_parent,p_context,p_effect);
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,p_context,p_operation,
+        p_owner,p_effect,p_schema);
     RETURN v_input;
 END;
 $observation$;
