@@ -171,3 +171,54 @@ impl Operation for ReadSourceFragmentDecision {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operations::FactSourceV1;
+
+    #[test]
+    fn exact_unicode_fragment_does_not_require_a_candidate() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "catalog".into(),
+            topic_key: "furniture".into(),
+        };
+        let section = EvidenceSectionV1 {
+            scope: scope.clone(),
+            source: FactSourceV1 {
+                source_key: "authored:manual".into(),
+                snapshot_ref: "v1".into(),
+                section_id: "0".into(),
+            },
+            text: "Дуб — материал.".into(),
+        };
+        let mut decision = SourceFragmentDecisionV1 {
+            scope,
+            decision_key: "material-fragment".into(),
+            expected_revision: 0,
+            revision: 1,
+            evidence: ClaimEvidenceV1 {
+                source: section.source.clone(),
+                section_content_hash: blake3::hash(section.text.as_bytes()).to_hex().to_string(),
+                quote: "Дуб".into(),
+                byte_start: 0,
+                byte_end: "Дуб".len(),
+            },
+            conclusion: ExpertConclusionV1::NeedsResearch,
+            reason: "Check source context".into(),
+        };
+        assert!(decision.validate("tenant").is_ok());
+        assert!(decision.matches_section(&section));
+        decision.evidence.byte_start += 1;
+        decision.evidence.byte_end += 1;
+        assert!(!decision.matches_section(&section));
+        decision.evidence.byte_start = 0;
+        decision.evidence.byte_end = "Дуб".len();
+        let mut foreign = section.clone();
+        foreign.scope.topic_key = "another-topic".into();
+        assert!(!decision.matches_section(&foreign));
+        decision.evidence.section_content_hash = "0".repeat(64);
+        assert!(!decision.matches_section(&section));
+    }
+}
