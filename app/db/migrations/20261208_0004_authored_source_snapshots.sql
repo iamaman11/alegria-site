@@ -159,4 +159,47 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_authored_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+-- Shared source resolution, independent of any claim or schema.
+CREATE FUNCTION pipeline.resolve_knowledge_source_section_v1(
+    v_context TEXT,v_tenant TEXT,v_scope JSONB,v_identity JSONB)
+RETURNS JSONB LANGUAGE plpgsql STABLE STRICT SET search_path=pg_catalog AS $$
+DECLARE v_source TEXT:=v_identity->>'source_key';v_snapshot TEXT:=v_identity->>'snapshot_ref';
+    v_section TEXT:=v_identity->>'section_id';v_authored JSONB;v_captured JSONB;
+    v_captured_hash TEXT;v_observed BIGINT;
+BEGIN
+    IF v_source LIKE 'authored:%' THEN
+        SELECT material INTO v_authored FROM kb.authored_source_snapshots_v1
+            WHERE context_key=v_context AND source_key=substring(v_source FROM 10) AND snapshot_key=v_snapshot;
+    ELSIF v_section COLLATE "C" ~ '^[1-9][0-9]{0,18}$' THEN
+        IF v_section::numeric<=9223372036854775807 THEN
+            -- The final URL is the source identity; the requested URL remains
+            -- in the immutable capture. Never treat a redirect alias as authority.
+            SELECT jsonb_build_object('scope',v_scope,'source',
+                jsonb_build_object('source_key',p.final_url,'snapshot_ref',format('pg-page:%s:%s',p.id,p.content_hash),
+                    'section_id',s.id::text),'text',s.content_md),s.content_hash,
+                floor(extract(epoch FROM p.snapshot_at))::bigint
+                INTO v_captured,v_captured_hash,v_observed
+                FROM raw.sections s JOIN raw.pages p ON p.id=s.page_id
+                JOIN pipeline.raw_source_registration_receipts_v1 r ON r.page_id=p.id
+                JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+                WHERE s.id=v_section::bigint AND s.tenant_id=v_tenant AND p.tenant_id=v_tenant
+                  AND r.tenant_id=v_tenant AND b.tenant_id=v_tenant AND b.context_key=v_context
+                  AND s.id=ANY(r.section_ids) AND p.final_url=v_source AND r.final_url=p.final_url
+                  AND p.final_url LIKE 'https://%'
+                  AND p.source_observation->>'capture_dispatch_key'=r.capture_dispatch_key
+                  AND p.source_observation->>'capture_sha256'=r.capture_sha256
+                  AND p.source_observation->>'registration_dispatch_key'=r.dispatch_key
+                  AND v_snapshot=format('pg-page:%s:%s',p.id,p.content_hash)
+                  AND s.content_md IS NOT NULL AND s.content_hash IS NOT NULL;
+        END IF;
+    END IF;
+    IF v_authored IS NOT NULL THEN
+        v_observed:=(v_authored->>'observed_at_utc_seconds')::bigint;
+    END IF;
+    RETURN jsonb_build_object('authored',v_authored,'captured',v_captured,
+        'captured_hash',v_captured_hash,'observed_at_utc_seconds',v_observed);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.resolve_knowledge_source_section_v1(TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
+
 COMMIT;
