@@ -330,7 +330,7 @@ impl VectorActivities {
                 reused
                     || tokens == 0
                     || u128::from(cost)
-                    != (u128::from(tokens) * u128::from(token_rate)).div_ceil(1_000_000)
+                        != (u128::from(tokens) * u128::from(token_rate)).div_ceil(1_000_000)
                     || cost > reserved_cost
             }
         {

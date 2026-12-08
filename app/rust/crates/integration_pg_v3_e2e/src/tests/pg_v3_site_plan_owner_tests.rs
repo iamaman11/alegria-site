@@ -1154,6 +1154,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         items[0].key="renamed".into();
         items.push(EmbeddingTextV1 {key:"new".into(),text:"new material".into(),source:None});
         let input_partial=serde_json::to_vec(&partial).unwrap();
+        let mut renamed=request_a.clone();
+        let EmbeddingCorpusV1::Text {items}=&mut renamed.corpus else {unreachable!()};
+        items[0].key="free-rename".into();
+        let input_renamed=serde_json::to_vec(&renamed).unwrap();
+        let mut missing=partial.clone();
+        let EmbeddingCorpusV1::Text {items}=&mut missing.corpus else {unreachable!()};
+        items.remove(0);
         let mut incompatible=request_a.clone();
         incompatible.profile.dimension=EmbeddingDimensionV1::D512;
         let input_incompatible=serde_json::to_vec(&incompatible).unwrap();
@@ -1180,6 +1187,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("first",&input_a,true,"started"),
             ("reuse",&input_a,false,"reused"),
             ("partial_lookup",&input_partial,false,"transport_unavailable"),
+            ("free_rename",&input_renamed,false,"started"),
+            ("mixed_paid",&input_partial,true,"started"),
             ("incompatible_profile",&input_incompatible,false,"transport_unavailable"),
             ("uncertain",&input_b,true,"started"),
             ("uncertain_again",&input_b,true,"prior_unconfirmed"),
@@ -1212,20 +1221,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run).bind(&parent_run).bind(&parent).bind(instance)
                 .bind(bytes.clone()).bind(sqlx::types::Json(identities.clone()));
             assert!(lookup(bad).fetch_all(&vector_owner_pg).await.is_err());
-            let found=lookup(input).fetch_all(&vector_owner_pg).await.unwrap();
-            let expects_match=matches!(case,"reuse"|"partial_lookup");
+            let mut reuse_tx=vector_owner_pg.begin().await.unwrap();
+            let found=lookup(input).fetch_all(&mut *reuse_tx).await.unwrap();
+            let expects_match=matches!(case,"reuse"|"partial_lookup"|"free_rename"|"mixed_paid");
             assert_eq!(found.len(),if expects_match {1} else {0},"{case}");
             if expects_match {
                 assert_eq!(found[0]["origin"].as_str(),origin.as_deref());
                 assert_eq!(found[0]["result_sha256"].as_str(),Some(result_hash.as_str()));
             }
+            let paid=match case {
+                "free_rename"=>None,
+                "mixed_paid"=>Some(&missing),
+                _=>Some(&request),
+            };
             let begin=|| sqlx::query_as::<_,(String,Option<Uuid>,Option<String>,Option<String>,
-                Option<i64>,Option<i64>,i64,i64,i64,Option<String>)>(
+                Option<i64>,Option<i64>,i64,i64,i64,Option<String>,Option<serde_json::Value>)>(
                 "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
                 .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
                 .bind(&parent).bind(input).bind("voyage-4").bind(can_send)
-                .bind(sqlx::types::Json(&request));
-            let row=begin().fetch_one(&vector_owner_pg).await.unwrap();
+                .bind(paid.map(sqlx::types::Json));
+            let row=begin().fetch_one(&mut *reuse_tx).await.unwrap();
+            reuse_tx.commit().await.unwrap();
             assert_eq!(row.0,expected,"{case}");
             match case {
                 "first"=>{
@@ -1263,6 +1279,45 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(row.6,0);
                     assert_eq!(row.9,origin);
                     assert_eq!(begin().fetch_one(&vector_owner_pg).await.unwrap().0,"reused");
+                }
+                "free_rename"|"mixed_paid"=>{
+                    let is_paid=case=="mixed_paid";
+                    if is_paid {send_count+=1;}
+                    assert_eq!(row.6,if is_paid {100} else {0});
+                    let nonce=row.1.unwrap();
+                    assert!(row.10.is_none());
+                    let mut logical=EmbeddingSetV1 {
+                        scope:request.scope.clone(),profile:request.profile,
+                        items:request.identities(tenant).unwrap().into_iter()
+                            .map(|identity|EmbeddedItemV1 {identity,vector:result.items[0].vector.clone()})
+                            .collect(),
+                    };
+                    let prior:EmbeddingReferenceV1=serde_json::from_value(found[0].clone()).unwrap();
+                    let mut points=prior.points.clone();
+                    if is_paid {
+                        logical.items[1].vector=vec![0.0;256];
+                        logical.items[1].vector[1]=1.0;
+                        points.push(truth_domain::vector_embedding_contract::EmbeddingPointAddressV1 {
+                            origin:dispatch.clone(),ordinal:1,
+                        });
+                    }
+                    let manifest=EmbeddingReferenceV1::from_addressed_result(
+                        input,&logical,&dispatch,points,tenant).unwrap();
+                    let bytes=serde_json::to_vec(&manifest).unwrap();
+                    let tokens=if is_paid {5_i64} else {0_i64};
+                    let confirm=|used:i64,cost:i64| sqlx::query_scalar::<_,String>(
+                        "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+                        .bind(run).bind(instance).bind(nonce).bind(&dispatch)
+                        .bind(&manifest.result_sha256).bind(used).bind(cost).bind(&bytes);
+                    assert!(confirm(if is_paid {0} else {1},if is_paid {0} else {1})
+                        .fetch_one(&vector_owner_pg).await.is_err());
+                    assert_eq!(confirm(tokens,tokens).fetch_one(&vector_owner_pg).await.unwrap(),
+                        manifest.result_sha256);
+                    let replay=begin().fetch_one(&vector_owner_pg).await.unwrap();
+                    assert_eq!(replay.0,"confirmed");
+                    assert_eq!(replay.4,Some(tokens));
+                    assert_eq!(replay.5,Some(tokens));
+                    assert_eq!(replay.10,Some(serde_json::to_value(&manifest).unwrap()));
                 }
                 "uncertain"=>{
                     send_count+=1;
@@ -1321,14 +1376,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .execute(&vector_owner_pg).await;
             assert_eq!(admitted.is_ok(),allowed,"reference admission {case}: {admitted:?}");
         }
-        assert_eq!(send_count,2);
+        assert_eq!(send_count,3);
         let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT count(*),
             count(*) FILTER(WHERE reused_from_dispatch_key IS NOT NULL),
             count(*) FILTER(WHERE confirmed_at IS NULL),
             coalesce(sum(coalesce(actual_cost,reserved_cost)),0)::bigint
             FROM pipeline.knowledge_vector_paid_dispatches_v2")
             .fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(3,1,1,110));
+        assert_eq!(counts,(5,1,1,115));
         let payload_columns:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.columns
             WHERE table_schema='pipeline' AND table_name='knowledge_vector_paid_dispatches_v2'
               AND column_name NOT IN ('reference_manifest','input_units','paid_units')
@@ -1344,8 +1399,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let manifests:Vec<serde_json::Value>=sqlx::query_scalar("SELECT reference_manifest
             FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE reference_manifest IS NOT NULL")
             .fetch_all(&pg.pool).await.unwrap();
-        assert_eq!(manifests,vec![serde_json::to_value(&reference).unwrap()]);
-        eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse uncertain_blocks_resend overlapping_units_denied no_provider");
+        assert_eq!(manifests.len(),3);
+        assert!(manifests.contains(&serde_json::to_value(&reference).unwrap()));
+        eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse zero_call_rename mixed_paid_subset uncertain_blocks_resend overlapping_units_denied no_provider");
     }
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,
