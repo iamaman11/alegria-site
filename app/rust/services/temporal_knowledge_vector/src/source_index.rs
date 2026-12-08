@@ -1,5 +1,5 @@
 //! Index only material prepared by PostgreSQL and actually embedded in the
-//! same checked Temporal plan. No paid call, source reread or caller vector.
+//! same or a prior checked Temporal plan. No paid call or unverified vector.
 use super::*;
 use knowledge_vector_core::source_retrieval::{connect_qdrant, index_source_vectors};
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
@@ -59,20 +59,20 @@ impl VectorActivities {
             || checked.idempotency != installed.idempotency
             || invocation.command_bytes != b"{}"
             || invocation.bound_inputs.len() != 2
-            || !matches!(&request.source, ArtifactBinding::Produced { .. })
-            || !matches!(&embeddings.source, ArtifactBinding::Produced { .. })
         {
+            return Err(denied());
+        }
+        let produced = matches!(&request.source, ArtifactBinding::Produced { .. })
+            && matches!(&embeddings.source, ArtifactBinding::Produced { .. });
+        let external = matches!(&request.source, ArtifactBinding::External { .. })
+            && matches!(&embeddings.source, ArtifactBinding::External { .. });
+        if !produced && !external {
             return Err(denied());
         }
         let prepare = PrepareSourceEmbeddings::contract().reference;
         let compute = ComputeEmbeddings::contract().reference;
-        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
-            &self.client,
-            &self.namespace,
-            invocation,
-            &execution,
-            &self.routes,
-            &[
+        let required = if produced {
+            vec![
                 RequiredProducer {
                     consumer_port: &request_port,
                     operation: &prepare,
@@ -83,18 +83,30 @@ impl VectorActivities {
                     operation: &compute,
                     output_port: &output,
                 },
-            ],
+            ]
+        } else {
+            Vec::new()
+        };
+        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            &self.routes,
+            &required,
         )
         .await
         .map_err(|_| terminal("knowledge.source_vectors.index_history_unverified"))?;
-        proof
-            .verify_link(
-                &embedding_port,
-                &PortId::from("input"),
-                &request_port,
-                &output,
-            )
-            .map_err(|_| denied())?;
+        if produced {
+            proof
+                .verify_link(
+                    &embedding_port,
+                    &PortId::from("input"),
+                    &request_port,
+                    &output,
+                )
+                .map_err(|_| denied())?;
+        }
         let tenant = &checked.scope.tenant_id;
         let input = SourceVectorIndexV1 {
             request: decode_embedding_request(&request.artifact.payload, tenant)

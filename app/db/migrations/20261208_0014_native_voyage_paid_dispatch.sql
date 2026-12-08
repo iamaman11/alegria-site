@@ -32,6 +32,7 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     parent_sha TEXT NOT NULL CHECK(parent_sha ~ '^[0-9a-f]{64}$'),
     input_sha TEXT NOT NULL CHECK(input_sha ~ '^[0-9a-f]{64}$'),
     operation_id TEXT NOT NULL CHECK(operation_id='knowledge.embeddings.compute'),
+    source_prepared BOOLEAN NOT NULL,
     model TEXT NOT NULL REFERENCES pipeline.site_architect_voyage_tariffs_v1(model),
     token_limit BIGINT NOT NULL CHECK(token_limit>0),
     rate_micros_per_million BIGINT NOT NULL CHECK(rate_micros_per_million>0),
@@ -80,7 +81,7 @@ DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
     a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
     t pipeline.site_architect_voyage_tariffs_v1%ROWTYPE;
     v_scope JSONB;v_sha TEXT;v_input_sha TEXT;v_budget BIGINT;v_reserved BIGINT;v_total NUMERIC;
-    v_nonce UUID;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_nonce UUID;v_source_prepared BOOLEAN;v_parent JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF NOT pipeline.knowledge_vector_worker_identity_v1()
        OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
@@ -126,6 +127,22 @@ BEGIN
         p_run,p_parent_run,p_parent,p_input,p_instance,b.context_key,
         'knowledge.embeddings.compute','knowledge_vector','knowledge.embeddings.compute',
         'knowledge.embedding_request');
+    -- Only a real PostgreSQL prepare operation attested by the separate
+    -- History principal establishes source lineage. External text and source
+    -- labels alone never do, even if a provider successfully embeds them.
+    v_parent:=convert_from(p_parent,'UTF8')::jsonb;
+    SELECT EXISTS(
+        SELECT 1 FROM pipeline.site_architect_produced_inputs_v1 h
+        JOIN LATERAL jsonb_array_elements(v_parent#>'{plan,nodes}') producer ON
+            producer->>'instance'=h.producer_evidence->>'producer'
+        WHERE h.run_id=p_run AND h.instance=p_instance AND h.port='input'
+          AND h.tenant_id=v_tenant AND h.context_key=b.context_key
+          AND h.parent_run=p_parent_run AND h.parent_sha256=v_sha
+          AND h.schema_id='knowledge.embedding_request' AND h.schema_revision=1
+          AND h.input_sha256=v_input_sha AND h.recorded_by<>session_user
+          AND producer->'operation'='{"id":"evidence.sources.prepare_embeddings","revision":1}'::jsonb
+          AND v_parent->'owner_commands'->(producer->>'instance')->>'owner'='postgres_store'
+    ) INTO v_source_prepared;
     v_scope:=convert_from(p_input,'UTF8')::jsonb;
     IF v_scope#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR v_scope#>>'{profile,model}' IS DISTINCT FROM p_model
@@ -149,10 +166,10 @@ BEGIN
     IF FOUND THEN
         INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
             run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
-            input_sha,operation_id,model,token_limit,rate_micros_per_million,reserved_cost,
+            input_sha,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost,
             reused_from_dispatch_key,result_sha,used_tokens,actual_cost,confirmed_at)
         VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-            v_input_sha,'knowledge.embeddings.compute',p_model,a.token_limit,a.rate_micros_per_million,0,
+            v_input_sha,'knowledge.embeddings.compute',v_source_prepared,p_model,a.token_limit,a.rate_micros_per_million,0,
             a.dispatch_key,a.result_sha,a.used_tokens,0,clock_timestamp());
         RETURN QUERY SELECT 'reused'::text,NULL::uuid,coalesce(a.reused_from_dispatch_key,a.dispatch_key),a.result_sha,
             a.used_tokens,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,a.dispatch_key;
@@ -183,9 +200,9 @@ BEGIN
     THEN RAISE EXCEPTION 'Embedding run monetary budget exceeded' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
         run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
-        input_sha,operation_id,model,token_limit,rate_micros_per_million,reserved_cost)
+        input_sha,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost)
     VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-        v_input_sha,'knowledge.embeddings.compute',p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
+        v_input_sha,'knowledge.embeddings.compute',v_source_prepared,p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
     RETURNING nonce INTO v_nonce;
     RETURN QUERY SELECT 'started'::text,v_nonce,NULL::text,NULL::text,
         NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million,NULL::text;

@@ -329,7 +329,21 @@ pub fn validate_source_index_request(
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
         || request.input_schemas != contract.inputs
         || request.command_bytes != b"{}"
-        || !request.external_inputs.is_empty()
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    if request.external_inputs.len() == 2 && request.produced_input_ports.is_empty() {
+        let input = crate::vector_sources::SourceVectorIndexV1 {
+            request: decode_embedding_request(
+                &request.external_inputs[&PortId::from("request")].payload,
+                &request.scope.tenant_id,
+            )?,
+            embeddings: decode_embedding_set(
+                &request.external_inputs[&PortId::from("embeddings")].payload,
+            )?,
+        };
+        input.sections(&request.scope.tenant_id)?;
+    } else if !request.external_inputs.is_empty()
         || request.produced_input_ports != contract.inputs.keys().cloned().collect()
     {
         return Err(Failure::InvalidCorpus);

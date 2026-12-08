@@ -204,7 +204,11 @@ or permission to retain a second production renderer.
 The existing Knowledge Vector owner receives the prepared
 `knowledge.embedding_request@1` from PostgreSQL, computes or reuses
 the exact admitted request, and produces `knowledge.embedding_set@1`.
-The source index uses both Produced edges and the confirmed SQL receipt.
+The source index uses either two Produced edges in the same DAG or two exact
+External artifacts from a previously confirmed prepared-source receipt. The
+latter permits independent execution without another provider call. Both paths
+require immutable prepared-source lineage; arbitrary caller source labels do
+not establish that lineage. Mixed binding modes are not accepted by this cut.
 PostgreSQL stores only SHA-256 request/result digests, original dispatch identity,
 state and usage; never embedding coordinates or duplicate request text. The
 existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
