@@ -44,14 +44,14 @@ use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
 };
+use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
+use truth_domain::vector_sources::PrepareSourceEmbeddingsV1;
 use truth_domain::verified_knowledge_read::{
     validity_contains, CurrentKnowledgeAssessmentV1, VerifiedKnowledgeEvidenceV1,
     VerifiedKnowledgeReadResultV1, VerifiedKnowledgeReadV1, VerifiedKnowledgeRecordV1,
     VerifiedKnowledgeSearchHitV1, VerifiedKnowledgeSearchPageV1, VerifiedKnowledgeSearchV1,
     VerifiedKnowledgeSelectionV1, VerifiedKnowledgeUseV1,
 };
-use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
-use truth_domain::vector_sources::PrepareSourceEmbeddingsV1;
 use uuid::Uuid;
 
 pub struct KnowledgeSchemaRun<'a> {
@@ -464,9 +464,7 @@ fn resolve_catalog_read(
             let summaries = state
                 .rows
                 .iter()
-                .map(|row| {
-                    row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)
-                })
+                .map(|row| row.summary(&request.scope, tenant, state.assessed_at_utc_seconds))
                 .collect::<Result<Vec<_>, _>>()?;
             request.page(summaries)
         }
@@ -481,8 +479,7 @@ fn resolve_catalog_read(
                 return Err(Failure::ReceiptInvalid);
             }
             let row = &state.rows[0];
-            let source =
-                row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
+            let source = row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
             if source.reference.source_key != reference.source_key
                 || source.reference.snapshot_ref != reference.snapshot_ref
             {

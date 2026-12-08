@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
-use crate::operations::FactSourceV1;
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
+use crate::operations::FactSourceV1;
 use crate::source_catalog::{
     SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1, SourceFreshnessV1,
 };
@@ -98,7 +98,8 @@ impl PrepareSourceEmbeddingsV1 {
                     || &section.source != reference
                     || source.reference.source_key != reference.source_key
                     || source.reference.snapshot_ref != reference.snapshot_ref
-                    || section_content_hash != blake3::hash(section.text.as_bytes()).to_hex().as_str()
+                    || section_content_hash
+                        != blake3::hash(section.text.as_bytes()).to_hex().as_str()
                     || matches!(
                         source.assessment.freshness,
                         SourceFreshnessV1::Withdrawn | SourceFreshnessV1::ObservationInFuture
@@ -166,7 +167,6 @@ impl Operation for PrepareSourceEmbeddings {
         )
     }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

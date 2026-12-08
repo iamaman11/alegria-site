@@ -271,6 +271,7 @@ fn reranked_count(matches: &CandidateMatchesV1) -> usize {
 
 struct VectorActivities {
     pool: PgPool,
+    history_writer: Option<PgPool>,
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
@@ -659,6 +660,31 @@ async fn run_worker() -> Result<()> {
          AND NOT has_any_column_privilege(current_user,'pipeline.knowledge_vector_admissions_v1','INSERT')")
         .fetch_one(&pool).await.map_err(|_|anyhow::anyhow!("knowledge vector owner privileges unavailable"))?;
     ensure!(rights, "independent knowledge vector role not provisioned");
+    let history_writer = match std::env::var("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL") {
+        Ok(dsn) if !dsn.is_empty() => {
+            let writer = PgPool::connect(&dsn)
+                .await
+                .context("knowledge vector History database unavailable")?;
+            let can_record: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege(current_user,
+                 'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)',
+                 'EXECUTE')",
+            )
+            .fetch_one(&writer)
+            .await?;
+            let effect_can_record: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege(current_user,
+                 'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)',
+                 'EXECUTE')",
+            )
+            .fetch_one(&pool)
+            .await?;
+            ensure!(can_record && !effect_can_record, "separate History principal required");
+            Some(writer)
+        }
+        Ok(_) | Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let endpoint = std::env::var("TEMPORAL_URL")?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     let runtime = Runtime::from_current_tokio(
@@ -677,6 +703,7 @@ async fn run_worker() -> Result<()> {
     let mut options = WorkerOptions::new(QUEUE)
         .register_activities(VectorActivities {
             pool,
+            history_writer,
             client: client.clone(),
             namespace,
             routes: bundle.routes,

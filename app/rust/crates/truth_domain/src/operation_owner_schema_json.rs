@@ -266,16 +266,15 @@ pub fn validate_embedding_request(
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
         || request.input_schemas != contract.inputs
         || request.command_bytes != b"{}"
-        || !request.produced_input_ports.is_empty()
-        || request.external_inputs.len() != 1
     {
         return Err(Failure::InvalidCorpus);
     }
-    let input = request
-        .external_inputs
-        .get(&PortId::from("input"))
-        .ok_or(Failure::InvalidCorpus)?;
-    decode_embedding_request(&input.payload, &request.scope.tenant_id)?;
+    let port = PortId::from("input");
+    if let Some(input) = request.external_inputs.get(&port) {
+        decode_embedding_request(&input.payload, &request.scope.tenant_id)?;
+    } else if !request.produced_input_ports.contains(&port) {
+        return Err(Failure::InvalidCorpus);
+    }
     operation_protocol::OwnerValidationResultV1::accepted(request)
         .map_err(|_| Failure::InvalidCorpus)
 }
