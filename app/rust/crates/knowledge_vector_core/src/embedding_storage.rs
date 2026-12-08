@@ -7,9 +7,8 @@ use anyhow::{ensure, Result};
 use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingIdentityV1,
-    EmbeddingModeV1,
-    EmbeddingPointAddressV1, EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingRequestV1,
-    EmbeddingSetV1,
+    EmbeddingModeV1, EmbeddingPointAddressV1, EmbeddingProfileV1, EmbeddingReferenceV1,
+    EmbeddingRequestV1, EmbeddingSetV1,
 };
 use truth_domain::vector_sources::{source_point_id, source_vector_collection};
 use vector_qdrant::{DenseEmbeddingPoint, Distance, Qdrant};

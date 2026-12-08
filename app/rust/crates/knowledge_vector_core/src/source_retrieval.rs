@@ -49,8 +49,7 @@ pub async fn index_source_vectors(
         .into_iter()
         .collect();
     let ids: Vec<_> = unique.iter().map(|(id, _)| id.clone()).collect();
-    vector_qdrant::read_source_indexable_dense_vectors(client, &collection, &unique, false)
-        .await?;
+    vector_qdrant::read_source_indexable_dense_vectors(client, &collection, &unique, false).await?;
     vector_qdrant::source_text_search::prepare_source_text_indexes(client, &collection).await?;
     vector_qdrant::mark_source_points_indexed(client, &collection, &ids).await?;
     let vectors =
@@ -199,8 +198,10 @@ pub async fn search_source_vectors(
     let limit = u64::from(query.policy.limit);
     let points = match &query.policy.mode {
         SourceVectorSearchModeV1::Semantic => {
-            vector_qdrant::search_dense_grouped(client, collection, vector, limit, "item_key", filter)
-                .await?
+            vector_qdrant::search_dense_grouped(
+                client, collection, vector, limit, "item_key", filter,
+            )
+            .await?
         }
         SourceVectorSearchModeV1::Hybrid { text, prefetch } => {
             use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};

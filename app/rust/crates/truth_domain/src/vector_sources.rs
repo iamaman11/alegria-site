@@ -218,9 +218,11 @@ impl SourceVectorSearchPolicyV1 {
     }
 
     pub fn score_kind(&self) -> SourceVectorScoreKindV1 {
-        match self.mode {
+        match &self.mode {
             SourceVectorSearchModeV1::Semantic => SourceVectorScoreKindV1::DenseDot,
-            SourceVectorSearchModeV1::Hybrid { .. } => SourceVectorScoreKindV1::ReciprocalRankFusion,
+            SourceVectorSearchModeV1::Hybrid { .. } => {
+                SourceVectorScoreKindV1::ReciprocalRankFusion
+            }
         }
     }
 }
@@ -277,9 +279,7 @@ pub struct SourceVectorSearchV1 {
 impl SourceVectorSearchV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
         self.query.validate(tenant)?;
-        if self.query.profile.mode != EmbeddingModeV1::Query
-            || self.query.items.len() != 1
-        {
+        if self.query.profile.mode != EmbeddingModeV1::Query || self.query.items.len() != 1 {
             return Err(EmbeddingFailureV1::InvalidProfile);
         }
         self.policy.validate_query(&self.query.items[0].identity)
