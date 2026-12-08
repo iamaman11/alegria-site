@@ -103,6 +103,14 @@ pub struct SourceVectorMatchesV1 {
     pub hits: Vec<SourceVectorHitV1>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceVectorIndexReceiptV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: crate::vector_embedding_contract::EmbeddingProfileV1,
+    pub point_ids: Vec<String>,
+}
+
 /// The original request, actual embedded result and exact saved sections must
 /// agree. A runtime must also attest their respective owner histories before
 /// calling the index adapter; matching supplied bytes alone is not authority.
@@ -190,6 +198,7 @@ pub fn source_point_id(
     add(&source.snapshot_ref);
     add(&source.section_id);
     add(&identity.text_hash);
+    add(&identity.key);
     if let Some(context) = &identity.context {
         add(&context.document_key);
         add(&context.document_hash);

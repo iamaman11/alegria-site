@@ -625,7 +625,9 @@ async fn run_worker() -> Result<()> {
     let source_search = source_search::contract();
     ensure!(
         bundle.routes.catalog().contract(&source_search.reference) == Some(&source_search)
-            && bundle.routes.trusted_snapshot_for([&source_search.reference])?
+            && bundle
+                .routes
+                .trusted_snapshot_for([&source_search.reference])?
                 == vec![route_for(&build, source_search.clone())?]
             && bundle.native_start_mode(&source_search.reference)
                 == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),

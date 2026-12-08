@@ -11,7 +11,7 @@ use truth_domain::vector_embedding_contract::{
 };
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, verify_source_projection, SourceVectorHitV1,
-    SourceVectorMatchesV1, SourceVectorSearchV1,
+    SourceVectorIndexReceiptV1, SourceVectorMatchesV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, DenseEmbeddingPoint, Filter, Qdrant};
@@ -68,6 +68,38 @@ pub fn source_projection_points(
             })
         })
         .collect()
+}
+
+/// Materialize a checked source projection using only its existing vectors.
+/// An actual provider readback, not the upsert acknowledgement, completes it.
+/// The Temporal caller must independently verify provenance and admission.
+pub async fn index_source_vectors(
+    client: &Qdrant,
+    request: &EmbeddingRequestV1,
+    embeddings: &EmbeddingSetV1,
+    sections: &[EvidenceSectionV1],
+    tenant: &str,
+) -> Result<SourceVectorIndexReceiptV1> {
+    let points = source_projection_points(request, embeddings, sections, tenant)?;
+    let collection = truth_domain::vector_sources::source_vector_collection(embeddings.profile);
+    vector_qdrant::ensure_default_dense_collection(
+        client,
+        &collection,
+        embeddings.profile.dimension.size() as u64,
+    )
+    .await?;
+    if !vector_qdrant::verify_dense_embedding_points(client, &collection, &points).await? {
+        vector_qdrant::upsert_embedding_points(client, &collection, points.clone()).await?;
+        ensure!(
+            vector_qdrant::verify_dense_embedding_points(client, &collection, &points).await?,
+            "source vector readback mismatch"
+        );
+    }
+    Ok(SourceVectorIndexReceiptV1 {
+        scope: embeddings.scope.clone(),
+        profile: embeddings.profile,
+        point_ids: points.into_iter().map(|point| point.point_id).collect(),
+    })
 }
 
 fn parse_hit(

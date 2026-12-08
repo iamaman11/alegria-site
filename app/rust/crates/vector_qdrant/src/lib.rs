@@ -4,7 +4,7 @@ pub use qdrant_client::qdrant::{
     PointStruct, PointsIdsList, ScoredPoint, SearchPointsBuilder, UpsertPointsBuilder,
     VectorParamsBuilder,
 };
-use qdrant_client::qdrant::{PointsOperationResponse, UpdateStatus};
+use qdrant_client::qdrant::{GetPointsBuilder, PointsOperationResponse, UpdateStatus};
 pub use qdrant_client::{Payload, Qdrant};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -336,6 +336,83 @@ pub async fn upsert_embedding_points(
         .map(|point| (point.point_id, point.vector, point.payload))
         .collect();
     upsert_batch_map(client, collection_name, mapped).await
+}
+
+/// Compare the provider's canonical cosine vector against the submitted
+/// direction. Qdrant normalizes cosine vectors when storing them.
+fn normalized_dense_matches(expected: &[f32], actual: &[f32]) -> bool {
+    let norm = expected
+        .iter()
+        .map(|&v| f64::from(v).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    norm.is_finite()
+        && norm > 0.0
+        && expected.len() == actual.len()
+        && expected.iter().zip(actual).all(|(&want, &got)| {
+            got.is_finite() && (f64::from(want) / norm - f64::from(got)).abs() <= 0.00001
+        })
+}
+
+/// Read back the entire batch by its exact IDs over the same gRPC connection.
+/// Missing, duplicated, foreign or mismatched points are not confirmation.
+pub async fn verify_dense_embedding_points(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[DenseEmbeddingPoint],
+) -> Result<bool> {
+    use qdrant_client::qdrant::vector::Vector;
+    if expected.is_empty() {
+        return Ok(false);
+    }
+    let ids = expected.iter().map(|point| point.point_id.clone().into()).collect();
+    let response = client
+        .get_points(
+            GetPointsBuilder::new(collection, ids)
+                .with_payload(true)
+                .with_vectors(true),
+        )
+        .await?;
+    if response.result.len() != expected.len() {
+        return Ok(false);
+    }
+    let mut unmatched: Vec<_> = expected.iter().collect();
+    for actual in response.result {
+        let Some(index) = unmatched
+            .iter()
+            .position(|point| actual.id == Some(point.point_id.clone().into()))
+        else {
+            return Ok(false);
+        };
+        let want = unmatched.swap_remove(index);
+        let payload: Payload = actual.payload.into();
+        let actual_payload: Value = payload.into();
+        if actual_payload != serde_json::to_value(&want.payload)? {
+            return Ok(false);
+        }
+        let Some(Vector::Dense(vector)) = actual.vectors.and_then(|v| v.get_vector()) else {
+            return Ok(false);
+        };
+        if !normalized_dense_matches(&want.vector, &vector.data) {
+            return Ok(false);
+        }
+    }
+    Ok(unmatched.is_empty())
+}
+
+#[cfg(test)]
+mod dense_readback_tests {
+    use super::normalized_dense_matches;
+
+    #[test]
+    fn exact_direction_requires_finite_normalized_coordinates() {
+        assert!(normalized_dense_matches(&[3.0, 4.0], &[0.6, 0.8]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[3.0, 4.0]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[0.8, 0.6]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[f32::NAN, 0.8]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[0.6]));
+        assert!(!normalized_dense_matches(&[0.0, 0.0], &[0.0, 0.0]));
+    }
 }
 
 pub async fn delete_point_ids(

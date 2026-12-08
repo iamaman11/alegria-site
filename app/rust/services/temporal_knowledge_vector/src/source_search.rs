@@ -42,7 +42,10 @@ impl VectorActivities {
         let installed = contract();
         let query_port = PortId::from("query");
         let output_port = PortId::from("output");
-        let query = invocation.bound_inputs.get(&query_port).ok_or_else(denied)?;
+        let query = invocation
+            .bound_inputs
+            .get(&query_port)
+            .ok_or_else(denied)?;
         let policy = invocation
             .bound_inputs
             .get(&PortId::from("policy"))
@@ -100,9 +103,10 @@ impl VectorActivities {
             .await
             .map_err(|_| terminal("knowledge.source_vectors.policy_denied"))?;
         let collection = source_vector_collection(request.query.profile);
-        let qdrant = knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
-            .await
-            .map_err(|_| terminal("knowledge.source_vectors.transport_unavailable"))?;
+        let qdrant =
+            knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
+                .await
+                .map_err(|_| terminal("knowledge.source_vectors.transport_unavailable"))?;
         let matches = search_source_vectors(&qdrant, &collection, &request, tenant)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.retrieval_failed"))?;

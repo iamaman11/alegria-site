@@ -342,7 +342,10 @@ pub fn validate_source_search_request(
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
         || request.input_schemas != contract.inputs
         || request.command_bytes != b"{}"
-        || request.produced_input_ports.iter().any(|port| port != &query)
+        || request
+            .produced_input_ports
+            .iter()
+            .any(|port| port != &query)
     {
         return Err(Failure::InvalidCorpus);
     }
