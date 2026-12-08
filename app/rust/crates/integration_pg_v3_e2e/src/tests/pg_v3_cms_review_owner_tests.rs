@@ -341,11 +341,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "postgres://postgres:postgres_password@",
         &format!("postgres://{writer}:{password}@"),1,
     );
-    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf,publishing_dsn:PathBuf,monitoring_writer_dsn:PathBuf,monitoring_reader_dsn:PathBuf,release_root:PathBuf}
+    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf,publishing_dsn:PathBuf,monitoring_writer_dsn:PathBuf,monitoring_reader_dsn:PathBuf,policy_dsn:PathBuf,release_root:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.source,&self.history,&self.publishing_dsn,&self.monitoring_writer_dsn,&self.monitoring_reader_dsn] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.source,&self.history,&self.publishing_dsn,&self.monitoring_writer_dsn,&self.monitoring_reader_dsn,&self.policy_dsn] { let _=fs::remove_file(path); }
             let _=fs::remove_dir_all(&self.release_root);
         }
     }
@@ -357,6 +357,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         publishing_dsn:env::var_os("HOME").map(PathBuf::from).unwrap().join(format!(".ci-publishing-{marker}.dsn")),
         monitoring_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-write-{marker}.dsn")),
         monitoring_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-read-{marker}.dsn")),
+        policy_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-policy-{marker}.dsn")),
         release_root:env::temp_dir().join(format!("ci-publishing-{marker}")),
     };
     fs::create_dir(&files.release_root).unwrap();
@@ -371,7 +372,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     );
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.publishing_dsn).unwrap().write_all(publishing_url.as_bytes()).unwrap();
-    for (role,file) in [(monitoring_writer,&files.monitoring_writer_dsn),(monitoring_reader,&files.monitoring_reader_dsn)] {
+    for (role,file) in [(monitoring_writer,&files.monitoring_writer_dsn),(monitoring_reader,&files.monitoring_reader_dsn),(policy_start,&files.policy_dsn)] {
         let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{role}:{password}@"),1);
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
@@ -1163,6 +1164,128 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
     assert_eq!(monitoring_counts,(2,2));
+    // The same native Start compiler and installed policy must also handle
+    // repeated writes and reads inside one DAG, not only isolated runs.
+    {
+        use planning_contracts::monitoring::{MonitoringPersistRequestV1,MonitoringQueryRequestV1};
+        use postgres_store::monitoring_observations::{persist,MonitoringRun};
+        use serde_json::{json,Value};
+
+        let run_id=Uuid::new_v4();
+        let scope=json!({"tenant_id":tenant,"context_key":context});
+        let identity=json!({"subject":"https://example.test/","segment":"dag","metric":"search_console_position"});
+        let sample=|time,value|json!({"sample":{"observed_at_utc_seconds":time,"value":value},
+            "declared_source_reference":null});
+        let first=json!({"scope":scope,"identity":identity,"measurements":[sample(130,5.0)]});
+        let second=json!({"scope":scope,"identity":identity,"measurements":[sample(130,5.0),sample(140,6.0)]});
+        let query=|after:Option<i64>|json!({"scope":scope,"identity":identity,
+            "start_utc_seconds":100,"end_utc_seconds":200,
+            "page":{"limit":1,"after_utc_seconds":after}});
+        let persist_op=PersistMonitoringObservationsV1::contract().reference;
+        let query_op=QueryMonitoringObservationsV1::contract().reference;
+        let q1=query(None);
+        let q2=query(Some(130));
+        let recipe=json!({"steps":[
+            {"id":"write1","operation":persist_op,"inputs":{"input":{"kind":"literal","value":first}},"after":[]},
+            {"id":"write2","operation":persist_op,"inputs":{"input":{"kind":"literal","value":second}},"after":["write1"]},
+            {"id":"read1","operation":query_op,"inputs":{"input":{"kind":"literal","value":q1}},"after":["write2"]},
+            {"id":"read2","operation":query_op,"inputs":{"input":{"kind":"literal","value":q2}},"after":["read1"]}
+        ]});
+        let native_bin=parent_bin.with_file_name("temporal_orchestrator_native_policy");
+        let native_command=|| {
+            let mut command=Command::new(&native_bin);
+            command.env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE","true")
+                .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID",tenant)
+                .env("SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID",run_id.to_string())
+                .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT","ci-cms-editor")
+                .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT",context)
+                .env("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE",&files.policy_dsn)
+                .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+                .env("TEMPORAL_URL",&temporal.temporal_url)
+                .env("TEMPORAL_NAMESPACE",&temporal.namespace)
+                .env_remove("DATABASE_URL");
+            command
+        };
+        let start=|| {
+            let mut child=native_command().arg("--start-pure-recipe")
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&serde_json::to_vec(&recipe).unwrap()).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let started=start();
+        assert!(started.status.success(),"native monitoring DAG Start failed: {}",String::from_utf8_lossy(&started.stderr));
+        let reply:Value=serde_json::from_slice(&started.stdout).unwrap();
+        assert_eq!(reply["status"],"accepted");
+        let repeated=start();
+        assert!(!repeated.status.success());
+        assert!(String::from_utf8_lossy(&repeated.stderr).contains("request_already_recorded"));
+        let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        assert_eq!(reply["parent_workflow_id"],parent);
+        let handle=client.get_workflow_handle::<UntypedWorkflow>(parent);
+        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order,vec!["write1".into(),"write2".into(),"read1".into(),"read2".into()]);
+        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+        let parent_bytes=events.iter().find_map(|e|match &e.attributes {
+            Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(&a.input.as_ref().unwrap().payloads[0].data),
+            _=>None,
+        }).unwrap();
+        let run:OperationDagRunV6=serde_json::from_slice(parent_bytes).unwrap();
+        assert_eq!(run.plan.nodes.len(),4);
+        assert_eq!(run.plan.allowed_effects.len(),2);
+        let write1:MonitoringPersistReceiptV1=serde_json::from_slice(&receipt.artifacts[&"produced:write1:output".into()].payload).unwrap();
+        let write2:MonitoringPersistReceiptV1=serde_json::from_slice(&receipt.artifacts[&"produced:write2:output".into()].payload).unwrap();
+        let first_request:MonitoringPersistRequestV1=serde_json::from_value(first.clone()).unwrap();
+        let second_request:MonitoringPersistRequestV1=serde_json::from_value(second).unwrap();
+        write1.validate_for(&first_request,&receipt.owner_results[&"write1".into()].dispatch_execution_key).unwrap();
+        write2.validate_for(&second_request,&receipt.owner_results[&"write2".into()].dispatch_execution_key).unwrap();
+        assert_eq!(write1.newly_inserted,1);
+        assert_eq!(write2.newly_inserted,1);
+        assert_eq!(write1.observations[0],write2.observations[0]);
+        assert_ne!(write1.dispatch_key,write2.dispatch_key);
+        for (id,input,time,next) in [("read1",q1,130,Some(130)),("read2",q2,140,None)] {
+            let page:MonitoringObservationPageV1=serde_json::from_slice(
+                &receipt.artifacts[&format!("produced:{id}:output").into()].payload).unwrap();
+            let request:MonitoringQueryRequestV1=serde_json::from_value(input).unwrap();
+            page.validate_for(&request).unwrap();
+            assert_eq!(page.observations.len(),1);
+            assert_eq!(page.observations[0].measurement.sample.observed_at_utc_seconds,time);
+            assert_eq!(page.next_after_utc_seconds,next);
+            assert_eq!(page.observations[0],write2.observations[if time==130 {0} else {1}]);
+        }
+        let stored:Vec<(String,String,Value)>=sqlx::query_as(
+            "SELECT instance,dispatch_key,receipt FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1 ORDER BY instance")
+            .bind(run_id).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(stored,vec![
+            ("write1".into(),write1.dispatch_key.clone(),serde_json::to_value(&write1).unwrap()),
+            ("write2".into(),write2.dispatch_key.clone(),serde_json::to_value(&write2).unwrap()),
+        ]);
+        let first_bytes=serde_json::to_vec(&first).unwrap();
+        let repeat=|instance| MonitoringRun {
+            run_id,instance,parent_run:&parent_run,parent_start:parent_bytes,
+            input_bytes:&first_bytes,dispatch_key:&write1.dispatch_key,
+        };
+        let writer_pool=pool_for(monitoring_writer);
+        assert_eq!(persist(&writer_pool,&first_request,repeat("write1")).await.unwrap(),write1);
+        assert!(persist(&writer_pool,&first_request,repeat("write2")).await.is_err());
+        assert!(persist(&writer_pool,&first_request,repeat("missing")).await.is_err());
+        let counts:(i64,i64,i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
+                    (SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(4,2,0,0));
+        let observed=native_command().arg("--read-pure-run").output().unwrap();
+        assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
+        let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
+        assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
+        assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
+        eprintln!("CI_NATIVE_MONITORING_DAG=PASS repeated_write_read exact_node_receipt no_approval_no_grant");
+    }
     for role in [monitoring_writer,monitoring_reader] {
         assert!(sqlx::query("SELECT * FROM monitoring.series_observations_v1").fetch_all(&pool_for(role)).await.is_err());
         assert!(sqlx::query("DELETE FROM monitoring.series_observations_v1").execute(&pool_for(role)).await.is_err());
