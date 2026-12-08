@@ -711,7 +711,9 @@ fn source_freshness_finding(
     match observed {
         None | Some(0) => Some(Finding::ObservationTimeMissing),
         Some(time) if time > evaluated => Some(Finding::ObservationInFuture),
-        Some(time) if evaluated - time >= u64::from(ttl_days) * 86_400 => Some(Finding::SourceStale),
+        Some(time) if evaluated - time >= u64::from(ttl_days) * 86_400 => {
+            Some(Finding::SourceStale)
+        }
         _ => None,
     }
 }
