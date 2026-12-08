@@ -123,6 +123,38 @@ impl SourceCatalogFilterV1 {
     }
 }
 
+/// Chronological observation cursor, stable for equal observation times.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceObservationCursorV1 {
+    pub observed_at_utc_seconds: u64,
+    pub snapshot_ref: String,
+}
+
+impl SourceObservationCursorV1 {
+    fn valid(&self) -> bool {
+        (1..=i64::MAX as u64).contains(&self.observed_at_utc_seconds)
+            && bounded(&self.snapshot_ref, 512)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceObservationV1 {
+    pub reference: SourceSnapshotRefV1,
+    pub observed_at_utc_seconds: u64,
+    pub recorded_at_utc_seconds: u64,
+}
+
+impl SourceObservationV1 {
+    fn cursor(&self) -> SourceObservationCursorV1 {
+        SourceObservationCursorV1 {
+            observed_at_utc_seconds: self.observed_at_utc_seconds,
+            snapshot_ref: self.reference.snapshot_ref.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceCatalogSelectionV1 {
@@ -134,6 +166,11 @@ pub enum SourceCatalogSelectionV1 {
     },
     ExactSection {
         reference: FactSourceV1,
+    },
+    ListObservations {
+        source_key: String,
+        after: Option<SourceObservationCursorV1>,
+        limit: u16,
     },
 }
 
@@ -171,11 +208,82 @@ impl SourceCatalogReadV1 {
                     && bounded(&reference.snapshot_ref, 512)
                     && bounded(&reference.section_id, 512)
             }
+            SourceCatalogSelectionV1::ListObservations {
+                source_key,
+                after,
+                limit,
+            } => {
+                bounded(source_key, 4096)
+                    && (1..=16).contains(limit)
+                    && after.as_ref().is_none_or(SourceObservationCursorV1::valid)
+            }
         };
         if !valid {
             return Err(Failure::InvalidInput);
         }
         Ok(())
+    }
+
+    pub fn observation_page(
+        &self,
+        mut observations: Vec<SourceObservationV1>,
+    ) -> Result<SourceCatalogReadResultV1, Failure> {
+        let SourceCatalogSelectionV1::ListObservations {
+            source_key,
+            after,
+            limit,
+        } = &self.selection
+        else {
+            return Err(Failure::InvalidInput);
+        };
+        let limit = usize::from(*limit);
+        if limit == 0 || observations.len() > limit + 1 {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut previous = after.clone();
+        for observation in &observations {
+            let cursor = observation.cursor();
+            if !cursor.valid()
+                || !observation.reference.valid()
+                || &observation.reference.source_key != source_key
+                || observation.recorded_at_utc_seconds == 0
+                || previous.as_ref().is_some_and(|key| key >= &cursor)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            previous = Some(cursor);
+        }
+        let total = observations.len();
+        observations.truncate(limit);
+        loop {
+            let next_after = if observations.len() < total {
+                observations.last().map(SourceObservationV1::cursor)
+            } else {
+                None
+            };
+            let result = SourceCatalogReadResultV1::Observations {
+                observations,
+                next_after,
+            };
+            match enforce_json_budget(&result, DAG_MAX_RESULT_BYTES / 4, "source observations") {
+                Ok(()) => return Ok(result),
+                Err(JsonBudgetError::EnvelopeSerialization(_)) => return Err(Failure::WireInvalid),
+                Err(JsonBudgetError::ResourceBudgetExceeded { .. }) => {
+                    let SourceCatalogReadResultV1::Observations {
+                        observations: mut oversized,
+                        ..
+                    } = result
+                    else {
+                        return Err(Failure::ReceiptInvalid);
+                    };
+                    if oversized.len() <= 1 {
+                        return Err(Failure::ResultTooLarge);
+                    }
+                    oversized.pop();
+                    observations = oversized;
+                }
+            }
+        }
     }
 
     pub fn page(
@@ -249,6 +357,10 @@ impl SourceCatalogReadV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceCatalogReadResultV1 {
     SnapshotNotFound,
+    Observations {
+        observations: Vec<SourceObservationV1>,
+        next_after: Option<SourceObservationCursorV1>,
+    },
     Listed {
         sources: Vec<SourceSnapshotSummaryV1>,
         next_after: Option<SourceSnapshotRefV1>,

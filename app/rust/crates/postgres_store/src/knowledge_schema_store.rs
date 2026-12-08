@@ -392,6 +392,7 @@ impl CatalogRow {
 struct CatalogReadState {
     rows: Vec<CatalogRow>,
     material: Option<FragmentMaterial>,
+    observations: Option<Vec<truth_domain::source_catalog::SourceObservationV1>>,
 }
 
 pub async fn read_source_catalog(
@@ -411,8 +412,14 @@ pub async fn read_source_catalog(
             .await
             .map_err(db_error)?;
     match &request.selection {
+        SourceCatalogSelectionV1::ListObservations { .. } => {
+            if state.material.is_some() || !state.rows.is_empty() {
+                return Err(Failure::ReceiptInvalid);
+            }
+            request.observation_page(state.observations.ok_or(Failure::ReceiptInvalid)?)
+        }
         SourceCatalogSelectionV1::ListSnapshots { .. } => {
-            if state.material.is_some() {
+            if state.material.is_some() || state.observations.is_some() {
                 return Err(Failure::ReceiptInvalid);
             }
             let summaries = state
@@ -423,6 +430,9 @@ pub async fn read_source_catalog(
             request.page(summaries)
         }
         SourceCatalogSelectionV1::ExactSection { reference } => {
+            if state.observations.is_some() {
+                return Err(Failure::ReceiptInvalid);
+            }
             if state.rows.is_empty() && state.material.is_none() {
                 return Ok(SourceCatalogReadResultV1::SnapshotNotFound);
             }

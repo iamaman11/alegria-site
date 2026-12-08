@@ -726,6 +726,17 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(rows[0]["recorded_at_utc_seconds"].as_u64().is_some());
         assert_eq!(catalog("foreign-context",&tenant).fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
         assert!(catalog(&context,&tenant).fetch_one(&reader_pool).await.is_err());
+        let history=|context:&str,tenant:&str| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.source_observations_v1($1,$2,$3,NULL,NULL,2)")
+                .bind(context.to_owned()).bind(tenant.to_owned()).bind(fixture_final_url)
+        };
+        let observations=history(&context,&tenant).fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(observations.as_array().unwrap().len(),1);
+        assert_eq!(observations[0]["reference"]["snapshot_ref"],identity["snapshot_ref"]);
+        assert_eq!(observations[0]["observed_at_utc_seconds"],resolved["observed_at_utc_seconds"]);
+        assert_eq!(history("foreign-context",&tenant).fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
+        assert!(history(&context,&tenant).fetch_one(&reader_pool).await.is_err());
         let search=|context:&str,tenant:&str,filter:serde_json::Value| {
             sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
                 "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,$4,NULL,NULL,2,$5)")

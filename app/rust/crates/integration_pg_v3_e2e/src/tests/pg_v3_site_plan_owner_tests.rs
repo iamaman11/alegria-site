@@ -1726,12 +1726,22 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             (&material,&second)
         } else {(&second,&material)};
         let page_cursor=SourceSnapshotRefV1 {source_key:cursor.source_key.clone(),snapshot_ref:first_page.snapshot_key()};
+        let history=|after| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListObservations {
+                source_key:cursor.source_key.clone(),after,limit:2,
+            },
+        };
+        let history_cursor=truth_domain::source_catalog::SourceObservationCursorV1 {
+            observed_at_utc_seconds:123,snapshot_ref:second_page.snapshot_key(),
+        };
         for (case,contract,bytes) in [
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("reobserved",ImportAuthoredSource::contract(),serde_json::to_vec(&reobserved).unwrap()),
             ("second",ImportAuthoredSource::contract(),serde_json::to_vec(&second).unwrap()),
+            ("history1",ReadSourceCatalog::contract(),serde_json::to_vec(&history(None)).unwrap()),
+            ("history2",ReadSourceCatalog::contract(),serde_json::to_vec(&history(Some(history_cursor.clone()))).unwrap()),
             ("page1",ReadSourceCatalog::contract(),serde_json::to_vec(&list(None)).unwrap()),
             ("page2",ReadSourceCatalog::contract(),serde_json::to_vec(&list(Some(page_cursor.clone()))).unwrap()),
             ("search",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"EXACT QUESTION",Some(123),Some(123))).unwrap()),
@@ -1779,6 +1789,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 };
                 match (case,result) {
                     ("missing",SourceCatalogReadResultV1::SnapshotNotFound)=>{},
+                    ("history1",SourceCatalogReadResultV1::Observations {observations,next_after})=>{
+                        assert_eq!(observations.len(),2);
+                        assert_eq!(observations[0].reference.snapshot_ref,first_page.snapshot_key());
+                        assert_eq!(observations[1].reference.snapshot_ref,second_page.snapshot_key());
+                        assert!(observations.iter().all(|o|o.observed_at_utc_seconds==123 && o.recorded_at_utc_seconds>0));
+                        assert_eq!(next_after,Some(history_cursor.clone()));
+                    }
+                    ("history2",SourceCatalogReadResultV1::Observations {observations,next_after})=>{
+                        assert_eq!(observations.len(),1);
+                        assert_eq!(observations[0].reference,cursor);
+                        assert_eq!(observations[0].observed_at_utc_seconds,124);
+                        assert!(next_after.is_none());
+                    }
                     ("page1",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
                         assert_eq!(sources.len(),1);check_summary(&sources[0],first_page);
                         assert_eq!(next_after,Some(page_cursor.clone()));

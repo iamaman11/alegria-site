@@ -11,6 +11,7 @@ edition = "2021"
 default = []
 e2e = [
   "dep:anyhow",
+  "dep:blake3",
   "dep:contracts",
   "dep:editorial_core",
   "dep:google_contracts",
@@ -34,6 +35,7 @@ e2e = [
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
 contracts = { path = "../contracts", optional = true }
 editorial_core = { path = "../editorial_core", optional = true }
 google_contracts = { path = "../google_contracts", optional = true }

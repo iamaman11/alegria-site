@@ -223,13 +223,59 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
 $$;
 REVOKE ALL ON FUNCTION pipeline.source_catalog_rows_v1(TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,INTEGER,JSONB) FROM PUBLIC;
 
+-- Chronological view over existing registered observations.
+CREATE FUNCTION pipeline.source_observations_v1(
+    v_context TEXT,v_tenant TEXT,v_source TEXT,v_after_time BIGINT,
+    v_after_snapshot TEXT,v_limit INTEGER)
+RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'reference',jsonb_build_object('source_key',v_source,'snapshot_ref',q.snapshot_ref),
+        'observed_at_utc_seconds',q.observed_at,
+        'recorded_at_utc_seconds',q.recorded_at)
+        ORDER BY q.observed_at,q.snapshot_ref COLLATE "C"),'[]'::jsonb)
+    FROM (
+        SELECT all_observations.snapshot_ref,all_observations.observed_at,all_observations.recorded_at
+        FROM (
+            SELECT r.snapshot_key AS snapshot_ref,r.observed_at_utc_seconds AS observed_at,
+                floor(extract(epoch FROM min(r.recorded_at)))::bigint AS recorded_at
+            FROM pipeline.authored_source_receipts_v1 r
+            JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+            JOIN kb.authored_source_snapshots_v1 a ON a.context_key=r.context_key
+                AND a.source_key=r.source_key AND a.snapshot_key=r.snapshot_key
+            WHERE r.context_key=v_context AND b.context_key=v_context AND b.tenant_id=v_tenant
+              AND a.material#>>'{scope,tenant_id}'=v_tenant AND 'authored:'||r.source_key=v_source
+            GROUP BY r.snapshot_key,r.observed_at_utc_seconds
+            UNION ALL
+            SELECT format('pg-page:%s:%s',p.id,p.content_hash),
+                floor(extract(epoch FROM p.snapshot_at))::bigint,
+                floor(extract(epoch FROM r.recorded_at))::bigint
+            FROM raw.pages p
+            JOIN pipeline.raw_source_registration_receipts_v1 r ON r.page_id=p.id
+            JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+            WHERE p.tenant_id=v_tenant AND r.tenant_id=v_tenant
+              AND b.tenant_id=v_tenant AND b.context_key=v_context
+              AND r.final_url=p.final_url AND p.final_url=v_source AND p.final_url LIKE 'https://%'
+              AND p.source_observation->>'capture_dispatch_key'=r.capture_dispatch_key
+              AND p.source_observation->>'capture_sha256'=r.capture_sha256
+              AND p.source_observation->>'registration_dispatch_key'=r.dispatch_key
+        ) all_observations
+        WHERE v_after_time IS NULL OR
+            (all_observations.observed_at,all_observations.snapshot_ref COLLATE "C")>
+            (v_after_time,v_after_snapshot COLLATE "C")
+        ORDER BY all_observations.observed_at,all_observations.snapshot_ref COLLATE "C"
+        LIMIT v_limit
+    ) q
+$$;
+REVOKE ALL ON FUNCTION pipeline.source_observations_v1(TEXT,TEXT,TEXT,BIGINT,TEXT,INTEGER) FROM PUBLIC;
+
 CREATE FUNCTION pipeline.read_source_catalog_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_rows JSONB;
     v_selection JSONB;v_kind TEXT;v_after_source TEXT;v_after_snapshot TEXT;v_limit INTEGER;
-    v_material JSONB;v_filter JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_material JSONB;v_filter JSONB;v_observations JSONB;v_after_time BIGINT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 32768
     THEN RAISE EXCEPTION 'Source catalog input denied' USING ERRCODE='AV001'; END IF;
@@ -238,7 +284,7 @@ BEGIN
     v_selection:=v_req->'selection';v_kind:=v_selection->>'kind';
     IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_kind,'') NOT IN ('exact_section','list_snapshots')
+       OR coalesce(v_kind,'') NOT IN ('exact_section','list_snapshots','list_observations')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Source catalog scope denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
@@ -255,6 +301,25 @@ BEGIN
         IF jsonb_array_length(v_rows)=1 THEN
             v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_req->'scope',v_selection->'reference');
         END IF;
+    ELSIF v_kind='list_observations' THEN
+        v_source:=v_selection->>'source_key';
+        v_after_snapshot:=v_selection#>>'{after,snapshot_ref}';
+        IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
+           OR (v_after_snapshot IS NULL)<>(v_selection#>>'{after,observed_at_utc_seconds}' IS NULL)
+           OR (v_after_snapshot IS NOT NULL AND
+                (octet_length(v_after_snapshot) NOT BETWEEN 1 AND 512
+                 OR jsonb_typeof(v_selection#>'{after,observed_at_utc_seconds}') IS DISTINCT FROM 'number'
+                 OR coalesce(v_selection#>>'{after,observed_at_utc_seconds}','') !~ '^[0-9]+$'))
+           OR jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
+           OR coalesce(v_selection->>'limit','') !~ '^[0-9]+$'
+           OR (v_selection->>'limit')::numeric NOT BETWEEN 1 AND 16
+        THEN RAISE EXCEPTION 'Source observation page denied' USING ERRCODE='AV001'; END IF;
+        IF (v_selection#>>'{after,observed_at_utc_seconds}')::numeric NOT BETWEEN 1 AND 9223372036854775807
+        THEN RAISE EXCEPTION 'Source observation cursor denied' USING ERRCODE='AV001'; END IF;
+        v_after_time:=(v_selection#>>'{after,observed_at_utc_seconds}')::bigint;
+        v_limit:=(v_selection->>'limit')::integer;
+        v_observations:=pipeline.source_observations_v1(v_context,v_tenant,v_source,v_after_time,v_after_snapshot,v_limit+1);
+        v_rows:='[]'::jsonb;
     ELSE
         v_source:=v_selection->>'source_key';v_after_source:=v_selection#>>'{after,source_key}';
         v_after_snapshot:=v_selection#>>'{after,snapshot_ref}';
@@ -282,15 +347,7 @@ BEGIN
                 coalesce(v_filter->>'origin','') NOT IN ('captured','author_statement','customer_question','supplied_document'))
            OR EXISTS(SELECT 1 FROM jsonb_each(v_filter) AS f(key,value)
                 WHERE f.key IN ('observed_from_utc_seconds','observed_to_utc_seconds') AND f.value<>'null'::jsonb
-                  AND (jsonb_typeof(f.value) IS DISTINCT FROM 'number' OR f.value::text !~ '^[0-9]+
-    END IF;
-    RETURN jsonb_build_object('rows',v_rows,'material',v_material);
-END;
-$$;
-REVOKE ALL ON FUNCTION pipeline.read_source_catalog_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
-
-COMMIT;
-))
+                  AND (jsonb_typeof(f.value) IS DISTINCT FROM 'number' OR f.value::text !~ '^[0-9]+$'))
         THEN RAISE EXCEPTION 'Source catalog filter denied' USING ERRCODE='AV001'; END IF;
         IF (v_filter->>'observed_from_utc_seconds')::numeric NOT BETWEEN 1 AND 9223372036854775807
            OR (v_filter->>'observed_to_utc_seconds')::numeric NOT BETWEEN 1 AND 9223372036854775807
@@ -298,7 +355,7 @@ COMMIT;
         THEN RAISE EXCEPTION 'Source catalog date range denied' USING ERRCODE='AV001'; END IF;
         v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,NULL,v_after_source,v_after_snapshot,v_limit+1,v_filter);
     END IF;
-    RETURN jsonb_build_object('rows',v_rows,'material',v_material);
+    RETURN jsonb_build_object('rows',v_rows,'material',v_material,'observations',v_observations);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_source_catalog_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

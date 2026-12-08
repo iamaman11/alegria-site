@@ -2357,6 +2357,7 @@ name = "integration_pg_v3_e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "contracts",
  "editorial_core",
  "google_contracts",
