@@ -35,6 +35,7 @@ use url::Url;
 use uuid::Uuid;
 
 mod embeddings;
+mod source_search;
 
 const QUEUE: &str = "alegria-knowledge-vector-owner-v1";
 
@@ -521,6 +522,8 @@ impl VectorActivities {
     ) -> Result<OwnerResultV1, ActivityError> {
         if embeddings::is_embedding(&invocation.checked_dispatch.operation) {
             self.execute_embedding(&ctx, &invocation).await
+        } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
+            self.execute_source_search(&ctx, &invocation).await
         } else {
             self.execute(&ctx, &invocation).await
         }
@@ -548,6 +551,13 @@ impl AlegriaOwnerValidateV1Workflow {
                     ))
                 },
             )
+        } else if source_search::is_source_search(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_search_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_vectors.invalid: {error}")),
+                    ))
+                })
         } else {
             validate_vector_search_request(&request).map_err(workflow_error)
         }
@@ -611,6 +621,19 @@ async fn run_worker() -> Result<()> {
     bundle.verify_caller_schema(
         &embedding.reference,
         &truth_domain::operation_owner_schema_json::embedding_owner_schema()?,
+    )?;
+    let source_search = source_search::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&source_search.reference) == Some(&source_search)
+            && bundle.routes.trusted_snapshot_for([&source_search.reference])?
+                == vec![route_for(&build, source_search.clone())?]
+            && bundle.native_start_mode(&source_search.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source vector route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &source_search.reference,
+        &truth_domain::operation_owner_schema_json::source_vector_search_owner_schema()?,
     )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
@@ -679,6 +702,7 @@ async fn main() -> Result<()> {
                 encode_vector_search_catalog(
                     &route(&build)?,
                     &route_for(&build, embeddings::contract())?,
+                    &route_for(&build, source_search::contract())?,
                 )?
             );
             return Ok(());

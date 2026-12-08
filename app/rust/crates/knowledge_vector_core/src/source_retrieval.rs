@@ -13,6 +13,7 @@ use truth_domain::vector_sources::{
     exact_source_read, source_point_id, verify_source_projection, SourceVectorHitV1,
     SourceVectorMatchesV1, SourceVectorSearchV1,
 };
+pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, DenseEmbeddingPoint, Filter, Qdrant};
 
 fn partition(scope: &KnowledgeScopeV1, profile: EmbeddingProfileV1) -> BTreeMap<String, String> {
@@ -187,7 +188,10 @@ pub async fn search_source_vectors(
             point.score,
         )?;
         let key = source_point_id(&query.query.scope, profile, &hit.identity)?;
-        ensure!(seen.insert(key), "duplicate source vector identity");
+        ensure!(
+            point.id == Some(key.clone().into()) && seen.insert(key),
+            "foreign or duplicate source vector point identity"
+        );
         hits.push(hit);
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score));

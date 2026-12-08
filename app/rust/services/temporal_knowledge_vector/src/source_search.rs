@@ -1,0 +1,137 @@
+//! Source-vector search uses previously computed vectors, never Voyage AI.
+use super::*;
+use knowledge_vector_core::source_retrieval::search_source_vectors;
+use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
+use truth_domain::operation_owner_schema_json::{
+    decode_embedding_set, decode_source_search_policy, encode_source_search_matches,
+};
+use truth_domain::vector_embedding_contract::ComputeEmbeddings;
+use truth_domain::vector_sources::{
+    source_vector_collection, SearchSourceVectors, SourceVectorSearchV1,
+};
+
+pub(super) fn contract() -> OperationContract {
+    SearchSourceVectors::contract()
+}
+
+pub(super) fn is_source_search(operation: &OperationRef) -> bool {
+    operation == &contract().reference
+}
+
+impl VectorActivities {
+    pub(super) async fn execute_source_search(
+        &self,
+        ctx: &ActivityContext,
+        invocation: &OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let denied = || terminal("knowledge.source_vectors.invalid_request");
+        let info = ctx.info();
+        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
+            || info.task_queue != QUEUE
+        {
+            return Err(denied());
+        }
+        let execution = TemporalExecutionIdentityV4 {
+            workflow_id: info.workflow_id.clone().ok_or_else(denied)?,
+            run_id: info.workflow_run_id.clone().ok_or_else(denied)?,
+        };
+        invocation
+            .verify_integrity(&self.routes)
+            .map_err(|_| denied())?;
+        let checked = &invocation.checked_dispatch;
+        let installed = contract();
+        let query_port = PortId::from("query");
+        let output_port = PortId::from("output");
+        let query = invocation.bound_inputs.get(&query_port).ok_or_else(denied)?;
+        let policy = invocation
+            .bound_inputs
+            .get(&PortId::from("policy"))
+            .ok_or_else(denied)?;
+        if checked.operation != installed.reference
+            || checked.owner != installed.owner
+            || checked.effects != installed.effects
+            || checked.idempotency != installed.idempotency
+            || invocation.command_bytes != b"{}"
+            || invocation.bound_inputs.len() != 2
+            || !matches!(&policy.source, ArtifactBinding::External { .. })
+        {
+            return Err(denied());
+        }
+        let producer = ComputeEmbeddings::contract().reference;
+        let required = if matches!(&query.source, ArtifactBinding::Produced { .. }) {
+            vec![temporal_owner_history::RequiredProducer {
+                consumer_port: &query_port,
+                operation: &producer,
+                output_port: &output_port,
+            }]
+        } else {
+            Vec::new()
+        };
+        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+            &self.client,
+            &self.namespace,
+            invocation,
+            &execution,
+            &self.routes,
+            &required,
+        )
+        .await
+        .map_err(|_| terminal("knowledge.source_vectors.history_unverified"))?;
+        let tenant = &checked.scope.tenant_id;
+        let request = SourceVectorSearchV1 {
+            query: decode_embedding_set(&query.artifact.payload).map_err(|_| denied())?,
+            limit: decode_source_search_policy(&policy.artifact.payload)
+                .map_err(|_| denied())?
+                .limit,
+        };
+        request.validate(tenant).map_err(|_| denied())?;
+        let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
+        let context = format!(
+            "topic|{}|{}",
+            request.query.scope.site_key, request.query.scope.topic_key
+        );
+        sqlx::query("SELECT pipeline.authorize_source_vector_search_v1($1,$2,$3,$4,$5)")
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(checked.instance.as_str())
+            .bind(&context)
+            .execute(&self.pool)
+            .await
+            .map_err(|_| terminal("knowledge.source_vectors.policy_denied"))?;
+        let collection = source_vector_collection(request.query.profile);
+        let qdrant = knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
+            .await
+            .map_err(|_| terminal("knowledge.source_vectors.transport_unavailable"))?;
+        let matches = search_source_vectors(&qdrant, &collection, &request, tenant)
+            .await
+            .map_err(|_| terminal("knowledge.source_vectors.retrieval_failed"))?;
+        let bytes = encode_source_search_matches(&matches)
+            .map_err(|_| terminal("knowledge.source_vectors.result_invalid"))?;
+        let receipt = format!(
+            "knowledge.source_vectors.search:{}:{}:{}",
+            checked.execution_key,
+            collection,
+            owner_content_hash(&bytes)
+        );
+        let result = OwnerResultV1 {
+            dispatch_execution_key: checked.execution_key.clone(),
+            outputs: BTreeMap::from([(
+                output_port.clone(),
+                AdmittedArtifactV1 {
+                    schema: installed.outputs[&output_port].clone(),
+                    scope: checked.scope.clone(),
+                    provenance: receipt.clone(),
+                    payload: bytes,
+                },
+            )]),
+            receipt_bytes: receipt.into_bytes(),
+        };
+        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "source vector search result")
+            .map_err(|_| terminal("knowledge.source_vectors.result_too_large"))?;
+        result
+            .verify_integrity(checked, &self.routes)
+            .map_err(|_| terminal("knowledge.source_vectors.result_invalid"))?;
+        Ok(result)
+    }
+}

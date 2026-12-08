@@ -2,6 +2,7 @@
 //! scope, freshness and permission. A vector match is only a read locator.
 use std::collections::{BTreeMap, BTreeSet};
 
+use operation_protocol::{IdempotencyPolicy, Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,56 @@ use crate::vector_embedding_contract::{
 };
 
 pub const MAX_SOURCE_HITS: u16 = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceVectorSearchPolicyV1 {
+    pub limit: u16,
+}
+
+impl SourceVectorSearchPolicyV1 {
+    pub fn validate(self) -> Result<(), EmbeddingFailureV1> {
+        if !(1..=MAX_SOURCE_HITS).contains(&self.limit) {
+            return Err(EmbeddingFailureV1::InvalidCorpus);
+        }
+        Ok(())
+    }
+}
+
+pub struct SearchSourceVectors;
+
+impl Operation for SearchSourceVectors {
+    type Input = SourceVectorSearchV1;
+    type Output = SourceVectorMatchesV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.source_vectors.search",
+            "knowledge_vector",
+            &[
+                ("query", "knowledge.embedding_set"),
+                ("policy", "knowledge.source_vector_search_policy"),
+            ],
+            ("output", "knowledge.source_vector_matches"),
+            Some("qdrant.knowledge.source_vectors.search"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
+/// One physical vector space per active model and dimension. A read must
+/// never create a collection or silently select another model or dimension.
+pub fn source_vector_collection(
+    profile: crate::vector_embedding_contract::EmbeddingProfileV1,
+) -> String {
+    format!(
+        "knowledge_source_v1_{}_{}",
+        profile.model.id(),
+        profile.dimension.size()
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
