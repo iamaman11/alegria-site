@@ -92,6 +92,7 @@ struct CatalogEntry {
     route: PinnedOwnerRouteV1,
     parameter_schema: ParameterSchema,
     owner_schema: PinnedOwnerOperationSchemaV3,
+    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
 }
 
 #[derive(Serialize)]
@@ -114,6 +115,8 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schema(&contract.reference)?,
+                native_effect_admission:
+                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -244,7 +247,9 @@ impl ObservationOwner {
             ensure!(
                 bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                     && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                        == vec![route(&contract, &build)?],
+                        == vec![route(&contract, &build)?]
+                    && bundle.native_start_mode(&contract.reference)
+                        == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
                 "Observation route differs from compiled owner"
             );
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
