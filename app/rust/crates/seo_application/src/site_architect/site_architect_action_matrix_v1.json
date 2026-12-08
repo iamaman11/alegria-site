@@ -545,6 +545,13 @@
       ]
     },
     {
+      "id": "KGEN-05",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.candidate.commit@1"
+      ]
+    },
+    {
       "id": "KGEN-06",
       "decision": "KEEP",
       "operations": [
@@ -698,7 +705,8 @@
     "evidence.authored_source.import@1": "app/rust/crates/truth_domain/src/authored_source.rs",
     "evidence.authored_source.read@1": "app/rust/crates/truth_domain/src/authored_source.rs",
     "evidence.source_policy.commit@1": "app/rust/crates/truth_domain/src/source_policy.rs",
-    "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs"
+    "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs",
+    "knowledge.candidate.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
