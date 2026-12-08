@@ -507,12 +507,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert_eq!(actual,expected,"capability separation: {signature}");
         }
     }
-    for pool in [&schema_writer_pg,&schema_reader_pg] {
-        for table in ["kb.knowledge_entity_dictionary_revisions_v1","kb.authored_source_snapshots_v1",
-            "kb.source_policy_revisions_v1","kb.knowledge_candidate_revisions_v1"] {
+    for table in ["kb.knowledge_entity_dictionary_revisions_v1","kb.authored_source_snapshots_v1",
+        "kb.source_policy_revisions_v1","kb.knowledge_candidate_revisions_v1"] {
+        // Resolve the relation through the fixture administrator. A missing
+        // schema USAGE is intentionally not granted to the owner logins.
+        let oid:sqlx::postgres::types::Oid=sqlx::query_scalar("SELECT $1::regclass::oid")
+            .bind(table).fetch_one(&pg.pool).await.unwrap();
+        for pool in [&schema_writer_pg,&schema_reader_pg] {
             let access:bool=sqlx::query_scalar(
-                "SELECT has_table_privilege(current_user,$1,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')")
-                .bind(table).fetch_one(pool).await.unwrap();
+                "SELECT has_any_column_privilege(current_user,$1,'SELECT,INSERT,UPDATE')
+                   OR has_table_privilege(current_user,$1,'DELETE,TRUNCATE')")
+                .bind(oid).fetch_one(pool).await.unwrap();
             assert!(!access,"direct table access: {table}");
         }
     }

@@ -44,7 +44,7 @@ enum Access {
 struct Registration {
     contract: fn() -> OperationContract,
     schema: fn() -> Result<PinnedOwnerOperationSchemaV3>,
-    decode: fn(serde_json::Value, &str) -> Result<Request, Failure>,
+    decode: fn(&[u8], &str) -> Result<Request, Failure>,
     access: Access,
     sql_function: &'static str,
 }
@@ -70,7 +70,8 @@ macro_rules! knowledge_operations {
                     )?;
                     Ok(owner_schema::<$operation>(failure)?)
                 },
-                decode: |value, tenant| {
+                decode: |bytes, tenant| {
+                    let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
                     let input = <<$operation as Operation>::Input as Deserialize>::deserialize(value)
                         .map_err(|_| Failure::WireInvalid)?;
                     input.validate(tenant)?;
@@ -204,8 +205,7 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
         return Err(Failure::WireInvalid);
     }
     let entry = registration(operation).ok_or(Failure::WireInvalid)?;
-    let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
-    (entry.decode)(value, tenant)
+    (entry.decode)(bytes, tenant)
 }
 
 pub(crate) fn validate_preflight(
