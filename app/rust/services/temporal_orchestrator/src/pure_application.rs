@@ -118,7 +118,11 @@ struct NativeSingleInput {
     shape: NativeSingleInputShape,
     input_ports: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
     output_ports: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+    /// Upper bound before command-envelope and serialized DAG overhead.
     max_canonical_input_json_bytes: usize,
+    max_command_json_bytes: usize,
+    max_serialized_dag_input_bytes: usize,
+    max_serialized_dag_result_bytes: usize,
 }
 
 impl NativeSingleInput {
@@ -132,6 +136,10 @@ impl NativeSingleInput {
             input_ports: contract.inputs.clone(),
             output_ports: contract.outputs.clone(),
             max_canonical_input_json_bytes: INLINE_RECIPE_MAX_LITERAL_BYTES,
+            max_command_json_bytes:
+                operation_protocol::signed_native_mcp_v1::NATIVE_MCP_MAX_PAYLOAD_BYTES,
+            max_serialized_dag_input_bytes: operation_protocol::DAG_MAX_INPUT_BYTES,
+            max_serialized_dag_result_bytes: operation_protocol::DAG_MAX_RESULT_BYTES,
         }
     }
 }

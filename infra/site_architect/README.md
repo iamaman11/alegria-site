@@ -359,10 +359,15 @@ route, provider or additional operation is necessary.
 GetOperation also reports `native_single_input`: the exact object shape,
 input/output port schemas and canonical input JSON byte limit used by
 the native authoring boundary. It is absent for uninstalled declarations.
-The current limit is 8192 bytes for the whole single-operation input object,
-not a maximum source document size or evidence storage limit. Larger
-material is not silently truncated; a larger authenticated ingestion path
-must be accepted separately before claiming full document-import coverage.
+The command budget is 65536 UTF-8 bytes for the complete JSON command
+(including the operation reference and input object). Individual literal
+DTOs and their aggregate share this upper bound; the command envelope
+and actual serialization reduce usable content size. The checked DAG
+Start and completed receipt each remain bounded at 512 KiB serialized
+JSON, including byte-array expansion. Native History readback accepts
+the full execution receipt budget. Larger material is not silently
+truncated. The 256 KiB authored-source storage limit is not yet a
+full-size authenticated import guarantee.
 
 The same installed orchestrator also accepts a bounded, typed DAG recipe.
 The native GetOperation response derives `structural_port_compatibility` from

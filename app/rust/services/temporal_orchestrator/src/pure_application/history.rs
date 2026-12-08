@@ -33,8 +33,12 @@ use crate::native_policy::NativePolicy;
 
 const MAX_HISTORY_EVENTS: usize = 10_000;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
+// Read all valid native execution results, using the same serialized
+// receipt limit as the producer. Keep the existing separate validation
+// and child Start decoding bounds.
 const MAX_PARENT_START_BYTES: usize = 1024 * 1024;
-const MAX_NATIVE_RECEIPT_BYTES: usize = 192 * 1024;
+const MAX_NATIVE_RECEIPT_BYTES: usize = operation_protocol::DAG_MAX_RESULT_BYTES;
+const MAX_NATIVE_VALIDATION_BYTES: usize = 192 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -289,7 +293,7 @@ fn read_owner_validation_report(
     completed: Option<&Payloads>,
 ) -> Result<OwnerValidationReportV1> {
     let reported: OwnerValidationReportV1 =
-        decode_validation_payload(completed, MAX_NATIVE_RECEIPT_BYTES)?;
+        decode_validation_payload(completed, MAX_NATIVE_VALIDATION_BYTES)?;
     let mut requests = BTreeMap::new();
     let mut started = BTreeMap::new();
     let mut observations = Vec::new();
@@ -362,7 +366,7 @@ fn read_owner_validation_report(
                     "validation completion identity mismatch"
                 );
                 let result: OwnerValidationResultV1 =
-                    decode_validation_payload(child.result.as_ref(), MAX_NATIVE_RECEIPT_BYTES)?;
+                    decode_validation_payload(child.result.as_ref(), MAX_NATIVE_VALIDATION_BYTES)?;
                 observations.push((request, result));
             }
             _ => {}
@@ -693,6 +697,32 @@ mod tests {
         assert_eq!(
             decode_completed_receipt(Some(&payloads)).unwrap().plan_hash,
             receipt.plan_hash
+        );
+        // A receipt that was valid at execution time must not become
+        // unreadable merely because it exceeds the old 192 KiB cap.
+        let mut large = receipt.clone();
+        large.artifacts.insert(
+            "result".into(),
+            operation_protocol::AdmittedArtifactV1 {
+                schema: ArtifactSchema {
+                    id: "fixture.result".into(),
+                    revision: 1,
+                },
+                scope: operation_protocol::RunScope {
+                    tenant_id: "tenant".into(),
+                    run_id: "fixture-run".into(),
+                },
+                provenance: "fixture".into(),
+                payload: vec![255; 64 * 1024],
+            },
+        );
+        let bytes = serde_json::to_vec(&large).unwrap();
+        assert!(bytes.len() > 192 * 1024);
+        assert!(bytes.len() <= operation_protocol::DAG_MAX_RESULT_BYTES);
+        payloads.payloads[0].data = bytes;
+        assert_eq!(
+            decode_completed_receipt(Some(&payloads)).unwrap().artifacts,
+            large.artifacts
         );
         assert!(decode_completed_receipt(None).is_err());
         payloads.payloads[0].data = b"not-json".to_vec();

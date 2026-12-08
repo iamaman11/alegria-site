@@ -19,9 +19,12 @@ use crate::{
     SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
 
-/// Canonical JSON-object budget shared by the native transport and recipe authoring.
-pub const INLINE_RECIPE_MAX_LITERAL_BYTES: usize = 8 * 1024;
-pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
+/// A single literal may use the whole existing command payload budget.
+/// The aggregate literal budget and the actual serialized DAG budget still
+/// apply. The authenticated command envelope consumes part of this budget.
+pub const INLINE_RECIPE_MAX_LITERAL_BYTES: usize =
+    crate::signed_native_mcp_v1::NATIVE_MCP_MAX_PAYLOAD_BYTES;
+pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = INLINE_RECIPE_MAX_LITERAL_BYTES;
 const MAX_STEP_ID_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -593,6 +596,52 @@ mod tests {
         assert_eq!(
             compile_inline_pure_recipe(&routes, "tenant", id, &recipe).unwrap_err(),
             InlinePureRecipeError::OperationNotEligible
+        );
+    }
+
+    #[test]
+    fn large_literal_uses_shared_budget_and_preserves_exact_bytes() {
+        let installed = installed();
+        let run_id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        let mut recipe = example_recipe();
+        let payload = format!("{{\"raw_text\":\"{}\"}}", "Ж".repeat(24_000)).into_bytes();
+        assert!(payload.len() > 8 * 1024);
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal {
+                payload: payload.clone(),
+            },
+        );
+        let (run, _) = compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap();
+        assert_eq!(run.admitted.values().next().unwrap().payload, payload);
+        assert!(serde_json::to_vec(&run).unwrap().len() <= crate::DAG_MAX_INPUT_BYTES);
+
+        let mut oversized = payload;
+        oversized.resize(INLINE_RECIPE_MAX_LITERAL_BYTES + 1, b' ');
+        *oversized.last_mut().unwrap() = b'}';
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal { payload: oversized },
+        );
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
+        );
+
+        // Individually valid literals must not bypass the aggregate budget.
+        let mut recipe = example_recipe();
+        let payload = format!("{{\"raw_text\":\"{}\"}}", "x".repeat(40_000)).into_bytes();
+        for step in &mut recipe.steps {
+            step.inputs.insert(
+                "input".into(),
+                InlinePureSource::Literal {
+                    payload: payload.clone(),
+                },
+            );
+        }
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
         );
     }
 

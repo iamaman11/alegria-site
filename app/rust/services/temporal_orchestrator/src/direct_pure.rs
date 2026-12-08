@@ -27,8 +27,10 @@ use operation_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_COMMAND_BYTES: usize = 16_384;
-const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
+// CLI and authenticated native HTTP use the same command envelope budget.
+const MAX_COMMAND_BYTES: usize =
+    operation_protocol::signed_native_mcp_v1::NATIVE_MCP_MAX_PAYLOAD_BYTES;
+const MAX_RECIPE_COMMAND_BYTES: usize = MAX_COMMAND_BYTES;
 const MAX_INPUT_BYTES: usize = INLINE_RECIPE_MAX_LITERAL_BYTES;
 const ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE";
 const TENANT_ENV: &str = "SITE_ARCHITECT_DIRECT_PURE_TENANT_ID";
@@ -508,6 +510,40 @@ mod tests {
             assert!(decode_command(invalid).is_err());
         }
         assert!(decode_command(&vec![b'x'; MAX_COMMAND_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn native_single_and_recipe_accept_large_unicode_without_truncation() {
+        let input = "Ж".repeat(24_000);
+        let command = format!(
+            r#"{{"operation":{{"id":"semantic.entity_spans","revision":1}},"input":{{"raw_text":"{input}"}}}}"#
+        );
+        let request = decode_request(command.as_bytes(), false).unwrap();
+        let PureRequest::Single { input: bytes, .. } = request else {
+            panic!("expected single");
+        };
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["raw_text"],
+            input
+        );
+
+        let command = format!(
+            r#"{{"steps":[{{"id":"extract","operation":{{"id":"semantic.entity_spans","revision":1}},"inputs":{{"input":{{"kind":"literal","value":{{"raw_text":"{input}"}}}}}}}}]}}"#
+        );
+        let request = decode_request(command.as_bytes(), true).unwrap();
+        let PureRequest::Recipe(recipe) = request else {
+            panic!("expected recipe");
+        };
+        let InlinePureSource::Literal { payload } = &recipe.steps[0].inputs[&"input".into()] else {
+            panic!("expected literal");
+        };
+        assert_eq!(payload, &bytes);
+
+        let oversized = format!(
+            r#"{{"operation":{{"id":"semantic.entity_spans","revision":1}},"input":{{"raw_text":"{}"}}}}"#,
+            "x".repeat(MAX_COMMAND_BYTES)
+        );
+        assert!(decode_request(oversized.as_bytes(), false).is_err());
     }
 
     #[test]
