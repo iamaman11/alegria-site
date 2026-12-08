@@ -1,0 +1,132 @@
+//! Immutable candidate revisions, not verified knowledge. Assess against
+//! authoritative stored schema, dictionary and evidence in the PG transaction.
+
+use operation_protocol::{Operation, OperationContract};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::knowledge_entities::{assess_dictionary, EntityDictionaryV1};
+use crate::knowledge_model::{
+    assess_claim, key_valid, ClaimAssessmentStatusV1, ClaimAssessmentV1, EvidenceSectionV1,
+    KnowledgeClaimV1, KnowledgeSchemaV1,
+};
+use crate::knowledge_model::{EntityRefV1, KnowledgeValueV1};
+use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCandidateCommitV1 {
+    pub expected_revision: u64,
+    pub revision: u64,
+    pub dictionary_revision: u64,
+    pub claim: KnowledgeClaimV1,
+}
+
+impl KnowledgeCandidateCommitV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.claim.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        let source = &self.claim.evidence.source;
+        let identity_valid = [&source.source_key, &source.snapshot_ref, &source.section_id]
+            .into_iter()
+            .all(|value| {
+                !value.is_empty()
+                    && value.len() <= 512
+                    && value.trim() == value
+                    && !value.chars().any(char::is_control)
+            });
+        if !key_valid(&self.claim.claim_key)
+            || !key_valid(&self.claim.schema_key)
+            || !(1..=i64::MAX as u64).contains(&self.claim.schema_revision)
+            || !(1..=i64::MAX as u64).contains(&self.dictionary_revision)
+            || !(1..=i64::MAX as u64).contains(&self.revision)
+            || self.expected_revision.checked_add(1) != Some(self.revision)
+            || !identity_valid
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn assess(
+        &self,
+        schema: Option<&KnowledgeSchemaV1>,
+        dictionary: Option<&EntityDictionaryV1>,
+        section: Option<&EvidenceSectionV1>,
+        tenant: &str,
+    ) -> Result<ClaimAssessmentV1, CandidateFindingV1> {
+        let schema = schema.ok_or(CandidateFindingV1::SchemaNotFound)?;
+        let dictionary = dictionary.ok_or(CandidateFindingV1::DictionaryNotFound)?;
+        let section = section.ok_or(CandidateFindingV1::SourceSectionNotFound)?;
+        if dictionary.scope != self.claim.scope
+            || dictionary.schema_key != self.claim.schema_key
+            || dictionary.schema_revision != self.claim.schema_revision
+            || dictionary.revision != self.dictionary_revision
+            || !assess_dictionary(dictionary, schema, tenant).is_empty()
+        {
+            return Err(CandidateFindingV1::DictionaryMismatch);
+        }
+        let contains = |identity: &EntityRefV1| {
+            dictionary.entities.iter().any(|entry| &entry.identity == identity)
+        };
+        if !contains(&self.claim.subject) {
+            return Err(CandidateFindingV1::SubjectNotFound);
+        }
+        if let KnowledgeValueV1::Entity { value } = &self.claim.value {
+            if !contains(value) {
+                return Err(CandidateFindingV1::ObjectNotFound);
+            }
+        }
+        let assessment = assess_claim(schema, &self.claim, section, tenant);
+        if assessment.status == ClaimAssessmentStatusV1::Invalid {
+            return Err(CandidateFindingV1::InvalidClaim { assessment });
+        }
+        Ok(assessment)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CandidateFindingV1 {
+    SchemaNotFound,
+    DictionaryNotFound,
+    DictionaryMismatch,
+    SourceSectionNotFound,
+    SubjectNotFound,
+    ObjectNotFound,
+    InvalidClaim { assessment: ClaimAssessmentV1 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCandidateReceiptV1 {
+    pub candidate: KnowledgeCandidateCommitV1,
+    pub assessment: ClaimAssessmentV1,
+    pub dispatch_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeCandidateCommitResultV1 {
+    Committed { receipt: KnowledgeCandidateReceiptV1 },
+    Rejected { finding: CandidateFindingV1 },
+}
+
+pub struct CommitKnowledgeCandidate;
+
+impl Operation for CommitKnowledgeCandidate {
+    type Input = KnowledgeCandidateCommitV1;
+    type Output = KnowledgeCandidateCommitResultV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.candidate.commit",
+            "postgres_store",
+            &[("input", "knowledge.candidate_commit")],
+            ("output", "knowledge.candidate_commit_result"),
+            Some("postgres.knowledge.candidate.commit"),
+        )
+    }
+}
