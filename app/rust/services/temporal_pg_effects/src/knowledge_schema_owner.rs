@@ -14,7 +14,8 @@ use postgres_store::{
         commit, commit_candidate, commit_dictionary, commit_source_policy,
         commit_verified_knowledge, import_authored_source, query_expert_decisions, read,
         read_admissibility, read_authored_source, read_candidate, read_dictionary,
-        read_source_policy, record_candidate_expert_decision, KnowledgeSchemaRun,
+        read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
+        KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -38,6 +39,7 @@ use truth_domain::knowledge_schema_store::{
     ReadKnowledgeSchema,
 };
 use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
+use truth_domain::verified_knowledge_read::ReadVerifiedKnowledge;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,8 @@ knowledge_operations! {
         "pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text)";
     VerifiedKnowledge: CommitVerifiedKnowledge, Writer,
         "pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    ReadVerified: ReadVerifiedKnowledge, Reader,
+        "pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)";
 }
 
 fn registration(operation: &OperationRef) -> Option<&'static Registration> {
@@ -437,6 +441,12 @@ impl KnowledgeSchemaOwner {
             }
             Request::VerifiedKnowledge(input) => {
                 let output = commit_verified_knowledge(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadVerified(input) => {
+                let output = read_verified_knowledge(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

@@ -22,7 +22,9 @@ use truth_domain::knowledge_entities::{
     EntityDictionaryCommitRequestV1, EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1,
     EntityDictionaryReadResultV1, EntityDictionaryV1,
 };
-use truth_domain::knowledge_model::{EvidenceSectionV1, KnowledgeSchemaV1};
+use truth_domain::knowledge_model::{
+    CalendarDateV1, ClaimAssessmentStatusV1, EvidenceSectionV1, KnowledgeSchemaV1,
+};
 use truth_domain::knowledge_schema_store::{
     KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
@@ -30,6 +32,11 @@ use truth_domain::knowledge_schema_store::{
 use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
+};
+use truth_domain::verified_knowledge_read::{
+    validity_contains, CurrentKnowledgeAssessmentV1, VerifiedKnowledgeEvidenceV1,
+    VerifiedKnowledgeReadResultV1, VerifiedKnowledgeReadV1, VerifiedKnowledgeRecordV1,
+    VerifiedKnowledgeSelectionV1, VerifiedKnowledgeUseV1,
 };
 use uuid::Uuid;
 
@@ -631,6 +638,184 @@ pub async fn commit_verified_knowledge(
     }
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(VerifiedKnowledgeCommitResultV1::Committed { receipt })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedReadState {
+    receipt: VerifiedKnowledgeReceiptV1,
+    latest_revision: u64,
+    superseded_by_revision: Option<u64>,
+    candidate: Option<KnowledgeCandidateCommitV1>,
+    candidate_receipt_valid: bool,
+    basis: Option<CandidateWriteState>,
+    decision: Option<RecordedCandidateExpertDecisionV1>,
+    policy: Option<RecordedSourcePolicyV1>,
+    current_admission: Option<AdmissibilityReadState>,
+    evaluated_date_utc: CalendarDateV1,
+}
+
+pub async fn read_verified_knowledge(
+    pool: &PgPool,
+    request: &VerifiedKnowledgeReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<VerifiedKnowledgeReadResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let state: Option<Json<VerifiedReadState>> =
+        sqlx::query_scalar("SELECT pipeline.read_verified_knowledge_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let Some(Json(state)) = state else {
+        return Ok(VerifiedKnowledgeReadResultV1::NotFound);
+    };
+    let receipt = state.receipt;
+    let commit = &receipt.commit;
+    commit.validate(run.tenant_id)?;
+    receipt.validate_for(commit, &receipt.dispatch_key)?;
+    if commit.scope != request.scope
+        || commit.claim_key != request.claim_key
+        || !state.candidate_receipt_valid
+        || !state.evaluated_date_utc.is_valid()
+        || state.latest_revision < commit.revision
+        || state.superseded_by_revision
+            != (commit.revision < state.latest_revision).then_some(commit.revision + 1)
+        || match request.selection {
+            VerifiedKnowledgeSelectionV1::Current => commit.revision != state.latest_revision,
+            VerifiedKnowledgeSelectionV1::Exact { revision } => commit.revision != revision,
+            VerifiedKnowledgeSelectionV1::AsOf { utc_seconds } => {
+                receipt.recorded_at_utc_seconds > utc_seconds
+            }
+        }
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let evidence = match commit.change {
+        VerifiedKnowledgeChangeV1::Confirm {
+            candidate_revision,
+            decision_revision,
+            source_policy_revision,
+        } => {
+            let candidate = state.candidate.ok_or(Failure::ReceiptInvalid)?;
+            let basis = state.basis.ok_or(Failure::ReceiptInvalid)?;
+            let decision = state.decision.ok_or(Failure::ReceiptInvalid)?;
+            let policy = state.policy.ok_or(Failure::ReceiptInvalid)?;
+            let refs = receipt.basis.as_ref().ok_or(Failure::ReceiptInvalid)?;
+            candidate.validate(run.tenant_id)?;
+            decision.decision.validate(run.tenant_id)?;
+            decision.validate_for(&decision.decision, &decision.dispatch_key)?;
+            policy.validate(run.tenant_id)?;
+            let section = basis.section(&candidate, run.tenant_id)?;
+            let assessment = candidate
+                .assess(
+                    basis.schema.as_ref(),
+                    basis.dictionary.as_ref(),
+                    section.as_ref(),
+                    run.tenant_id,
+                )
+                .map_err(|_| Failure::ReceiptInvalid)?;
+            let source_key = &candidate.claim.evidence.source.source_key;
+            let source = match source_key.strip_prefix("authored:") {
+                Some(key) => truth_domain::source_policy::PolicySourceV1::Authored {
+                    key: key.into(),
+                },
+                None => truth_domain::source_policy::PolicySourceV1::Captured {
+                    key: source_key.clone(),
+                },
+            };
+            if candidate.claim.scope != request.scope
+                || candidate.claim.claim_key != request.claim_key
+                || candidate.revision != candidate_revision
+                || candidate.claim.schema_key != refs.schema_key
+                || candidate.claim.schema_revision != refs.schema_revision
+                || candidate.dictionary_revision != refs.dictionary_revision
+                || decision.decision.scope != request.scope
+                || decision.decision.claim_key != request.claim_key
+                || decision.decision.candidate_revision != candidate_revision
+                || decision.decision.decision_revision != decision_revision
+                || decision.decision.conclusion
+                    != truth_domain::knowledge_candidate_store::ExpertConclusionV1::Confirm
+                || policy.policy.scope != request.scope
+                || policy.policy.source != refs.source
+                || source != refs.source
+                || policy.policy.revision != source_policy_revision
+                || assessment.status != ClaimAssessmentStatusV1::StructurallyValid
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            Some(VerifiedKnowledgeEvidenceV1 {
+                candidate,
+                decision,
+                source_policy: policy,
+                observed_at_utc_seconds: basis
+                    .observed_at_utc_seconds
+                    .ok_or(Failure::ReceiptInvalid)?,
+            })
+        }
+        VerifiedKnowledgeChangeV1::Revoke => {
+            if state.candidate.is_some()
+                || state.basis.is_some()
+                || state.decision.is_some()
+                || state.policy.is_some()
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            None
+        }
+    };
+    let (use_state, current_assessment) = match (&evidence, request.selection) {
+        (None, _) => {
+            if state.current_admission.is_some() {
+                return Err(Failure::ReceiptInvalid);
+            }
+            (VerifiedKnowledgeUseV1::Revoked, None)
+        }
+        (Some(evidence), VerifiedKnowledgeSelectionV1::Current) => {
+            let admission_request = commit.admission_request().ok_or(Failure::ReceiptInvalid)?;
+            let report = evaluate_admissibility_state(
+                &admission_request,
+                state.current_admission.ok_or(Failure::ReceiptInvalid)?,
+                run.tenant_id,
+            )?;
+            let assessment = CurrentKnowledgeAssessmentV1 {
+                source_policy_changed: report.policy.as_ref().map(|p| p.policy.revision)
+                    != Some(evidence.source_policy.policy.revision),
+                outside_validity: !validity_contains(
+                    &evidence.candidate.claim.validity,
+                    state.evaluated_date_utc,
+                ),
+                evaluated_date_utc: state.evaluated_date_utc,
+                report,
+            };
+            let use_state = if assessment.usable() {
+                VerifiedKnowledgeUseV1::CurrentEligible
+            } else {
+                VerifiedKnowledgeUseV1::CurrentHeld
+            };
+            (use_state, Some(assessment))
+        }
+        (Some(_), _) => {
+            if state.current_admission.is_some() {
+                return Err(Failure::ReceiptInvalid);
+            }
+            (VerifiedKnowledgeUseV1::Historical, None)
+        }
+    };
+    Ok(VerifiedKnowledgeReadResultV1::Found {
+        record: VerifiedKnowledgeRecordV1 {
+            receipt,
+            evidence,
+            latest_revision: state.latest_revision,
+            superseded_by_revision: state.superseded_by_revision,
+            use_state,
+            current_assessment,
+        },
+    })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {

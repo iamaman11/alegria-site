@@ -587,6 +587,13 @@
       ]
     },
     {
+      "id": "KGEN-12",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.verified.read@1"
+      ]
+    },
+    {
       "id": "KGEN-06",
       "decision": "KEEP",
       "operations": [
@@ -746,7 +753,8 @@
     "knowledge.expert_decision.record@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.expert_decisions.query@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.admissibility.assess@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
-    "knowledge.verified.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs"
+    "knowledge.verified.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.verified.read@1": "app/rust/crates/truth_domain/src/verified_knowledge_read.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
