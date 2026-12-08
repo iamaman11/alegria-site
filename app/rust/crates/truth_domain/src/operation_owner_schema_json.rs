@@ -540,7 +540,9 @@ pub fn validate_rerank_request(
     request: &operation_protocol::OwnerValidationRequestV1,
 ) -> Result<operation_protocol::OwnerValidationResultV1, RerankFailureV1> {
     use RerankFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidInput)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidInput)?;
     let contract = RerankDocuments::contract();
     if request.operation != contract.reference
         || request.owner != contract.owner

@@ -111,7 +111,11 @@ impl VectorActivities {
             max_cost_usd_micros: reserved,
         };
         if reservation.state == "started" || reservation.state == "confirmed" {
-            if budget.maximum_cost(&request, tenant).map_err(|_| denied())? != reserved {
+            if budget
+                .maximum_cost(&request, tenant)
+                .map_err(|_| denied())?
+                != reserved
+            {
                 return Err(denied());
             }
         }
@@ -127,14 +131,10 @@ impl VectorActivities {
             reservation.cost,
         ) {
             ("started", Some(nonce), None, None, None, None) if !nonce.is_nil() => {
-                let metered = execute_admitted_rerank(
-                    &request,
-                    tenant,
-                    key.ok_or_else(unknown)?,
-                    &budget,
-                )
-                .await
-                .map_err(|_| unknown())?;
+                let metered =
+                    execute_admitted_rerank(&request, tenant, key.ok_or_else(unknown)?, &budget)
+                        .await
+                        .map_err(|_| unknown())?;
                 let bytes = encode_rerank_result(&request, &metered.ranking, tenant)
                     .map_err(|_| unknown())?;
                 let hash = embedding_result_sha256(&bytes);
@@ -184,7 +184,8 @@ impl VectorActivities {
             } else {
                 origin.is_some()
                     || tokens == 0
-                    || u128::from(cost) != (u128::from(tokens) * u128::from(rate)).div_ceil(1_000_000)
+                    || u128::from(cost)
+                        != (u128::from(tokens) * u128::from(rate)).div_ceil(1_000_000)
                     || cost > reserved
             }
         {
