@@ -509,6 +509,7 @@ DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
     t pipeline.site_architect_voyage_tariffs_v1%ROWTYPE;
     v_input JSONB;v_model TEXT;v_sha TEXT;v_input_sha TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_budget BIGINT;v_reserved BIGINT;v_total NUMERIC;v_nonce UUID;
+    v_parent JSONB;v_source_prepared BOOLEAN;
 BEGIN
     IF NOT pipeline.knowledge_vector_worker_identity_v1()
        OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
@@ -561,6 +562,19 @@ BEGIN
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,b.context_key,
         'knowledge.rerank','knowledge_vector','knowledge.rerank','knowledge.rerank_request');
+    v_parent:=convert_from(p_parent,'UTF8')::jsonb;
+    SELECT EXISTS(
+        SELECT 1 FROM pipeline.site_architect_produced_inputs_v1 h
+        JOIN LATERAL jsonb_array_elements(v_parent#>'{plan,nodes}') producer ON
+            producer->>'instance'=h.producer_evidence->>'producer'
+        WHERE h.run_id=p_run AND h.instance=p_instance AND h.port='input'
+          AND h.tenant_id=v_tenant AND h.context_key=b.context_key
+          AND h.parent_run=p_parent_run AND h.parent_sha256=v_sha
+          AND h.schema_id='knowledge.rerank_request' AND h.schema_revision=1
+          AND h.input_sha256=v_input_sha AND h.recorded_by<>session_user
+          AND producer->'operation'='{"id":"evidence.sources.prepare_rerank","revision":1}'::jsonb
+          AND v_parent->'owner_commands'->(producer->>'instance')->>'owner'='postgres_store'
+    ) INTO v_source_prepared;
     SELECT * INTO t FROM pipeline.site_architect_voyage_tariffs_v1
         WHERE model=v_model AND enabled FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Rerank installed tariff missing' USING ERRCODE='AV001'; END IF;
@@ -578,7 +592,7 @@ BEGIN
             token_limit,rate_micros_per_million,reserved_cost,reused_from_dispatch_key,
             result_sha,used_tokens,actual_cost,confirmed_at)
         VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-            v_input_sha,ARRAY[v_input_sha],ARRAY[]::text[],'knowledge.rerank',FALSE,v_model,
+            v_input_sha,ARRAY[v_input_sha],ARRAY[]::text[],'knowledge.rerank',v_source_prepared,v_model,
             a.token_limit,a.rate_micros_per_million,0,a.dispatch_key,a.result_sha,0,0,clock_timestamp());
         RETURN QUERY SELECT 'reused'::text,NULL::uuid,a.ranking_bytes,a.result_sha,
             0::bigint,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,a.dispatch_key;
@@ -609,7 +623,7 @@ BEGIN
         input_sha,input_units,paid_units,operation_id,source_prepared,model,
         token_limit,rate_micros_per_million,reserved_cost)
     VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-        v_input_sha,ARRAY[v_input_sha],ARRAY[v_input_sha],'knowledge.rerank',FALSE,v_model,
+        v_input_sha,ARRAY[v_input_sha],ARRAY[v_input_sha],'knowledge.rerank',v_source_prepared,v_model,
         t.token_limit,t.rate_micros_per_million,v_reserved)
     RETURNING nonce INTO v_nonce;
     RETURN QUERY SELECT 'started'::text,v_nonce,NULL::bytea,NULL::text,

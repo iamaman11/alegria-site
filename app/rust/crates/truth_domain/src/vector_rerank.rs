@@ -421,6 +421,31 @@ mod tests {
     }
 
     #[test]
+    fn source_preparation_rejects_duplicate_and_unresolved_sections() {
+        let request = request();
+        let source = FactSourceV1 {
+            source_key: "authored:one".into(),
+            snapshot_ref: "revision-one".into(),
+            section_id: "0".into(),
+        };
+        let mut preparation = PrepareSourceRerankV1 {
+            scope: request.scope,
+            model: request.model,
+            query: request.query,
+            sections: vec![source.clone()],
+            freshness: RerankSourceFreshnessV1::CurrentOnly,
+        };
+        assert!(preparation.validate("tenant").is_ok());
+        assert!(preparation.validate("foreign").is_err());
+        assert!(preparation.prepare(Vec::new(), "tenant").is_err());
+        assert!(preparation
+            .prepare(vec![SourceCatalogReadResultV1::SnapshotNotFound], "tenant")
+            .is_err());
+        preparation.sections.push(source);
+        assert!(preparation.validate("tenant").is_err());
+    }
+
+    #[test]
     fn malformed_rankings_and_inputs_fail_closed() {
         let mut request = request();
         for scores in [
