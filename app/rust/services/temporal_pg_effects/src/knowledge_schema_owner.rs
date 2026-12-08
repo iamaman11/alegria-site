@@ -11,8 +11,8 @@ use operation_protocol::{
 };
 use postgres_store::{
     knowledge_schema_store::{
-        commit, commit_dictionary, import_authored_source, read, read_authored_source,
-        read_dictionary, KnowledgeSchemaRun,
+        commit, commit_dictionary, commit_source_policy, import_authored_source, read,
+        read_authored_source, read_dictionary, read_source_policy, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -35,6 +35,9 @@ use truth_domain::knowledge_schema_store::{
     CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, ReadKnowledgeSchema,
 };
+use truth_domain::source_policy::{
+    CommitSourcePolicy, ReadSourcePolicy, SourcePolicyCommitV1, SourcePolicyReadV1,
+};
 use uuid::Uuid;
 
 const COMMIT_ID: &str = "knowledge.schema.commit";
@@ -43,6 +46,8 @@ const ENTITY_COMMIT_ID: &str = "knowledge.entities.commit";
 const ENTITY_READ_ID: &str = "knowledge.entities.read";
 const SOURCE_IMPORT_ID: &str = "evidence.authored_source.import";
 const SOURCE_READ_ID: &str = "evidence.authored_source.read";
+const POLICY_COMMIT_ID: &str = "evidence.source_policy.commit";
+const POLICY_READ_ID: &str = "evidence.source_policy.read";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
     operation.revision == 1
@@ -54,6 +59,8 @@ pub(crate) fn supports(operation: &OperationRef) -> bool {
                 | ENTITY_READ_ID
                 | SOURCE_IMPORT_ID
                 | SOURCE_READ_ID
+                | POLICY_COMMIT_ID
+                | POLICY_READ_ID
         )
 }
 
@@ -97,6 +104,8 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
         ENTITY_READ_ID => owner_schema::<ReadEntityDictionary>(failure)?,
         SOURCE_IMPORT_ID => owner_schema::<ImportAuthoredSource>(failure)?,
         SOURCE_READ_ID => owner_schema::<ReadAuthoredSource>(failure)?,
+        POLICY_COMMIT_ID => owner_schema::<CommitSourcePolicy>(failure)?,
+        POLICY_READ_ID => owner_schema::<ReadSourcePolicy>(failure)?,
         _ => unreachable!("checked supported knowledge operation"),
     })
 }
@@ -124,7 +133,7 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn contracts() -> [OperationContract; 6] {
+fn contracts() -> [OperationContract; 8] {
     [
         CommitKnowledgeSchema::contract(),
         ReadKnowledgeSchema::contract(),
@@ -132,6 +141,8 @@ fn contracts() -> [OperationContract; 6] {
         ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),
         ReadAuthoredSource::contract(),
+        CommitSourcePolicy::contract(),
+        ReadSourcePolicy::contract(),
     ]
 }
 
@@ -165,6 +176,8 @@ pub(crate) enum Request {
     ReadEntities(EntityDictionaryReadRequestV1),
     ImportSource(AuthoredSourceImportV1),
     ReadSource(AuthoredSourceReadV1),
+    CommitPolicy(SourcePolicyCommitV1),
+    ReadPolicy(SourcePolicyReadV1),
 }
 
 fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
@@ -197,10 +210,18 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
             AuthoredSourceImportV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::ImportSource(request))
-    } else {
+    } else if operation.id.as_str() == SOURCE_READ_ID {
         let request = AuthoredSourceReadV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::ReadSource(request))
+    } else if operation.id.as_str() == POLICY_COMMIT_ID {
+        let request = SourcePolicyCommitV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::CommitPolicy(request))
+    } else {
+        let request = SourcePolicyReadV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::ReadPolicy(request))
     }
 }
 
@@ -234,6 +255,8 @@ pub(crate) struct KnowledgeSchemaOwner {
     entity_reader: Option<PgPool>,
     source_writer: Option<PgPool>,
     source_reader: Option<PgPool>,
+    policy_writer: Option<PgPool>,
+    policy_reader: Option<PgPool>,
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
@@ -281,12 +304,26 @@ impl KnowledgeSchemaOwner {
             "pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text)",
         )
         .await?;
+        let policy_writer = super::function_role::connect_exact_role(
+            effect_pool,
+            "PG_SOURCE_POLICY_WRITER_DATABASE_URL_FILE",
+            "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)",
+        )
+        .await?;
+        let policy_reader = super::function_role::connect_exact_role(
+            effect_pool,
+            "PG_SOURCE_POLICY_READER_DATABASE_URL_FILE",
+            "pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)",
+        )
+        .await?;
         if writer.is_none()
             && reader.is_none()
             && entity_writer.is_none()
             && entity_reader.is_none()
             && source_writer.is_none()
             && source_reader.is_none()
+            && policy_writer.is_none()
+            && policy_reader.is_none()
         {
             return Ok(None);
         }
@@ -324,6 +361,8 @@ impl KnowledgeSchemaOwner {
             entity_reader,
             source_writer,
             source_reader,
+            policy_writer,
+            policy_reader,
             client,
             namespace: namespace.into(),
             routes: bundle.routes,
@@ -423,6 +462,26 @@ impl KnowledgeSchemaOwner {
                     .as_ref()
                     .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = read_authored_source(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitPolicy(input) => {
+                let pool = self
+                    .policy_writer
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let output = commit_source_policy(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadPolicy(input) => {
+                let pool = self
+                    .policy_reader
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let output = read_source_policy(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

@@ -130,6 +130,8 @@ services:
       PG_KNOWLEDGE_ENTITY_READER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-entity-reader.dsn
       PG_AUTHORED_SOURCE_WRITER_DATABASE_URL_FILE: /run/alegria/pg/authored-source-writer.dsn
       PG_AUTHORED_SOURCE_READER_DATABASE_URL_FILE: /run/alegria/pg/authored-source-reader.dsn
+      PG_SOURCE_POLICY_WRITER_DATABASE_URL_FILE: /run/alegria/pg/source-policy-writer.dsn
+      PG_SOURCE_POLICY_READER_DATABASE_URL_FILE: /run/alegria/pg/source-policy-reader.dsn
       PG_CMS_REVIEW_DATABASE_URL_FILE: /run/alegria/pg/cms-review.dsn
 
   web:
