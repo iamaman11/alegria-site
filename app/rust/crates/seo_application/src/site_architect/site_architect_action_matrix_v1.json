@@ -548,7 +548,13 @@
       "id": "KGEN-05",
       "decision": "KEEP",
       "operations": [
-        "knowledge.candidate.commit@1",
+        "knowledge.candidate.commit@1"
+      ]
+    },
+    {
+      "id": "KGEN-05b",
+      "decision": "KEEP",
+      "operations": [
         "knowledge.candidate.read@1"
       ]
     },
