@@ -1988,11 +1988,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("verified_revoked",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("verified_old_after_revoke",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:2})),
             ("verified_before_history",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:1})),
+            ("verified_as_of",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:1})),
             ("conflict",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&candidate).unwrap()),
             ("exact",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:1})),
             ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
         ] {
+            let bytes=if case=="verified_as_of" {
+                let timestamp:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&pg.pool).await.unwrap();
+                verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:timestamp as u64})
+            } else {bytes};
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
                 &contract.reference,&bytes).unwrap();
@@ -2022,7 +2028,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         "verified_current"=>(1,1,VerifiedKnowledgeUseV1::CurrentEligible),
                         "verified_exact"=>(1,2,VerifiedKnowledgeUseV1::Historical),
                         "verified_held_current"=>(2,2,VerifiedKnowledgeUseV1::CurrentHeld),
-                        "verified_revoked"=>(3,3,VerifiedKnowledgeUseV1::Revoked),
+                        "verified_revoked"|"verified_as_of"=>(3,3,VerifiedKnowledgeUseV1::Revoked),
                         "verified_old_after_revoke"=>(2,3,VerifiedKnowledgeUseV1::Historical),
                         _=>panic!("unexpected verified read"),
                     };
@@ -2171,7 +2177,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
         assert_eq!(revisions,vec![1,2,3]);
-        eprintln!("CI_VERIFIED_KNOWLEDGE_READ=PASS current historical pinned_evidence held_after_policy_change revoked as_of_absence");
+        eprintln!("CI_VERIFIED_KNOWLEDGE_READ=PASS current historical pinned_evidence held_after_policy_change revoked as_of_absence_and_record");
         eprintln!("CI_VERIFIED_KNOWLEDGE=PASS direct_confirm policy_revision_hold competing_claim_hold replacement revoke_after_withdrawal no_approval_no_grant");
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
         eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution");
