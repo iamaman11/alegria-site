@@ -1926,6 +1926,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         wrong_policy.change=VerifiedKnowledgeChangeV1::Confirm {
             candidate_revision:1,decision_revision:1,source_policy_revision:2,
         };
+        // A structurally valid but competing judgment must not silently win.
+        let mut rival=candidate.clone();rival.claim.claim_key="table-a-material-rival".into();
+        rival.claim.value=KnowledgeValueV1::Text {value:"pine".into()};
+        let mut rival_decision=first_decision.clone();rival_decision.claim_key=rival.claim.claim_key.clone();
+        let mut rival_commit=verified.clone();rival_commit.claim_key=rival.claim.claim_key.clone();
         let mut replacement=verified.clone();replacement.expected_revision=1;replacement.revision=2;
         replacement.reason="Reconfirm the same supported revision".into();
         let mut revoke=replacement.clone();revoke.expected_revision=2;revoke.revision=3;
@@ -1946,6 +1951,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("admission_policy",CommitSourcePolicy::contract(),serde_json::to_vec(&policy).unwrap()),
             ("verified_wrong_policy",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_policy).unwrap()),
             ("verified_first",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&verified).unwrap()),
+            ("rival_candidate",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&rival).unwrap()),
+            ("rival_expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&rival_decision).unwrap()),
+            ("verified_rival",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&rival_commit).unwrap()),
             ("admission_eligible",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
             ("verified_replace",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&replacement).unwrap()),
             ("closed_first",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::CurrentUnresolved,None,16)),
@@ -1991,6 +1999,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 if case=="verified_wrong_policy" {
                     assert!(matches!(result,VerifiedKnowledgeCommitResultV1::Held {report,findings}
                         if report.basis_eligible() && findings.contains(&VerifiedKnowledgeFindingV1::SourcePolicyChanged)));
+                } else if case=="verified_rival" {
+                    assert!(matches!(result,VerifiedKnowledgeCommitResultV1::Held {report,findings}
+                        if report.basis_eligible() && findings.iter().any(|finding|
+                            matches!(finding,VerifiedKnowledgeFindingV1::CompetingKnowledge {claim_key,comparison,..}
+                                if claim_key==&candidate.claim.claim_key
+                                    && *comparison==truth_domain::knowledge_model::ClaimComparisonV1::SingleValueConflict))));
                 } else {
                     let VerifiedKnowledgeCommitResultV1::Committed {receipt}=result else {panic!("verified commit held")};
                     let expected=match case {
@@ -2025,6 +2039,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(result.decision,match case {
                     "expert"=>first_decision.clone(),"research"=>second_decision.clone(),"resolve"=>resolved.clone(),
+                    "rival_expert"=>rival_decision.clone(),
                     _=>panic!("unexpected expert decision"),
                 });
                 assert_eq!(result.recorded_by,"ci-native-principal");
@@ -2074,6 +2089,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         finding:CandidateFindingV1::SourceSectionNotFound}),
                     "bad_dictionary"=>assert_eq!(result,KnowledgeCandidateCommitResultV1::Rejected {
                         finding:CandidateFindingV1::DictionaryNotFound}),
+                    "rival_candidate"=>assert!(matches!(result,KnowledgeCandidateCommitResultV1::Committed {receipt}
+                        if receipt.candidate==rival && receipt.assessment.status==ClaimAssessmentStatusV1::StructurallyValid)),
                     "commit"|"next"=>assert!(matches!(result,KnowledgeCandidateCommitResultV1::Committed {receipt}
                         if receipt.candidate==(if case=="commit" {candidate.clone()} else {next.clone()})
                         && receipt.assessment.status==(if case=="commit" {ClaimAssessmentStatusV1::StructurallyValid}
@@ -2092,15 +2109,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.knowledge_candidate_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(2,2));
+        assert_eq!(count,(3,3));
         let decisions:i64=sqlx::query_scalar("SELECT count(*) FROM kb.candidate_expert_decisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(decisions,3);
+        assert_eq!(decisions,4);
         let revisions:Vec<i64>=sqlx::query_scalar(
             "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
         assert_eq!(revisions,vec![1,2,3]);
-        eprintln!("CI_VERIFIED_KNOWLEDGE=PASS direct_confirm policy_revision_hold replacement revoke_after_withdrawal no_approval_no_grant");
+        eprintln!("CI_VERIFIED_KNOWLEDGE=PASS direct_confirm policy_revision_hold competing_claim_hold replacement revoke_after_withdrawal no_approval_no_grant");
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
         eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution");
         eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
