@@ -71,6 +71,24 @@ model identity and provider usage. The contextual request disables provider
 auto-chunking for already identified fragments. These transport methods are
 not yet public Site Architect operations and do not grant paid-call authority.
 
+### User-facing acceptance of Stage 3
+
+The operation count is not a quota. Add or consolidate capabilities according
+to distinct user tasks, using the existing owner catalog and Temporal route.
+The user must be able to discover and understand each available semantic
+operation, its input/output, model/profile, provenance, effect, estimated
+cost ceiling, actual usage and limitations. Search returns readable source
+references and scores, not an unexplained vector array; independent embedding
+computation remains available for composition. Clustering and duplicate
+analysis must work on explicitly supplied compatible data without an
+unnecessary paid call. A contextual embedding set must preserve the same
+ordered document identity across its chunks. Do not mix document revisions or
+query incompatible vector spaces. A source hit is a candidate, not verified
+truth. Reuse the saved source catalog for exact material and dates.
+
+These are acceptance requirements, not evidence that the operations or live
+provider calls have already been accepted.
+
 ### 3.3 Parameter policy
 
 - retrieval indexing:

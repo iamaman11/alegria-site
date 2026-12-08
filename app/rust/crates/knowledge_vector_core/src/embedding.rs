@@ -26,7 +26,10 @@ impl EmbeddingBudget {
             "embedding profile differs from installed tariff"
         );
         let cost = self.tariff.cost(self.tariff.max_tokens_per_request)?;
-        ensure!(cost <= self.max_cost_usd_micros, "embedding budget exceeded");
+        ensure!(
+            cost <= self.max_cost_usd_micros,
+            "embedding budget exceeded"
+        );
         Ok(cost)
     }
 }

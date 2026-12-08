@@ -1,6 +1,6 @@
 //! Subject-neutral V06 data contract. Source references are declared lineage,
 //! not independent proof of source authenticity. No provider SDK or database.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -117,10 +117,7 @@ pub enum EmbeddingFailureV1 {
 }
 
 fn valid_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 128
-        && key.trim() == key
-        && !key.chars().any(char::is_control)
+    !key.is_empty() && key.len() <= 128 && key.trim() == key && !key.chars().any(char::is_control)
 }
 
 fn valid_digest(value: &str) -> bool {
@@ -176,7 +173,10 @@ impl EmbeddingRequestV1 {
                 || !keys.insert(item.key.clone())
                 || item.text.trim().is_empty()
                 || item.text.contains('\0')
-                || item.source.as_ref().is_some_and(|source| !source.reference_valid())
+                || item
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| !source.reference_valid())
             {
                 return Err(Failure::InvalidCorpus);
             }
@@ -279,6 +279,24 @@ impl EmbeddingSetV1 {
         {
             return Err(Failure::ReceiptInvalid);
         }
+        // A contextual result is a complete ordered set, not unrelated
+        // vectors that happen to name the same document. Validate this
+        // even when a downstream consumer has no original request.
+        let mut documents = BTreeMap::new();
+        for item in &self.items {
+            if let Some(context) = &item.identity.context {
+                let (hash, next_order) = documents
+                    .entry(context.document_key.as_str())
+                    .or_insert((context.document_hash.as_str(), 0usize));
+                if *hash != context.document_hash.as_str()
+                    || *next_order != context.chunk_order
+                    || (self.profile.mode == EmbeddingModeV1::Query && *next_order != 0)
+                {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                *next_order += 1;
+            }
+        }
         Ok(())
     }
 
@@ -365,6 +383,37 @@ mod tests {
         documents[0].chunks[1].text = "Chair".into();
         assert!(set.validate_for(&request, "tenant").is_err());
         set.items[0].vector[0] = f32::NAN;
+        assert!(set.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn independent_context_validation_rejects_mixed_document_revisions() {
+        let request = request();
+        let mut set = EmbeddingSetV1 {
+            scope: request.scope.clone(),
+            profile: request.profile,
+            items: request
+                .identities("tenant")
+                .unwrap()
+                .into_iter()
+                .map(|identity| EmbeddedItemV1 {
+                    identity,
+                    vector: vec![0.1; 256],
+                })
+                .collect(),
+        };
+        assert_eq!(set.validate("tenant"), Ok(()));
+        set.items[1].identity.context.as_mut().unwrap().chunk_order = 0;
+        assert_eq!(
+            set.validate("tenant"),
+            Err(EmbeddingFailureV1::ReceiptInvalid)
+        );
+        let context = set.items[1].identity.context.as_mut().unwrap();
+        context.chunk_order = 1;
+        context.document_hash = "0".repeat(64);
+        assert!(set.validate("tenant").is_err());
+        set.items[1].identity.context = request.identities("tenant").unwrap()[1].context.clone();
+        set.profile.mode = EmbeddingModeV1::Query;
         assert!(set.validate("tenant").is_err());
     }
 
