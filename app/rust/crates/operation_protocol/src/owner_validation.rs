@@ -451,6 +451,10 @@ mod contract_tests {
             request.single_external_payload(&contract, b"{}").unwrap(),
             b"{}"
         );
+        assert_eq!(
+            request.single_input_payload(&contract, b"{}").unwrap(),
+            Some(b"{}".as_slice())
+        );
         assert!(request.verify_contract(&contract, b"[]").is_err());
         let mut changed = contract.clone();
         changed.reference.revision += 1;
@@ -469,6 +473,12 @@ mod contract_tests {
         request.external_inputs.clear();
         request.produced_input_ports.insert(port);
         assert!(request.verify_contract(&contract, b"{}").is_ok());
+        assert_eq!(
+            request.single_input_payload(&contract, b"{}").unwrap(),
+            None
+        );
         assert!(request.single_external_payload(&contract, b"{}").is_err());
+        request.produced_input_ports.clear();
+        assert!(request.single_input_payload(&contract, b"{}").is_err());
     }
 }

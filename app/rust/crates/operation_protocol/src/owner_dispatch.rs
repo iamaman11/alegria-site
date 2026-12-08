@@ -878,7 +878,10 @@ mod produced_completion_tests {
         };
         let command = invocation.command_bytes.clone();
         let bound = invocation.single_bound_input(&contract, &command).unwrap();
-        assert_eq!(bound.artifact.payload, b"real-upstream-projection-bytes");
+        assert_eq!(
+            bound.artifact.payload.as_slice(),
+            b"real-upstream-projection-bytes"
+        );
         assert!(invocation
             .single_external_payload(&contract, &command)
             .is_err());
