@@ -1248,7 +1248,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_ne!(write1.dispatch_key,write2.dispatch_key);
         for (id,input,time,next) in [("read1",q1,130,Some(130)),("read2",q2,140,None)] {
             let page:MonitoringObservationPageV1=serde_json::from_slice(
-                &receipt.artifacts[&format!("produced:{id}:output").into()].payload).unwrap();
+                &receipt.artifacts[&operation_protocol::ArtifactId::from(format!("produced:{id}:output").as_str())].payload).unwrap();
             let request:MonitoringQueryRequestV1=serde_json::from_value(input).unwrap();
             page.validate_for(&request).unwrap();
             assert_eq!(page.observations.len(),1);
