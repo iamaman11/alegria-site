@@ -356,6 +356,13 @@ input port names, each containing its own DTO object. Extra, missing or
 non-object port values are rejected before Start. Multi-output operations
 return all declared outputs in their normal DAG receipt. No caller-supplied
 route, provider or additional operation is necessary.
+GetOperation also reports `native_single_input`: the exact object shape,
+input/output port schemas and canonical input JSON byte limit used by
+the native authoring boundary. It is absent for uninstalled declarations.
+The current limit is 8192 bytes for the whole single-operation input object,
+not a maximum source document size or evidence storage limit. Larger
+material is not silently truncated; a larger authenticated ingestion path
+must be accepted separately before claiming full document-import coverage.
 
 The same installed orchestrator also accepts a bounded, typed DAG recipe.
 The native GetOperation response derives `structural_port_compatibility` from
@@ -364,8 +371,9 @@ each input and output, including empty match lists. Schema-only declarations
 without an installed route have no such projection. A match is not proof of
 live execution, producer provenance, scope or effect authority. The compiler
 rejects incompatible Produced bindings at the port boundary before sealing
-the graph. Installed-policy Knowledge PG writes still require their exact
-External SQL fence; do not infer Produced admission from schema equality.
+the graph. Installed-policy Knowledge, Monitoring and Scoped Observation
+require exact External bytes or independently History-attested Produced
+bytes; do not infer Produced admission from schema equality.
 
 Example:
 

@@ -55,7 +55,7 @@ pub use independent_user_identity_v1::{
 };
 pub use inline_pure_recipe::{
     compile_inline_pure_recipe, compile_unadmitted_inline_recipe, InlinePureRecipe,
-    InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource,
+    InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, INLINE_RECIPE_MAX_LITERAL_BYTES,
 };
 pub use inline_pure_step_v1::{
     compile_inline_pure_step_v1, compile_unadmitted_inline_step_v1, InlinePureStepV1Error,

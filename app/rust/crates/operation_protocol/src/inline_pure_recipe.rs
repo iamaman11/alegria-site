@@ -19,7 +19,8 @@ use crate::{
     SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
 
-const MAX_LITERAL_BYTES: usize = 8 * 1024;
+/// Canonical JSON-object budget shared by the native transport and recipe authoring.
+pub const INLINE_RECIPE_MAX_LITERAL_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
 const MAX_STEP_ID_BYTES: usize = 64;
 
@@ -106,7 +107,7 @@ pub(crate) enum InlinePureLayout {
 impl InlinePureLayout {
     fn literal_limit(self) -> usize {
         match self {
-            Self::Recipe => MAX_LITERAL_BYTES,
+            Self::Recipe => INLINE_RECIPE_MAX_LITERAL_BYTES,
             Self::SingleV1 => MAX_TOTAL_LITERAL_BYTES,
         }
     }

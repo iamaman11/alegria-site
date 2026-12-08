@@ -15,7 +15,7 @@ use operation_protocol::{
     compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
     InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, InlinePureStepV1Error,
     OperationDagReceiptV1, OperationDagRunV6, OperationRef, PlanHash, PortId, TrustedRouteCatalog,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    INLINE_RECIPE_MAX_LITERAL_BYTES, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -102,7 +102,38 @@ pub(super) struct PureCatalogOperation {
     operation_readiness: TrustedOperationReadinessV1,
     owner_schema: Option<OwnerSchemaView>,
     structural_port_compatibility: Option<operation_protocol::OperationPortCompatibilityV1>,
+    native_single_input: Option<NativeSingleInput>,
     readiness: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeSingleInputShape {
+    OwnerDto,
+    PortObjects,
+}
+
+#[derive(Serialize)]
+struct NativeSingleInput {
+    shape: NativeSingleInputShape,
+    input_ports: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+    output_ports: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+    max_canonical_input_json_bytes: usize,
+}
+
+impl NativeSingleInput {
+    fn from_contract(contract: &operation_protocol::OperationContract) -> Self {
+        Self {
+            shape: if contract.inputs.len() == 1 {
+                NativeSingleInputShape::OwnerDto
+            } else {
+                NativeSingleInputShape::PortObjects
+            },
+            input_ports: contract.inputs.clone(),
+            output_ports: contract.outputs.clone(),
+            max_canonical_input_json_bytes: INLINE_RECIPE_MAX_LITERAL_BYTES,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -187,6 +218,12 @@ impl PureApplication {
                 .routes
                 .catalog()
                 .port_compatibility(operation),
+            native_single_input: self
+                .catalog
+                .routes
+                .catalog()
+                .contract(operation)
+                .map(NativeSingleInput::from_contract),
             readiness: "declaration_only; runtime_not_attested",
         })
     }
@@ -318,8 +355,8 @@ fn compile_single_request(
     } else {
         port_inputs
             .as_ref()
-            .ok_or(PureApplicationError::SingleCompile(
-                InlinePureStepV1Error::InvalidInput,
+            .ok_or(PureApplicationError::RecipeCompile(
+                InlinePureRecipeError::InvalidBinding,
             ))?
             .iter()
             .map(|(port, payload)| {
@@ -929,6 +966,20 @@ mod tests {
         contract
             .outputs
             .insert("report".into(), schema("fixture.report"));
+        let authoring = NativeSingleInput::from_contract(&contract);
+        assert_eq!(authoring.shape, NativeSingleInputShape::PortObjects);
+        assert_eq!(authoring.input_ports, contract.inputs);
+        assert_eq!(authoring.output_ports, contract.outputs);
+        assert_eq!(
+            authoring.max_canonical_input_json_bytes,
+            INLINE_RECIPE_MAX_LITERAL_BYTES
+        );
+        let mut single = contract.clone();
+        single.inputs.remove(&PortId::from("context"));
+        assert_eq!(
+            NativeSingleInput::from_contract(&single).shape,
+            NativeSingleInputShape::OwnerDto
+        );
         let mut routes = TrustedRouteCatalog::default();
         routes
             .register(

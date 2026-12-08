@@ -23,12 +23,13 @@ use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     decode_unique_schema_json, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
     OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
+    INLINE_RECIPE_MAX_LITERAL_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
 const MAX_COMMAND_BYTES: usize = 16_384;
 const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
-const MAX_INPUT_BYTES: usize = 8_192;
+const MAX_INPUT_BYTES: usize = INLINE_RECIPE_MAX_LITERAL_BYTES;
 const ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE";
 const TENANT_ENV: &str = "SITE_ARCHITECT_DIRECT_PURE_TENANT_ID";
 const CATALOG_ENV: &str = "TEMPORAL_OPERATION_DAG_CATALOG_PATH";
@@ -531,7 +532,10 @@ mod tests {
         .unwrap();
         assert!(matches!(
             request,
-            PureRequest::Single { port_inputs: None, .. }
+            PureRequest::Single {
+                port_inputs: None,
+                ..
+            }
         ));
     }
 
