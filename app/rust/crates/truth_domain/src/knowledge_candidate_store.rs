@@ -445,3 +445,76 @@ impl Operation for QueryExpertDecisions {
         )
     }
 }
+
+#[cfg(test)]
+mod expert_query_tests {
+    use super::*;
+
+    fn record(revision: u64) -> RecordedCandidateExpertDecisionV1 {
+        RecordedCandidateExpertDecisionV1 {
+            decision: CandidateExpertDecisionV1 {
+                scope: KnowledgeScopeV1 {
+                    tenant_id: "tenant".into(),
+                    site_key: "catalog".into(),
+                    topic_key: "furniture".into(),
+                },
+                claim_key: "material".into(),
+                candidate_revision: 1,
+                expected_decision_revision: revision - 1,
+                decision_revision: revision,
+                conclusion: ExpertConclusionV1::NeedsResearch,
+                reason: "Check material certificate".into(),
+            },
+            recorded_by: "installed-principal".into(),
+            recorded_at_utc_seconds: 123,
+            dispatch_key: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn history_page_checks_scope_order_and_cursor() {
+        let first = record(1);
+        let second = record(2);
+        let mut query = ExpertDecisionQueryV1 {
+            scope: first.decision.scope.clone(),
+            claim_key: Some(first.decision.claim_key.clone()),
+            view: ExpertDecisionViewV1::History,
+            after: None,
+            limit: 1,
+        };
+        let page = query
+            .page(vec![first.clone(), second.clone()], "tenant")
+            .unwrap();
+        assert_eq!(page.records, vec![first.clone()]);
+        assert_eq!(
+            page.next_after,
+            Some(ExpertDecisionCursorV1::from_record(&first))
+        );
+        assert_eq!(
+            query.page(vec![second.clone(), first.clone()], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        let mut foreign = second.clone();
+        foreign.decision.scope.topic_key = "another-topic".into();
+        assert_eq!(
+            query.page(vec![foreign], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        query.after = page.next_after;
+        assert_eq!(
+            query.page(vec![first], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        query.view = ExpertDecisionViewV1::CurrentUnresolved;
+        let mut closed = second.clone();
+        closed.decision.conclusion = ExpertConclusionV1::Confirm;
+        assert_eq!(
+            query.page(vec![closed], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        assert_eq!(
+            query.page(vec![second], "tenant").unwrap().next_after,
+            None
+        );
+    }
+}

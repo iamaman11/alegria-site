@@ -521,7 +521,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }
     }
     for table in ["kb.knowledge_entity_dictionary_revisions_v1","kb.authored_source_snapshots_v1",
-        "kb.source_policy_revisions_v1","kb.knowledge_candidate_revisions_v1"] {
+        "kb.source_policy_revisions_v1","kb.knowledge_candidate_revisions_v1",
+        "kb.candidate_expert_decisions_v1"] {
         // Resolve the relation through the fixture administrator. A missing
         // schema USAGE is intentionally not granted to the owner logins.
         let oid:sqlx::postgres::types::Oid=sqlx::query_scalar("SELECT $1::regclass::oid")

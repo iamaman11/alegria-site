@@ -448,16 +448,17 @@ pub async fn query_expert_decisions(
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<ExpertDecisionPageV1, Failure> {
     request.validate(run.tenant_id)?;
-    let records: Json<Vec<RecordedCandidateExpertDecisionV1>> =
-        sqlx::query_scalar("SELECT pipeline.query_candidate_expert_decisions_v1($1,$2,$3,$4,$5)")
-            .bind(run.run_id)
-            .bind(run.parent_run)
-            .bind(run.parent_start)
-            .bind(run.input_bytes)
-            .bind(run.instance)
-            .fetch_one(pool)
-            .await
-            .map_err(db_error)?;
+    let records: Json<Vec<RecordedCandidateExpertDecisionV1>> = sqlx::query_scalar(
+        "SELECT pipeline.query_candidate_expert_decisions_v1($1,$2,$3,$4,$5)",
+    )
+    .bind(run.run_id)
+    .bind(run.parent_run)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .bind(run.instance)
+    .fetch_one(pool)
+    .await
+    .map_err(db_error)?;
     request.page(records.0, run.tenant_id)
 }
 
