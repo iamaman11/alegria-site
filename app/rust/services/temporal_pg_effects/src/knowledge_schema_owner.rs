@@ -550,6 +550,7 @@ fn terminal(failure: Failure) -> ActivityError {
 }
 
 fn activity_failure(failure: Failure) -> ActivityError {
+    eprintln!("KNOWLEDGE_PG_OWNER_FAILURE={failure}");
     if failure.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
             failure.to_string(),

@@ -393,6 +393,12 @@ pub async fn commit_candidate(
 
 fn db_error(error: sqlx::Error) -> Failure {
     if let Some(db) = error.as_database_error() {
+        // Do not log SQL, bound inputs, source material or credentials.
+        // SQLSTATE distinguishes a server defect from a business refusal.
+        eprintln!(
+            "KNOWLEDGE_PG_SQLSTATE={}",
+            db.code().as_deref().unwrap_or("unknown")
+        );
         return match db.code().as_deref() {
             Some("AV001" | "42501") => Failure::AdmissionDenied,
             Some("P0002") => Failure::GovernancePending,
@@ -402,7 +408,13 @@ fn db_error(error: sqlx::Error) -> Failure {
         };
     }
     match error {
-        sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => Failure::ReceiptInvalid,
-        _ => Failure::PersistenceUnavailable,
+        sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => {
+            eprintln!("KNOWLEDGE_PG_RESULT_DECODE_FAILED");
+            Failure::ReceiptInvalid
+        }
+        _ => {
+            eprintln!("KNOWLEDGE_PG_TRANSPORT_OR_QUERY_FAILED");
+            Failure::PersistenceUnavailable
+        }
     }
 }

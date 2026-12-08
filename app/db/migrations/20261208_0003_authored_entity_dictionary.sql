@@ -67,9 +67,10 @@ BEGIN
              OR jsonb_typeof(e->'aliases') IS DISTINCT FROM 'array')
        OR EXISTS(SELECT 1 FROM jsonb_array_elements(NEW.dictionary->'entities') e
           GROUP BY e#>>'{identity,entity_key}' HAVING count(*)>1)
-       OR EXISTS(SELECT 1 FROM jsonb_array_elements(coalesce(v_previous->'entities','[]'::jsonb)) old
-          WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(NEW.dictionary->'entities') e
-              WHERE e->'identity'=old->'identity'))
+       OR EXISTS(SELECT 1 FROM jsonb_array_elements(coalesce(v_previous->'entities','[]'::jsonb))
+          AS previous_entity(doc)
+          WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(NEW.dictionary->'entities') AS e(doc)
+              WHERE e.doc->'identity'=previous_entity.doc->'identity'))
        OR EXISTS(SELECT 1 FROM jsonb_array_elements(NEW.dictionary->'relations') rel
           WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(NEW.dictionary->'entities') e
               WHERE e->'identity'=rel->'subject')

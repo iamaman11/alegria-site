@@ -1566,6 +1566,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("current",ReadEntityDictionary::contract(),serde_json::to_vec(&query(KnowledgeSchemaVersionV1::Current)).unwrap()),
         ] {
             let run_id=Uuid::new_v4();
+            eprintln!("CI_ENTITY_DICTIONARY_CASE={case} run={run_id}");
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
                 &contract.reference,&bytes).unwrap();
             let start=serde_json::to_vec(&run).unwrap();

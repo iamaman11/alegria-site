@@ -867,6 +867,8 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "acquisition.evaluate_dom_blocks@1",
             "acquisition.html.section@1",
             "acquisition.pdf.parse@1",
+            "evidence.source_versions.compare@1",
+            "acquisition.text.section@1",
         ]
         lines = [
             f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
@@ -879,6 +881,12 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                             for row in evidence["operations"]))
         with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
             gate_a_fixture_observations("acquisition_native_v2", lines[:-1], successful=True)
+        # A paired but wrong canonical operation must not replace a missing
+        # operation from this owner.
+        wrong = [line.replace("acquisition.text.section@1", "knowledge.coverage.assess@1")
+                 for line in lines]
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("acquisition_native_v2", wrong, successful=True)
         failed = gate_a_fixture_observations("acquisition_native_v2", lines[:-1], successful=False)
         self.assertEqual(failed["status"], "failed_suite_diagnostic_only")
         with self.assertRaisesRegex(ValueError, "unknown operation"):

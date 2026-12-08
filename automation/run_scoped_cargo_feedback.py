@@ -136,10 +136,21 @@ GATE_A_EVIDENCE_KINDS = frozenset({
 # test functions or a successful group marker. The SEO suite additionally
 # exercises one internal helper that is intentionally outside the canonical action matrix.
 GATE_A_PURE_SUITE_COUNTS = {
-    "acquisition_native_v2": 4,
     "semantic_pure_native_v2": 8,
-    "truth_native_v2": 9,
     "seo_steps_native_v2": 20,
+}
+# These pure suites cover every public contract in their subject owner files.
+# The matrix is authoritative; adding another operation must not require
+# editing a second hard-coded total.
+GATE_A_PURE_SUITE_PATHS = {
+    "acquisition_native_v2": {
+        "app/rust/crates/acquisition/src/operations.rs",
+        "app/rust/crates/acquisition/src/source_version_comparison.rs",
+    },
+    "truth_native_v2": {
+        "app/rust/crates/truth_domain/src/operations.rs",
+        "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    },
 }
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
 
@@ -153,7 +164,8 @@ def gate_a_fixture_observations(
     A failed process may retain diagnostic records but cannot confer coverage.
     The canonical matrix owns the operation IDs, not this feedback runner.
     """
-    if not marker_lines and suite not in GATE_A_PURE_SUITE_COUNTS:
+    if (not marker_lines and suite not in GATE_A_PURE_SUITE_COUNTS
+            and suite not in GATE_A_PURE_SUITE_PATHS):
         return {"status": "not_observed", "operations": []}
     matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
     canonical = set(matrix["declared_rust_contracts"])
@@ -170,19 +182,21 @@ def gate_a_fixture_observations(
         if evidence not in GATE_A_EVIDENCE_KINDS:
             raise ValueError(f"Gate A observation has unknown evidence kind: {evidence}")
         observations.setdefault(operation, set()).add(evidence)
-    required = GATE_A_PURE_SUITE_COUNTS.get(suite)
+    required_paths = GATE_A_PURE_SUITE_PATHS.get(suite)
+    expected = None
+    if required_paths is not None:
+        expected = {
+            op for op, path in matrix["declared_rust_contracts"].items()
+            if path in required_paths
+        }
+        if not expected:
+            raise ValueError(f"Gate A pure suite has no canonical contracts: {suite}")
+    required = len(expected) if expected is not None else GATE_A_PURE_SUITE_COUNTS.get(suite)
     if successful and required is not None:
         positive = {op for op, evidence in observations.items() if GATE_A_POSITIVE_PURE in evidence}
         negative = {op for op, evidence in observations.items() if GATE_A_NEGATIVE_PURE in evidence}
-        expected_truth = {
-            op for op, path in matrix["declared_rust_contracts"].items()
-            if path in {
-                "app/rust/crates/truth_domain/src/operations.rs",
-                "app/rust/crates/truth_domain/src/knowledge_operations.rs",
-            }
-        } if suite == "truth_native_v2" else None
         if (positive != negative or len(positive) != required
-                or (expected_truth is not None and positive != expected_truth)):
+                or (expected is not None and positive != expected)):
             raise ValueError(
                 f"Gate A pure evidence incomplete: {suite} positive={len(positive)} "
                 f"negative={len(negative)} required={required} "
