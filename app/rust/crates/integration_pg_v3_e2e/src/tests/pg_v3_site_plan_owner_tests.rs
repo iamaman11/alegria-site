@@ -1135,6 +1135,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)",
             "pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)",
             "pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)",
+            "pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text)",
         ] {
             for (pool,expected) in [(&vector_owner_pg,true),(&schema_reader_pg,false),
                 (&policy_start_pg,false)] {
@@ -1510,6 +1511,46 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(3,1,1,107));
         eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
+
+        // A lexical search is independently admitted without an embedding
+        // reference, provider credential, paid ledger row or request grant.
+        use truth_domain::vector_sources::{SearchSourceText,SourceTextSearchV1};
+        let lexical_contract=SearchSourceText::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&lexical_contract).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        vector_routes.register(lexical_contract.clone(),route).unwrap();
+        let lexical=SourceTextSearchV1 {
+            scope:schema_scope.clone(),profile:EmbeddingProfileV1 {
+                model:EmbeddingModelV1::Voyage4,dimension:EmbeddingDimensionV1::D256,
+                mode:EmbeddingModeV1::Document,
+            },text:"warranty".into(),limit:10,
+        };
+        let input=serde_json::to_vec(&lexical).unwrap();
+        let run=Uuid::new_v4();
+        let parent_run=Uuid::new_v4().to_string();
+        let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &run.to_string(),&lexical_contract.reference,&input).unwrap();
+        let instance=plan.plan.nodes[0].instance.as_str();
+        let parent=serde_json::to_vec(&plan).unwrap();
+        let authorize=|bytes:Vec<u8>|sqlx::query(
+            "SELECT pipeline.authorize_source_text_search_v1($1,$2,$3,$4,$5)")
+            .bind(run).bind(&parent_run).bind(&parent).bind(bytes).bind(instance);
+        assert!(authorize(input.clone()).execute(&vector_owner_pg).await.is_err());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run).bind(topic.context_key()).bind("ci-native-principal")
+            .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
+        let mut changed=lexical.clone();changed.text="different".into();
+        assert!(authorize(serde_json::to_vec(&changed).unwrap()).execute(&vector_owner_pg).await.is_err());
+        changed=lexical.clone();changed.scope.tenant_id="foreign".into();
+        assert!(authorize(serde_json::to_vec(&changed).unwrap()).execute(&vector_owner_pg).await.is_err());
+        authorize(input.clone()).execute(&vector_owner_pg).await.unwrap();
+        authorize(input).execute(&vector_owner_pg).await.unwrap();
+        let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
+            .bind(run).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(paid,0);
+        eprintln!("CI_SOURCE_TEXT_SEARCH_SQL=PASS exact_input standalone no_paid_reservation");
+
     }
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,

@@ -543,7 +543,9 @@ pub fn validate_source_text_search(
     request: &operation_protocol::OwnerValidationRequestV1,
 ) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
     use EmbeddingFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
     let contract = SearchSourceText::contract();
     if request.operation != contract.reference
         || request.owner != contract.owner
