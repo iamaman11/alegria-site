@@ -30,8 +30,8 @@ use crate::operations::{
 use crate::review_write_contract::TruthReviewWriteFailureV1;
 use crate::vector_candidates_contract::{CandidateMatchesV1, CandidateQueryV1};
 use crate::vector_embedding_contract::{
-    ComputeEmbeddings, EmbeddingFailureV1, EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
-    ReadEmbeddingResult,
+    ComputeEmbeddings, EmbeddingFailureV1, EmbeddingReferenceV1, EmbeddingRequestV1,
+    EmbeddingSetV1, ReadEmbeddingResult,
 };
 use crate::vector_similarity::SimilarityPolicyV1;
 use crate::vector_sources::{
@@ -356,7 +356,9 @@ fn validate_reference_request(
     source: bool,
 ) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
     use EmbeddingFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
     if request.operation != contract.reference
         || request.owner != contract.owner
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?

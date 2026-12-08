@@ -39,7 +39,9 @@ impl VectorActivities {
             workflow_id: info.workflow_id.clone().ok_or_else(denied)?,
             run_id: info.workflow_run_id.clone().ok_or_else(denied)?,
         };
-        invocation.verify_integrity(&self.routes).map_err(|_| denied())?;
+        invocation
+            .verify_integrity(&self.routes)
+            .map_err(|_| denied())?;
         let checked = &invocation.checked_dispatch;
         let index = is_source_index(&checked.operation);
         let installed = if index {
@@ -112,7 +114,10 @@ impl VectorActivities {
                 return Err(denied());
             }
         }
-        let context = format!("topic|{}|{}", reference.scope.site_key, reference.scope.topic_key);
+        let context = format!(
+            "topic|{}|{}",
+            reference.scope.site_key, reference.scope.topic_key
+        );
         let sql = if index {
             "SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6)"
         } else {
@@ -145,9 +150,7 @@ impl VectorActivities {
         };
         let receipt = format!(
             "knowledge.embedding_reference:{}:{}:{}",
-            checked.execution_key,
-            reference.origin,
-            reference.result_sha256
+            checked.execution_key, reference.origin, reference.result_sha256
         );
         let result = OwnerResultV1 {
             dispatch_execution_key: checked.execution_key.clone(),
@@ -164,7 +167,9 @@ impl VectorActivities {
         };
         enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "embedding reference result")
             .map_err(|_| denied())?;
-        result.verify_integrity(checked, &self.routes).map_err(|_| denied())?;
+        result
+            .verify_integrity(checked, &self.routes)
+            .map_err(|_| denied())?;
         Ok(result)
     }
 }

@@ -81,13 +81,12 @@ impl VectorActivities {
         .await
         .map_err(|_| terminal("knowledge.source_vectors.history_unverified"))?;
         let tenant = &checked.scope.tenant_id;
-        let reference = decode_embedding_reference(&query.artifact.payload, tenant)
-            .map_err(|_| denied())?;
+        let reference =
+            decode_embedding_reference(&query.artifact.payload, tenant).map_err(|_| denied())?;
         let limit = decode_source_search_policy(&policy.artifact.payload)
             .map_err(|_| denied())?
             .limit;
-        if reference.profile.mode
-            != truth_domain::vector_embedding_contract::EmbeddingModeV1::Query
+        if reference.profile.mode != truth_domain::vector_embedding_contract::EmbeddingModeV1::Query
             || reference.items.len() != 1
         {
             return Err(denied());

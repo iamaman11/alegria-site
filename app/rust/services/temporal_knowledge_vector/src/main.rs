@@ -675,7 +675,9 @@ async fn run_worker() -> Result<()> {
     let embedding_read = truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract();
     ensure!(
         bundle.routes.catalog().contract(&embedding_read.reference) == Some(&embedding_read)
-            && bundle.routes.trusted_snapshot_for([&embedding_read.reference])?
+            && bundle
+                .routes
+                .trusted_snapshot_for([&embedding_read.reference])?
                 == vec![route_for(&build, embedding_read.clone())?]
             && bundle.native_start_mode(&embedding_read.reference)
                 == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
@@ -783,7 +785,10 @@ async fn main() -> Result<()> {
                     &route_for(&build, embeddings::contract())?,
                     &route_for(&build, source_search::contract())?,
                     &route_for(&build, source_index::contract())?,
-                    &route_for(&build, truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract())?,
+                    &route_for(
+                        &build,
+                        truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract()
+                    )?,
                 )?
             );
             return Ok(());

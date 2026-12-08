@@ -219,7 +219,10 @@ impl VectorActivities {
                 .await
                 .map_err(|_| unknown())?;
                 let reference = EmbeddingReferenceV1::from_result(
-                    source, &stored, &checked.execution_key, tenant,
+                    source,
+                    &stored,
+                    &checked.execution_key,
+                    tenant,
                 )
                 .map_err(|_| unknown())?;
                 let hash = &reference.result_sha256;

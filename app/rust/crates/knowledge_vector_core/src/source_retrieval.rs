@@ -10,8 +10,8 @@ use truth_domain::vector_embedding_contract::{
     EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, SourceVectorHitV1,
-    SourceVectorIndexReceiptV1, SourceVectorMatchesV1, SourceVectorSearchV1,
+    exact_source_read, source_point_id, SourceVectorHitV1, SourceVectorIndexReceiptV1,
+    SourceVectorMatchesV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, Filter, Qdrant};

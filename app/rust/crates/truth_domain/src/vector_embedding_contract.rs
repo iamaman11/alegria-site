@@ -338,7 +338,10 @@ fn validate_identities(
             !valid_key(&item.key)
                 || !keys.insert(&item.key)
                 || !valid_digest(&item.text_hash)
-                || item.source.as_ref().is_some_and(|source| !source.reference_valid())
+                || item
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| !source.reference_valid())
                 || contextual != item.context.is_some()
                 || item.context.as_ref().is_some_and(|context| {
                     !valid_key(&context.document_key) || !valid_digest(&context.document_hash)
@@ -404,7 +407,11 @@ impl EmbeddingReferenceV1 {
             origin: origin.into(),
             request_sha256: embedding_result_sha256(request_bytes),
             result_sha256: embedding_result_sha256(&bytes),
-            items: result.items.iter().map(|item| item.identity.clone()).collect(),
+            items: result
+                .items
+                .iter()
+                .map(|item| item.identity.clone())
+                .collect(),
         };
         reference.validate(tenant)?;
         Ok(reference)
@@ -414,7 +421,10 @@ impl EmbeddingReferenceV1 {
         self.validate(tenant)?;
         if self.scope != result.scope
             || self.profile != result.profile
-            || self.items.iter().ne(result.items.iter().map(|item| &item.identity))
+            || self
+                .items
+                .iter()
+                .ne(result.items.iter().map(|item| &item.identity))
             || self.result_sha256 != embedding_result_sha256(&result.canonical_bytes(tenant)?)
         {
             return Err(EmbeddingFailureV1::ReceiptInvalid);
@@ -452,7 +462,11 @@ impl EmbeddingSetV1 {
     }
 
     pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
-        let identities: Vec<_> = self.items.iter().map(|item| item.identity.clone()).collect();
+        let identities: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| item.identity.clone())
+            .collect();
         validate_identities(&self.scope, self.profile, &identities, tenant)?;
         if self.items.iter().any(|item| {
             item.vector.len() != self.profile.dimension.size()
@@ -544,8 +558,7 @@ mod tests {
                 .collect(),
         };
         let reference =
-            EmbeddingReferenceV1::from_result(&bytes, &set, &"a".repeat(64), "tenant")
-                .unwrap();
+            EmbeddingReferenceV1::from_result(&bytes, &set, &"a".repeat(64), "tenant").unwrap();
         assert_eq!(reference.verify(&set, "tenant"), Ok(()));
         assert_eq!(reference.request_sha256, embedding_result_sha256(&bytes));
         let encoded = serde_json::to_string(&reference).unwrap();

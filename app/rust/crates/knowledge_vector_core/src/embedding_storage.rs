@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
+use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, EmbeddedItemV1, EmbeddingIdentityV1, EmbeddingModeV1,
     EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
 };
-use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::vector_sources::{source_point_id, source_vector_collection};
 use vector_qdrant::{DenseEmbeddingPoint, Distance, Qdrant};
 
@@ -42,10 +42,7 @@ fn descriptors_for_identities(
                 ("site_key".into(), scope.site_key.clone()),
                 ("topic_key".into(), scope.topic_key.clone()),
                 ("model".into(), profile.model.id().into()),
-                (
-                    "dimension".into(),
-                    profile.dimension.size().to_string(),
-                ),
+                ("dimension".into(), profile.dimension.size().to_string()),
                 ("mode".into(), mode.into()),
                 ("text_hash".into(), identity.text_hash.clone()),
             ]);
