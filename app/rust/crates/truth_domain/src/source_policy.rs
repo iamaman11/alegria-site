@@ -7,7 +7,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::knowledge_model::{key_valid, KnowledgeScopeV1};
-use crate::knowledge_schema_store::{KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaVersionV1};
+use crate::knowledge_schema_store::{
+    KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaVersionV1,
+};
 use crate::operations::FactSourcePolicyV1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
