@@ -4,8 +4,9 @@
 use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::knowledge_model::{key_valid, EvidenceSectionV1, KnowledgeScopeV1};
+use crate::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
 use crate::operations::FactSourceV1;
 
@@ -26,14 +27,39 @@ pub enum DeclaredMaterialPermissionV1 {
     ReproductionPermitted,
 }
 
-/// Stable source and snapshot keys are supplied by the author. A different
-/// observation needs a new snapshot key; identical re-import is safe.
+/// Hash the exact UTF-8 bytes with the same domain separator as PostgreSQL.
+fn identity_hash(domain: &str, value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut digest = Sha256::new();
+    digest.update(domain.as_bytes());
+    digest.update(b":");
+    digest.update(value.as_bytes());
+    let mut key = String::with_capacity(64);
+    for &byte in digest.finalize().iter() {
+        key.push(char::from(HEX[usize::from(byte >> 4)]));
+        key.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    key
+}
+
+impl AuthoredSourceOriginV1 {
+    pub fn source_key(self, origin_reference: &str) -> String {
+        let domain = match self {
+            Self::AuthorStatement => "author_statement",
+            Self::CustomerQuestion => "customer_question",
+            Self::SuppliedDocument => "supplied_document",
+        };
+        identity_hash(domain, origin_reference)
+    }
+}
+
+/// Source identity is derived from declared origin and its stable reference.
+/// Snapshot identity is derived from exact content and usage permission.
+/// A fresh observation of unchanged material retains the same snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthoredSourceImportV1 {
     pub scope: KnowledgeScopeV1,
-    pub source_key: String,
-    pub snapshot_key: String,
     pub origin: AuthoredSourceOriginV1,
     pub origin_reference: String,
     pub permission: DeclaredMaterialPermissionV1,
@@ -53,9 +79,7 @@ impl AuthoredSourceImportV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !key_valid(&self.source_key)
-            || !key_valid(&self.snapshot_key)
-            || !bounded_reference(&self.origin_reference)
+        if !bounded_reference(&self.origin_reference)
             || self.observed_at_utc_seconds == 0
             || self.observed_at_utc_seconds > i64::MAX as u64
             || self.text.trim().is_empty()
@@ -67,11 +91,23 @@ impl AuthoredSourceImportV1 {
         Ok(())
     }
 
+    pub fn source_key(&self) -> String {
+        self.origin.source_key(&self.origin_reference)
+    }
+
+    pub fn snapshot_key(&self) -> String {
+        let domain = match self.permission {
+            DeclaredMaterialPermissionV1::InternalResearch => "internal_research",
+            DeclaredMaterialPermissionV1::ReproductionPermitted => "reproduction_permitted",
+        };
+        identity_hash(domain, &self.text)
+    }
+
     pub fn summary(&self) -> AuthoredSourceSummaryV1 {
         AuthoredSourceSummaryV1 {
             scope: self.scope.clone(),
-            source_key: self.source_key.clone(),
-            snapshot_key: self.snapshot_key.clone(),
+            source_key: self.source_key(),
+            snapshot_key: self.snapshot_key(),
             origin: self.origin,
             origin_reference: self.origin_reference.clone(),
             permission: self.permission,
@@ -86,8 +122,8 @@ impl AuthoredSourceImportV1 {
         Some(EvidenceSectionV1 {
             scope: self.scope.clone(),
             source: FactSourceV1 {
-                source_key: format!("authored:{}", self.source_key),
-                snapshot_ref: self.snapshot_key.clone(),
+                source_key: format!("authored:{}", self.source_key()),
+                snapshot_ref: self.snapshot_key(),
                 section_id: order.to_string(),
             },
             text: text.to_owned(),
@@ -145,8 +181,6 @@ mod tests {
                 site_key: "catalog".into(),
                 topic_key: "furniture".into(),
             },
-            source_key: "customer-questions".into(),
-            snapshot_key: "first".into(),
             origin: AuthoredSourceOriginV1::CustomerQuestion,
             origin_reference: "customer interview 1".into(),
             permission: DeclaredMaterialPermissionV1::InternalResearch,
@@ -166,13 +200,37 @@ mod tests {
         for order in 0..summary.section_count {
             let section = material.section(order).unwrap();
             assert_eq!(section.scope, material.scope);
-            assert_eq!(section.source.source_key, "authored:customer-questions");
-            assert_eq!(section.source.snapshot_ref, "first");
+            assert_eq!(
+                section.source.source_key,
+                format!("authored:{}", summary.source_key)
+            );
+            assert_eq!(section.source.snapshot_ref, summary.snapshot_key);
             assert_eq!(section.source.section_id, order.to_string());
             reconstructed.push_str(&section.text);
         }
         assert_eq!(reconstructed, material.text);
         assert!(material.section(summary.section_count).is_none());
+    }
+
+    #[test]
+    fn automatic_identity_distinguishes_content_from_observation() {
+        let original = material();
+        let mut next = original.clone();
+        next.observed_at_utc_seconds += 1;
+        assert_eq!(original.source_key(), next.source_key());
+        assert_eq!(original.snapshot_key(), next.snapshot_key());
+        next.text.push('!');
+        assert_eq!(original.source_key(), next.source_key());
+        assert_ne!(original.snapshot_key(), next.snapshot_key());
+        next = original.clone();
+        next.permission = DeclaredMaterialPermissionV1::ReproductionPermitted;
+        assert_ne!(original.snapshot_key(), next.snapshot_key());
+        next = original.clone();
+        next.origin = AuthoredSourceOriginV1::SuppliedDocument;
+        assert_ne!(original.source_key(), next.source_key());
+        let mut forged = serde_json::to_value(&original).unwrap();
+        forged["snapshot_key"] = "manual".into();
+        assert!(serde_json::from_value::<AuthoredSourceImportV1>(forged).is_err());
     }
 
     #[test]

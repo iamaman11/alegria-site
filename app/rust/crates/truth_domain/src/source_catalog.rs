@@ -61,6 +61,9 @@ pub struct SourceSnapshotSummaryV1 {
     pub provenance: SourceProvenanceV1,
     /// Observation is declared for authored input, measured for capture.
     pub observed_at_utc_seconds: u64,
+    /// Latest known observation of this exact snapshot, not publication time.
+    pub latest_observed_at_utc_seconds: u64,
+    pub observation_count: u64,
     pub recorded_at_utc_seconds: u64,
     /// Unknown until a publication date is independently supported.
     pub published_at_utc_seconds: Option<u64>,
@@ -91,13 +94,10 @@ pub struct SourceCatalogFilterV1 {
 impl SourceCatalogFilterV1 {
     fn valid(&self) -> bool {
         self.query.as_ref().is_none_or(|query| bounded(query, 256))
-            && [
-                self.observed_from_utc_seconds,
-                self.observed_to_utc_seconds,
-            ]
-            .into_iter()
-            .flatten()
-            .all(|time| time > 0 && time <= i64::MAX as u64)
+            && [self.observed_from_utc_seconds, self.observed_to_utc_seconds]
+                .into_iter()
+                .flatten()
+                .all(|time| time > 0 && time <= i64::MAX as u64)
             && self
                 .observed_from_utc_seconds
                 .zip(self.observed_to_utc_seconds)
@@ -300,6 +300,8 @@ mod tests {
                 permission: DeclaredMaterialPermissionV1::InternalResearch,
             },
             observed_at_utc_seconds: 123,
+            latest_observed_at_utc_seconds: 123,
+            observation_count: 1,
             recorded_at_utc_seconds: 456,
             published_at_utc_seconds: None,
             content_hash: "a".repeat(64),

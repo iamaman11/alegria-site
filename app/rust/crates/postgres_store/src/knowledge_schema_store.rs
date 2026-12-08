@@ -245,6 +245,8 @@ pub async fn import_authored_source(
 enum CatalogRow {
     Authored {
         material: AuthoredSourceImportV1,
+        latest_observed_at_utc_seconds: u64,
+        observation_count: u64,
         recorded_at_utc_seconds: u64,
     },
     Captured {
@@ -269,6 +271,8 @@ impl CatalogRow {
         let summary = match self {
             Self::Authored {
                 material,
+                latest_observed_at_utc_seconds,
+                observation_count,
                 recorded_at_utc_seconds,
             } => {
                 if material.validate(tenant).is_err() || &material.scope != scope {
@@ -286,6 +290,8 @@ impl CatalogRow {
                         permission: summary.permission,
                     },
                     observed_at_utc_seconds: summary.observed_at_utc_seconds,
+                    latest_observed_at_utc_seconds: *latest_observed_at_utc_seconds,
+                    observation_count: *observation_count,
                     recorded_at_utc_seconds: *recorded_at_utc_seconds,
                     published_at_utc_seconds: None,
                     content_hash: summary.content_hash,
@@ -332,6 +338,8 @@ impl CatalogRow {
                         content_type: content_type.clone(),
                     },
                     observed_at_utc_seconds: *observed_at_utc_seconds,
+                    latest_observed_at_utc_seconds: *observed_at_utc_seconds,
+                    observation_count: 1,
                     recorded_at_utc_seconds: *recorded_at_utc_seconds,
                     published_at_utc_seconds: None,
                     content_hash: content_hash.clone(),
@@ -341,6 +349,8 @@ impl CatalogRow {
         };
         if !summary.reference.valid()
             || summary.observed_at_utc_seconds == 0
+            || summary.latest_observed_at_utc_seconds < summary.observed_at_utc_seconds
+            || summary.observation_count == 0
             || summary.recorded_at_utc_seconds == 0
             || summary.content_hash.len() != 64
             || !summary

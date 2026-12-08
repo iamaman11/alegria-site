@@ -1696,13 +1696,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         use truth_domain::source_catalog::{SourceCatalogReadV1,SourceCatalogReadResultV1,
             SourceCatalogSelectionV1,SourceSnapshotRefV1,SourceProvenanceV1,SourceCatalogFilterV1,SourceCatalogOriginV1};
         let material=AuthoredSourceImportV1 {
-            scope:schema_scope.clone(),source_key:"customer-interviews".into(),
-            snapshot_key:"first".into(),origin:AuthoredSourceOriginV1::CustomerQuestion,
+            scope:schema_scope.clone(),origin:AuthoredSourceOriginV1::CustomerQuestion,
             origin_reference:"interview 1".into(),
             permission:DeclaredMaterialPermissionV1::InternalResearch,
             observed_at_utc_seconds:123,text:"  Exact question\r\nСколько стоит стол?  ".into(),
         };
-        let cursor=SourceSnapshotRefV1 {source_key:format!("authored:{}",material.source_key),snapshot_ref:material.snapshot_key.clone()};
+        let cursor=SourceSnapshotRefV1 {source_key:format!("authored:{}",material.source_key()),snapshot_ref:material.snapshot_key()};
         let read=|section_order:usize| SourceCatalogReadV1 {
             scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ExactSection {
                 reference:cursor.fragment(section_order.to_string()),
@@ -1721,19 +1720,23 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }),
             },
         };
-        let mut second=material.clone();second.snapshot_key="second".into();second.text="Second question".into();
-        let mut conflict=material.clone();conflict.text="replacement denied".into();
+        let mut second=material.clone();second.text="Second question".into();
+        let mut reobserved=material.clone();reobserved.observed_at_utc_seconds=124;
+        let (first_page,second_page)=if material.snapshot_key()<second.snapshot_key() {
+            (&material,&second)
+        } else {(&second,&material)};
+        let page_cursor=SourceSnapshotRefV1 {source_key:cursor.source_key.clone(),snapshot_ref:first_page.snapshot_key()};
         for (case,contract,bytes) in [
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("reobserved",ImportAuthoredSource::contract(),serde_json::to_vec(&reobserved).unwrap()),
             ("second",ImportAuthoredSource::contract(),serde_json::to_vec(&second).unwrap()),
             ("page1",ReadSourceCatalog::contract(),serde_json::to_vec(&list(None)).unwrap()),
-            ("page2",ReadSourceCatalog::contract(),serde_json::to_vec(&list(Some(cursor.clone()))).unwrap()),
+            ("page2",ReadSourceCatalog::contract(),serde_json::to_vec(&list(Some(page_cursor.clone()))).unwrap()),
             ("search",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"EXACT QUESTION",Some(123),Some(123))).unwrap()),
             ("search_origin_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::Captured,"Exact question",None,None)).unwrap()),
             ("search_date_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"Exact question",Some(124),None)).unwrap()),
-            ("conflict",ImportAuthoredSource::contract(),serde_json::to_vec(&conflict).unwrap()),
             ("exact",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("missing_section",ReadSourceCatalog::contract(),serde_json::to_vec(&read(9)).unwrap()),
         ] {
@@ -1750,15 +1753,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
-            if case=="conflict" {
-                assert!(completed.is_err());
-                continue;
-            }
             let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
             let output=&receipt.artifacts[&"result".into()].payload;
             if contract.reference==ImportAuthoredSource::contract().reference {
                 let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
-                assert_eq!(result.source,if case=="second" {second.summary()} else {material.summary()});
+                let expected=match case {"second"=>&second,"reobserved"=>&reobserved,_=>&material};
+                assert_eq!(result.source,expected.summary());
             } else {
                 let result:SourceCatalogReadResultV1=serde_json::from_slice(output).unwrap();
                 let check_summary=|source:&truth_domain::source_catalog::SourceSnapshotSummaryV1,
@@ -1768,6 +1768,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(source.reference.snapshot_ref,summary.snapshot_key);
                     assert_eq!(source.content_hash,summary.content_hash);
                     assert_eq!(source.observed_at_utc_seconds,summary.observed_at_utc_seconds);
+                    let original=expected.snapshot_key()==material.snapshot_key();
+                    assert_eq!(source.latest_observed_at_utc_seconds,if original {124} else {123});
+                    assert_eq!(source.observation_count,if original {2} else {1});
                     assert!(source.recorded_at_utc_seconds>0);
                     assert_eq!(source.published_at_utc_seconds,None);
                     assert_eq!(source.first_section,expected.section(0).map(|s|s.source));
@@ -1777,11 +1780,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 match (case,result) {
                     ("missing",SourceCatalogReadResultV1::SnapshotNotFound)=>{},
                     ("page1",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
-                        assert_eq!(sources.len(),1);check_summary(&sources[0],&material);
-                        assert_eq!(next_after,Some(cursor.clone()));
+                        assert_eq!(sources.len(),1);check_summary(&sources[0],first_page);
+                        assert_eq!(next_after,Some(page_cursor.clone()));
                     }
                     ("page2",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
-                        assert_eq!(sources.len(),1);check_summary(&sources[0],&second);assert!(next_after.is_none());
+                        assert_eq!(sources.len(),1);check_summary(&sources[0],second_page);assert!(next_after.is_none());
                     }
                     ("search",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
                         assert_eq!(sources.len(),1);check_summary(&sources[0],&material);assert!(next_after.is_none());
@@ -1809,8 +1812,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(2,3));
-        eprintln!("CI_AUTHORED_SOURCE=PASS import repeated_snapshot conflict exact_section keyset_pages missing no_approval_no_grant");
+        assert_eq!(count,(2,4));
+        eprintln!("CI_AUTHORED_SOURCE=PASS import automatic_identity repeated_observation changed_snapshot exact_section keyset_pages missing no_approval_no_grant");
     }
     // Versioned source policy does not mutate prior decisions or source content.
     {
@@ -1820,7 +1823,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             PolicySourceV1,SourcePolicyCommitV1,SourcePolicyReadV1,SourcePolicyReadResultV1,
             SourcePolicyReceiptV1,SourcePolicyStatusV1,SourcePolicyV1,
         };
-        let source=PolicySourceV1::Authored {key:"customer-interviews".into()};
+        let source=PolicySourceV1::Authored {key:truth_domain::authored_source::AuthoredSourceOriginV1::CustomerQuestion.source_key("interview 1")};
         let first=SourcePolicyCommitV1 {
             expected_revision:0,policy:SourcePolicyV1 {
                 scope:schema_scope.clone(),source:source.clone(),revision:1,
@@ -1929,7 +1932,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let now:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
             .fetch_one(&pg.pool).await.unwrap();
         let material=AuthoredSourceImportV1 {
-            scope:schema_scope.clone(),source_key:"specification".into(),snapshot_key:"first".into(),
+            scope:schema_scope.clone(),
             origin:AuthoredSourceOriginV1::SuppliedDocument,origin_reference:"Table A specification".into(),
             permission:DeclaredMaterialPermissionV1::InternalResearch,observed_at_utc_seconds:now as u64,
             text:"Table A is made of oak.".into(),
@@ -1955,7 +1958,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let candidate_read=|version| serde_json::to_vec(&KnowledgeCandidateReadV1 {
             scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),version,
         }).unwrap();
-        let mut supplemental=material.clone();supplemental.source_key="certificate".into();
+        let mut supplemental=material.clone();
         supplemental.origin_reference="Independent material certificate".into();
         supplemental.text="Oak certificate, batch A.".into();
         let supplemental_section=supplemental.section(0).unwrap();
@@ -1995,7 +1998,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }).unwrap();
         let policy=SourcePolicyCommitV1 {
             expected_revision:0,policy:SourcePolicyV1 {
-                scope:schema_scope.clone(),source:PolicySourceV1::Authored {key:"specification".into()},
+                scope:schema_scope.clone(),source:PolicySourceV1::Authored {key:material.source_key()},
                 revision:1,status:SourcePolicyStatusV1::Enabled,
                 authority:FactSourcePolicyV1 {authority_class:FactAuthorityClassV1::OfficialPublisher,
                     trust_level:3,independence_group_key:Some("manufacturer".into())},
