@@ -12,8 +12,8 @@ use crate::knowledge_model::{
     key_valid, CalendarDateV1, ClaimValidityV1, EntityRefV1, KnowledgeClaimV1, KnowledgeScopeV1,
     KnowledgeValueV1,
 };
-use crate::operations::FactApplicabilityV1;
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+use crate::operations::FactApplicabilityV1;
 use crate::source_policy::RecordedSourcePolicyV1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
