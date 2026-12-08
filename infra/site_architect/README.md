@@ -111,6 +111,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)`
 - `pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)`
 - `pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)`
 
 **Reader:**
 

@@ -8,11 +8,14 @@ use truth_domain::authored_source::{
     AuthoredSourceReceiptV1,
 };
 use truth_domain::knowledge_candidate_store::{
-    assess_admissibility, AdmissibilityBasisV1, CandidateExpertDecisionV1, ExpertDecisionPageV1,
+    assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1,
+    CandidateExpertDecisionV1, ExpertDecisionPageV1,
     ExpertDecisionQueryV1, KnowledgeAdmissibilityReportV1, KnowledgeAdmissibilityRequestV1,
     KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
     KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedCandidateExpertDecisionV1,
-    RecordedKnowledgeCandidateV1,
+    RecordedKnowledgeCandidateV1, VerifiedKnowledgeBasisRefV1, VerifiedKnowledgeChangeV1,
+    VerifiedKnowledgeCommitResultV1, VerifiedKnowledgeCommitV1, VerifiedKnowledgeFindingV1,
+    VerifiedKnowledgeReceiptV1,
 };
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
@@ -536,6 +539,95 @@ fn evaluate_admissibility_state(
         },
         tenant,
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedWriteState {
+    receipt: Option<VerifiedKnowledgeReceiptV1>,
+    admission: Option<AdmissibilityReadState>,
+    competitors: Vec<KnowledgeCandidateCommitV1>,
+}
+
+pub async fn commit_verified_knowledge(
+    pool: &PgPool,
+    request: &VerifiedKnowledgeCommitV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<VerifiedKnowledgeCommitResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let query = |write: bool| {
+        sqlx::query_scalar::<_, Json<VerifiedWriteState>>(
+            "SELECT pipeline.write_verified_knowledge_v1($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(write)
+    };
+    let state = query(false).fetch_one(&mut *tx).await.map_err(db_error)?.0;
+    if let Some(receipt) = state.receipt {
+        receipt.validate_for(request, dispatch_key)?;
+        tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+        return Ok(VerifiedKnowledgeCommitResultV1::Committed { receipt });
+    }
+    let expected_basis = if let Some(admission_request) = request.admission_request() {
+        let admission = state.admission.ok_or(Failure::ReceiptInvalid)?;
+        let candidate = admission.candidate.clone();
+        let schema = admission.basis.as_ref().and_then(|basis| basis.schema.clone());
+        let report = evaluate_admissibility_state(&admission_request, admission, run.tenant_id)?;
+        let VerifiedKnowledgeChangeV1::Confirm {
+            source_policy_revision,
+            ..
+        } = request.change
+        else {
+            return Err(Failure::ReceiptInvalid);
+        };
+        let mut findings = Vec::new();
+        if report.policy.as_ref().map(|record| record.policy.revision)
+            != Some(source_policy_revision)
+        {
+            findings.push(VerifiedKnowledgeFindingV1::SourcePolicyChanged);
+        }
+        if report.basis_eligible() {
+            findings.extend(assess_verified_competitors(
+                schema.as_ref().ok_or(Failure::ReceiptInvalid)?,
+                candidate.as_ref().ok_or(Failure::ReceiptInvalid)?,
+                &state.competitors,
+                run.tenant_id,
+            )?);
+        }
+        if !report.basis_eligible() || !findings.is_empty() {
+            tx.rollback().await.map_err(db_error)?;
+            return Ok(VerifiedKnowledgeCommitResultV1::Held { report, findings });
+        }
+        let candidate = candidate.ok_or(Failure::ReceiptInvalid)?;
+        let policy = report.policy.ok_or(Failure::ReceiptInvalid)?.policy;
+        Some(VerifiedKnowledgeBasisRefV1 {
+            schema_key: candidate.claim.schema_key,
+            schema_revision: candidate.claim.schema_revision,
+            dictionary_revision: candidate.dictionary_revision,
+            source: policy.source,
+            source_policy_revision,
+        })
+    } else {
+        if state.admission.is_some() || !state.competitors.is_empty() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        None
+    };
+    let committed = query(true).fetch_one(&mut *tx).await.map_err(db_error)?.0;
+    let receipt = committed.receipt.ok_or(Failure::ReceiptInvalid)?;
+    receipt.validate_for(request, dispatch_key)?;
+    if receipt.basis != expected_basis {
+        return Err(Failure::ReceiptInvalid);
+    }
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(VerifiedKnowledgeCommitResultV1::Committed { receipt })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
