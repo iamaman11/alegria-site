@@ -664,7 +664,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
 #[cfg(feature = "e2e")]
 #[tokio::test]
 #[serial]
-async fn knowledge_native_bm25_and_rrf_grouped_scope() {
+async fn knowledge_a13_native_bm25_and_rrf_grouped_scope() {
     use vector_qdrant::source_text_search::{
         prepare_source_text_indexes, search_source_text_grouped, SourceTextQuery,
     };

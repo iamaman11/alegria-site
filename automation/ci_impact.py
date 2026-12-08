@@ -1891,7 +1891,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "temporal_draft": (("draft_qa_scenario", "draft_qa_synthetic_full_scenario_persists_page_draft_on_full_harness", 1),),
     "temporal_pure": (("pure_dag_v3", "pure_v3_", 1),),
-    "qdrant_knowledge": (("knowledge_a13", "knowledge_a13_", 4),),
+    "qdrant_knowledge": (("knowledge_a13", "knowledge_a13_", 5),),
     "pg_app_truth": (
         ("truth_adjudication_integrity", "truth_adjudication_", 3),
         ("dataforseo_owner_pg_v1", "dataforseo_owner_pg_", 1),
