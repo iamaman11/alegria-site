@@ -1,0 +1,158 @@
+//! Restore the original confirmation basis independently of current usability.
+
+use operation_protocol::{Operation, OperationContract};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::knowledge_candidate_store::{
+    KnowledgeAdmissibilityReportV1, KnowledgeCandidateCommitV1, RecordedCandidateExpertDecisionV1,
+    VerifiedKnowledgeReceiptV1,
+};
+use crate::knowledge_model::{key_valid, CalendarDateV1, ClaimValidityV1, KnowledgeScopeV1};
+use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+use crate::source_policy::RecordedSourcePolicyV1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerifiedKnowledgeSelectionV1 {
+    Current,
+    Exact { revision: u64 },
+    AsOf { utc_seconds: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeReadV1 {
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: String,
+    pub selection: VerifiedKnowledgeSelectionV1,
+}
+
+impl VerifiedKnowledgeReadV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        let valid = match self.selection {
+            VerifiedKnowledgeSelectionV1::Current => true,
+            VerifiedKnowledgeSelectionV1::Exact { revision } => {
+                (1..=i64::MAX as u64).contains(&revision)
+            }
+            VerifiedKnowledgeSelectionV1::AsOf { utc_seconds } => {
+                (1..=253_402_300_799).contains(&utc_seconds)
+            }
+        };
+        if !key_valid(&self.claim_key) || !valid {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeEvidenceV1 {
+    pub candidate: KnowledgeCandidateCommitV1,
+    pub decision: RecordedCandidateExpertDecisionV1,
+    pub source_policy: RecordedSourcePolicyV1,
+    pub observed_at_utc_seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifiedKnowledgeUseV1 {
+    CurrentEligible,
+    CurrentHeld,
+    Historical,
+    Revoked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentKnowledgeAssessmentV1 {
+    pub report: KnowledgeAdmissibilityReportV1,
+    pub source_policy_changed: bool,
+    pub outside_validity: bool,
+    pub evaluated_date_utc: CalendarDateV1,
+}
+
+impl CurrentKnowledgeAssessmentV1 {
+    pub fn usable(&self) -> bool {
+        self.report.basis_eligible() && !self.source_policy_changed && !self.outside_validity
+    }
+}
+
+pub fn validity_contains(validity: &ClaimValidityV1, date: CalendarDateV1) -> bool {
+    date.is_valid()
+        && match validity {
+            ClaimValidityV1::Timeless => true,
+            ClaimValidityV1::Interval { interval } => {
+                interval.is_valid() && interval.start <= date && date < interval.end_exclusive
+            }
+            ClaimValidityV1::Unknown => false,
+        }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeRecordV1 {
+    pub receipt: VerifiedKnowledgeReceiptV1,
+    pub evidence: Option<VerifiedKnowledgeEvidenceV1>,
+    pub latest_revision: u64,
+    pub superseded_by_revision: Option<u64>,
+    pub use_state: VerifiedKnowledgeUseV1,
+    /// Only Current requests on a confirmed record receive a fresh assessment.
+    /// Historical means the saved revision, not retrospective eligibility.
+    pub current_assessment: Option<CurrentKnowledgeAssessmentV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerifiedKnowledgeReadResultV1 {
+    NotFound,
+    Found { record: VerifiedKnowledgeRecordV1 },
+}
+
+pub struct ReadVerifiedKnowledge;
+
+impl Operation for ReadVerifiedKnowledge {
+    type Input = VerifiedKnowledgeReadV1;
+    type Output = VerifiedKnowledgeReadResultV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.verified.read",
+            "postgres_store",
+            &[("input", "knowledge.verified_read")],
+            ("output", "knowledge.verified_read_result"),
+            Some("postgres.knowledge.verified.read"),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge_model::CalendarIntervalV1;
+
+    #[test]
+    fn validity_uses_half_open_utc_calendar_interval() {
+        let start = CalendarDateV1 {
+            year: 2026,
+            month: 12,
+            day: 1,
+        };
+        let end = CalendarDateV1 { day: 8, ..start };
+        let validity = ClaimValidityV1::Interval {
+            interval: CalendarIntervalV1 {
+                start,
+                end_exclusive: end,
+            },
+        };
+        assert!(validity_contains(&validity, start));
+        assert!(!validity_contains(&validity, end));
+        assert!(!validity_contains(&ClaimValidityV1::Unknown, start));
+        assert!(validity_contains(&ClaimValidityV1::Timeless, end));
+    }
+}
