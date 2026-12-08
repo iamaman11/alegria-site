@@ -204,6 +204,28 @@ mod tests {
     }
 
     #[test]
+    fn signed_payload_over_limit_is_rejected_even_with_valid_hmac() {
+        let payload = format!(
+            "{{\"input\":{{\"raw_text\":\"{}\"}}}}",
+            "x".repeat(NATIVE_MCP_MAX_PAYLOAD_BYTES)
+        );
+        let wire = serde_json::to_vec(&signed_command(payload)).unwrap();
+        assert!(wire.len() <= NATIVE_MCP_MAX_WIRE_BYTES);
+        assert_eq!(
+            verify_signed_native_mcp_command_v1(
+                &wire,
+                &[0xab; 32],
+                "https://auth.example.test",
+                "https://mcp.example.test/mcp",
+                "signed_subject",
+                1002,
+            )
+            .unwrap_err(),
+            "untrusted_command"
+        );
+    }
+
+    #[test]
     fn excessive_outer_wire_is_rejected_even_when_decoded_payload_is_valid() {
         let key = [0xabu8; 32];
         let command = signed_command(r#"{"input":{"raw_text":"safe"}}"#.into());

@@ -1898,7 +1898,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         JOIN kb.authored_source_snapshots_v1 a USING(context_key,source_key,snapshot_key)
                         WHERE r.context_key=$1 AND a.material->>'origin_reference'='native-large-document')")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!((count.0-large_count.0,count.1-large_count.1),(2,4));
+        assert_eq!(large_count,(1,1));
+        assert_eq!(count,(3,5));
         let compact:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
             "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,NULL,NULL,NULL,16)")
             .bind(topic.context_key()).bind(tenant).bind(&cursor.source_key)

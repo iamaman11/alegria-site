@@ -363,8 +363,14 @@ pub(crate) fn compile_inline_pure_recipe_inner(
     };
     // SingleV1 has already checked its one-node shape above; all layouts
     // use exactly the same native plan/route/payload preflight.
-    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
-        .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected).map_err(
+        |error| match error {
+            crate::SiteArchitectStartPreflightError::InvalidRun(crate::GenericDagError::Run(
+                crate::JsonBudgetError::ResourceBudgetExceeded { .. },
+            )) => InlinePureRecipeError::InvalidLiteral,
+            _ => InlinePureRecipeError::ContractMismatch,
+        },
+    )?;
     Ok((run, expected))
 }
 
@@ -616,9 +622,11 @@ mod tests {
         assert_eq!(run.admitted.values().next().unwrap().payload, payload);
         assert!(serde_json::to_vec(&run).unwrap().len() <= crate::DAG_MAX_INPUT_BYTES);
 
-        let mut oversized = payload;
-        oversized.resize(INLINE_RECIPE_MAX_LITERAL_BYTES + 1, b' ');
-        *oversized.last_mut().unwrap() = b'}';
+        let oversized = format!(
+            "{{\"raw_text\":\"{}\"}}",
+            "x".repeat(INLINE_RECIPE_MAX_LITERAL_BYTES)
+        )
+        .into_bytes();
         recipe.steps[0].inputs.insert(
             "input".into(),
             InlinePureSource::Literal { payload: oversized },
@@ -628,9 +636,31 @@ mod tests {
             InlinePureRecipeError::InvalidLiteral
         );
 
+        // A valid literal below the command budget can still exceed the
+        // actual serialized Start envelope because of JSON byte arrays.
+        let mut recipe = example_recipe();
+        let payload = format!(
+            "{{\"raw_text\":\"{}\"}}",
+            "Ж".repeat((INLINE_RECIPE_MAX_LITERAL_BYTES - 32) / 2)
+        )
+        .into_bytes();
+        assert!(payload.len() < INLINE_RECIPE_MAX_LITERAL_BYTES);
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal { payload },
+        );
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
+        );
+
         // Individually valid literals must not bypass the aggregate budget.
         let mut recipe = example_recipe();
-        let payload = format!("{{\"raw_text\":\"{}\"}}", "x".repeat(INLINE_RECIPE_MAX_LITERAL_BYTES / 2)).into_bytes();
+        let payload = format!(
+            "{{\"raw_text\":\"{}\"}}",
+            "x".repeat(INLINE_RECIPE_MAX_LITERAL_BYTES / 2)
+        )
+        .into_bytes();
         for step in &mut recipe.steps {
             step.inputs.insert(
                 "input".into(),
