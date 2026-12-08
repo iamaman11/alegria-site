@@ -4158,6 +4158,24 @@ jobs:
               -ec "test -x /usr/local/bin/$binary"
           done
 
+      - name: Verify the packaged native policy client and unchanged worker entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="alegria-site-architect-orchestrator:${SOURCE_SHA}"
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --entrypoint /bin/sh "$tag" -ec '
+              test -x /usr/local/bin/temporal_orchestrator
+              test -x /usr/local/bin/temporal_orchestrator_native_policy
+              if output=$(/usr/local/bin/temporal_orchestrator_native_policy 2>&1); then
+                exit 1
+              fi
+              case "$output" in
+                *"native-policy executable is a client only; use the default worker binary"*) ;;
+                *) exit 1 ;;
+              esac
+            '
+
       - name: Download canonical same-source Worker image for offline catalog export
         uses: actions/download-artifact@v7
         with:

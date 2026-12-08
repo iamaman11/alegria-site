@@ -149,7 +149,18 @@ and checks exact History, duplicate refusal and foreign-context refusal.
 The same fixture exercises signed native HTTP readback of that CLI run and a
 fresh effectful single Start, then verifies duplicate refusal and no legacy
 grants. CI loopback is not a deployed Cloudflare MCP connection.
-Production release packaging and physical MCP acceptance remain open.
+The existing attested orchestrator image packages both executables:
+`/usr/local/bin/temporal_orchestrator` remains the default provider-free
+worker entrypoint, and `/usr/local/bin/temporal_orchestrator_native_policy`
+is the policy-enabled command client. Launch the latter with the existing
+`--serve-native-mcp` or native CLI arguments, not as a second Temporal worker.
+The release workflow verifies both executable files and the client-only
+worker-mode refusal without network access. No new image target, owner,
+or public port is added. Only the authenticated command process receives
+the function-only policy DSN and signing key; do not mount them into the
+generic worker. Its exact source image, trusted catalog, owned context and
+private network must be provisioned during installation. A successful PR
+build is not an attested image or physical MCP acceptance.
 
 ### Automatic native effect registration
 The existing immutable V3 owner export carries the typed optional
@@ -161,7 +172,7 @@ capability marker. Unmarked effect routes, schema-only declarations and
 unknown capability versions cannot enter the local native Start path.
 Idempotency is independent of permission: an at-most-once contract may
 Start under installed policy, but its effect Activity has one attempt;
-idempotent effects may retry with the same execution key. Knowledge Schema
+idempotent effects may retry with the same execution key. Knowledge Schema,
 Scoped Observation and Monitoring emit the capability in their existing owner exports
 and check it at boot. Their existing contracts and fingerprints remain unchanged.
 The catalog readiness projection exposes the derived `native_start_mode`
@@ -205,7 +216,9 @@ to old approvals is permitted for migrated owners; keep historical audit rows.
 ## Unified native MCP (stage 2, source integration)
 
 The current nine-command Worker uses one private `NATIVE_COMMAND` VPC
-binding and the existing orchestrator binary in `--serve-native-mcp` mode.
+binding and the policy-enabled command binary in the existing orchestrator image
+in `--serve-native-mcp` mode. The same executable serves pure and supported
+effectful requests; the Temporal worker entrypoint remains provider-free.
 The old five-tool SQL-grant pilot is not the new public command surface.
 Native authentication pins Access issuer, resource and subject to one
 installed tenant, with a separate 32-byte HMAC key in a protected file.

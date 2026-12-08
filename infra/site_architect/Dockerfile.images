@@ -29,6 +29,15 @@ RUN cargo build --release --locked --no-default-features \
     -p temporal_dataforseo -p temporal_web_fetch \
     -p temporal_knowledge_vector -p temporal_editorial_provider -p gsc_sync --bins
 
+# Ship the already tested client build alongside the provider-free worker.
+# Keep the default worker binary and entrypoint unchanged.
+RUN cp /app/app/rust/target/release/temporal_orchestrator /app/app/rust/target/release/temporal_orchestrator_default \
+    && cargo build --release --locked --no-default-features \
+        --manifest-path /app/app/rust/Cargo.toml \
+        -p temporal_orchestrator --bin temporal_orchestrator --features native-policy \
+    && mv /app/app/rust/target/release/temporal_orchestrator /app/app/rust/target/release/temporal_orchestrator_native_policy \
+    && mv /app/app/rust/target/release/temporal_orchestrator_default /app/app/rust/target/release/temporal_orchestrator
+
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libssl3 \
@@ -42,6 +51,7 @@ ENTRYPOINT ["/usr/local/bin/temporal_pg_effects"]
 
 FROM runtime AS orchestrator
 COPY --from=builder /app/app/rust/target/release/temporal_orchestrator /usr/local/bin/temporal_orchestrator
+COPY --from=builder /app/app/rust/target/release/temporal_orchestrator_native_policy /usr/local/bin/temporal_orchestrator_native_policy
 LABEL by.alegria.site-architect-healthcheck-v1="true"
 LABEL by.alegria.site-architect-direct-pure-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_orchestrator"]
