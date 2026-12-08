@@ -18,6 +18,7 @@ from scoped_ci_artifacts import (
     install_selected, verify_role_bundle, assert_safe_combined_features,
     provider_free_combined_command, RUNTIME_COMMANDS,
     combined_effect_command, combined_historical_command, EFFECT_KIND_PACKAGES,
+    build_native_policy_client,
 )
 
 
@@ -240,6 +241,37 @@ class ScopedArtifactPlanTests(unittest.TestCase):
 
 
 class ScopedArtifactProducerTests(unittest.TestCase):
+    def test_policy_build_preserves_default_and_never_uses_stale_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            default = target / "temporal_orchestrator"
+            policy = target / "temporal_orchestrator_native_policy"
+            default.write_bytes(b"default")
+            default.chmod(0o755)
+            policy.write_bytes(b"stale")
+
+            def compile_policy(command, **_):
+                self.assertEqual(command[-2:], ["--features", "native-policy"])
+                self.assertFalse(policy.exists())
+                default.write_bytes(b"policy")
+
+            with patch("scoped_ci_artifacts.run_cargo", side_effect=compile_policy):
+                build_native_policy_client(target)
+            self.assertEqual(default.read_bytes(), b"default")
+            self.assertEqual(policy.read_bytes(), b"policy")
+            self.assertTrue(policy.stat().st_mode & 0o100)
+
+            def failed_compile(*_, **__):
+                default.write_bytes(b"incomplete")
+                raise RuntimeError("compile failed")
+
+            with patch("scoped_ci_artifacts.run_cargo", side_effect=failed_compile):
+                with self.assertRaisesRegex(RuntimeError, "compile failed"):
+                    build_native_policy_client(target)
+            self.assertEqual(default.read_bytes(), b"default")
+            self.assertFalse(policy.exists())
+
+
     def test_pure_owners_are_compiled_together_and_v3_before_all_legacy(self) -> None:
         source = report_for("acquisition_native_v2", "semantic_pure_native_v2",
                             "temporal_qdrant_v8")
@@ -249,8 +281,10 @@ class ScopedArtifactProducerTests(unittest.TestCase):
             with (patch("scoped_ci_artifacts.assert_source_sha"),
                   patch("scoped_ci_artifacts.run_cargo",
                         side_effect=lambda command, **_: command_log.append(command)),
+                  patch("scoped_ci_artifacts.build_native_policy_client") as policy,
                   patch("scoped_ci_artifacts.package_ci_artifact") as pack):
                 manifest = produce("runtime", source, output)
+            policy.assert_called_once_with()
             self.assertEqual(json.loads((output / "plan.json").read_text()), manifest)
             self.assertEqual([call.args[0] for call in pack.call_args_list], [
                 "v3", "acquisition_pure", "acquisition_source_issuer", "semantic_pure", "qdrant_effects",
@@ -272,6 +306,8 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                   patch("scoped_ci_artifacts.run_cargo", side_effect=lambda command, **_: (
                       commands.append(command), events.append(("build", command))
                   )),
+                  patch("scoped_ci_artifacts.build_native_policy_client",
+                        side_effect=lambda: events.append(("build_policy", None))),
                   patch("scoped_ci_artifacts.package_ci_artifact", side_effect=lambda kind, *_:
                         events.append(("pack", kind)))):
                 manifest = produce("runtime", source, Path(directory) / "runtime")
@@ -283,6 +319,7 @@ class ScopedArtifactProducerTests(unittest.TestCase):
         self.assertEqual(commands[2], combined_historical_command())
         self.assertEqual(sorted(kind for event, kind in events if event == "pack"),
                          sorted(manifest["kinds"]))
+        self.assertLess(events.index(("build_policy", None)), events.index(("pack", "v3")))
         self.assertLess(events.index(("pack", "v3")), events.index(("build", commands[2])))
         self.assertEqual(events[-2:], [("pack", "legacy"), ("pack", "legacy_qdrant_parent")])
 
@@ -300,8 +337,10 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                       patch("scoped_ci_artifacts.assert_source_sha"),
                       patch("scoped_ci_artifacts.run_cargo",
                             side_effect=lambda command, **_: commands.append(command)),
+                      patch("scoped_ci_artifacts.build_native_policy_client") as policy,
                       patch("scoped_ci_artifacts.package_ci_artifact")):
                     produce("runtime", report_for("seo_steps_native_v2"), Path(directory) / "output")
+                self.assertEqual(policy.call_count, int(mode == "v3"))
                 self.assertEqual(len(commands), 1)
                 if mode == "v3":
                     self.assertEqual(commands[0], list(RUNTIME_COMMANDS["v3"]))
