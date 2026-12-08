@@ -525,9 +525,15 @@
     },
     {
       "id": "KGEN-03",
-      "decision": "SPLIT",
+      "decision": "KEEP",
       "operations": [
-        "knowledge.schema.read@1",
+        "knowledge.schema.read@1"
+      ]
+    },
+    {
+      "id": "KGEN-03b",
+      "decision": "KEEP",
+      "operations": [
         "knowledge.entities.read@1"
       ]
     },
