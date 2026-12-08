@@ -120,7 +120,7 @@ impl<'a> SingleRequestVoyage<'a> {
         ensure!(
             matches!(
                 self.embedding_model,
-                "voyage-4-large" | "voyage-4" | "voyage-4-lite"
+                "voyage-4-large" | "voyage-4" | "voyage-4-lite" | "voyage-code-4"
             ),
             "Voyage text profile requires an active text model"
         );

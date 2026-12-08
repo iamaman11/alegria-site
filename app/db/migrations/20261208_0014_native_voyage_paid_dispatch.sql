@@ -11,7 +11,7 @@ ALTER TABLE pipeline.site_architect_execution_policies_v1
 -- Installation-owned provider tariff, never a caller command parameter.
 CREATE TABLE pipeline.site_architect_voyage_tariffs_v1 (
     model TEXT PRIMARY KEY CHECK(model IN
-        ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4')),
+        ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4','voyage-code-4')),
     token_limit BIGINT NOT NULL CHECK(token_limit BETWEEN 1 AND 10000000),
     rate_micros_per_million BIGINT NOT NULL
         CHECK(rate_micros_per_million BETWEEN 1 AND 1000000000),

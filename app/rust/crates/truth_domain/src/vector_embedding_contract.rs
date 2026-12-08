@@ -23,6 +23,8 @@ pub enum EmbeddingModelV1 {
     Voyage4Lite,
     #[serde(rename = "voyage-context-4")]
     VoyageContext4,
+    #[serde(rename = "voyage-code-4")]
+    VoyageCode4,
 }
 
 impl EmbeddingModelV1 {
@@ -32,6 +34,7 @@ impl EmbeddingModelV1 {
             Self::Voyage4 => "voyage-4",
             Self::Voyage4Lite => "voyage-4-lite",
             Self::VoyageContext4 => "voyage-context-4",
+            Self::VoyageCode4 => "voyage-code-4",
         }
     }
 }

@@ -232,6 +232,38 @@ sets a checked search-visibility marker on those same points, never writes a
 second copy. Missing or altered paid points deny reuse, not another charge.
 No new service or per-request manual grant is needed for these routes.
 
+### Semantic technology baseline (2026-12-09)
+
+Use the current stable Qdrant server 1.20.3 (local Compose, Windows image
+preflight and physical fixtures must agree) and the official Rust client
+1.20.0. No floating image tags. See
+https://github.com/qdrant/qdrant/releases/tag/v1.20.3 and
+https://docs.rs/qdrant-client/1.20.0/qdrant_client/.
+
+Native typed text profiles: voyage-4-large, voyage-4, voyage-4-lite and
+voyage-code-4; contextual profile: voyage-context-4. V03 uses rerank-3 and
+rerank-3-lite. Target multimodal profile: voyage-multimodal-3.5 including
+text, images and video (not implemented by the text-only adapter). See
+https://docs.voyageai.com/docs/choose-a-model. The legacy contextual
+collection and historical evaluation evidence must not be relabeled as
+new-model data: replace/reindex the legacy surface at cutover. No automatic
+fallback to a retired model.
+
+Stage 3 acceptance must cover scoped semantic and lexical/hybrid retrieval,
+grouping, payload indexes and freshness, typed relevance feedback, source
+and asset lineage, duplicate discovery and clustering, multilingual and
+code retrieval, and multimodal retrieval. Use Qdrant native Query API,
+BM25/full-text or sparse search as appropriate, rank fusion, exact readback,
+and measured precision/recall, latency, memory and provider cost. Retain
+exact float32 coordinates for receipts; evaluate server-side quantization
+and rescoring without silently changing canonical vectors. Named vectors
+and multivectors are only for a proven compatible representation, not
+fabricated from pooled Voyage embeddings. Batch provider processing and
+large-corpus limits require bounded typed execution and durable receipts.
+Do not add another orchestrator, database, user-facing technical phase or
+model inference service solely to exercise a feature. Existing plans #94
+and #150 govern acceptance; this baseline is not a second plan.
+
 For the existing vector login, apply canonical migrations and grant EXECUTE
 on the following function-only capabilities in addition to the still
 present legacy candidate-search functions:
