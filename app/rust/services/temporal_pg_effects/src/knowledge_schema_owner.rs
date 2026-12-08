@@ -15,8 +15,8 @@ use postgres_store::{
         commit_source_policy, commit_verified_knowledge, import_authored_source,
         query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
         read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_policy,
-        read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
-        search_verified_knowledge, KnowledgeSchemaRun,
+        read_verified_knowledge, record_candidate_expert_decision, record_produced_input,
+        record_source_fragment_decision, search_verified_knowledge, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -245,8 +245,9 @@ pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
     let contract = contract_for(&request.operation)?;
-    let bytes = request.single_external_payload(&contract, b"{}")?;
-    decode(&request.operation, bytes, &request.scope.tenant_id)?;
+    if let Some(bytes) = request.single_input_payload(&contract, b"{}")? {
+        decode(&request.operation, bytes, &request.scope.tenant_id)?;
+    }
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
@@ -255,9 +256,10 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
-    let bytes = invocation
-        .single_external_payload(&contract, b"{}")
+    let bound = invocation
+        .single_bound_input(&contract, b"{}")
         .map_err(|_| Failure::AdmissionDenied)?;
+    let bytes = bound.artifact.payload.as_slice();
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,
@@ -265,6 +267,7 @@ pub(crate) fn prepare_invocation(
 }
 
 pub(crate) struct KnowledgeSchemaOwner {
+    history_writer: PgPool,
     writer: Option<PgPool>,
     reader: Option<PgPool>,
     client: Client,
@@ -321,6 +324,7 @@ impl KnowledgeSchemaOwner {
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
         }
         Ok(Some(Self {
+            history_writer: effect_pool.clone(),
             writer,
             reader,
             client,
@@ -357,6 +361,28 @@ impl KnowledgeSchemaOwner {
         }
         .as_ref()
         .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+        // One common provenance gate for every registered Knowledge action.
+        // External inputs perform no extra SQL call. Produced bytes are
+        // attested against actual History before the subject SQL can use them.
+        let (port, bound) = invocation
+            .bound_inputs
+            .iter()
+            .next()
+            .ok_or_else(|| terminal(Failure::AdmissionDenied))?;
+        if let Some(evidence) = proof
+            .verified_produced_input(invocation, port)
+            .map_err(|_| terminal(Failure::AdmissionDenied))?
+        {
+            record_produced_input(
+                &self.history_writer,
+                &run,
+                port,
+                &bound.artifact.schema,
+                evidence,
+            )
+            .await
+            .map_err(activity_failure)?;
+        }
         match request {
             Request::Commit(input) => {
                 // Check the exact projected result before a durable mutation.
@@ -541,6 +567,40 @@ fn activity_failure(failure: Failure) -> ActivityError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_registered_knowledge_operations_accept_only_structurally_valid_deferred_ports() {
+        use operation_protocol::{
+            operation_dag_parent_workflow_id_v2, PlanHash, RunScope, TemporalExecutionIdentityV4,
+            OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        };
+        for contract in contracts() {
+            let scope = RunScope {
+                tenant_id: "tenant".into(),
+                run_id: "fixture-run".into(),
+            };
+            let mut request = OwnerValidationRequestV1 {
+                schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+                parent: TemporalExecutionIdentityV4 {
+                    workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                    run_id: "fixture-parent".into(),
+                },
+                plan_hash: PlanHash("fixture-plan".into()),
+                scope,
+                instance: "consumer".into(),
+                operation: contract.reference.clone(),
+                owner: contract.owner.clone(),
+                contract_hash: contract.fingerprint().unwrap(),
+                command_bytes: b"{}".to_vec(),
+                input_schemas: contract.inputs.clone(),
+                external_inputs: std::collections::BTreeMap::new(),
+                produced_input_ports: contract.inputs.keys().cloned().collect(),
+            };
+            assert!(validate_preflight(&request).is_ok());
+            request.produced_input_ports.clear();
+            assert!(validate_preflight(&request).is_err());
+        }
+    }
 
     #[test]
     fn exact_contract_schemas_and_scoped_decode() {

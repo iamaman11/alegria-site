@@ -136,7 +136,17 @@ tenant scope, exact Temporal node identity and immutable revision/receipt
 checks remain unchanged. No per-operation credentials and no legacy alias.
 Administrator provisioning remains explicit; CI uses disposable grouped
 roles, not production credentials. Catalog export alone is not live readiness.
-Produced inputs remain subject to #150.
+Produced delivery uses the same worker's existing tenant-bound PG effect
+login (`effect.dsn`) for independently observed Temporal History evidence.
+Grant that restricted NOINHERIT login alone:
+`pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)`.
+No new DSN, user grant or approval. Do not grant the function to the Start,
+Knowledge reader or Knowledge writer. The effect login must have no direct
+table writes or Knowledge subject functions. The private SQL input fence
+requires exact admitted bytes for External and immutable History evidence
+from the distinct login for Produced. Domain scope, revision and source
+checks remain unchanged. Actual compatible product edges still require
+native History acceptance under #150.
 
 ## Installed execution policy (first owner cutover)
 
@@ -226,8 +236,10 @@ Knowledge Schema and Monitoring write receipts are keyed by run and instance,
 not the entire run. All three owners share the exact single external DTO
 SQL fence; their domain validators and transactions remain independent. Repeated
 commits and identical read inputs are covered by an actual Temporal DAG fixture.
-Produced inputs remain unsupported pending producer attestation, not a fallback
-to legacy admission. The superseded run-wide SQL interfaces are removed; existing
+The shared private SQL fence now recognizes Produced only with independently
+recorded History evidence. Knowledge's common owner adapter records that
+evidence; other External-only adapters still reject Produced at their owner
+preflight until migrated. There is no fallback to legacy admission. The superseded run-wide SQL interfaces are removed; existing
 receipt rows retain their dispatch keys.
 Other owners retain their existing fences until their sequential cutover. No fallback
 to old approvals is permitted for migrated owners; keep historical audit rows.

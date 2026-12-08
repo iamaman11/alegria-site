@@ -193,6 +193,14 @@ async fn pg_v3_issue_historical_unpinned_admission(
 
 #[cfg(feature = "e2e")]
 async fn pg_v3_unprivileged_effect_identity(postgres: &PostgresHarness) -> (sqlx::PgPool, String) {
+    pg_v3_unprivileged_effect_identity_for_tenant(postgres, "ci-pg-v3-tenant").await
+}
+
+#[cfg(feature = "e2e")]
+async fn pg_v3_unprivileged_effect_identity_for_tenant(
+    postgres: &PostgresHarness,
+    tenant: &str,
+) -> (sqlx::PgPool, String) {
     use postgres_store::truth_review_effect_v3::assert_unprivileged_pg_effect_role;
 
     // Never use the admin/owner connection to execute an Activity: doing so
@@ -204,7 +212,7 @@ async fn pg_v3_unprivileged_effect_identity(postgres: &PostgresHarness) -> (sqlx
     let role = format!("ci_pg_v3_worker_{}", Uuid::new_v4().simple());
     const PASSWORD: &str = "pg_v3_disposable_role_password";
     let grant_sql = format!(
-        "CREATE ROLE {role} LOGIN PASSWORD '{PASSWORD}';
+        "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
          GRANT CONNECT ON DATABASE alegria TO {role};
          GRANT USAGE ON SCHEMA pipeline, site, extracted, raw, verified, system TO {role};
          GRANT SELECT ON pipeline.execution_runs, pipeline.step_executions,
@@ -215,9 +223,7 @@ async fn pg_v3_unprivileged_effect_identity(postgres: &PostgresHarness) -> (sqlx
          GRANT EXECUTE ON FUNCTION pipeline.consume_pg_truth_review_v1(
              UUID,UUID,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,SMALLINT,
              TEXT,TEXT,TEXT,BYTEA,BYTEA,BYTEA
-         ) TO {role};
-         INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id)
-         VALUES ('{role}', 'ci-pg-v3-tenant');"
+         ) TO {role};"
     );
     // Identifiers are composed solely of a fixed prefix and generated UUID
     // hex, and this PostgreSQL lives inside this test's disposable container.
@@ -229,6 +235,14 @@ async fn pg_v3_unprivileged_effect_identity(postgres: &PostgresHarness) -> (sqlx
         .execute(&postgres.pool)
         .await
         .expect("provision least-privilege disposable PG Activity role");
+    sqlx::query(
+        "INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES($1::name,$2)",
+    )
+    .bind(&role)
+    .bind(tenant)
+    .execute(&postgres.pool)
+    .await
+    .expect("bind disposable worker to tenant");
     let expected_prefix = "postgres://postgres:postgres_password@";
     assert!(
         postgres.database_url.starts_with(expected_prefix),

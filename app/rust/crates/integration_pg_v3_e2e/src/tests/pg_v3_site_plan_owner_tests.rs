@@ -505,6 +505,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261208_0010_verified_knowledge_read.sql"),
         include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql"),
         include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql"),
+        include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -753,7 +754,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
             .open(path).unwrap().write_all(url.as_bytes()).unwrap();
     }
-    let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
+    let (effect_pool,effect_url)=pg_v3_unprivileged_effect_identity_for_tenant(&pg,tenant).await;
+    let effect_role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&effect_pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb) TO {effect_role};"
+    ))).execute(&pg.pool).await.unwrap();
+    for pool in [&schema_writer_pg,&schema_reader_pg,&schema_foreign_pg,&policy_start_pg] {
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
+            .bind("pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)")
+            .fetch_one(pool).await.unwrap());
+    }
     let temporal=TemporalHarness::start().await.unwrap();
     let mut parent_process=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
@@ -2571,6 +2581,80 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
         eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution supplementary_evidence_missing_and_forged_rollback");
         eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
+    }
+    // SQL boundary fixture only: the trusted adapter's capability is tested
+    // with an isolated synthetic producer, never claimed as Temporal History.
+    // No product operation or compatibility is fabricated in the catalog.
+    {
+        use operation_protocol::{compile_unadmitted_inline_recipe, InlinePureRecipe,
+            InlinePureRecipeStep, InlinePureSource, OperationContract, OperationRef,PortId,
+            ProducedArtifactEvidenceV1};
+        let consumer=ReadKnowledgeSchema::contract();
+        let input_schema=consumer.inputs[&PortId::from("input")].clone();
+        let producer=OperationContract::pure_single_port(
+            OperationRef {id:"fixture.knowledge_request".into(),revision:1},
+            "fixture_owner".into(),
+            ArtifactSchema {id:"fixture.request".into(),revision:1},
+            input_schema.clone(),
+        );
+        let mut fixture_routes=routes.clone();
+        fixture_routes.register(producer.clone(),PinnedOwnerRouteV1 {
+            operation:producer.reference.clone(),owner:producer.owner.clone(),
+            contract_hash:producer.fingerprint().unwrap(),workflow_type:operation_protocol::OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue:"fixture-knowledge-request".into(),build_id:build.clone(),
+        }).unwrap();
+        let recipe=InlinePureRecipe {steps:vec![
+            InlinePureRecipeStep {id:"producer".into(),operation:producer.reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {payload:b"{}".to_vec()})]),
+                after:BTreeSet::new()},
+            InlinePureRecipeStep {id:"read".into(),operation:consumer.reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Produced {step:"producer".into(),port:"output".into()})]),
+                after:BTreeSet::new()},
+        ]};
+        let run_id=Uuid::new_v4();
+        let parent_run=Uuid::new_v4().to_string();
+        let (run,_)=compile_unadmitted_inline_recipe(&fixture_routes,tenant,&run_id.to_string(),&recipe).unwrap();
+        let start=serde_json::to_vec(&run).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        let request=KnowledgeSchemaReadRequestV1 {
+            scope:schema_scope.clone(),schema_key:"warranty".into(),version:KnowledgeSchemaVersionV1::Current,
+        };
+        let payload=serde_json::to_vec(&request).unwrap();
+        let mut changed=request.clone();changed.schema_key="forged".into();
+        let forged=serde_json::to_vec(&changed).unwrap();
+        let evidence=ProducedArtifactEvidenceV1 {
+            producer:"producer".into(),port:"output".into(),artifact_id:"produced:producer:output".into(),
+            dispatch_execution_key:"a".repeat(64),child_workflow_id:operation_protocol::owner_child_workflow_id_v2(&"a".repeat(64)),
+            result_hash:"b".repeat(64),receipt_hash:"c".repeat(64),
+            payload_hash:operation_protocol::owner_content_hash(&payload),
+        };
+        let read=|bytes:&[u8]|sqlx::query_scalar::<_,sqlx::types::Json<KnowledgeSchemaReadResultV1>>(
+            "SELECT pipeline.read_knowledge_schema_v2($1,$2,$3,$4,$5)")
+            .bind(run_id).bind(parent_run.clone()).bind(start.clone()).bind(bytes.to_vec()).bind("read");
+        let record=|bytes:&[u8],proof:&ProducedArtifactEvidenceV1|sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.record_site_architect_produced_input_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(run_id).bind(parent_run.clone()).bind(start.clone()).bind("read").bind("input")
+            .bind(input_schema.id.as_str().to_owned()).bind(input_schema.revision as i32)
+            .bind(bytes.to_vec()).bind(sqlx::types::Json(proof.clone()));
+        assert!(read(&payload).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(record(&payload,&evidence).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(record(&payload,&evidence).fetch_one(&schema_writer_pg).await.is_err());
+        let mut wrong=evidence.clone();wrong.artifact_id="unplanned".into();
+        assert!(record(&payload,&wrong).fetch_one(&effect_pool).await.is_err());
+        assert!(record(&payload,&evidence).fetch_one(&effect_pool).await.unwrap());
+        assert!(record(&payload,&evidence).fetch_one(&effect_pool).await.unwrap());
+        assert!(record(&forged,&evidence).fetch_one(&effect_pool).await.is_err());
+        assert!(read(&forged).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(read(&payload).fetch_one(&schema_foreign_pg).await.is_err());
+        let result=read(&payload).fetch_one(&schema_reader_pg).await.unwrap().0;
+        assert!(matches!(result,KnowledgeSchemaReadResultV1::Found {schema}
+            if schema.scope==request.scope && schema.schema_key==request.schema_key));
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,1);
+        eprintln!("CI_PRODUCED_SQL_FENCE=PASS fixture_only exact_input edge distinct_login immutable_repeat changed_bytes_denied");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }
