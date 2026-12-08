@@ -29,7 +29,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::authored_source::{ImportAuthoredSource,ReadAuthoredSource};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
     use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
-    use truth_domain::verified_knowledge_read::ReadVerifiedKnowledge;
+    use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge,SearchVerifiedKnowledge};
     use truth_domain::knowledge_entities::{
         AuthoredEntityV1, CommitEntityDictionary, EntityDictionaryCommitRequestV1,
         EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1, EntityDictionaryReadResultV1,
@@ -91,11 +91,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),15);
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),16);
     for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadAuthoredSource::contract(),
-        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract()] {
+        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
@@ -129,9 +129,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<AssessKnowledgeAdmissibility>(failure).unwrap()
         } else if contract.reference==CommitVerifiedKnowledge::contract().reference {
             owner_schema::<CommitVerifiedKnowledge>(failure).unwrap()
-        } else {
-            assert_eq!(contract.reference,ReadVerifiedKnowledge::contract().reference);
+        } else if contract.reference==ReadVerifiedKnowledge::contract().reference {
             owner_schema::<ReadVerifiedKnowledge>(failure).unwrap()
+        } else {
+            assert_eq!(contract.reference,SearchVerifiedKnowledge::contract().reference);
+            owner_schema::<SearchVerifiedKnowledge>(failure).unwrap()
         };
         assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
@@ -508,6 +510,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
@@ -529,6 +532,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
         ("pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)",false),
     ] {
         for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
             let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
@@ -555,7 +559,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.authored_source.read','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read'],524288,5,600)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.authored_source.read','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search'],524288,5,600)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -1943,11 +1947,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         revoke.change=VerifiedKnowledgeChangeV1::Revoke;
         revoke.reason="Source withdrawn; no longer assert the material".into();
         use truth_domain::verified_knowledge_read::{VerifiedKnowledgeReadV1,VerifiedKnowledgeReadResultV1,
-            VerifiedKnowledgeSelectionV1,VerifiedKnowledgeUseV1};
+            VerifiedKnowledgeSelectionV1,VerifiedKnowledgeUseV1,VerifiedKnowledgeSearchV1,
+            VerifiedKnowledgeSearchSelectionV1,VerifiedKnowledgeSearchPageV1};
         let verified_read=|selection| serde_json::to_vec(&VerifiedKnowledgeReadV1 {
             scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),selection,
         }).unwrap();
+        let search=VerifiedKnowledgeSearchV1 {
+            scope:schema_scope.clone(),schema_key:Some(candidate.claim.schema_key.clone()),
+            subject:Some(candidate.claim.subject.clone()),predicate_key:Some(candidate.claim.predicate_key.clone()),
+            selection:VerifiedKnowledgeSearchSelectionV1::Current,after_claim_key:None,limit:1,
+        };
+        let mut wrong_subject=search.clone();wrong_subject.subject.as_mut().unwrap().entity_key="missing".into();
+        let mut after=search.clone();after.after_claim_key=Some(candidate.claim.claim_key.clone());
+        let search_bytes=serde_json::to_vec(&search).unwrap();
         for (case,contract,bytes) in [
+            ("search_empty",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_missing",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("admission_missing",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
             ("missing",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
@@ -1964,6 +1978,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("verified_wrong_policy",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_policy).unwrap()),
             ("verified_first",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&verified).unwrap()),
             ("verified_current",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("search_current",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
+            ("search_wrong_subject",SearchVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_subject).unwrap()),
+            ("search_after",SearchVerifiedKnowledge::contract(),serde_json::to_vec(&after).unwrap()),
+            ("search_as_of",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("rival_candidate",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&rival).unwrap()),
             ("rival_expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&rival_decision).unwrap()),
             ("verified_rival",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&rival_commit).unwrap()),
@@ -1984,8 +2002,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("admission_withdraw",CommitSourcePolicy::contract(),serde_json::to_vec(&withdrawn).unwrap()),
             ("admission_held",AssessKnowledgeAdmissibility::contract(),admission(2,2)),
             ("verified_held_current",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("search_held",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_revoke",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&revoke).unwrap()),
             ("verified_revoked",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("search_revoked",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_old_after_revoke",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:2})),
             ("verified_before_history",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:1})),
             ("verified_as_of",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:1})),
@@ -1998,6 +2018,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let timestamp:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
                     .fetch_one(&pg.pool).await.unwrap();
                 verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:timestamp as u64})
+            } else if case=="search_as_of" {
+                let timestamp:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&pg.pool).await.unwrap();
+                let mut historical=search.clone();
+                historical.selection=VerifiedKnowledgeSearchSelectionV1::AsOf {utc_seconds:timestamp as u64};
+                serde_json::to_vec(&historical).unwrap()
             } else {bytes};
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
@@ -2017,7 +2043,29 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 continue;
             }
             let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
-            if contract.reference==ReadVerifiedKnowledge::contract().reference {
+            if contract.reference==SearchVerifiedKnowledge::contract().reference {
+                let page:VerifiedKnowledgeSearchPageV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert!(page.next_after_claim_key.is_none());
+                match case {
+                    "search_empty"|"search_wrong_subject"|"search_after"|"search_revoked"=>assert!(page.hits.is_empty()),
+                    "search_current"|"search_held"|"search_as_of"=>{
+                        assert_eq!(page.hits.len(),1);
+                        let hit=&page.hits[0];
+                        assert_eq!(hit.claim_key,candidate.claim.claim_key);
+                        assert_eq!(hit.value,candidate.claim.value);
+                        assert_eq!(hit.subject,candidate.claim.subject);
+                        assert_eq!(hit.predicate_key,candidate.claim.predicate_key);
+                        let (revision,status)=match case {
+                            "search_current"=>(1,VerifiedKnowledgeUseV1::CurrentEligible),
+                            "search_held"=>(2,VerifiedKnowledgeUseV1::CurrentHeld),
+                            _=>(1,VerifiedKnowledgeUseV1::Historical),
+                        };
+                        assert_eq!((hit.verified_revision,hit.use_state),(revision,status));
+                    }
+                    _=>panic!("unexpected verified search"),
+                }
+            } else if contract.reference==ReadVerifiedKnowledge::contract().reference {
                 let result:VerifiedKnowledgeReadResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 if case=="verified_missing" || case=="verified_before_history" {
@@ -2177,6 +2225,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
         assert_eq!(revisions,vec![1,2,3]);
+        eprintln!("CI_VERIFIED_KNOWLEDGE_SEARCH=PASS typed_subject_predicate scope_cursor historical held excludes_revoked");
         eprintln!("CI_VERIFIED_KNOWLEDGE_READ=PASS current historical pinned_evidence held_after_policy_change revoked as_of_absence_and_record");
         eprintln!("CI_VERIFIED_KNOWLEDGE=PASS direct_confirm policy_revision_hold competing_claim_hold replacement revoke_after_withdrawal no_approval_no_grant");
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
