@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
 use truth_domain::vector_embedding_contract::{
-    embedding_result_point_id, EmbeddedItemV1, EmbeddingModeV1, EmbeddingRequestV1, EmbeddingSetV1,
+    embedding_result_point_id, EmbeddedItemV1, EmbeddingIdentityV1, EmbeddingModeV1,
+    EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
 };
+use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::vector_sources::{source_point_id, source_vector_collection};
 use vector_qdrant::{DenseEmbeddingPoint, Distance, Qdrant};
 
@@ -16,17 +18,17 @@ fn collection(request: &EmbeddingRequestV1) -> String {
     source_vector_collection(request.profile)
 }
 
-pub(super) fn descriptors(
-    request: &EmbeddingRequestV1,
+fn descriptors_for_identities(
+    scope: &KnowledgeScopeV1,
+    profile: EmbeddingProfileV1,
+    items: &[EmbeddingIdentityV1],
     origin: &str,
-    tenant: &str,
 ) -> Result<Vec<(String, BTreeMap<String, String>)>> {
-    request
-        .identities(tenant)?
-        .into_iter()
+    items
+        .iter()
         .enumerate()
         .map(|(ordinal, identity)| {
-            let mode = match request.profile.mode {
+            let mode = match profile.mode {
                 EmbeddingModeV1::Query => "query",
                 EmbeddingModeV1::Document => "document",
                 EmbeddingModeV1::Peer => "peer",
@@ -36,13 +38,13 @@ pub(super) fn descriptors(
                 ("kind".into(), "knowledge.paid_embedding.v1".into()),
                 ("origin".into(), origin.into()),
                 ("ordinal".into(), ordinal.to_string()),
-                ("tenant_id".into(), request.scope.tenant_id.clone()),
-                ("site_key".into(), request.scope.site_key.clone()),
-                ("topic_key".into(), request.scope.topic_key.clone()),
-                ("model".into(), request.profile.model.id().into()),
+                ("tenant_id".into(), scope.tenant_id.clone()),
+                ("site_key".into(), scope.site_key.clone()),
+                ("topic_key".into(), scope.topic_key.clone()),
+                ("model".into(), profile.model.id().into()),
                 (
                     "dimension".into(),
-                    request.profile.dimension.size().to_string(),
+                    profile.dimension.size().to_string(),
                 ),
                 ("mode".into(), mode.into()),
                 ("text_hash".into(), identity.text_hash.clone()),
@@ -50,12 +52,12 @@ pub(super) fn descriptors(
             if let Some(source) = identity
                 .source
                 .as_ref()
-                .filter(|_| request.profile.mode == EmbeddingModeV1::Document)
+                .filter(|_| profile.mode == EmbeddingModeV1::Document)
             {
                 payload.extend([
                     (
                         "item_key".into(),
-                        source_point_id(&request.scope, request.profile, &identity)?,
+                        source_point_id(scope, profile, identity)?,
                     ),
                     ("source_key".into(), source.source_key.clone()),
                     ("snapshot_ref".into(), source.snapshot_ref.clone()),
@@ -72,6 +74,66 @@ pub(super) fn descriptors(
             Ok((point_id, payload))
         })
         .collect()
+}
+
+fn descriptors(
+    request: &EmbeddingRequestV1,
+    origin: &str,
+    tenant: &str,
+) -> Result<Vec<(String, BTreeMap<String, String>)>> {
+    descriptors_for_identities(
+        &request.scope,
+        request.profile,
+        &request.identities(tenant)?,
+        origin,
+    )
+}
+
+pub(super) fn reference_descriptors(
+    reference: &EmbeddingReferenceV1,
+    tenant: &str,
+) -> Result<Vec<(String, BTreeMap<String, String>)>> {
+    reference.validate(tenant)?;
+    descriptors_for_identities(
+        &reference.scope,
+        reference.profile,
+        &reference.items,
+        &reference.origin,
+    )
+}
+
+/// Resolve only immutable addressed points; the caller checks the SQL receipt
+/// in the same scope before this read. Recompute the exact full result digest.
+pub async fn read_embedding_reference(
+    client: &Qdrant,
+    reference: &EmbeddingReferenceV1,
+    tenant: &str,
+) -> Result<EmbeddingSetV1> {
+    let name = source_vector_collection(reference.profile);
+    vector_qdrant::verify_dense_collection(
+        client,
+        &name,
+        reference.profile.dimension.size() as u64,
+        Distance::Dot,
+    )
+    .await?;
+    let expected = reference_descriptors(reference, tenant)?;
+    let vectors =
+        vector_qdrant::read_indexable_dense_vectors(client, &name, &expected, false).await?;
+    let result = EmbeddingSetV1 {
+        scope: reference.scope.clone(),
+        profile: reference.profile,
+        items: reference
+            .items
+            .iter()
+            .cloned()
+            .zip(vectors)
+            .map(|(identity, vector)| EmbeddedItemV1 { identity, vector })
+            .collect(),
+    };
+    reference.verify(&result, tenant)?;
+    validate_unit_embeddings(&result)?;
+    Ok(result)
 }
 
 /// Read-only check before opening a paid reservation. A missing collection

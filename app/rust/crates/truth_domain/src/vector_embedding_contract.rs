@@ -2,7 +2,7 @@
 //! not independent proof of source authenticity. No provider SDK or database.
 use std::collections::{BTreeMap, BTreeSet};
 
-use operation_protocol::{Operation, OperationContract};
+use operation_protocol::{IdempotencyPolicy, Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +130,7 @@ pub struct ComputeEmbeddings;
 
 impl Operation for ComputeEmbeddings {
     type Input = EmbeddingRequestV1;
-    type Output = EmbeddingSetV1;
+    type Output = EmbeddingReferenceV1;
     type Failure = EmbeddingFailureV1;
 
     fn contract() -> OperationContract {
@@ -138,7 +138,7 @@ impl Operation for ComputeEmbeddings {
             "knowledge.embeddings.compute",
             "knowledge_vector",
             &[("input", "knowledge.embedding_request")],
-            ("output", "knowledge.embedding_set"),
+            ("output", "knowledge.embedding_reference"),
             Some("knowledge.embeddings.compute"),
         )
     }
@@ -306,53 +306,160 @@ pub struct EmbeddingSetV1 {
     pub items: Vec<EmbeddedItemV1>,
 }
 
-impl EmbeddingSetV1 {
-    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
-        use EmbeddingFailureV1 as Failure;
-        if !self.scope.valid_for(tenant) {
-            return Err(Failure::InvalidScope);
+/// A bounded immutable result locator, not a second store of vector arrays.
+/// The owner must independently check the confirmed ledger and exact Qdrant
+/// bytes before treating a supplied reference as an actual result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingReferenceV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub origin: String,
+    pub request_sha256: String,
+    pub result_sha256: String,
+    pub items: Vec<EmbeddingIdentityV1>,
+}
+
+fn validate_identities(
+    scope: &KnowledgeScopeV1,
+    profile: EmbeddingProfileV1,
+    items: &[EmbeddingIdentityV1],
+    tenant: &str,
+) -> Result<(), EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    if !scope.valid_for(tenant) {
+        return Err(Failure::InvalidScope);
+    }
+    let mut keys = BTreeSet::new();
+    let contextual = profile.model == EmbeddingModelV1::VoyageContext4;
+    if items.is_empty()
+        || items.len() > MAX_EMBEDDING_ITEMS
+        || items.iter().any(|item| {
+            !valid_key(&item.key)
+                || !keys.insert(&item.key)
+                || !valid_digest(&item.text_hash)
+                || item.source.as_ref().is_some_and(|source| !source.reference_valid())
+                || contextual != item.context.is_some()
+                || item.context.as_ref().is_some_and(|context| {
+                    !valid_key(&context.document_key) || !valid_digest(&context.document_hash)
+                })
+        })
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let mut documents = BTreeMap::new();
+    for item in items {
+        if let Some(context) = &item.context {
+            let (hash, next_order) = documents
+                .entry(context.document_key.as_str())
+                .or_insert((context.document_hash.as_str(), 0usize));
+            if *hash != context.document_hash.as_str()
+                || *next_order != context.chunk_order
+                || (profile.mode == EmbeddingModeV1::Query && *next_order != 0)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            *next_order += 1;
         }
-        let mut keys = BTreeSet::new();
-        let contextual = self.profile.model == EmbeddingModelV1::VoyageContext4;
-        if self.items.is_empty()
-            || self.items.len() > MAX_EMBEDDING_ITEMS
+    }
+    Ok(())
+}
+
+impl EmbeddingReferenceV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        if !valid_digest(&self.origin)
+            || !valid_digest(&self.request_sha256)
+            || !valid_digest(&self.result_sha256)
+        {
+            return Err(EmbeddingFailureV1::ReceiptInvalid);
+        }
+        validate_identities(&self.scope, self.profile, &self.items, tenant)
+    }
+
+    pub fn validate_source(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        self.validate(tenant)?;
+        let mut sources = BTreeSet::new();
+        if self.profile.mode != EmbeddingModeV1::Document
             || self.items.iter().any(|item| {
-                !valid_key(&item.identity.key)
-                    || !keys.insert(&item.identity.key)
-                    || !valid_digest(&item.identity.text_hash)
-                    || item
-                        .identity
-                        .source
-                        .as_ref()
-                        .is_some_and(|source| !source.reference_valid())
-                    || contextual != item.identity.context.is_some()
-                    || item.identity.context.as_ref().is_some_and(|context| {
-                        !valid_key(&context.document_key) || !valid_digest(&context.document_hash)
-                    })
-                    || item.vector.len() != self.profile.dimension.size()
-                    || !item.vector.iter().all(|value| value.is_finite())
-                    || !item.vector.iter().any(|value| *value != 0.0)
+                item.source.as_ref().is_none_or(|source| {
+                    !sources.insert((&source.source_key, &source.snapshot_ref, &source.section_id))
+                })
             })
         {
-            return Err(Failure::ReceiptInvalid);
+            return Err(EmbeddingFailureV1::InvalidProfile);
         }
-        // A contextual result is a complete ordered set, not unrelated
-        // vectors that happen to name the same document. Validate this
-        // even when a downstream consumer has no original request.
-        let mut documents = BTreeMap::new();
-        for item in &self.items {
-            if let Some(context) = &item.identity.context {
-                let (hash, next_order) = documents
-                    .entry(context.document_key.as_str())
-                    .or_insert((context.document_hash.as_str(), 0usize));
-                if *hash != context.document_hash.as_str()
-                    || *next_order != context.chunk_order
-                    || (self.profile.mode == EmbeddingModeV1::Query && *next_order != 0)
-                {
-                    return Err(Failure::ReceiptInvalid);
-                }
-                *next_order += 1;
-            }
+        Ok(())
+    }
+
+    pub fn from_result(
+        request_bytes: &[u8],
+        result: &EmbeddingSetV1,
+        origin: &str,
+        tenant: &str,
+    ) -> Result<Self, EmbeddingFailureV1> {
+        let bytes = result.canonical_bytes(tenant)?;
+        let reference = Self {
+            scope: result.scope.clone(),
+            profile: result.profile,
+            origin: origin.into(),
+            request_sha256: embedding_result_sha256(request_bytes),
+            result_sha256: embedding_result_sha256(&bytes),
+            items: result.items.iter().map(|item| item.identity.clone()).collect(),
+        };
+        reference.validate(tenant)?;
+        Ok(reference)
+    }
+
+    pub fn verify(&self, result: &EmbeddingSetV1, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        self.validate(tenant)?;
+        if self.scope != result.scope
+            || self.profile != result.profile
+            || self.items.iter().ne(result.items.iter().map(|item| &item.identity))
+            || self.result_sha256 != embedding_result_sha256(&result.canonical_bytes(tenant)?)
+        {
+            return Err(EmbeddingFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+/// Explicit bounded materialization for pure algorithms that need coordinates.
+/// Search and indexing consume the reference directly.
+pub struct ReadEmbeddingResult;
+
+impl Operation for ReadEmbeddingResult {
+    type Input = EmbeddingReferenceV1;
+    type Output = EmbeddingSetV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.embeddings.read",
+            "knowledge_vector",
+            &[("input", "knowledge.embedding_reference")],
+            ("output", "knowledge.embedding_set"),
+            Some("qdrant.knowledge.embeddings.read"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
+impl EmbeddingSetV1 {
+    pub fn canonical_bytes(&self, tenant: &str) -> Result<Vec<u8>, EmbeddingFailureV1> {
+        self.validate(tenant)?;
+        serde_json::to_vec(self).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)
+    }
+
+    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        let identities: Vec<_> = self.items.iter().map(|item| item.identity.clone()).collect();
+        validate_identities(&self.scope, self.profile, &identities, tenant)?;
+        if self.items.iter().any(|item| {
+            item.vector.len() != self.profile.dimension.size()
+                || !item.vector.iter().all(|value| value.is_finite())
+                || !item.vector.iter().any(|value| *value != 0.0)
+        }) {
+            return Err(EmbeddingFailureV1::ReceiptInvalid);
         }
         Ok(())
     }

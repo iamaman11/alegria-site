@@ -3,20 +3,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{ensure, Context, Result};
-use truth_domain::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
+use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::operations::FactSourceV1;
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1,
-    EmbeddingProfileV1, EmbeddingRequestV1, EmbeddingSetV1,
+    EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, verify_source_projection, SourceVectorHitV1,
+    exact_source_read, source_point_id, SourceVectorHitV1,
     SourceVectorIndexReceiptV1, SourceVectorMatchesV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, Filter, Qdrant};
 
-use crate::embedding_storage::{descriptors, read_embedding_result};
+use crate::embedding_storage::{read_embedding_reference, reference_descriptors};
 
 fn partition(scope: &KnowledgeScopeV1, profile: EmbeddingProfileV1) -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -35,17 +35,13 @@ fn partition(scope: &KnowledgeScopeV1, profile: EmbeddingProfileV1) -> BTreeMap<
 /// existing owner can authorize this metadata effect using History and SQL.
 pub async fn index_source_vectors(
     client: &Qdrant,
-    request: &EmbeddingRequestV1,
-    embeddings: &EmbeddingSetV1,
-    sections: &[EvidenceSectionV1],
-    origin: &str,
+    reference: &EmbeddingReferenceV1,
     tenant: &str,
 ) -> Result<SourceVectorIndexReceiptV1> {
-    verify_source_projection(request, embeddings, sections, tenant)?;
-    let collection = truth_domain::vector_sources::source_vector_collection(embeddings.profile);
-    let expected = descriptors(request, origin, tenant)?;
-    let stored = read_embedding_result(client, request, origin, tenant).await?;
-    ensure!(&stored == embeddings, "source index paid vector mismatch");
+    reference.validate_source(tenant)?;
+    let collection = truth_domain::vector_sources::source_vector_collection(reference.profile);
+    let expected = reference_descriptors(reference, tenant)?;
+    let stored = read_embedding_reference(client, reference, tenant).await?;
     let ids: Vec<_> = expected.iter().map(|(id, _)| id.clone()).collect();
     vector_qdrant::mark_source_points_indexed(client, &collection, &ids).await?;
     let vectors =
@@ -58,8 +54,8 @@ pub async fn index_source_vectors(
         "source index altered paid vectors"
     );
     Ok(SourceVectorIndexReceiptV1 {
-        scope: embeddings.scope.clone(),
-        profile: embeddings.profile,
+        scope: reference.scope.clone(),
+        profile: reference.profile,
         point_ids: ids,
     })
 }

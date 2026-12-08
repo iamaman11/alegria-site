@@ -251,4 +251,38 @@ REVOKE ALL ON FUNCTION pipeline.begin_knowledge_embedding_v2(
 REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_embedding_v2(
     UUID,TEXT,UUID,TEXT,TEXT,BIGINT,BIGINT) FROM PUBLIC;
 
+-- Private verification of the business receipt, never vector storage.
+-- The native vector owner separately verifies Qdrant coordinates and digest.
+CREATE FUNCTION pipeline.require_knowledge_embedding_reference_v1(
+    p_reference BYTEA,p_context TEXT,p_require_prepared BOOLEAN)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_ref JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR p_require_prepared IS NULL
+       OR coalesce(octet_length(p_reference),0) NOT BETWEEN 1 AND 524288
+       OR p_context IS NULL
+    THEN RAISE EXCEPTION 'Embedding reference identity denied' USING ERRCODE='AV001'; END IF;
+    v_ref:=convert_from(p_reference,'UTF8')::jsonb;
+    IF v_ref#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR ('topic|'||(v_ref#>>'{scope,site_key}')||'|'||(v_ref#>>'{scope,topic_key}'))
+           IS DISTINCT FROM p_context
+       OR coalesce(v_ref->>'origin','') !~ '^[0-9a-f]{64}$'
+       OR coalesce(v_ref->>'request_sha256','') !~ '^[0-9a-f]{64}$'
+       OR coalesce(v_ref->>'result_sha256','') !~ '^[0-9a-f]{64}$'
+       OR NOT EXISTS(
+           SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 a
+           WHERE a.tenant_id=v_tenant AND a.context_key=p_context
+             AND a.model=v_ref#>>'{profile,model}'
+             AND coalesce(a.reused_from_dispatch_key,a.dispatch_key)=v_ref->>'origin'
+             AND a.input_sha=v_ref->>'request_sha256'
+             AND a.result_sha=v_ref->>'result_sha256'
+             AND a.confirmed_at IS NOT NULL
+             AND (NOT p_require_prepared OR a.source_prepared))
+    THEN RAISE EXCEPTION 'Embedding reference confirmed receipt missing' USING ERRCODE='AV001'; END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.require_knowledge_embedding_reference_v1(BYTEA,TEXT,BOOLEAN) FROM PUBLIC;
+
 COMMIT;

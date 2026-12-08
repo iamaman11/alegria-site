@@ -702,7 +702,8 @@
       "id": "KN-VEC-02",
       "decision": "KEEP",
       "operations": [
-        "knowledge.embeddings.compute@1"
+        "knowledge.embeddings.compute@1",
+        "knowledge.embeddings.read@1"
       ]
     },
     {
@@ -834,7 +835,8 @@
     "knowledge.embeddings.compute@1": "app/rust/crates/truth_domain/src/vector_embedding_contract.rs",
     "knowledge.source_vectors.search@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "evidence.sources.prepare_embeddings@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
-    "knowledge.source_vectors.index@1": "app/rust/crates/truth_domain/src/vector_sources.rs"
+    "knowledge.source_vectors.index@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
+    "knowledge.embeddings.read@1": "app/rust/crates/truth_domain/src/vector_embedding_contract.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

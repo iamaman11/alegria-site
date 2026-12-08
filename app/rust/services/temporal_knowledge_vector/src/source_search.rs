@@ -3,7 +3,7 @@ use super::*;
 use knowledge_vector_core::source_retrieval::search_source_vectors;
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
-    decode_embedding_set, decode_source_search_policy, encode_source_search_matches,
+    decode_embedding_reference, decode_source_search_policy, encode_source_search_matches,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_sources::{
@@ -81,32 +81,43 @@ impl VectorActivities {
         .await
         .map_err(|_| terminal("knowledge.source_vectors.history_unverified"))?;
         let tenant = &checked.scope.tenant_id;
-        let request = SourceVectorSearchV1 {
-            query: decode_embedding_set(&query.artifact.payload).map_err(|_| denied())?,
-            limit: decode_source_search_policy(&policy.artifact.payload)
-                .map_err(|_| denied())?
-                .limit,
-        };
-        request.validate(tenant).map_err(|_| denied())?;
+        let reference = decode_embedding_reference(&query.artifact.payload, tenant)
+            .map_err(|_| denied())?;
+        let limit = decode_source_search_policy(&policy.artifact.payload)
+            .map_err(|_| denied())?
+            .limit;
+        if reference.profile.mode
+            != truth_domain::vector_embedding_contract::EmbeddingModeV1::Query
+            || reference.items.len() != 1
+        {
+            return Err(denied());
+        }
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
         let context = format!(
             "topic|{}|{}",
-            request.query.scope.site_key, request.query.scope.topic_key
+            reference.scope.site_key, reference.scope.topic_key
         );
-        sqlx::query("SELECT pipeline.authorize_source_vector_search_v1($1,$2,$3,$4,$5)")
+        sqlx::query("SELECT pipeline.authorize_source_vector_search_v1($1,$2,$3,$4,$5,$6)")
             .bind(run)
             .bind(&invocation.parent.run_id)
             .bind(proof.parent_start_bytes())
             .bind(checked.instance.as_str())
             .bind(&context)
+            .bind(&query.artifact.payload)
             .execute(&self.pool)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.policy_denied"))?;
-        let collection = source_vector_collection(request.query.profile);
+        let collection = source_vector_collection(reference.profile);
         let qdrant =
             knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
                 .await
                 .map_err(|_| terminal("knowledge.source_vectors.transport_unavailable"))?;
+        let query = knowledge_vector_core::embedding_storage::read_embedding_reference(
+            &qdrant, &reference, tenant,
+        )
+        .await
+        .map_err(|_| terminal("knowledge.source_vectors.reference_unavailable"))?;
+        let request = SourceVectorSearchV1 { query, limit };
         let matches = search_source_vectors(&qdrant, &collection, &request, tenant)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.retrieval_failed"))?;

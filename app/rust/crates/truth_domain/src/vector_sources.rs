@@ -17,7 +17,8 @@ use crate::vector_embedding_contract::{
     MAX_EMBEDDING_ITEMS,
 };
 use crate::vector_embedding_contract::{
-    EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingRequestV1, EmbeddingSetV1,
+    EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingReferenceV1,
+    EmbeddingRequestV1, EmbeddingSetV1,
 };
 
 pub const MAX_SOURCE_HITS: u16 = 32;
@@ -186,7 +187,7 @@ impl SourceVectorSearchPolicyV1 {
 pub struct SearchSourceVectors;
 
 impl Operation for SearchSourceVectors {
-    type Input = SourceVectorSearchV1;
+    type Input = SourceVectorSearchReferenceV1;
     type Output = SourceVectorMatchesV1;
     type Failure = EmbeddingFailureV1;
 
@@ -195,7 +196,7 @@ impl Operation for SearchSourceVectors {
             "knowledge.source_vectors.search",
             "knowledge_vector",
             &[
-                ("query", "knowledge.embedding_set"),
+                ("query", "knowledge.embedding_reference"),
                 ("policy", "knowledge.source_vector_search_policy"),
             ],
             ("output", "knowledge.source_vector_matches"),
@@ -216,6 +217,13 @@ pub fn source_vector_collection(
         profile.model.id(),
         profile.dimension.size()
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceVectorSearchReferenceV1 {
+    pub query: EmbeddingReferenceV1,
+    pub limit: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -264,44 +272,10 @@ pub struct SourceVectorIndexReceiptV1 {
     pub point_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SourceVectorIndexV1 {
-    pub request: EmbeddingRequestV1,
-    pub embeddings: EmbeddingSetV1,
-}
-
-impl SourceVectorIndexV1 {
-    /// Use only after authenticating the prepared request's producer History.
-    pub fn sections(&self, tenant: &str) -> Result<Vec<EvidenceSectionV1>, EmbeddingFailureV1> {
-        let items: Vec<_> = match &self.request.corpus {
-            EmbeddingCorpusV1::Text { items } => items.iter().collect(),
-            EmbeddingCorpusV1::Contextual { documents } => {
-                documents.iter().flat_map(|doc| doc.chunks.iter()).collect()
-            }
-        };
-        let sections = items
-            .into_iter()
-            .map(|item| {
-                Ok(EvidenceSectionV1 {
-                    scope: self.request.scope.clone(),
-                    source: item
-                        .source
-                        .clone()
-                        .ok_or(EmbeddingFailureV1::InvalidCorpus)?,
-                    text: item.text.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>, EmbeddingFailureV1>>()?;
-        verify_source_projection(&self.request, &self.embeddings, &sections, tenant)?;
-        Ok(sections)
-    }
-}
-
 pub struct IndexSourceVectors;
 
 impl Operation for IndexSourceVectors {
-    type Input = SourceVectorIndexV1;
+    type Input = EmbeddingReferenceV1;
     type Output = SourceVectorIndexReceiptV1;
     type Failure = EmbeddingFailureV1;
 
@@ -309,10 +283,7 @@ impl Operation for IndexSourceVectors {
         let mut contract = crate::verified_support_contract::contract(
             "knowledge.source_vectors.index",
             "knowledge_vector",
-            &[
-                ("request", "knowledge.embedding_request"),
-                ("embeddings", "knowledge.embedding_set"),
-            ],
+            &[("input", "knowledge.embedding_reference")],
             ("output", "knowledge.source_vector_index_receipt"),
             Some("qdrant.knowledge.source_vectors.index"),
         );

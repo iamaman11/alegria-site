@@ -30,7 +30,8 @@ use crate::operations::{
 use crate::review_write_contract::TruthReviewWriteFailureV1;
 use crate::vector_candidates_contract::{CandidateMatchesV1, CandidateQueryV1};
 use crate::vector_embedding_contract::{
-    ComputeEmbeddings, EmbeddingFailureV1, EmbeddingRequestV1, EmbeddingSetV1,
+    ComputeEmbeddings, EmbeddingFailureV1, EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
+    ReadEmbeddingResult,
 };
 use crate::vector_similarity::SimilarityPolicyV1;
 use crate::vector_sources::{
@@ -213,7 +214,7 @@ pub fn embedding_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSch
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<EmbeddingSetV1>(&contract.outputs[&output], true)?,
+            descriptor::<EmbeddingReferenceV1>(&contract.outputs[&output], true)?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
@@ -245,8 +246,39 @@ pub fn encode_embedding_result(
     tenant: &str,
 ) -> Result<Vec<u8>, EmbeddingFailureV1> {
     result.validate_for(request, tenant)?;
-    let bytes = serde_json::to_vec(result).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
-    // The parent transports serialized bytes inside an artifact envelope.
+    result.canonical_bytes(tenant)
+}
+
+pub fn decode_embedding_reference(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<EmbeddingReferenceV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    let reference: EmbeddingReferenceV1 =
+        decode_unique_input(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    reference.validate(tenant)?;
+    Ok(reference)
+}
+
+pub fn encode_embedding_reference(
+    reference: &EmbeddingReferenceV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    reference.validate(tenant)?;
+    let bytes = serde_json::to_vec(reference).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
+pub fn encode_materialized_embeddings(
+    result: &EmbeddingSetV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    let bytes = result.canonical_bytes(tenant)?;
     if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
         return Err(EmbeddingFailureV1::BudgetExceeded);
     }
@@ -280,30 +312,23 @@ pub fn validate_embedding_request(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
-pub fn source_vector_index_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-{
-    let contract = IndexSourceVectors::contract();
-    let request = PortId::from("request");
-    let embeddings = PortId::from("embeddings");
+fn embedding_reference_owner_schema<T: JsonSchema>(
+    contract: &operation_protocol::OperationContract,
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let input = PortId::from("input");
     let output = PortId::from("output");
     OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
         operation: contract.reference.clone(),
         owner: contract.owner.clone(),
         v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                request.clone(),
-                descriptor::<EmbeddingRequestV1>(&contract.inputs[&request], false)?,
-            ),
-            (
-                embeddings.clone(),
-                descriptor::<EmbeddingSetV1>(&contract.inputs[&embeddings], false)?,
-            ),
-        ]),
+        inputs: BTreeMap::from([(
+            input.clone(),
+            descriptor::<EmbeddingReferenceV1>(&contract.inputs[&input], false)?,
+        )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<SourceVectorIndexReceiptV1>(&contract.outputs[&output], true)?,
+            descriptor::<T>(&contract.outputs[&output], true)?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
@@ -313,17 +338,25 @@ pub fn source_vector_index_owner_schema() -> Result<PinnedOwnerOperationSchemaV3
             true,
         )?,
     }
-    .seal(&contract)
+    .seal(contract)
 }
 
-pub fn validate_source_index_request(
+pub fn source_vector_index_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+{
+    embedding_reference_owner_schema::<SourceVectorIndexReceiptV1>(&IndexSourceVectors::contract())
+}
+
+pub fn embedding_read_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    embedding_reference_owner_schema::<EmbeddingSetV1>(&ReadEmbeddingResult::contract())
+}
+
+fn validate_reference_request(
     request: &operation_protocol::OwnerValidationRequestV1,
+    contract: &operation_protocol::OperationContract,
+    source: bool,
 ) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
     use EmbeddingFailureV1 as Failure;
-    request
-        .validate_shape()
-        .map_err(|_| Failure::InvalidCorpus)?;
-    let contract = IndexSourceVectors::contract();
+    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
     if request.operation != contract.reference
         || request.owner != contract.owner
         || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
@@ -332,24 +365,29 @@ pub fn validate_source_index_request(
     {
         return Err(Failure::InvalidCorpus);
     }
-    if request.external_inputs.len() == 2 && request.produced_input_ports.is_empty() {
-        let input = crate::vector_sources::SourceVectorIndexV1 {
-            request: decode_embedding_request(
-                &request.external_inputs[&PortId::from("request")].payload,
-                &request.scope.tenant_id,
-            )?,
-            embeddings: decode_embedding_set(
-                &request.external_inputs[&PortId::from("embeddings")].payload,
-            )?,
-        };
-        input.sections(&request.scope.tenant_id)?;
-    } else if !request.external_inputs.is_empty()
-        || request.produced_input_ports != contract.inputs.keys().cloned().collect()
-    {
+    let port = PortId::from("input");
+    if let Some(input) = request.external_inputs.get(&port) {
+        let reference = decode_embedding_reference(&input.payload, &request.scope.tenant_id)?;
+        if source {
+            reference.validate_source(&request.scope.tenant_id)?;
+        }
+    } else if !request.produced_input_ports.contains(&port) {
         return Err(Failure::InvalidCorpus);
     }
     operation_protocol::OwnerValidationResultV1::accepted(request)
         .map_err(|_| Failure::InvalidCorpus)
+}
+
+pub fn validate_source_index_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    validate_reference_request(request, &IndexSourceVectors::contract(), true)
+}
+
+pub fn validate_embedding_read_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    validate_reference_request(request, &ReadEmbeddingResult::contract(), false)
 }
 
 pub fn encode_source_index_receipt(
@@ -372,7 +410,7 @@ pub fn source_vector_search_owner_schema(
         inputs: BTreeMap::from([
             (
                 query.clone(),
-                descriptor::<EmbeddingSetV1>(&contract.inputs[&query], false)?,
+                descriptor::<EmbeddingReferenceV1>(&contract.inputs[&query], false)?,
             ),
             (
                 policy.clone(),
@@ -433,10 +471,9 @@ pub fn validate_source_search_request(
         .ok_or(Failure::InvalidCorpus)?;
     decode_source_search_policy(&policy.payload)?;
     if let Some(input) = request.external_inputs.get(&query) {
-        let set = decode_embedding_set(&input.payload)?;
-        set.validate(&request.scope.tenant_id)?;
-        if set.profile.mode != crate::vector_embedding_contract::EmbeddingModeV1::Query
-            || set.items.len() != 1
+        let reference = decode_embedding_reference(&input.payload, &request.scope.tenant_id)?;
+        if reference.profile.mode != crate::vector_embedding_contract::EmbeddingModeV1::Query
+            || reference.items.len() != 1
         {
             return Err(Failure::InvalidProfile);
         }
@@ -518,6 +555,7 @@ pub fn encode_vector_search_catalog(
     embedding_route: &operation_protocol::PinnedOwnerRouteV1,
     source_search_route: &operation_protocol::PinnedOwnerRouteV1,
     source_index_route: &operation_protocol::PinnedOwnerRouteV1,
+    embedding_read_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
@@ -528,6 +566,7 @@ pub fn encode_vector_search_catalog(
         source_vector_search_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let index_schema =
         source_vector_index_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let read_schema = embedding_read_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -552,6 +591,12 @@ pub fn encode_vector_search_catalog(
             "route": source_index_route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": index_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": ReadEmbeddingResult::contract(),
+            "route": embedding_read_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": read_schema,
             "native_effect_admission": "local_policy_v1",
         }],
     }))

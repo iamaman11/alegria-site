@@ -526,8 +526,10 @@ impl VectorActivities {
             self.execute_embedding(&ctx, &invocation).await
         } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
             self.execute_source_search(&ctx, &invocation).await
-        } else if source_index::is_source_index(&invocation.checked_dispatch.operation) {
-            self.execute_source_index(&ctx, &invocation).await
+        } else if source_index::is_source_index(&invocation.checked_dispatch.operation)
+            || source_index::is_embedding_read(&invocation.checked_dispatch.operation)
+        {
+            self.execute_reference_operation(&ctx, &invocation).await
         } else {
             self.execute(&ctx, &invocation).await
         }
@@ -567,6 +569,13 @@ impl AlegriaOwnerValidateV1Workflow {
                 .map_err(|error| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
                         std::io::Error::other(format!("knowledge.source_vectors.index: {error}")),
+                    ))
+                })
+        } else if source_index::is_embedding_read(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_embedding_read_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.embeddings.read: {error}")),
                     ))
                 })
         } else {
@@ -662,6 +671,19 @@ async fn run_worker() -> Result<()> {
     bundle.verify_caller_schema(
         &source_index.reference,
         &truth_domain::operation_owner_schema_json::source_vector_index_owner_schema()?,
+    )?;
+    let embedding_read = truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&embedding_read.reference) == Some(&embedding_read)
+            && bundle.routes.trusted_snapshot_for([&embedding_read.reference])?
+                == vec![route_for(&build, embedding_read.clone())?]
+            && bundle.native_start_mode(&embedding_read.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed embedding read route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &embedding_read.reference,
+        &truth_domain::operation_owner_schema_json::embedding_read_owner_schema()?,
     )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
@@ -761,6 +783,7 @@ async fn main() -> Result<()> {
                     &route_for(&build, embeddings::contract())?,
                     &route_for(&build, source_search::contract())?,
                     &route_for(&build, source_index::contract())?,
+                    &route_for(&build, truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract())?,
                 )?
             );
             return Ok(());

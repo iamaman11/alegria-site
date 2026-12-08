@@ -7,10 +7,11 @@ use knowledge_vector_core::embedding_storage::{
 };
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
-    decode_embedding_request, encode_embedding_receipt, encode_embedding_result, EmbeddingReceiptV1,
+    decode_embedding_request, encode_embedding_receipt, encode_embedding_reference,
+    EmbeddingReceiptV1,
 };
 use truth_domain::vector_embedding_contract::{
-    embedding_result_sha256, ComputeEmbeddings, EmbeddingRequestV1,
+    ComputeEmbeddings, EmbeddingReferenceV1, EmbeddingRequestV1,
 };
 use truth_domain::vector_sources::PrepareSourceEmbeddings;
 
@@ -194,7 +195,7 @@ impl VectorActivities {
                 .map_err(|_| terminal("knowledge.embeddings.storage_preparation_unconfirmed"))?;
         }
         tx.commit().await.map_err(read_error)?;
-        let (bytes, hash, tokens, cost) = match (
+        let (reference, tokens, cost) = match (
             reservation.state.as_str(),
             reservation.send_permit,
             reservation.result_origin,
@@ -217,9 +218,11 @@ impl VectorActivities {
                 )
                 .await
                 .map_err(|_| unknown())?;
-                let bytes =
-                    encode_embedding_result(&request, &stored, tenant).map_err(|_| unknown())?;
-                let hash = embedding_result_sha256(&bytes);
+                let reference = EmbeddingReferenceV1::from_result(
+                    source, &stored, &checked.execution_key, tenant,
+                )
+                .map_err(|_| unknown())?;
+                let hash = &reference.result_sha256;
                 let mut tx = self.pool.begin().await.map_err(read_error)?;
                 let saved: String = sqlx::query_scalar(
                     "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7)",
@@ -228,17 +231,17 @@ impl VectorActivities {
                 .bind(instance)
                 .bind(nonce)
                 .bind(&checked.execution_key)
-                .bind(&hash)
+                .bind(hash)
                 .bind(i64::try_from(metered.total_tokens).map_err(|_| unknown())?)
                 .bind(i64::try_from(metered.cost_usd_micros).map_err(|_| unknown())?)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(read_error)?;
-                if saved != hash {
+                if &saved != hash {
                     return Err(unknown());
                 }
                 tx.commit().await.map_err(read_error)?;
-                (bytes, hash, metered.total_tokens, metered.cost_usd_micros)
+                (reference, metered.total_tokens, metered.cost_usd_micros)
             }
             ("confirmed" | "reused", None, Some(address), Some(hash), Some(tokens), Some(cost)) => {
                 if address != origin.as_deref().unwrap_or(&checked.execution_key) {
@@ -247,14 +250,14 @@ impl VectorActivities {
                 let result = read_embedding_result(&qdrant, &request, &address, tenant)
                     .await
                     .map_err(|_| terminal("knowledge.embeddings.stored_result_unavailable"))?;
-                let bytes =
-                    encode_embedding_result(&request, &result, tenant).map_err(|_| unknown())?;
-                if embedding_result_sha256(&bytes) != hash {
+                let reference =
+                    EmbeddingReferenceV1::from_result(source, &result, &address, tenant)
+                        .map_err(|_| unknown())?;
+                if reference.result_sha256 != hash {
                     return Err(terminal("knowledge.embeddings.stored_result_mismatch"));
                 }
                 (
-                    bytes,
-                    hash,
+                    reference,
                     u64::try_from(tokens).map_err(|_| unknown())?,
                     u64::try_from(cost).map_err(|_| unknown())?,
                 )
@@ -273,10 +276,11 @@ impl VectorActivities {
         {
             return Err(unknown());
         }
+        let bytes = encode_embedding_reference(&reference, tenant).map_err(|_| unknown())?;
         let receipt = encode_embedding_receipt(&EmbeddingReceiptV1 {
             dispatch_execution_key: &checked.execution_key,
             source_content_hash: &owner_content_hash(source),
-            result_sha256: &hash,
+            result_sha256: &reference.result_sha256,
             result_content_hash: &owner_content_hash(&bytes),
             model: request.profile.model.id(),
             used_tokens: tokens,

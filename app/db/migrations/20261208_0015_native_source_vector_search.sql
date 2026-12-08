@@ -6,7 +6,8 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 
 CREATE FUNCTION pipeline.authorize_source_vector_search_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_context TEXT)
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_context TEXT,
+    p_reference BYTEA)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_parent JSONB;v_node JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
@@ -35,10 +36,11 @@ BEGIN
        OR coalesce(v_node#>>'{inputs,query,source}','') NOT IN ('external','produced')
        OR v_node#>>'{inputs,policy,source}' IS DISTINCT FROM 'external'
     THEN RAISE EXCEPTION 'Source vector exact node denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_knowledge_embedding_reference_v1(p_reference,p_context,FALSE);
     PERFORM pipeline.require_site_architect_policy_start_v1(
         p_run,p_parent_run,p_parent,p_context,'qdrant.knowledge.source_vectors.search');
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_source_vector_search_v1(
-    UUID,TEXT,BYTEA,TEXT,TEXT) FROM PUBLIC;
+    UUID,TEXT,BYTEA,TEXT,TEXT,BYTEA) FROM PUBLIC;
 COMMIT;

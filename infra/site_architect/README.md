@@ -179,11 +179,9 @@ projections and returns graph observations, not verified claims. Publishing
 consumes exact CMS/revision artifacts and commits published state only after
 independent public readback. The public static site must not need the CMS.
 
-Bounded inline DTOs currently include vector arrays in Temporal History for
-replay and pure computation. The Temporal service's persistence database is
-not the business vector store. Before large-scale clustering/multimodal work,
-review artifact sizes and prefer typed immutable Qdrant references for large
-results; do not make a new storage service. The new vector contour stores one exact paid Dot representation in Qdrant.
+Paid compute, index and source search use compact references in Temporal History.
+Only explicit bounded coordinate materialization for pure algorithms returns arrays.
+The new vector contour stores one exact paid Dot representation in Qdrant.
 Voyage unit length is checked before storage; source search uses the same
 coordinates, activated by an independently authorized metadata update.
 Native grouping by source identity prevents repeated hits from overlapping
@@ -203,12 +201,15 @@ or permission to retain a second production renderer.
 
 The existing Knowledge Vector owner receives the prepared
 `knowledge.embedding_request@1` from PostgreSQL, computes or reuses
-the exact admitted request, and produces `knowledge.embedding_set@1`.
-The source index uses either two Produced edges in the same DAG or two exact
-External artifacts from a previously confirmed prepared-source receipt. The
-latter permits independent execution without another provider call. Both paths
-require immutable prepared-source lineage; arbitrary caller source labels do
-not establish that lineage. Mixed binding modes are not accepted by this cut.
+the exact admitted request, and produces `knowledge.embedding_reference@1`.
+The paid result is a typed `knowledge.embedding_reference@1` containing scope,
+profile, original dispatch identity, request/result SHA-256 and ordered item
+identities, never coordinates or source text. Indexing and search resolve this
+reference against the confirmed receipt and exact Qdrant coordinates. Either
+a Produced edge or the exact External reference from a prior run can be used.
+Source indexing additionally requires independently prepared-source lineage.
+The explicit `knowledge.embeddings.read` operation materializes a bounded
+coordinate set for pure mathematics; it never invokes Voyage.
 PostgreSQL stores only SHA-256 request/result digests, original dispatch identity,
 state and usage; never embedding coordinates or duplicate request text. The
 existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
@@ -224,8 +225,9 @@ present legacy candidate-search functions:
 
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)`
 - `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint)`
-- `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text)`
-- `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,text,text)`
+- `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea)`
 
 The existing History evidence login must remain distinct from that vector
 effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the
