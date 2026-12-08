@@ -164,7 +164,13 @@ pub fn embedding_result_point_id(
 
 pub fn embedding_result_sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hash = String::with_capacity(64);
+    for &byte in Sha256::digest(bytes).iter() {
+        hash.push(char::from(HEX[usize::from(byte >> 4)]));
+        hash.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    hash
 }
 
 fn valid_key(key: &str) -> bool {
