@@ -202,7 +202,10 @@ fn verify_validation(
             && (request.produced_input_ports.is_empty()
                 || supports_produced(&request.operation, spans_produced_enabled)
                 || (is_peer_similarity(&request.operation)
-                    && request.produced_input_ports.iter().all(|port| port.as_str() == "embeddings"))),
+                    && request
+                        .produced_input_ports
+                        .iter()
+                        .all(|port| port.as_str() == "embeddings"))),
         "semantic ValidateOnly rejected its pinned contract, settings or input binding"
     );
     let pinned = catalog.trusted_snapshot_for([&request.operation])?;
@@ -255,7 +258,9 @@ fn checked_input(
         ensure!(kind == WorkerKind::Semantic, "foreign peer analysis owner");
         ensure!(
             invocation.bound_inputs.len() == 2
-                && invocation.bound_inputs.contains_key(&PortId::from("embeddings"))
+                && invocation
+                    .bound_inputs
+                    .contains_key(&PortId::from("embeddings"))
                 && invocation
                     .bound_inputs
                     .get(&PortId::from("policy"))

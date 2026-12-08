@@ -89,8 +89,12 @@ pub fn execute_canonical_enrichment(
 }
 
 pub use truth_domain::operation_owner_schema_json::peer_similarity_owner_schema;
-use truth_domain::vector_embedding_contract::{EmbeddingFailureV1, EmbeddingModeV1, EmbeddingSetV1};
-use truth_domain::vector_similarity::{AnalyzePeerSimilarity, SimilarityInputV1, SimilarityPolicyV1};
+use truth_domain::vector_embedding_contract::{
+    EmbeddingFailureV1, EmbeddingModeV1, EmbeddingSetV1,
+};
+use truth_domain::vector_similarity::{
+    AnalyzePeerSimilarity, SimilarityInputV1, SimilarityPolicyV1,
+};
 
 pub fn peer_similarity_contract() -> OperationContract {
     AnalyzePeerSimilarity::contract()
