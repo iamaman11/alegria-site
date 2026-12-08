@@ -154,6 +154,24 @@ fn utf8_captured_byte_count_is_not_character_count() {
 }
 
 #[test]
+fn full_visible_utf8_text_is_preserved_in_derived_inputs() {
+    let text = "Ж".repeat(MAX_VISIBLE_TEXT_BYTES_V1 / 2);
+    let html =
+        format!("<html><head><title>Valid</title></head><body><main>{text}</main></body></html>");
+    let captured = snapshot(&html);
+    let page = classify_source_page_payload_from_pinned_html_v1(&captured).unwrap();
+    let dom = dom_block_relevance_payload_from_pinned_html_v1(&captured).unwrap();
+    let section = html_section_payload_from_pinned_html_v1(&captured).unwrap();
+    assert_eq!(page.input.raw_text, text);
+    assert_eq!(dom.input.blocks.len(), 1);
+    assert_eq!(dom.input.blocks[0].text, text);
+    assert_eq!(section.input.html, html);
+    for payload in [&page.payload, &dom.payload, &section.payload] {
+        assert!(payload.len() <= MAX_DERIVED_INPUT_JSON_BYTES_V1);
+    }
+}
+
+#[test]
 fn input_json_budget_rejects_escape_expansion_instead_of_truncating() {
     let html = format!(
         "<html><head><title>Valid</title></head><body><main>{}</main></body></html>",
@@ -161,6 +179,14 @@ fn input_json_budget_rejects_escape_expansion_instead_of_truncating() {
     );
     assert_eq!(
         classify_source_page_payload_from_pinned_html_v1(&snapshot(&html)).unwrap_err(),
+        TrustedSourceTransformErrorV1::WirePayloadTooLarge
+    );
+    assert_eq!(
+        dom_block_relevance_payload_from_pinned_html_v1(&snapshot(&html)).unwrap_err(),
+        TrustedSourceTransformErrorV1::WirePayloadTooLarge
+    );
+    assert_eq!(
+        html_section_payload_from_pinned_html_v1(&snapshot(&html)).unwrap_err(),
         TrustedSourceTransformErrorV1::WirePayloadTooLarge
     );
 }
@@ -275,7 +301,7 @@ fn section_source_refuses_unattested_html_and_json_budget_overflow() {
     // must still obey the owner input limit without truncation.
     let html = format!(
         "<html><body><main>{}</main></body></html>",
-        "x".repeat(DAG_MAX_INPUT_BYTES)
+        "x".repeat(MAX_DERIVED_INPUT_JSON_BYTES_V1)
     );
     assert_eq!(
         html_section_payload_from_pinned_html_v1(&snapshot(&html)).unwrap_err(),

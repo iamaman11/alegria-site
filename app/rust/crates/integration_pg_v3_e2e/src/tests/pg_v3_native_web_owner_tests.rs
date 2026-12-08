@@ -87,6 +87,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
         include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
         include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
+        include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -384,9 +385,14 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         // the production worker must still reject unverified History.
         let html="<h1>Fee</h1><p>Consular fee is 35 EUR</p>";
         let content_hash=operation_protocol::owner_content_hash(html.as_bytes());
+        let fixture_final_url=if operation=="web.public_page.fetch" {
+            "https://example.org/canonical"
+        } else {
+            "https://example.org/"
+        };
         let page_fixture=serde_json::json!({
             "tenant_id":tenant,"source_url":"https://example.org/",
-            "final_url":"https://example.org/","content_hash":content_hash,
+            "final_url":fixture_final_url,"content_hash":content_hash,
             "body_bytes":html.len(),"snapshot_key":"sql-fixture-not-archive",
             "evidence_key":"sql-fixture-not-evidence",
             "robots_evidence_hash":"b".repeat(64),"redirect_chain_hash":"c".repeat(64),
@@ -627,7 +633,11 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             "registration_dispatch_key":register_dispatch,
         });
         let trace=serde_json::json!({"fixture":"SQL-only, not captured"});
-        let redirect_chain=vec!["https://example.org/".to_owned()];
+        let redirect_chain=if fixture_final_url=="https://example.org/" {
+            vec!["https://example.org/".to_owned()]
+        } else {
+            vec!["https://example.org/".to_owned(),fixture_final_url.to_owned()]
+        };
         let quote="Consular fee is 35 EUR";
         let quote_hash=operation_protocol::owner_content_hash(quote.as_bytes());
         let sections=[RawSectionWrite{
@@ -641,7 +651,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                 RawSnapshotTime::CapturedUnixMillis(1)
             },
             source_url:"https://example.org/",domain:"example.org",dtype:"organic_competitor",
-            status_code:200,content_type:"text/html",final_url:"https://example.org/",
+            status_code:200,content_type:"text/html",final_url:fixture_final_url,
             redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
             title:"Fee",meta_desc:"",canonical:"",word_count:5,content:&trace,
             raw_html:html,sections:&sections,
@@ -679,6 +689,82 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         tx.commit().await.unwrap();
         assert_eq!(committed.1,inserted.page_id);
         assert_eq!(committed.2,inserted.section_ids);
+        assert_eq!(committed.3,fixture_final_url);
+        // Verify the exact same resolver used by candidates, source fragment
+        // decisions and supplementary citations. The fixture is SQL-only.
+        let scope=serde_json::json!({"tenant_id":tenant,"site_key":"catalog","topic_key":"fees"});
+        let identity=serde_json::json!({"source_key":fixture_final_url,
+            "snapshot_ref":format!("pg-page:{}:{}",inserted.page_id,inserted.content_hash),
+            "section_id":inserted.section_ids[0].to_string()});
+        let resolve=|context:&str,tenant:&str,identity:serde_json::Value| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.resolve_knowledge_source_section_v1($1,$2,$3,$4)")
+                .bind(context.to_owned()).bind(tenant.to_owned())
+                .bind(sqlx::types::Json(scope.clone())).bind(sqlx::types::Json(identity))
+        };
+        let resolved=resolve(&context,&tenant,identity.clone()).fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(resolved["captured"]["source"],identity);
+        assert_eq!(resolved["captured"]["text"],quote);
+        assert_eq!(resolved["captured_hash"],quote_hash);
+        assert!(resolved["observed_at_utc_seconds"].as_u64().is_some());
+        // The shared catalog uses the same registered evidence, including
+        // original URL and distinct observation/registration timestamps.
+        let catalog=|context:&str,tenant:&str| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,$4,NULL,NULL,2)")
+                .bind(context.to_owned()).bind(tenant.to_owned())
+                .bind(fixture_final_url).bind(identity["snapshot_ref"].as_str().unwrap().to_owned())
+        };
+        let rows=catalog(&context,&tenant).fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(rows.as_array().unwrap().len(),1);
+        assert_eq!(rows[0]["kind"],"captured");
+        assert_eq!(rows[0]["source_key"],fixture_final_url);
+        assert_eq!(rows[0]["requested_url"],"https://example.org/");
+        assert_eq!(rows[0]["redirect_chain"],serde_json::json!(redirect_chain));
+        assert_eq!(rows[0]["section_ids"],serde_json::json!(inserted.section_ids));
+        assert_eq!(rows[0]["observed_at_utc_seconds"],resolved["observed_at_utc_seconds"]);
+        assert!(rows[0]["recorded_at_utc_seconds"].as_u64().is_some());
+        assert_eq!(catalog("foreign-context",&tenant).fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
+        assert!(catalog(&context,&tenant).fetch_one(&reader_pool).await.is_err());
+        let history=|context:&str,tenant:&str| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.source_observations_v1($1,$2,$3,NULL,NULL,2)")
+                .bind(context.to_owned()).bind(tenant.to_owned()).bind(fixture_final_url)
+        };
+        let observations=history(&context,&tenant).fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(observations.as_array().unwrap().len(),1);
+        assert_eq!(observations[0]["reference"]["snapshot_ref"],identity["snapshot_ref"]);
+        assert_eq!(observations[0]["observed_at_utc_seconds"],resolved["observed_at_utc_seconds"]);
+        assert_eq!(history("foreign-context",&tenant).fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
+        assert!(history(&context,&tenant).fetch_one(&reader_pool).await.is_err());
+        let search=|context:&str,tenant:&str,filter:serde_json::Value| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,$4,NULL,NULL,2,$5)")
+                .bind(context.to_owned()).bind(tenant.to_owned())
+                .bind(fixture_final_url).bind(identity["snapshot_ref"].as_str().unwrap().to_owned())
+                .bind(sqlx::types::Json(filter))
+        };
+        let found=search(&context,&tenant,serde_json::json!({"origin":"captured","query":quote}))
+            .fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(found,rows);
+        let empty=search(&context,&tenant,serde_json::json!({"origin":"customer_question","query":quote}))
+            .fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(empty,serde_json::json!([]));
+        assert_eq!(search("foreign-context",&tenant,serde_json::json!({"query":quote}))
+            .fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
+        let mut wrong_snapshot=identity.clone();
+        wrong_snapshot["snapshot_ref"]="pg-page:1:forged".into();
+        assert!(resolve(&context,&tenant,wrong_snapshot).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());
+        let mut wrong_section=identity.clone();
+        wrong_section["section_id"]="9223372036854775807".into();
+        assert!(resolve(&context,&tenant,wrong_section).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());
+        assert!(resolve("foreign-context",&tenant,identity.clone()).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());
+        assert!(resolve(&context,"foreign-tenant",identity.clone()).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());
+        if fixture_final_url!="https://example.org/" {
+            let mut alias=identity.clone();alias["source_key"]="https://example.org/".into();
+            assert!(resolve(&context,&tenant,alias).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());
+        }
+        assert!(resolve(&context,&tenant,identity).fetch_one(&reader_pool).await.is_err());
         assert_eq!(receipt(None,&register_child_run).fetch_one(&reader_pool).await.unwrap(),committed);
         assert!(receipt(None,&Uuid::new_v4().to_string()).fetch_one(&reader_pool).await.is_err());
         assert!(receipt(None,&register_child_run).fetch_one(&owner_pool).await.is_err());
@@ -702,6 +788,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     eprintln!("CI_PG_RAW_SOURCE_CAPTURE_READ_FENCE=PASS");
     eprintln!("CI_PG_RAW_SOURCE_REGISTRATION_ATOMIC_RECEIPT=PASS");
     eprintln!("CI_PG_RAW_SOURCE_CAPTURE_TIME_FENCE=PASS");
+    eprintln!("CI_KNOWLEDGE_CAPTURED_SOURCE_RESOLUTION=PASS direct redirect_final_identity exact_snapshot exact_section foreign_scope no_direct_execute sql_fixture");
     for table in ["web_owner_attempts_v1","web_owner_receipts_v1"] {
         let query=sqlx::AssertSqlSafe(format!("SELECT count(*) FROM pipeline.{table}"));
         let count:i64=sqlx::query_scalar(query).fetch_one(&pg.pool).await.unwrap();
@@ -935,6 +1022,19 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert_eq!(hash,content_hash);
         assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
         assert_eq!(html.len(),body_bytes as usize);
+        for section_id in &record.section_ids {
+            let identity=serde_json::json!({"source_key":record.final_url,
+                "snapshot_ref":format!("pg-page:{}:{}",record.page_id,hash),
+                "section_id":section_id.to_string()});
+            let scope=serde_json::json!({"tenant_id":tenant,"site_key":"catalog","topic_key":"fees"});
+            let resolved:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+                "SELECT pipeline.resolve_knowledge_source_section_v1($1,$2,$3,$4)")
+                .bind(&context).bind(&tenant).bind(sqlx::types::Json(scope))
+                .bind(sqlx::types::Json(identity.clone())).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(resolved.0["captured"]["source"],identity);
+            let section_text=resolved.0["captured"]["text"].as_str().expect("registered section text");
+            assert_eq!(resolved.0["captured_hash"],operation_protocol::owner_content_hash(section_text.as_bytes()));
+        }
         let exact_time:bool=sqlx::query_scalar(
             "SELECT snapshot_at=coalesce($2::text::timestamptz,
                  to_timestamp($3::bigint::double precision / 1000)) AND crawled_at=snapshot_at

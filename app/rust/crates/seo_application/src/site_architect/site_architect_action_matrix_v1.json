@@ -531,6 +531,13 @@
       ]
     },
     {
+      "id": "KGEN-03b",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.entities.read@1"
+      ]
+    },
+    {
       "id": "KGEN-04",
       "decision": "KEEP",
       "operations": [
@@ -538,10 +545,150 @@
       ]
     },
     {
+      "id": "KGEN-05",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.candidate.commit@1"
+      ]
+    },
+    {
+      "id": "KGEN-05b",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.candidate.read@1"
+      ]
+    },
+    {
+      "id": "KGEN-09",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.expert_decision.record@1"
+      ]
+    },
+    {
+      "id": "KGEN-13",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.expert_decisions.query@1"
+      ]
+    },
+    {
+      "id": "KGEN-10",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.admissibility.assess@1"
+      ]
+    },
+    {
+      "id": "KGEN-11",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.verified.commit@1"
+      ]
+    },
+    {
+      "id": "KGEN-12",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.verified.read@1"
+      ]
+    },
+    {
+      "id": "KGEN-12b",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.verified.search@1"
+      ]
+    },
+    {
+      "id": "KGEN-08",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.research_question.commit@1"
+      ]
+    },
+    {
+      "id": "KGEN-13b",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.research_questions.query@1"
+      ]
+    },
+    {
+      "id": "KGEN-09b",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.source_fragment_decision.record@1"
+      ]
+    },
+    {
+      "id": "KGEN-13c",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.source_fragment_decision.read@1"
+      ]
+    },
+    {
+      "id": "KGEN-06",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.coverage.assess@1"
+      ]
+    },
+    {
       "id": "KGEN-07",
       "decision": "KEEP",
       "operations": [
         "knowledge.conflicts.classify@1"
+      ]
+    },
+    {
+      "id": "KGEN-14",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.entities.commit@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-08",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.source_versions.compare@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-04b",
+      "decision": "KEEP",
+      "operations": [
+        "acquisition.text.section@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-03",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.authored_source.import@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-06",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.sources.read@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-07",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.source_policy.commit@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-07b",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.source_policy.read@1"
       ]
     }
   ],
@@ -626,7 +773,28 @@
     "knowledge.schema.commit@1": "app/rust/crates/truth_domain/src/knowledge_schema_store.rs",
     "knowledge.schema.read@1": "app/rust/crates/truth_domain/src/knowledge_schema_store.rs",
     "knowledge.claims.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
-    "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs"
+    "knowledge.coverage.assess@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    "knowledge.entities.commit@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
+    "knowledge.entities.read@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
+    "evidence.source_versions.compare@1": "app/rust/crates/acquisition/src/source_version_comparison.rs",
+    "acquisition.text.section@1": "app/rust/crates/acquisition/src/operations.rs",
+    "evidence.authored_source.import@1": "app/rust/crates/truth_domain/src/authored_source.rs",
+    "evidence.sources.read@1": "app/rust/crates/truth_domain/src/source_catalog.rs",
+    "evidence.source_policy.commit@1": "app/rust/crates/truth_domain/src/source_policy.rs",
+    "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs",
+    "knowledge.candidate.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.candidate.read@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.expert_decision.record@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.expert_decisions.query@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.admissibility.assess@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.verified.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.verified.read@1": "app/rust/crates/truth_domain/src/verified_knowledge_read.rs",
+    "knowledge.verified.search@1": "app/rust/crates/truth_domain/src/verified_knowledge_read.rs",
+    "knowledge.research_question.commit@1": "app/rust/crates/truth_domain/src/research_questions.rs",
+    "knowledge.research_questions.query@1": "app/rust/crates/truth_domain/src/research_questions.rs",
+    "knowledge.source_fragment_decision.record@1": "app/rust/crates/truth_domain/src/source_fragment_decisions.rs",
+    "knowledge.source_fragment_decision.read@1": "app/rust/crates/truth_domain/src/source_fragment_decisions.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

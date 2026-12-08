@@ -17,7 +17,7 @@ const MAX_TEXT_BYTES: usize = 16_384;
 const MAX_EVIDENCE_BYTES: usize = 262_144;
 const MAX_DECIMAL_SCALE: u8 = 9;
 
-fn key_valid(value: &str) -> bool {
+pub(crate) fn key_valid(value: &str) -> bool {
     (1..=MAX_KEY_BYTES).contains(&value.len())
         && value
             .as_bytes()
@@ -456,7 +456,7 @@ pub struct ClaimAssessmentV1 {
     pub issues: Vec<ClaimIssueCodeV1>,
 }
 
-fn entity_valid(entity: &EntityRefV1) -> bool {
+pub(crate) fn entity_valid(entity: &EntityRefV1) -> bool {
     key_valid(&entity.entity_key) && key_valid(&entity.entity_type)
 }
 
@@ -496,7 +496,7 @@ fn value_issue(
     (!valid).then_some(Issue::InvalidValue)
 }
 
-fn applicability_issue(
+pub(crate) fn applicability_issue(
     applicability: &FactApplicabilityV1,
     predicate: &PredicateSpecV1,
     schema: &KnowledgeSchemaV1,
@@ -526,14 +526,32 @@ fn applicability_issue(
 }
 
 fn source_identity_valid(source: &FactSourceV1) -> bool {
-    [&source.source_key, &source.snapshot_ref, &source.section_id]
-        .into_iter()
-        .all(|value| {
-            !value.is_empty()
-                && value.len() <= 512
-                && value.trim() == value
-                && !value.chars().any(char::is_control)
-        })
+    source.reference_valid()
+}
+
+impl ClaimEvidenceV1 {
+    pub fn reference_valid(&self) -> bool {
+        source_identity_valid(&self.source)
+            && self.section_content_hash.len() == 64
+            && self
+                .section_content_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && text_valid(&self.quote, MAX_TEXT_BYTES)
+            && self.byte_start < self.byte_end
+            && self.byte_end <= MAX_EVIDENCE_BYTES
+            && self.byte_end - self.byte_start == self.quote.len()
+    }
+}
+
+/// Exact byte evidence validation shared by claims and independent fragment
+/// judgments. It does not establish semantic truth or source authority.
+pub fn evidence_matches_section(evidence: &ClaimEvidenceV1, section: &EvidenceSectionV1) -> bool {
+    evidence.reference_valid()
+        && evidence.source == section.source
+        && text_valid(&section.text, MAX_EVIDENCE_BYTES)
+        && section.text.get(evidence.byte_start..evidence.byte_end) == Some(evidence.quote.as_str())
+        && blake3::hash(section.text.as_bytes()).to_hex().as_str() == evidence.section_content_hash
 }
 
 pub fn assess_claim(
@@ -582,12 +600,7 @@ pub fn assess_claim(
     if !source_identity_valid(&evidence.source) || !source_identity_valid(&section.source) {
         issues.push(Issue::InvalidSourceIdentity);
     }
-    if evidence.source != section.source
-        || !text_valid(&section.text, MAX_EVIDENCE_BYTES)
-        || !text_valid(&evidence.quote, MAX_TEXT_BYTES)
-        || section.text.get(evidence.byte_start..evidence.byte_end) != Some(evidence.quote.as_str())
-        || blake3::hash(section.text.as_bytes()).to_hex().as_str() != evidence.section_content_hash
-    {
+    if !evidence_matches_section(evidence, section) {
         issues.push(Issue::EvidenceMismatch);
     }
     let status = if issues

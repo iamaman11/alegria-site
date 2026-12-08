@@ -33,7 +33,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async () => invoke("list_operations", newReadId(), {}));
 
   server.registerTool("site_architect_get_operation", {
-    description: "Read the exact installed operation contract, actual pinned Input/Output/Failure descriptors, owner and effects. No execution or owner runtime attestation.",
+    description: "Read the exact installed operation contract, pinned Input/Output/Failure descriptors, native input shape, byte budgets and structural port compatibility. No execution or owner runtime attestation.",
     inputSchema: nativePayloadSchemas.get_operation, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ operation }) => invoke("get_operation", newReadId(), { operation }));
@@ -49,7 +49,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     mode === undefined ? { steps } : { steps, mode }));
 
   server.registerTool("site_architect_execute", {
-    description: "Asynchronously start one installed operation through Temporal. Pure operations need no policy call; migrated effects use the installed policy automatically. Returns a stable request UUID and Start outcome without waiting for the owner result. Reconcile uncertain outcomes with get_run; do not retry Start blindly.",
+    description: "Asynchronously start one installed operation through Temporal. Use get_operation for the native input shape and byte budgets; multiple inputs are keyed by port name. Pure operations need no policy call; migrated effects use installed policy. Returns a stable request UUID and Start outcome. Reconcile uncertain outcomes with get_run; do not retry Start blindly.",
     inputSchema: nativePayloadSchemas.execute.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
   }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));

@@ -33,6 +33,10 @@ export default {
           }
           if (mode === "lost") throw new Error("fixture transport lost");
           const payload = JSON.parse(proof.payload_json);
+          if (mode === "large_input" && (action !== "execute"
+            || payload.input.raw_text !== "Ж".repeat(128 * 1024))) {
+            return Response.json({ code: "wrong_document" }, { status: 400 });
+          }
           const op = { id: "semantic.entity_spans", revision: 1 };
           const artifact = { id: "semantic.entity_span_input", revision: 1 };
           const fingerprint = "f".repeat(64);
@@ -236,6 +240,15 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         if (action === "get_run") assert.equal(result.status, "temporal_failed");
         if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
       }
+      const large = await call("execute", {
+        request_id, operation, input: { section_id: "large", raw_text: "Ж".repeat(128 * 1024) },
+      }, "large_input");
+      assert.equal(large.structuredContent.result.status, "accepted");
+      const oversized = await call("execute", {
+        request_id, operation, input: { section_id: "oversized", raw_text: "x".repeat(384 * 1024) },
+      }, "native");
+      assert.equal(oversized.isError, true);
+      assert.equal(oversized.structuredContent.result.code, "invalid_or_oversized_native_command");
       const owners = await call("validate", { steps, mode: "owners", request_id }, "native");
       assert.notEqual(owners.isError, true, JSON.stringify(owners));
       assert.equal(owners.structuredContent.result.result.run_kind, "owner_validation");

@@ -277,10 +277,19 @@ mod tests {
                 InlinePureStepV1Error::InvalidInput
             );
         }
+        let oversized = format!("{{\"text\":\"{}\"}}", "x".repeat(MAX_TOTAL_LITERAL_BYTES));
         assert_eq!(
-            compile_inline_pure_step_v1(&installed, "pilot", run, &operation, &vec![b'a'; 65537])
+            compile_inline_pure_step_v1(&installed, "pilot", run, &operation, oversized.as_bytes())
                 .unwrap_err(),
             InlinePureStepV1Error::InvalidInput
+        );
+        let valid = format!("{{\"text\":\"{}\"}}", "Ж".repeat(128 * 1024));
+        let (compiled, _) =
+            compile_inline_pure_step_v1(&installed, "pilot", run, &operation, valid.as_bytes())
+                .unwrap();
+        assert_eq!(
+            compiled.admitted[&"source".into()].payload,
+            valid.as_bytes()
         );
         let (effectful, _) = catalog(true);
         assert_eq!(

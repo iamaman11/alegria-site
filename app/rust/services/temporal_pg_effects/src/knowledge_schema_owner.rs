@@ -10,7 +10,14 @@ use operation_protocol::{
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
-    knowledge_schema_store::{commit, read, KnowledgeSchemaRun},
+    knowledge_schema_store::{
+        commit, commit_candidate, commit_dictionary, commit_research_question,
+        commit_source_policy, commit_verified_knowledge, import_authored_source,
+        query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
+        read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_policy,
+        read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
+        search_verified_knowledge, KnowledgeSchemaRun,
+    },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
@@ -20,28 +27,139 @@ use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
 };
-use truth_domain::knowledge_schema_store::{
-    CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
-    KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, ReadKnowledgeSchema,
+use truth_domain::authored_source::{AuthoredSourceReceiptV1, ImportAuthoredSource};
+use truth_domain::knowledge_candidate_store::{
+    AssessKnowledgeAdmissibility, CommitKnowledgeCandidate, CommitVerifiedKnowledge,
+    QueryExpertDecisions, ReadKnowledgeCandidate, RecordCandidateExpertDecision,
 };
+use truth_domain::knowledge_entities::{CommitEntityDictionary, ReadEntityDictionary};
+use truth_domain::knowledge_schema_store::{
+    CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaFailureV1 as Failure,
+    ReadKnowledgeSchema,
+};
+use truth_domain::research_questions::{CommitResearchQuestion, QueryResearchQuestions};
+use truth_domain::source_catalog::ReadSourceCatalog;
+use truth_domain::source_fragment_decisions::{
+    ReadSourceFragmentDecision, RecordSourceFragmentDecision,
+};
+use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
+use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 use uuid::Uuid;
 
-const COMMIT_ID: &str = "knowledge.schema.commit";
-const READ_ID: &str = "knowledge.schema.read";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Reader,
+    Writer,
+}
+
+struct Registration {
+    contract: fn() -> OperationContract,
+    schema: fn() -> Result<PinnedOwnerOperationSchemaV3>,
+    decode: fn(&[u8], &str) -> Result<Request, Failure>,
+    access: Access,
+    sql_function: &'static str,
+}
+
+// One row per domain operation. IDs, input/output/failure schema and effect
+// are obtained from its existing Operation implementation, never restated.
+macro_rules! knowledge_operations {
+    ($($variant:ident: $operation:ty, $access:ident, $function:literal;)*) => {
+        pub(crate) enum Request {
+            $($variant(<$operation as Operation>::Input),)*
+        }
+
+        const REGISTRATIONS: &[Registration] = &[
+            $(Registration {
+                contract: <$operation as Operation>::contract,
+                schema: || {
+                    let failure = descriptor::<Failure>(
+                        &ArtifactSchema {
+                            id: "knowledge.schema_store.failure".into(),
+                            revision: 1,
+                        },
+                        WireRole::SerializeFailure,
+                    )?;
+                    Ok(owner_schema::<$operation>(failure)?)
+                },
+                decode: |bytes, tenant| {
+                    let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
+                    let input = <<$operation as Operation>::Input as Deserialize>::deserialize(value)
+                        .map_err(|_| Failure::WireInvalid)?;
+                    input.validate(tenant)?;
+                    Ok(Request::$variant(input))
+                },
+                access: Access::$access,
+                sql_function: $function,
+            },)*
+        ];
+    };
+}
+
+knowledge_operations! {
+    Commit: CommitKnowledgeSchema, Writer,
+        "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)";
+    Read: ReadKnowledgeSchema, Reader,
+        "pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)";
+    CommitEntities: CommitEntityDictionary, Writer,
+        "pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    ReadEntities: ReadEntityDictionary, Reader,
+        "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)";
+    ImportSource: ImportAuthoredSource, Writer,
+        "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)";
+    ReadSource: ReadSourceCatalog, Reader,
+        "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
+    CommitPolicy: CommitSourcePolicy, Writer,
+        "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
+    ReadPolicy: ReadSourcePolicy, Reader,
+        "pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)";
+    CommitCandidate: CommitKnowledgeCandidate, Writer,
+        "pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    ReadCandidate: ReadKnowledgeCandidate, Reader,
+        "pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)";
+    ExpertDecision: RecordCandidateExpertDecision, Writer,
+        "pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)";
+    ExpertDecisions: QueryExpertDecisions, Reader,
+        "pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)";
+    Admissibility: AssessKnowledgeAdmissibility, Reader,
+        "pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text)";
+    VerifiedKnowledge: CommitVerifiedKnowledge, Writer,
+        "pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    ReadVerified: ReadVerifiedKnowledge, Reader,
+        "pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)";
+    SearchVerified: SearchVerifiedKnowledge, Reader,
+        "pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)";
+    CommitQuestion: CommitResearchQuestion, Writer,
+        "pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)";
+    QueryQuestions: QueryResearchQuestions, Reader,
+        "pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)";
+    RecordFragment: RecordSourceFragmentDecision, Writer,
+        "pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)";
+    ReadFragment: ReadSourceFragmentDecision, Reader,
+        "pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)";
+}
+
+fn registration(operation: &OperationRef) -> Option<&'static Registration> {
+    REGISTRATIONS
+        .iter()
+        .find(|entry| &(entry.contract)().reference == operation)
+}
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
-    operation.revision == 1 && matches!(operation.id.as_str(), COMMIT_ID | READ_ID)
+    registration(operation).is_some()
 }
 
 fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> {
-    if !supports(operation) {
-        return Err(Failure::InvalidInput);
-    }
-    Ok(if operation.id.as_str() == COMMIT_ID {
-        CommitKnowledgeSchema::contract()
-    } else {
-        ReadKnowledgeSchema::contract()
-    })
+    registration(operation)
+        .map(|entry| (entry.contract)())
+        .ok_or(Failure::InvalidInput)
+}
+
+fn functions(access: Access) -> Vec<&'static str> {
+    REGISTRATIONS
+        .iter()
+        .filter(|entry| entry.access == access)
+        .map(|entry| entry.sql_function)
+        .collect()
 }
 
 fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
@@ -62,19 +180,8 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
 }
 
 fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
-    ensure!(supports(operation), "Unknown observation operation");
-    let failure = descriptor::<Failure>(
-        &ArtifactSchema {
-            id: "knowledge.schema_store.failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?;
-    Ok(if operation.id.as_str() == COMMIT_ID {
-        owner_schema::<CommitKnowledgeSchema>(failure)?
-    } else {
-        owner_schema::<ReadKnowledgeSchema>(failure)?
-    })
+    let entry = registration(operation).context("Unknown knowledge operation")?;
+    (entry.schema)()
 }
 
 #[derive(Serialize)]
@@ -100,16 +207,12 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn contracts() -> [OperationContract; 2] {
-    [
-        CommitKnowledgeSchema::contract(),
-        ReadKnowledgeSchema::contract(),
-    ]
+fn contracts() -> impl Iterator<Item = OperationContract> {
+    REGISTRATIONS.iter().map(|entry| (entry.contract)())
 }
 
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
     let entries = contracts()
-        .into_iter()
         .map(|contract| {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
@@ -130,35 +233,21 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
     })?)
 }
 
-pub(crate) enum Request {
-    Commit(KnowledgeSchemaCommitRequestV1),
-    Read(KnowledgeSchemaReadRequestV1),
-}
-
 fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
-    if !supports(operation) || bytes.len() > DAG_MAX_INPUT_BYTES {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(Failure::WireInvalid);
     }
-    let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
-    if operation.id.as_str() == COMMIT_ID {
-        let request =
-            KnowledgeSchemaCommitRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
-        request.validate(tenant)?;
-        Ok(Request::Commit(request))
-    } else {
-        let request =
-            KnowledgeSchemaReadRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
-        request.validate(tenant)?;
-        Ok(Request::Read(request))
-    }
+    let entry = registration(operation).ok_or(Failure::WireInvalid)?;
+    (entry.decode)(bytes, tenant)
 }
 
 pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
     let contract = contract_for(&request.operation)?;
-    let bytes = request.single_external_payload(&contract, b"{}")?;
-    decode(&request.operation, bytes, &request.scope.tenant_id)?;
+    if let Some(bytes) = request.single_input_payload(&contract, b"{}")? {
+        decode(&request.operation, bytes, &request.scope.tenant_id)?;
+    }
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
@@ -167,9 +256,10 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
-    let bytes = invocation
-        .single_external_payload(&contract, b"{}")
+    let bound = invocation
+        .single_bound_input(&contract, b"{}")
         .map_err(|_| Failure::AdmissionDenied)?;
+    let bytes = bound.artifact.payload.as_slice();
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,
@@ -177,6 +267,7 @@ pub(crate) fn prepare_invocation(
 }
 
 pub(crate) struct KnowledgeSchemaOwner {
+    history_writer: PgPool,
     writer: Option<PgPool>,
     reader: Option<PgPool>,
     client: Client,
@@ -190,16 +281,16 @@ impl KnowledgeSchemaOwner {
         client: Client,
         namespace: &str,
     ) -> Result<Option<Self>> {
-        let writer = super::function_role::connect_exact_role(
+        let writer = super::function_role::connect_role_group(
             effect_pool,
-            "PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",
-            "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",
+            "PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE",
+            &functions(Access::Writer),
         )
         .await?;
-        let reader = super::function_role::connect_exact_role(
+        let reader = super::function_role::connect_role_group(
             effect_pool,
-            "PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",
-            "pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",
+            "PG_KNOWLEDGE_READER_DATABASE_URL_FILE",
+            &functions(Access::Reader),
         )
         .await?;
         if writer.is_none() && reader.is_none() {
@@ -233,6 +324,7 @@ impl KnowledgeSchemaOwner {
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
         }
         Ok(Some(Self {
+            history_writer: effect_pool.clone(),
             writer,
             reader,
             client,
@@ -261,12 +353,27 @@ impl KnowledgeSchemaOwner {
             input_bytes: bytes,
             tenant_id: &checked.scope.tenant_id,
         };
+        let entry =
+            registration(&checked.operation).ok_or_else(|| terminal(Failure::InvalidInput))?;
+        let pool = match entry.access {
+            Access::Reader => &self.reader,
+            Access::Writer => &self.writer,
+        }
+        .as_ref()
+        .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+        super::record_pg_produced_inputs(&self.history_writer, invocation, &proof)
+            .await
+            .map_err(|failure| {
+                use postgres_store::produced_input::ProducedInputFailure as ProofFailure;
+                activity_failure(match failure {
+                    ProofFailure::Denied => Failure::AdmissionDenied,
+                    ProofFailure::GovernancePending => Failure::GovernancePending,
+                    ProofFailure::EvidenceInvalid => Failure::ReceiptInvalid,
+                    ProofFailure::DatabaseUnavailable => Failure::PersistenceUnavailable,
+                })
+            })?;
         match request {
             Request::Commit(input) => {
-                let pool = self
-                    .writer
-                    .as_ref()
-                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 // Check the exact projected result before a durable mutation.
                 let expected = KnowledgeSchemaCommitReceiptV1 {
                     schema: input.schema.clone(),
@@ -283,11 +390,125 @@ impl KnowledgeSchemaOwner {
                 Ok(result)
             }
             Request::Read(input) => {
-                let pool = self
-                    .reader
-                    .as_ref()
-                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = read(pool, &input, run).await.map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitEntities(input) => {
+                let output = commit_dictionary(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadEntities(input) => {
+                let output = read_dictionary(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ImportSource(input) => {
+                let expected = AuthoredSourceReceiptV1 {
+                    source: input.summary(),
+                    dispatch_key: checked.execution_key.clone(),
+                };
+                let result = self.result(invocation, &expected)?;
+                let stored = import_authored_source(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                if stored != expected {
+                    return Err(terminal(Failure::ReceiptInvalid));
+                }
+                Ok(result)
+            }
+            Request::ReadSource(input) => {
+                let output = read_source_catalog(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitPolicy(input) => {
+                let output = commit_source_policy(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadPolicy(input) => {
+                let output = read_source_policy(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitCandidate(input) => {
+                let output = commit_candidate(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadCandidate(input) => {
+                let output = read_candidate(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ExpertDecision(input) => {
+                let output =
+                    record_candidate_expert_decision(pool, &input, run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ExpertDecisions(input) => {
+                let output = query_expert_decisions(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::Admissibility(input) => {
+                let output = read_admissibility(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::VerifiedKnowledge(input) => {
+                let output = commit_verified_knowledge(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadVerified(input) => {
+                let output = read_verified_knowledge(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::SearchVerified(input) => {
+                let output = search_verified_knowledge(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitQuestion(input) => {
+                let output = commit_research_question(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::QueryQuestions(input) => {
+                let output = query_research_questions(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::RecordFragment(input) => {
+                let output =
+                    record_source_fragment_decision(pool, &input, run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadFragment(input) => {
+                let output = read_source_fragment_decision(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
                 self.result(invocation, &output)
             }
         }
@@ -322,6 +543,7 @@ fn terminal(failure: Failure) -> ActivityError {
 }
 
 fn activity_failure(failure: Failure) -> ActivityError {
+    eprintln!("KNOWLEDGE_PG_OWNER_FAILURE={failure}");
     if failure.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
             failure.to_string(),
@@ -336,7 +558,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_registered_knowledge_operations_accept_only_structurally_valid_deferred_ports() {
+        use operation_protocol::{
+            operation_dag_parent_workflow_id_v2, PlanHash, RunScope, TemporalExecutionIdentityV4,
+            OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        };
+        for contract in contracts() {
+            let scope = RunScope {
+                tenant_id: "tenant".into(),
+                run_id: "fixture-run".into(),
+            };
+            let mut request = OwnerValidationRequestV1 {
+                schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+                parent: TemporalExecutionIdentityV4 {
+                    workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                    run_id: "fixture-parent".into(),
+                },
+                plan_hash: PlanHash("fixture-plan".into()),
+                scope,
+                instance: "consumer".into(),
+                operation: contract.reference.clone(),
+                owner: contract.owner.clone(),
+                contract_hash: contract.fingerprint().unwrap(),
+                command_bytes: b"{}".to_vec(),
+                input_schemas: contract.inputs.clone(),
+                external_inputs: std::collections::BTreeMap::new(),
+                produced_input_ports: contract.inputs.keys().cloned().collect(),
+            };
+            assert!(validate_preflight(&request).is_ok());
+            request.produced_input_ports.clear();
+            assert!(validate_preflight(&request).is_err());
+        }
+    }
+
+    #[test]
     fn exact_contract_schemas_and_scoped_decode() {
+        let writers = functions(Access::Writer);
+        let readers = functions(Access::Reader);
+        let unique: std::collections::BTreeSet<_> = writers.iter().chain(&readers).collect();
+        assert_eq!(unique.len(), REGISTRATIONS.len());
+        assert_eq!(writers.len() + readers.len(), REGISTRATIONS.len());
+        let refs: std::collections::BTreeSet<_> =
+            contracts().map(|contract| contract.reference).collect();
+        assert_eq!(refs.len(), REGISTRATIONS.len());
         let catalog = catalog_document(&"a".repeat(40)).unwrap();
         for contract in contracts() {
             schema(&contract.reference)

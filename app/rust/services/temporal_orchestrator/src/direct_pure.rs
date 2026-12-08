@@ -23,12 +23,15 @@ use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     decode_unique_schema_json, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
     OperationDagReceiptV1, OperationInstanceId, OperationRef, PortId,
+    INLINE_RECIPE_MAX_LITERAL_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_COMMAND_BYTES: usize = 16_384;
-const MAX_RECIPE_COMMAND_BYTES: usize = 65_536;
-const MAX_INPUT_BYTES: usize = 8_192;
+// CLI and authenticated native HTTP use the same command envelope budget.
+const MAX_COMMAND_BYTES: usize =
+    operation_protocol::signed_native_mcp_v1::NATIVE_MCP_MAX_PAYLOAD_BYTES;
+const MAX_RECIPE_COMMAND_BYTES: usize = MAX_COMMAND_BYTES;
+const MAX_INPUT_BYTES: usize = INLINE_RECIPE_MAX_LITERAL_BYTES;
 const ENABLE_ENV: &str = "ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE";
 const TENANT_ENV: &str = "SITE_ARCHITECT_DIRECT_PURE_TENANT_ID";
 const CATALOG_ENV: &str = "TEMPORAL_OPERATION_DAG_CATALOG_PATH";
@@ -237,9 +240,23 @@ pub(super) fn decode_request(bytes: &[u8], recipe_mode: bool) -> Result<PureRequ
         Ok(PureRequest::Recipe(decode_recipe(bytes)?))
     } else {
         let command = decode_command(bytes)?;
+        // A multi-port operation's ordinary input object is keyed by its
+        // installed input port names. Keep the opaque single DTO as well;
+        // the catalog, not the shape of the user's JSON, selects the mode.
+        let port_inputs = command
+            .input
+            .iter()
+            .map(|(key, value)| {
+                value.as_object().map(|_| {
+                    serde_json::to_vec(value).map(|bytes| (PortId::from(key.as_str()), bytes))
+                })
+            })
+            .collect::<Option<std::result::Result<BTreeMap<_, _>, _>>>()
+            .transpose()?;
         Ok(PureRequest::Single {
             operation: command.operation,
             input: serde_json::to_vec(&command.input)?,
+            port_inputs,
         })
     }
 }
@@ -493,6 +510,69 @@ mod tests {
             assert!(decode_command(invalid).is_err());
         }
         assert!(decode_command(&vec![b'x'; MAX_COMMAND_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn native_single_and_recipe_accept_large_unicode_without_truncation() {
+        let input = "Ж".repeat(24_000);
+        let command = format!(
+            r#"{{"operation":{{"id":"semantic.entity_spans","revision":1}},"input":{{"raw_text":"{input}"}}}}"#
+        );
+        let request = decode_request(command.as_bytes(), false).unwrap();
+        let PureRequest::Single { input: bytes, .. } = request else {
+            panic!("expected single");
+        };
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["raw_text"],
+            input
+        );
+
+        let command = format!(
+            r#"{{"steps":[{{"id":"extract","operation":{{"id":"semantic.entity_spans","revision":1}},"inputs":{{"input":{{"kind":"literal","value":{{"raw_text":"{input}"}}}}}}}}]}}"#
+        );
+        let request = decode_request(command.as_bytes(), true).unwrap();
+        let PureRequest::Recipe(recipe) = request else {
+            panic!("expected recipe");
+        };
+        let InlinePureSource::Literal { payload } = &recipe.steps[0].inputs[&"input".into()] else {
+            panic!("expected literal");
+        };
+        assert_eq!(payload, &bytes);
+
+        let oversized = format!(
+            r#"{{"operation":{{"id":"semantic.entity_spans","revision":1}},"input":{{"raw_text":"{}"}}}}"#,
+            "x".repeat(MAX_COMMAND_BYTES)
+        );
+        assert!(decode_request(oversized.as_bytes(), false).is_err());
+    }
+
+    #[test]
+    fn single_command_keeps_exact_port_objects_and_rejects_non_object_port_shape() {
+        let request = decode_request(
+            br#"{"operation":{"id":"truth.adjudicate","revision":1},"input":{"assertions":{"facts":[]},"context":{"policy":{}}}}"#,
+            false,
+        )
+        .unwrap();
+        let PureRequest::Single { port_inputs, .. } = request else {
+            panic!("expected single operation");
+        };
+        let inputs = port_inputs.unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[&PortId::from("assertions")], br#"{"facts":[]}"#);
+        assert_eq!(inputs[&PortId::from("context")], br#"{"policy":{}}"#);
+
+        let request = decode_request(
+            br#"{"operation":{"id":"truth.adjudicate","revision":1},"input":{"assertions":{},"context":42}}"#,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            PureRequest::Single {
+                port_inputs: None,
+                ..
+            }
+        ));
     }
 
     #[test]

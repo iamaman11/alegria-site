@@ -94,30 +94,59 @@ wire descriptors still require owner review and a revision bump;
 hashes cannot prove semantic equivalence. Comparison does not establish
 live readiness or successful deployment.
 
-## Knowledge schema owner in the release profile
+## Knowledge and Sources owner in the release profile
 
-The existing PostgreSQL owner exports `knowledge.schema.commit@1` and
-`knowledge.schema.read@1`; no additional service or queue is needed. Apply
-canonical migrations `20261207_0009_authored_knowledge_schema.sql`,
-`20261207_0010_knowledge_schema_start_admission.sql` and
-`20261208_0001_installed_execution_policy.sql` in order with the standard
-database migration owner before activation. Configure separate tenant-bound,
-non-inheriting LOGIN identities in the existing protected PG secret volume:
-`knowledge-schema-writer.dsn` and `knowledge-schema-reader.dsn`. Each identity
-requires USAGE on pipeline and EXECUTE on its own exact function only:
+The existing PostgreSQL owner exports typed Knowledge/Sources operations
+on the same queue. Apply canonical database migrations before activation.
+Configure exactly two tenant-bound non-inheriting LOGIN identities in the
+protected PG secret volume: `knowledge-writer.dsn` and `knowledge-reader.dsn`
+(`PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE` and `PG_KNOWLEDGE_READER_DATABASE_URL_FILE`).
+The owner declaration is the source of the required SQL function sets:
 
-- writer: `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
-- reader: `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
+**Writer:**
 
-Neither identity may have application table privileges or another owner's
-SECURITY DEFINER capability. The generic effect LOGIN remains separate. These
-are administrator-provisioned identities, not request-supplied credentials.
-CI verifies exact independent Start, immutable revisions, SQL/child readback,
-conflict, scope and both child History replays using disposable roles. Catalog
-export and the release Compose configuration do not provision real roles,
-start a Workflow or prove installed MCP access. The migrated SQL owner uses
-the installed policy described below; the old one-step path is not a fallback.
-Native MCP effect admission and Produced inputs remain subject to #150.
+- `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
+- `pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)`
+- `pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)`
+- `pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)`
+- `pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)`
+- `pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)`
+
+**Reader:**
+
+- `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
+- `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
+
+Both require USAGE on pipeline and exactly their own EXECUTE capability set.
+No direct application table access, unrelated SECURITY DEFINER capability,
+role switching or generic effect login is permitted. Start authorization,
+tenant scope, exact Temporal node identity and immutable revision/receipt
+checks remain unchanged. No per-operation credentials and no legacy alias.
+Administrator provisioning remains explicit; CI uses disposable grouped
+roles, not production credentials. Catalog export alone is not live readiness.
+Produced delivery uses the same worker's existing tenant-bound PG effect
+login (`effect.dsn`) for independently observed Temporal History evidence.
+Grant that restricted NOINHERIT login alone:
+`pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)`.
+No new DSN, user grant or approval. Do not grant the function to the Start,
+Knowledge reader or Knowledge writer. The effect login must have no direct
+table writes or Knowledge subject functions. The private SQL input fence
+requires exact admitted bytes for External and immutable History evidence
+from the distinct login for Produced. Domain scope, revision and source
+checks remain unchanged. Actual compatible product edges still require
+native History acceptance under #150.
 
 ## Installed execution policy (first owner cutover)
 
@@ -207,8 +236,13 @@ Knowledge Schema and Monitoring write receipts are keyed by run and instance,
 not the entire run. All three owners share the exact single external DTO
 SQL fence; their domain validators and transactions remain independent. Repeated
 commits and identical read inputs are covered by an actual Temporal DAG fixture.
-Produced inputs remain unsupported pending producer attestation, not a fallback
-to legacy admission. The superseded run-wide SQL interfaces are removed; existing
+The shared private SQL fence now recognizes Produced only with independently
+recorded History evidence. Knowledge/Sources, Monitoring and Scoped
+Observation all call the same PG technical adapter; it has no subject DTO
+or separate policy. No additional SQL call is made for External delivery.
+Other owners with distinct SQL admission contracts still reject Produced
+where their existing admission requires External. There is no fallback to
+legacy admission. The superseded run-wide SQL interfaces are removed; existing
 receipt rows retain their dispatch keys.
 Other owners retain their existing fences until their sequential cutover. No fallback
 to old approvals is permitted for migrated owners; keep historical audit rows.
@@ -315,7 +349,39 @@ pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action
 pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action Run -CommandJson $step
 ```
 
-The same installed orchestrator also accepts a bounded, typed DAG recipe:
+A native single-operation Execute uses the declared port set, not a
+hardcoded input/output convention. For one input, `input` is the ordinary
+owner DTO; for multiple inputs, it is an object keyed by the exact installed
+input port names, each containing its own DTO object. Extra, missing or
+non-object port values are rejected before Start. Multi-output operations
+return all declared outputs in their normal DAG receipt. No caller-supplied
+route, provider or additional operation is necessary.
+GetOperation also reports `native_single_input`: the exact object shape,
+input/output port schemas and canonical input JSON byte limit used by
+the native authoring boundary. It is absent for uninstalled declarations.
+The native command budget is 384 KiB of UTF-8 JSON, including the
+operation reference, metadata and escaping. Individual literal DTOs and
+their aggregate share this upper bound. The checked serialized DAG Start
+is bounded at 1536 KiB and the completed receipt at 1792 KiB, including
+byte-array expansion and the retained external artifacts. Both fit the
+existing 2 MiB individual History payload fence. Native readback supports
+the full receipt, with a 2 MiB private reply cap. A normal complete 256 KiB
+UTF-8 authored document needs no split, additional storage or command.
+Pathological JSON escape expansion, a smaller installed policy source
+budget or a large compound DAG may still be rejected. No truncation.
+
+The same installed orchestrator also accepts a bounded, typed DAG recipe.
+The native GetOperation response derives `structural_port_compatibility` from
+the installed route contracts: exact schema ID and revision matches for
+each input and output, including empty match lists. Schema-only declarations
+without an installed route have no such projection. A match is not proof of
+live execution, producer provenance, scope or effect authority. The compiler
+rejects incompatible Produced bindings at the port boundary before sealing
+the graph. Installed-policy Knowledge, Monitoring and Scoped Observation
+require exact External bytes or independently History-attested Produced
+bytes; do not infer Produced admission from schema equality.
+
+Example:
 
 ```powershell
 $recipe = @{
@@ -340,8 +406,8 @@ pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 `
 ```
 
 The compiler uses trusted installed port schemas (including `source`/`sections`),
-checks produced links and cycles, limits each literal DTO to 8 KiB and the
-whole command to 64 KiB, and forbids effectful operations. `GetRun` reads the
+checks produced links and cycles and enforces the same command and DAG
+budgets described above. Effects require the installed native policy. `GetRun` reads the
 parent Temporal History: it cannot grant, retry or start any operation. The
 receipt remains owner-unverified until independent child-History corroboration.
 

@@ -746,9 +746,12 @@ mod tests {
     use super::*;
     use acquisition::operations::{
         ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, ParsePdf,
-        PrepareEntitySpanInput, SectionHtml,
+        PrepareEntitySpanInput, SectionHtml, SectionText,
     };
     use acquisition::source_relevance::{DomBlockRelevanceOutput, PageUtilityClassifierOutput};
+    use acquisition::source_version_comparison::{
+        CompareSourceVersions, SourceVersionComparisonResultV1,
+    };
     use operation_protocol::{
         canonical_owner_dispatch_input_bytes, checked_execution_key, ArtifactId, BoundArtifactV1,
         CheckedDispatch, Operation, OperationInstanceId, OperationOwnerId, PlanHash, PortId,
@@ -756,6 +759,11 @@ mod tests {
         OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use std::collections::BTreeSet;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/acquisition/tests/fixtures/source_comparison_sample.rs"
+    ));
 
     fn valid_owner_validation() -> OwnerValidationRequestV1 {
         let installed = ClassifySourcePage::contract();
@@ -813,6 +821,14 @@ mod tests {
                 serde_json::to_vec(&acquisition::pdf_parser::pdf_snapshot_v1(
                     include_bytes!("../../../crates/acquisition/tests/fixtures/two_text_pages.pdf").to_vec(),
                 )).unwrap(),
+            ),
+            (
+                SectionText::contract().reference,
+                br#"{"text":"  Customer question\nExact answer  "}"#.to_vec(),
+            ),
+            (
+                CompareSourceVersions::contract().reference,
+                serde_json::to_vec(&source_comparison_sample()).unwrap(),
             ),
         ]
     }
@@ -957,6 +973,14 @@ mod tests {
                     &output.payload,
                 )
                 .unwrap();
+            } else if operation == CompareSourceVersions::contract().reference {
+                let report: SourceVersionComparisonResultV1 =
+                    serde_json::from_slice(&output.payload).unwrap();
+                assert!(matches!(
+                    report,
+                    SourceVersionComparisonResultV1::Compared { differences, .. }
+                        if differences.len() == 1
+                ));
             } else {
                 serde_json::from_slice::<DocumentSectionsV1>(&output.payload).unwrap();
             }
@@ -1151,13 +1175,15 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 7);
         for operation in [
             ClassifySourcePage::contract().reference,
             EvaluateDomBlocks::contract().reference,
             PrepareEntitySpanInput::contract().reference,
             SectionHtml::contract().reference,
+            SectionText::contract().reference,
             ParsePdf::contract().reference,
+            CompareSourceVersions::contract().reference,
         ] {
             let contract = contract(&operation).unwrap();
             let entry = entries

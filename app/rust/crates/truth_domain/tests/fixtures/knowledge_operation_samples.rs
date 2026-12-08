@@ -90,14 +90,29 @@ fn knowledge_operation_samples(
 ) -> Vec<(operation_protocol::OperationContract, Vec<u8>)> {
     use operation_protocol::Operation;
     use truth_domain::knowledge_operations::{
-        ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
+        AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, CoverageExpectationV1,
+        CoverageRequirementV1, KnowledgeCoverageInputV1, ValidateKnowledgeClaims,
+        ValidateKnowledgeSchema,
     };
     let input = knowledge_operation_sample(tenant_id);
     let schema = serde_json::to_vec(&input.schema).unwrap();
     let claims = serde_json::to_vec(&input).unwrap();
+    let coverage = KnowledgeCoverageInputV1 {
+        requirements: vec![CoverageRequirementV1 {
+            requirement_key: "width".into(),
+            subject: input.claims[0].claim.subject.clone(),
+            predicate_key: "width".into(),
+            applicability: truth_domain::operations::FactApplicabilityV1::Global,
+            expectation: CoverageExpectationV1::Required,
+        }],
+        schema: input.schema,
+        claims: input.claims,
+        as_of: truth_domain::knowledge_model::CalendarDateV1 { year: 2026, month: 12, day: 8 },
+    };
     vec![
         (ValidateKnowledgeSchema::contract(), schema),
         (ValidateKnowledgeClaims::contract(), claims.clone()),
         (ClassifyKnowledgeConflicts::contract(), claims),
+        (AssessKnowledgeCoverage::contract(), serde_json::to_vec(&coverage).unwrap()),
     ]
 }

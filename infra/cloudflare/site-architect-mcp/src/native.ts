@@ -6,6 +6,11 @@ import { canonicalBoundedJson, hmacHex, validVerifiedSubject, type AdmissionServ
 
 // Rust accepts canonical, lowercase version-4 IDs only. The broader generic
 // UUID shape would pass MCP validation and then fail native attestation.
+// Same UTF-8 command and native reply envelope budgets as Rust's
+// signed_native_mcp_v1. Worker tests exercise both sides of the boundary.
+export const NATIVE_COMMAND_MAX_PAYLOAD_BYTES = 384 * 1024;
+const NATIVE_REPLY_MAX_BYTES = 2 * 1024 * 1024;
+
 export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
 export const operationRefSchema = z.strictObject({
@@ -267,14 +272,13 @@ export const signedNativeCommandSchema = z.strictObject({
   action: nativeActionSchema,
   issued_at_unix_seconds: z.number().int().safe(),
   expires_at_unix_seconds: z.number().int().safe(),
-  nonce: nativeRequestIdSchema, payload_json: z.string().min(2).max(65_536),
+  nonce: nativeRequestIdSchema, payload_json: z.string().min(2).max(NATIVE_COMMAND_MAX_PAYLOAD_BYTES),
   payload_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
   signature_hex: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type SignedNativeCommand = z.infer<typeof signedNativeCommandSchema>;
 
 const NATIVE_COMMAND_URL = "http://admission.internal/v1/site-architect/command";
-const NATIVE_REPLY_MAX_BYTES = 1024 * 1024;
 const NATIVE_COMMAND_TIMEOUT_MS = 60_000;
 const KEY = /^(?!0{64}$)[0-9a-f]{64}$/;
 
@@ -329,7 +333,7 @@ export async function sealNativeCommand(
   }
   const parsedPayload = nativePayloadSchemas[action].safeParse(payload);
   if (!parsedPayload.success) throw new Error("invalid native action payload");
-  const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, 65_536);
+  const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
   const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
   const unsigned = {

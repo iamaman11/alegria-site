@@ -10,6 +10,17 @@ pub(crate) async fn connect_exact_role(
     env: &str,
     function: &str,
 ) -> Result<Option<PgPool>> {
+    connect_role_group(effect_pool, env, &[function]).await
+}
+
+/// Validate the exact function set for one coherent owner authority.
+/// No table access, role switching or unrelated SECURITY DEFINER functions.
+pub(crate) async fn connect_role_group(
+    effect_pool: &PgPool,
+    env: &str,
+    functions: &[&str],
+) -> Result<Option<PgPool>> {
+    ensure!(!functions.is_empty(), "Empty PostgreSQL capability group");
     let Some(path) = std::env::var_os(env) else {
         return Ok(None);
     };
@@ -38,7 +49,10 @@ pub(crate) async fn connect_exact_role(
         "Function-only PostgreSQL owner requires separate LOGIN"
     );
     let rights: bool = sqlx::query_scalar(
-        "SELECT has_function_privilege(current_user,$1,'EXECUTE')
+        "SELECT NOT EXISTS (
+             SELECT 1 FROM unnest($1::text[]) AS f(signature)
+             WHERE to_regprocedure(f.signature) IS NULL
+                OR NOT has_function_privilege(current_user,to_regprocedure(f.signature),'EXECUTE'))
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
              WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
@@ -52,10 +66,16 @@ pub(crate) async fn connect_exact_role(
              JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
              WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
                AND p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')
-               AND p.oid NOT IN ('pipeline.current_session_tenant_v1()'::regprocedure,
-                   to_regprocedure($1)))",
+               AND p.oid <> 'pipeline.current_session_tenant_v1()'::regprocedure
+               AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) AS f(signature)
+                               WHERE p.oid=to_regprocedure(f.signature)))",
     )
-    .bind(function)
+    .bind(
+        functions
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>(),
+    )
     .fetch_one(&pool)
     .await?;
     ensure!(

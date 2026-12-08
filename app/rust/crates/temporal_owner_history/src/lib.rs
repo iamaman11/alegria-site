@@ -378,6 +378,7 @@ struct ObservedProducer {
 pub struct ObservedProducers {
     by_consumer_port: BTreeMap<PortId, ObservedProducer>,
     parent_start_bytes: Vec<u8>,
+    consumer_invocation_hash: String,
 }
 
 impl ObservedProducers {
@@ -385,6 +386,50 @@ impl ObservedProducers {
     /// bind a durable SQL receipt; reserialization is not a substitute.
     pub fn parent_start_bytes(&self) -> &[u8] {
         &self.parent_start_bytes
+    }
+
+    /// Expose a Produced proof only after its exact bytes have been
+    /// independently observed in the preceding sibling's server History.
+    pub fn verified_produced_input<'a>(
+        &self,
+        invocation: &'a OwnerInvocationV1,
+        port: &PortId,
+    ) -> Result<Option<&'a operation_protocol::ProducedArtifactEvidenceV1>> {
+        let bound = invocation
+            .bound_inputs
+            .get(port)
+            .context("missing input port")?;
+        match &bound.source {
+            ArtifactBinding::External { .. } => {
+                ensure!(
+                    !self.by_consumer_port.contains_key(port) && bound.produced_evidence.is_none(),
+                    "External input has unexpected producer proof"
+                );
+                Ok(None)
+            }
+            ArtifactBinding::Produced { .. } => {
+                ensure!(
+                    operation_protocol::owner_content_hash(&serde_json::to_vec(invocation)?)
+                        == self.consumer_invocation_hash,
+                    "Produced consumer differs from observed History"
+                );
+                let observed = self
+                    .by_consumer_port
+                    .get(port)
+                    .context("Produced input was not independently observed")?;
+                invocation.verify_produced_input_from_observed_completion(
+                    port,
+                    &observed.invocation,
+                    &observed.result,
+                )?;
+                Ok(Some(
+                    bound
+                        .produced_evidence
+                        .as_ref()
+                        .context("missing Produced proof")?,
+                ))
+            }
+        }
     }
 
     /// Verify that one observed producer actually consumed the other observed
@@ -713,6 +758,7 @@ pub async fn attest_owner_invocation_with_producers(
     Ok(ObservedProducers {
         by_consumer_port: observed,
         parent_start_bytes: parent_bytes.to_vec(),
+        consumer_invocation_hash: operation_protocol::owner_content_hash(consumer_bytes),
     })
 }
 
@@ -914,6 +960,7 @@ mod tests {
         let proof = ObservedProducers {
             by_consumer_port: BTreeMap::new(),
             parent_start_bytes: b"{}".to_vec(),
+            consumer_invocation_hash: operation_protocol::owner_content_hash(b"{}"),
         };
         assert_eq!(proof.parent_start_bytes(), b"{}");
         assert!(proof

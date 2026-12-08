@@ -30,7 +30,8 @@ use temporalio_sdk::{
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use truth_domain::knowledge_operations::{
-    ClassifyKnowledgeConflicts, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
+    AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, ValidateKnowledgeClaims,
+    ValidateKnowledgeSchema,
 };
 use truth_domain::operation_owner_schema_json::{
     execute_truth_pure_ports, truth_pure_operation_owner_schemas, validate_knowledge_tenant,
@@ -64,6 +65,7 @@ fn owner_contracts() -> Result<operation_protocol::ContractCatalog> {
     catalog.register::<ValidateKnowledgeSchema>()?;
     catalog.register::<ValidateKnowledgeClaims>()?;
     catalog.register::<ClassifyKnowledgeConflicts>()?;
+    catalog.register::<AssessKnowledgeCoverage>()?;
     Ok(catalog)
 }
 

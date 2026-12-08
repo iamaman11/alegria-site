@@ -9,13 +9,15 @@ use uuid::Uuid;
 
 use crate::decode_unique_schema_json;
 
-// The signed command embeds up to 64 KiB of canonical payload JSON as a JSON
-// string. Backslashes and quotes may therefore occupy twice as many bytes
-// in the outer HTTP envelope. Reserve bounded space for pinned identity,
-// signatures and field names, without accepting unbounded request bodies.
-// This cap covers the canonical Worker serializer, not arbitrary 6x \u escapes.
-pub const NATIVE_MCP_MAX_WIRE_BYTES: usize = 144 * 1024;
-pub const NATIVE_MCP_MAX_PAYLOAD_BYTES: usize = 65_536;
+// Leave room for complete 256 KiB UTF-8 documents plus JSON metadata and
+// normal escaping. The actual serialized DAG and installed policy bounds
+// are still authoritative; this is not an unlimited document upload API.
+pub const NATIVE_MCP_MAX_PAYLOAD_BYTES: usize = 384 * 1024;
+// Canonical JSON embedded as a JSON string can double in size. Reserve
+// space for the signed identity and envelope; no arbitrary 6x escaping.
+pub const NATIVE_MCP_MAX_WIRE_BYTES: usize = 2 * NATIVE_MCP_MAX_PAYLOAD_BYTES + 16 * 1024;
+// The execution receipt can use the full DAG result budget plus metadata.
+pub const NATIVE_MCP_MAX_REPLY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -175,12 +177,13 @@ mod tests {
     #[test]
     fn canonical_double_encoded_json_with_many_escapes_remains_within_wire_budget() {
         let key = [0xabu8; 32];
-        // All are valid owner JSON objects within the 64 KiB payload cap.
-        // A 70,000-byte *outer* limit previously rejected these before HMAC.
+        // Exercise the new bound with canonical escaped and multibyte
+        // text, including a complete 256 KiB UTF-8 document.
         for raw_text in [
-            "\\".repeat(32_000),
-            "\n".repeat(32_000),
-            "\u{0001}".repeat(10_000),
+            "\\".repeat(180_000),
+            "\n".repeat(180_000),
+            "\u{0001}".repeat(64_000),
+            "Ж".repeat(128 * 1024),
         ] {
             let payload = serde_json::json!({"input": {"raw_text": raw_text}}).to_string();
             assert!(payload.len() <= NATIVE_MCP_MAX_PAYLOAD_BYTES);
@@ -198,6 +201,28 @@ mod tests {
             )
             .is_ok());
         }
+    }
+
+    #[test]
+    fn signed_payload_over_limit_is_rejected_even_with_valid_hmac() {
+        let payload = format!(
+            "{{\"input\":{{\"raw_text\":\"{}\"}}}}",
+            "x".repeat(NATIVE_MCP_MAX_PAYLOAD_BYTES)
+        );
+        let wire = serde_json::to_vec(&signed_command(payload)).unwrap();
+        assert!(wire.len() <= NATIVE_MCP_MAX_WIRE_BYTES);
+        assert_eq!(
+            verify_signed_native_mcp_command_v1(
+                &wire,
+                &[0xab; 32],
+                "https://auth.example.test",
+                "https://mcp.example.test/mcp",
+                "signed_subject",
+                1002,
+            )
+            .unwrap_err(),
+            "untrusted_command"
+        );
     }
 
     #[test]

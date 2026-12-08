@@ -105,13 +105,19 @@ fn acquisition_native_v2_case(
 }
 
 #[cfg(feature = "e2e")]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../acquisition/tests/fixtures/source_comparison_sample.rs"
+));
+
+#[cfg(feature = "e2e")]
 #[tokio::test]
 #[serial]
 async fn acquisition_native_v2_both_independent_one_step_operations_and_replay() {
     use acquisition::operation_owner_schema_json::acquisition_owner_schemas;
     use acquisition::operations::{
         ClassifySourcePage, ClassifySourcePageInput, DomBlockRelevanceInput, EvaluateDomBlocks,
-        DocumentSectionsV1, HtmlSnapshotV1, ParsePdf, PrepareEntitySpanInput, SectionHtml, StrictDomBlockInput,
+        DocumentSectionsV1, HtmlSnapshotV1, ParsePdf, PrepareEntitySpanInput, SectionHtml, SectionText, StrictDomBlockInput, TextSnapshotV1,
     };
     use acquisition::source_relevance::{
         BlockRole, DomBlockRelevanceOutput, PageUtilityClassifierOutput,
@@ -125,6 +131,9 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     assert_eq!(build_id.len(), 40);
     let schemas = acquisition_owner_schemas().unwrap();
     assert!(schemas.contains_key(&PrepareEntitySpanInput::contract().reference));
+    use acquisition::source_version_comparison::{
+        CompareSourceVersions, DeclaredDigestComparisonV1, SourceVersionComparisonResultV1,
+    };
     let cases = [
         acquisition_native_v2_case(
             ClassifySourcePage::contract(),
@@ -163,6 +172,19 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             )).unwrap(),
             &build_id,
         ),
+        acquisition_native_v2_case(
+            CompareSourceVersions::contract(),
+            serde_json::to_vec(&source_comparison_sample()).unwrap(),
+            &build_id,
+        ),
+        acquisition_native_v2_case(
+            SectionText::contract(),
+            serde_json::to_vec(&TextSnapshotV1 {
+                text: "  Customer question\r\nExact answer  ".into(),
+            })
+            .unwrap(),
+            &build_id,
+        ),
     ];
     // This production catalog format binds exact owner-issued structural
     // Input/Output/Failure DTO descriptors, not author-supplied JSON schemas.
@@ -184,7 +206,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), 4);
+    assert_eq!(installed.routes.catalog().contracts().count(), cases.len());
     for (run, _) in &cases {
         let contract = &run.pinned_routes[0].operation;
         installed.verify_caller_schema(contract, &schemas[contract]).unwrap();
@@ -257,6 +279,16 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             assert_eq!(blocks.blocks.len(), 1);
             // Raw positive block scoring is not a page-level extraction grant.
             assert!(blocks.blocks[0].allow_extraction);
+        } else if index == 4 {
+            let report: SourceVersionComparisonResultV1 = serde_json::from_slice(payload).unwrap();
+            assert!(matches!(report, SourceVersionComparisonResultV1::Compared {
+                declared_digest:DeclaredDigestComparisonV1::Different,
+                section_comparison_complete:true,differences,..
+            } if differences.len()==1));
+        } else if index == 5 {
+            let sections: DocumentSectionsV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(sections.sections.len(), 1);
+            assert_eq!(sections.sections[0].content_md, "  Customer question\r\nExact answer  ");
         } else {
             let sections: DocumentSectionsV1 = serde_json::from_slice(payload).unwrap();
             if index == 2 {
@@ -336,6 +368,8 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
         (EvaluateDomBlocks::contract(), br#"{"blocks":true}"#.as_slice()),
         (SectionHtml::contract(), br#"{"url":"https://example.test/fees","html":true}"#.as_slice()),
         (ParsePdf::contract(), b"null".as_slice()),
+        (CompareSourceVersions::contract(), br#"{"previous":{},"previous":{}}"#.as_slice()),
+        (SectionText::contract(), br#"{"text":"x","text":"y"}"#.as_slice()),
     ] {
         let (invalid, _) = acquisition_native_v2_case(contract, payload.to_vec(), &build_id);
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);

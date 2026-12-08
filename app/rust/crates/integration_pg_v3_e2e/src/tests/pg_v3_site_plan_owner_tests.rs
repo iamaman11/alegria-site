@@ -26,6 +26,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::knowledge_model::{
         CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
     };
+    use truth_domain::authored_source::ImportAuthoredSource;
+    use truth_domain::source_catalog::ReadSourceCatalog;
+    use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
+    use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
+    use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge,SearchVerifiedKnowledge};
+    use truth_domain::research_questions::{CommitResearchQuestion,QueryResearchQuestions};
+    use truth_domain::source_fragment_decisions::{RecordSourceFragmentDecision,ReadSourceFragmentDecision};
+    use truth_domain::knowledge_entities::{
+        AuthoredEntityV1, CommitEntityDictionary, EntityDictionaryCommitRequestV1,
+        EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1, EntityDictionaryReadResultV1,
+        EntityDictionaryV1, EntityLookupStatusV1, EntityLookupV1, ReadEntityDictionary,
+    };
     use truth_domain::knowledge_schema_store::{
         CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
         KnowledgeSchemaFailureV1, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
@@ -82,8 +94,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),2);
-    for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract()] {
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),20);
+    for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+        CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
+        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),
+        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
@@ -91,7 +106,46 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ).unwrap();
         let schema=if contract.reference==CommitKnowledgeSchema::contract().reference {
             owner_schema::<CommitKnowledgeSchema>(failure).unwrap()
-        } else { owner_schema::<ReadKnowledgeSchema>(failure).unwrap() };
+        } else if contract.reference==ReadKnowledgeSchema::contract().reference {
+            owner_schema::<ReadKnowledgeSchema>(failure).unwrap()
+        } else if contract.reference==CommitEntityDictionary::contract().reference {
+            owner_schema::<CommitEntityDictionary>(failure).unwrap()
+        } else if contract.reference==ReadEntityDictionary::contract().reference {
+            owner_schema::<ReadEntityDictionary>(failure).unwrap()
+        } else if contract.reference==ImportAuthoredSource::contract().reference {
+            owner_schema::<ImportAuthoredSource>(failure).unwrap()
+        } else if contract.reference==ReadSourceCatalog::contract().reference {
+            owner_schema::<ReadSourceCatalog>(failure).unwrap()
+        } else if contract.reference==CommitSourcePolicy::contract().reference {
+            owner_schema::<CommitSourcePolicy>(failure).unwrap()
+        } else if contract.reference==ReadSourcePolicy::contract().reference {
+            owner_schema::<ReadSourcePolicy>(failure).unwrap()
+        } else if contract.reference==CommitKnowledgeCandidate::contract().reference {
+            owner_schema::<CommitKnowledgeCandidate>(failure).unwrap()
+        } else if contract.reference==ReadKnowledgeCandidate::contract().reference {
+            owner_schema::<ReadKnowledgeCandidate>(failure).unwrap()
+        } else if contract.reference==RecordCandidateExpertDecision::contract().reference {
+            owner_schema::<RecordCandidateExpertDecision>(failure).unwrap()
+        } else if contract.reference==QueryExpertDecisions::contract().reference {
+            owner_schema::<QueryExpertDecisions>(failure).unwrap()
+        } else if contract.reference==AssessKnowledgeAdmissibility::contract().reference {
+            owner_schema::<AssessKnowledgeAdmissibility>(failure).unwrap()
+        } else if contract.reference==CommitVerifiedKnowledge::contract().reference {
+            owner_schema::<CommitVerifiedKnowledge>(failure).unwrap()
+        } else if contract.reference==ReadVerifiedKnowledge::contract().reference {
+            owner_schema::<ReadVerifiedKnowledge>(failure).unwrap()
+        } else if contract.reference==SearchVerifiedKnowledge::contract().reference {
+            owner_schema::<SearchVerifiedKnowledge>(failure).unwrap()
+        } else if contract.reference==CommitResearchQuestion::contract().reference {
+            owner_schema::<CommitResearchQuestion>(failure).unwrap()
+        } else if contract.reference==QueryResearchQuestions::contract().reference {
+            owner_schema::<QueryResearchQuestions>(failure).unwrap()
+        } else if contract.reference==RecordSourceFragmentDecision::contract().reference {
+            owner_schema::<RecordSourceFragmentDecision>(failure).unwrap()
+        } else {
+            assert_eq!(contract.reference,ReadSourceFragmentDecision::contract().reference);
+            owner_schema::<ReadSourceFragmentDecision>(failure).unwrap()
+        };
         assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
         assert_eq!(route.build_id,build);
@@ -121,6 +175,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261203_0007_editorial_generation_native_read.sql"),
         include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql"),
         include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql"),
+        include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
+        include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
@@ -439,6 +495,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
         include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
         include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
+        include_str!("../../../../../db/migrations/20261208_0003_authored_entity_dictionary.sql"),
+        include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
+        include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql"),
+        include_str!("../../../../../db/migrations/20261208_0006_knowledge_candidate_revisions.sql"),
+        include_str!("../../../../../db/migrations/20261208_0007_candidate_expert_decisions.sql"),
+        include_str!("../../../../../db/migrations/20261208_0008_knowledge_admissibility.sql"),
+        include_str!("../../../../../db/migrations/20261208_0009_verified_knowledge.sql"),
+        include_str!("../../../../../db/migrations/20261208_0010_verified_knowledge_read.sql"),
+        include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql"),
+        include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql"),
+        include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -446,13 +513,78 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
+    // Prove the two grouped logins retain exact, mutually exclusive
+    // function capabilities. Neither gets direct table access.
+    for (signature,write) in [
+        ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
+        ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)",true),
+        ("pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
+        ("pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
+        ("pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)",false),
+    ] {
+        for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
+            let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
+                .bind(signature).fetch_one(pool).await.unwrap();
+            assert_eq!(actual,expected,"capability separation: {signature}");
+        }
+    }
+    for table in ["kb.knowledge_entity_dictionary_revisions_v1","kb.authored_source_snapshots_v1",
+        "kb.source_policy_revisions_v1","kb.knowledge_candidate_revisions_v1",
+        "kb.candidate_expert_decisions_v1","kb.verified_knowledge_revisions_v1",
+        "kb.research_question_revisions_v1","kb.source_fragment_decision_revisions_v1"] {
+        // Resolve the relation through the fixture administrator. A missing
+        // schema USAGE is intentionally not granted to the owner logins.
+        let oid:sqlx::postgres::types::Oid=sqlx::query_scalar("SELECT $1::regclass::oid")
+            .bind(table).fetch_one(&pg.pool).await.unwrap();
+        for pool in [&schema_writer_pg,&schema_reader_pg] {
+            let access:bool=sqlx::query_scalar(
+                "SELECT has_any_column_privilege(current_user,$1,'SELECT,INSERT,UPDATE')
+                   OR has_table_privilege(current_user,$1,'DELETE,TRUNCATE')")
+                .bind(oid).fetch_one(pool).await.unwrap();
+            assert!(!access,"direct table access: {table}");
+        }
+    }
+    eprintln!("CI_KNOWLEDGE_GROUPED_CAPABILITIES=PASS two_logins exact_functions no_direct_tables");
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read'],524288,5,600)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read'],524288,5,600)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -622,7 +754,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
             .open(path).unwrap().write_all(url.as_bytes()).unwrap();
     }
-    let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
+    let (effect_pool,effect_url)=pg_v3_unprivileged_effect_identity_for_tenant(&pg,tenant).await;
+    let effect_role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&effect_pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb) TO {effect_role};"
+    ))).execute(&pg.pool).await.unwrap();
+    for pool in [&schema_writer_pg,&schema_reader_pg,&schema_foreign_pg,&policy_start_pg] {
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
+            .bind("pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)")
+            .fetch_one(pool).await.unwrap());
+    }
     let temporal=TemporalHarness::start().await.unwrap();
     let mut parent_process=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
@@ -636,8 +777,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE",&files.dsn)
         .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
-        .env("PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
-        .env("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
+        .env("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
+        .env("PG_KNOWLEDGE_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -1160,8 +1301,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             fs::write(&files.history,bytes).unwrap();
             let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
                 .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
-                .env_remove("PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE")
-                .env_remove("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE")
+                .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
                 .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
                 .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
                 .output().unwrap();
@@ -1470,10 +1611,1134 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
                 .bind(Uuid::parse_str(&read_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
+            // Full-size authored material traverses the actual signed
+            // native HTTP path, Temporal and PostgreSQL without a split.
+            {
+                use truth_domain::authored_source::{
+                    AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReceiptV1,
+                    DeclaredMaterialPermissionV1,
+                };
+                let material=AuthoredSourceImportV1 {
+                    scope:schema_scope.clone(),origin:AuthoredSourceOriginV1::SuppliedDocument,
+                    origin_reference:"native-large-document".into(),
+                    permission:DeclaredMaterialPermissionV1::InternalResearch,
+                    observed_at_utc_seconds:123,text:"Ж".repeat(128*1024),
+                };
+                assert_eq!(material.text.len(),256*1024);
+                material.validate(tenant).unwrap();
+                let request=json!({"operation":ImportAuthoredSource::contract().reference,
+                    "input":&material});
+                let import_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,
+                    &import_id,request).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&import_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let result:AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.source,material.summary());
+                let stored:String=sqlx::query_scalar(
+                    "SELECT material->>'text' FROM kb.authored_source_snapshots_v1
+                        WHERE context_key=$1 AND source_key=$2 AND snapshot_key=$3")
+                    .bind(topic.context_key()).bind(material.source_key()).bind(material.snapshot_key())
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(stored,material.text);
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                    &import_id,json!({})).await;
+                assert_eq!(observed["status"],"observed");
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                eprintln!("CI_NATIVE_LARGE_AUTHORED_SOURCE=PASS 262144_utf8_bytes signed_http temporal postgresql exact_history");
+            }
             eprintln!("CI_NATIVE_INSTALLED_POLICY_HTTP=PASS cli_history shared_signed_start duplicate_no_grant");
         }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
         eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");
+    }
+    // Real native independent dictionary Starts under the installed policy.
+    {
+        use operation_protocol::compile_unadmitted_inline_step_v1;
+        use truth_domain::knowledge_model::EntityRefV1;
+        let entity=|key:&str,label:&str| AuthoredEntityV1 {
+            identity:EntityRefV1 {entity_key:key.into(),entity_type:"table".into()},
+            label:label.into(),aliases:vec!["Classic".into()],
+        };
+        let dictionary=EntityDictionaryV1 {
+            scope:schema_scope.clone(),schema_key:"warranty".into(),schema_revision:4,revision:1,
+            entities:vec![entity("a","Table A"),entity("b","Table B")],relations:Vec::new(),
+        };
+        let write=EntityDictionaryCommitRequestV1 {expected_revision:0,dictionary:dictionary.clone()};
+        let mut next=write.clone();
+        next.expected_revision=1;next.dictionary.revision=2;
+        next.dictionary.entities[0].label="Updated table".into();
+        let mut invalid=next.clone();
+        invalid.dictionary.entities.pop();
+        let query=|version| EntityDictionaryReadRequestV1 {
+            scope:schema_scope.clone(),schema_key:"warranty".into(),version,
+            lookup:Some(EntityLookupV1::Name {value:" CLASSIC ".into()}),
+        };
+        for (case,contract,bytes) in [
+            ("missing",ReadEntityDictionary::contract(),serde_json::to_vec(&query(KnowledgeSchemaVersionV1::Current)).unwrap()),
+            ("commit",CommitEntityDictionary::contract(),serde_json::to_vec(&write).unwrap()),
+            ("invalid",CommitEntityDictionary::contract(),serde_json::to_vec(&invalid).unwrap()),
+            ("next",CommitEntityDictionary::contract(),serde_json::to_vec(&next).unwrap()),
+            ("exact",ReadEntityDictionary::contract(),serde_json::to_vec(&query(KnowledgeSchemaVersionV1::Exact {revision:1})).unwrap()),
+            ("current",ReadEntityDictionary::contract(),serde_json::to_vec(&query(KnowledgeSchemaVersionV1::Current)).unwrap()),
+        ] {
+            let run_id=Uuid::new_v4();
+            eprintln!("CI_ENTITY_DICTIONARY_CASE={case} run={run_id}");
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let output=&receipt.artifacts[&"result".into()].payload;
+            if contract.reference==CommitEntityDictionary::contract().reference {
+                let result:EntityDictionaryCommitResultV1=serde_json::from_slice(output).unwrap();
+                if case=="invalid" {
+                    assert!(matches!(result,EntityDictionaryCommitResultV1::Rejected {findings}
+                        if findings.iter().any(|f| f.code==truth_domain::knowledge_entities::EntityDictionaryIssueV1::EntityIdentityChanged)));
+                } else {
+                    assert!(matches!(result,EntityDictionaryCommitResultV1::Committed {receipt}
+                        if receipt.revision==(if case=="commit" {1} else {2})));
+                }
+            } else {
+                let result:EntityDictionaryReadResultV1=serde_json::from_slice(output).unwrap();
+                if case=="missing" { assert_eq!(result,EntityDictionaryReadResultV1::NotFound); }
+                else {
+                    let EntityDictionaryReadResultV1::Found {dictionary:stored,lookup:Some(lookup)}=result else { panic!("missing dictionary"); };
+                    assert_eq!(stored,if case=="exact" {dictionary.clone()} else {next.dictionary.clone()});
+                    assert_eq!(lookup.status,EntityLookupStatusV1::Ambiguous);
+                    assert_eq!(lookup.matches.len(),2);
+                }
+            }
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        }
+        let count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.knowledge_entity_dictionary_revisions_v1 WHERE context_key=$1),
+                    (SELECT count(*) FROM pipeline.knowledge_entity_dictionary_receipts_v1 WHERE context_key=$1)")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,(2,2));
+        eprintln!("CI_AUTHORED_ENTITY_DICTIONARY=PASS independent_commit_read ambiguous_alias revision_fence no_approval_no_grant");
+    }
+    // Authored-source independent starts: duplicate import retains one immutable
+    // snapshot, distinct missing section/snapshot, conflict cannot replace bytes.
+    {
+        use operation_protocol::compile_unadmitted_inline_step_v1;
+        use truth_domain::authored_source::{
+            AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReceiptV1,
+            DeclaredMaterialPermissionV1,
+        };
+        use truth_domain::source_catalog::{SourceCatalogReadV1,SourceCatalogReadResultV1,
+            SourceCatalogSelectionV1,SourceSnapshotRefV1,SourceProvenanceV1,SourceCatalogFilterV1,SourceCatalogOriginV1};
+        let material=AuthoredSourceImportV1 {
+            scope:schema_scope.clone(),origin:AuthoredSourceOriginV1::CustomerQuestion,
+            origin_reference:"interview 1".into(),
+            permission:DeclaredMaterialPermissionV1::InternalResearch,
+            observed_at_utc_seconds:123,text:"  Exact question\r\nСколько стоит стол?  ".into(),
+        };
+        let cursor=SourceSnapshotRefV1 {source_key:format!("authored:{}",material.source_key()),snapshot_ref:material.snapshot_key()};
+        let read=|section_order:usize| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ExactSection {
+                reference:cursor.fragment(section_order.to_string()),
+            },
+        };
+        let list=|after| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {
+                source_key:Some(cursor.source_key.clone()),filter:None,after,limit:1,
+            },
+        };
+        let search=|origin,query:&str,from,to| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {
+                source_key:None,after:None,limit:1,filter:Some(SourceCatalogFilterV1 {
+                    query:Some(query.into()),origin:Some(origin),
+                    observed_from_utc_seconds:from,observed_to_utc_seconds:to,
+                }),
+            },
+        };
+        let mut second=material.clone();second.text="Second question".into();
+        let mut reobserved=material.clone();reobserved.observed_at_utc_seconds=124;
+        let (first_page,second_page)=if material.snapshot_key()<second.snapshot_key() {
+            (&material,&second)
+        } else {(&second,&material)};
+        let page_cursor=SourceSnapshotRefV1 {source_key:cursor.source_key.clone(),snapshot_ref:first_page.snapshot_key()};
+        let history=|after| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListObservations {
+                source_key:cursor.source_key.clone(),after,limit:2,
+            },
+        };
+        let history_cursor=truth_domain::source_catalog::SourceObservationCursorV1 {
+            observed_at_utc_seconds:123,snapshot_ref:second_page.snapshot_key(),
+        };
+        for (case,contract,bytes) in [
+            ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
+            ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("reobserved",ImportAuthoredSource::contract(),serde_json::to_vec(&reobserved).unwrap()),
+            ("second",ImportAuthoredSource::contract(),serde_json::to_vec(&second).unwrap()),
+            ("history1",ReadSourceCatalog::contract(),serde_json::to_vec(&history(None)).unwrap()),
+            ("history2",ReadSourceCatalog::contract(),serde_json::to_vec(&history(Some(history_cursor.clone()))).unwrap()),
+            ("page1",ReadSourceCatalog::contract(),serde_json::to_vec(&list(None)).unwrap()),
+            ("page2",ReadSourceCatalog::contract(),serde_json::to_vec(&list(Some(page_cursor.clone()))).unwrap()),
+            ("search",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"EXACT QUESTION",Some(123),Some(123))).unwrap()),
+            ("search_origin_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::Captured,"Exact question",None,None)).unwrap()),
+            ("search_date_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"Exact question",Some(124),None)).unwrap()),
+            ("exact",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
+            ("missing_section",ReadSourceCatalog::contract(),serde_json::to_vec(&read(9)).unwrap()),
+        ] {
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap();
+            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+            let output=&receipt.artifacts[&"result".into()].payload;
+            if contract.reference==ImportAuthoredSource::contract().reference {
+                let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
+                let expected=match case {"second"=>&second,"reobserved"=>&reobserved,_=>&material};
+                assert_eq!(result.source,expected.summary());
+            } else {
+                let result:SourceCatalogReadResultV1=serde_json::from_slice(output).unwrap();
+                let check_summary=|source:&truth_domain::source_catalog::SourceSnapshotSummaryV1,
+                                   expected:&AuthoredSourceImportV1| {
+                    let summary=expected.summary();
+                    assert_eq!(source.reference.source_key,format!("authored:{}",summary.source_key));
+                    assert_eq!(source.reference.snapshot_ref,summary.snapshot_key);
+                    assert_eq!(source.content_hash,summary.content_hash);
+                    assert_eq!(source.observed_at_utc_seconds,summary.observed_at_utc_seconds);
+                    let original=expected.snapshot_key()==material.snapshot_key();
+                    assert_eq!(source.latest_observed_at_utc_seconds,if original {124} else {123});
+                    assert_eq!(source.observation_count,if original {2} else {1});
+                    assert!(source.recorded_at_utc_seconds>0);
+                    assert_eq!(source.published_at_utc_seconds,None);
+                    assert!(source.assessment.policy.is_none());
+                    assert!(source.assessment.assessed_at_utc_seconds>0);
+                    assert_eq!(source.assessment.freshness,truth_domain::source_catalog::SourceFreshnessV1::PolicyUnknown);
+                    assert_eq!(source.first_section,expected.section(0).map(|s|s.source));
+                    assert_eq!(source.provenance,SourceProvenanceV1::Authored {
+                        origin:summary.origin,origin_reference:summary.origin_reference,permission:summary.permission});
+                };
+                match (case,result) {
+                    ("missing",SourceCatalogReadResultV1::SnapshotNotFound)=>{},
+                    ("history1",SourceCatalogReadResultV1::Observations {observations,next_after})=>{
+                        assert_eq!(observations.len(),2);
+                        assert_eq!(observations[0].reference.snapshot_ref,first_page.snapshot_key());
+                        assert_eq!(observations[1].reference.snapshot_ref,second_page.snapshot_key());
+                        assert!(observations.iter().all(|o|o.observed_at_utc_seconds==123 && o.recorded_at_utc_seconds>0));
+                        assert_eq!(next_after,Some(history_cursor.clone()));
+                    }
+                    ("history2",SourceCatalogReadResultV1::Observations {observations,next_after})=>{
+                        assert_eq!(observations.len(),1);
+                        assert_eq!(observations[0].reference,cursor);
+                        assert_eq!(observations[0].observed_at_utc_seconds,124);
+                        assert!(next_after.is_none());
+                    }
+                    ("page1",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
+                        assert_eq!(sources.len(),1);check_summary(&sources[0],first_page);
+                        assert_eq!(next_after,Some(page_cursor.clone()));
+                    }
+                    ("page2",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
+                        assert_eq!(sources.len(),1);check_summary(&sources[0],second_page);assert!(next_after.is_none());
+                    }
+                    ("search",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
+                        assert_eq!(sources.len(),1);check_summary(&sources[0],&material);assert!(next_after.is_none());
+                    }
+                    ("search_origin_miss"|"search_date_miss",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
+                        assert!(sources.is_empty());assert!(next_after.is_none());
+                    }
+                    ("exact",SourceCatalogReadResultV1::Found {source,section,section_content_hash,next_section})=>{
+                        check_summary(&source,&material);assert_eq!(section,material.section(0).unwrap());
+                        assert_eq!(section_content_hash,blake3::hash(section.text.as_bytes()).to_hex().to_string());
+                        assert_eq!(next_section,material.section(1).map(|s|s.source));
+                    }
+                    ("missing_section",SourceCatalogReadResultV1::SectionNotFound {source})=>check_summary(&source,&material),
+                    _=>panic!("unknown read case"),
+                }
+            }
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        }
+        let count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
+                    (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE context_key=$1)")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        // The signed HTTP fixture also imported one distinct full-size source.
+        let large_count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1
+                        WHERE context_key=$1 AND material->>'origin_reference'='native-large-document'),
+                    (SELECT count(*) FROM pipeline.authored_source_receipts_v1 r
+                        JOIN kb.authored_source_snapshots_v1 a USING(context_key,source_key,snapshot_key)
+                        WHERE r.context_key=$1 AND a.material->>'origin_reference'='native-large-document')")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(large_count,(1,1));
+        assert_eq!(count,(3,5));
+        let compact:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+            "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,NULL,NULL,NULL,16)")
+            .bind(topic.context_key()).bind(tenant).bind(&cursor.source_key)
+            .fetch_one(&pg.pool).await.unwrap();
+        let rows=compact.0.as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        for row in rows {
+            assert!(row.get("material").is_none());
+            assert!(row["summary"].get("text").is_none());
+            let summary:truth_domain::authored_source::AuthoredSourceSummaryV1=serde_json::from_value(row["summary"].clone()).unwrap();
+            assert!(summary==material.summary() || summary==second.summary());
+        }
+        eprintln!("CI_AUTHORED_SOURCE=PASS import automatic_identity repeated_observation changed_snapshot exact_section keyset_pages missing no_approval_no_grant");
+
+        // A real multi-node installed-policy DAG, not three unrelated Starts.
+        // Authored input is known before execution; ordering does not falsely
+        // label the read requests as Produced output of the import.
+        use operation_protocol::{compile_unadmitted_inline_recipe, InlinePureRecipe,
+            InlinePureRecipeStep, InlinePureSource, OwnerResultV1};
+        let mut composed=material.clone();
+        composed.origin_reference="composition interview".into();
+        let reference=SourceSnapshotRefV1 {
+            source_key:format!("authored:{}",composed.source_key()),
+            snapshot_ref:composed.snapshot_key(),
+        };
+        let exact=SourceCatalogReadV1 {
+            scope:composed.scope.clone(),selection:SourceCatalogSelectionV1::ExactSection {
+                reference:reference.fragment("0".into()),
+            },
+        };
+        let observations=SourceCatalogReadV1 {
+            scope:composed.scope.clone(),selection:SourceCatalogSelectionV1::ListObservations {
+                source_key:reference.source_key.clone(),after:None,limit:2,
+            },
+        };
+        let steps=[
+            ("save",ImportAuthoredSource::contract(),serde_json::to_vec(&composed).unwrap(),BTreeSet::new()),
+            ("section",ReadSourceCatalog::contract(),serde_json::to_vec(&exact).unwrap(),BTreeSet::from(["save".into()])),
+            ("history",ReadSourceCatalog::contract(),serde_json::to_vec(&observations).unwrap(),BTreeSet::from(["save".into()])),
+        ].into_iter().map(|(id,contract,payload,after)| InlinePureRecipeStep {
+            id:id.into(),operation:contract.reference,
+            inputs:BTreeMap::from([(contract.inputs.keys().next().unwrap().clone(),InlinePureSource::Literal {payload})]),
+            after,
+        }).collect();
+        let run_id=Uuid::new_v4();
+        let (run,_)=compile_unadmitted_inline_recipe(&routes,tenant,&run_id.to_string(),&InlinePureRecipe {steps}).unwrap();
+        let start=serde_json::to_vec(&run).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                operation_dag_parent_workflow_id_v2(&run_id.to_string())).build()).await.unwrap();
+        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.plan_hash,run.plan.hash);
+        assert_eq!(receipt.owner_results.len(),3);
+        assert_eq!(receipt.order[0].as_str(),"save");
+        for (instance,result) in &receipt.owner_results {
+            let child=client.get_workflow_handle::<UntypedWorkflow>(
+                operation_protocol::owner_child_workflow_id_v2(&result.dispatch_execution_key));
+            let completed=timeout(Duration::from_secs(90),child.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let actual:OwnerResultV1=completed.to_value(&PayloadConverter::serde_json());
+            assert_eq!(operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+                operation_protocol::canonical_owner_result_hash(result).unwrap());
+            let payload=&result.outputs.values().next().unwrap().payload;
+            match instance.as_str() {
+                "save"=>{
+                    let saved:AuthoredSourceReceiptV1=serde_json::from_slice(payload).unwrap();
+                    assert_eq!(saved.source,composed.summary());
+                }
+                "section"=>{
+                    let read:SourceCatalogReadResultV1=serde_json::from_slice(payload).unwrap();
+                    assert!(matches!(read,SourceCatalogReadResultV1::Found {section,..}
+                        if section==composed.section(0).unwrap()));
+                }
+                "history"=>{
+                    let read:SourceCatalogReadResultV1=serde_json::from_slice(payload).unwrap();
+                    assert!(matches!(read,SourceCatalogReadResultV1::Observations {observations,next_after}
+                        if observations.len()==1 && observations[0].reference==reference && next_after.is_none()));
+                }
+                _=>panic!("unexpected composed node"),
+            }
+        }
+        let counts:(i64,i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(1,0,0));
+        eprintln!("CI_KNOWLEDGE_COMPOSITION=PASS one_parent three_native_children external_ordering independent_readback no_approval_no_grant");
+    }
+    // Versioned source policy does not mutate prior decisions or source content.
+    {
+        use operation_protocol::compile_unadmitted_inline_step_v1;
+        use truth_domain::operations::{FactAuthorityClassV1,FactSourcePolicyV1};
+        use truth_domain::source_policy::{
+            PolicySourceV1,SourcePolicyCommitV1,SourcePolicyReadV1,SourcePolicyReadResultV1,
+            SourcePolicyReceiptV1,SourcePolicyStatusV1,SourcePolicyV1,
+        };
+        let source=PolicySourceV1::Authored {key:truth_domain::authored_source::AuthoredSourceOriginV1::CustomerQuestion.source_key("interview 1")};
+        let first=SourcePolicyCommitV1 {
+            expected_revision:0,policy:SourcePolicyV1 {
+                scope:schema_scope.clone(),source:source.clone(),revision:1,
+                status:SourcePolicyStatusV1::Enabled,
+                authority:FactSourcePolicyV1 {
+                    authority_class:FactAuthorityClassV1::Unknown,trust_level:0,
+                    independence_group_key:Some("interview".into()),
+                },
+                freshness_ttl_days:30,reason:"Customer input, not certification".into(),
+            },
+        };
+        let mut withdrawn=first.clone();withdrawn.expected_revision=1;
+        withdrawn.policy.revision=2;withdrawn.policy.status=SourcePolicyStatusV1::Withdrawn;
+        withdrawn.policy.reason="Source no longer used".into();
+        let mut missing=first.clone();missing.policy.source=PolicySourceV1::Authored {key:"absent".into()};
+        let read=|version| SourcePolicyReadV1 {
+            scope:schema_scope.clone(),source:source.clone(),version,
+        };
+        let catalog=truth_domain::source_catalog::SourceCatalogReadV1 {
+            scope:schema_scope.clone(),selection:truth_domain::source_catalog::SourceCatalogSelectionV1::ListSnapshots {
+                source_key:Some(format!("authored:{}",truth_domain::authored_source::AuthoredSourceOriginV1::CustomerQuestion.source_key("interview 1"))),
+                filter:None,after:None,limit:2,
+            },
+        };
+        let mut recorded_first=None;
+        let mut recorded_second=None;
+        for (case,contract,bytes) in [
+            ("missing",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Current)).unwrap()),
+            ("absent_source",CommitSourcePolicy::contract(),serde_json::to_vec(&missing).unwrap()),
+            ("commit",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
+            ("catalog_enabled",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
+            ("withdraw",CommitSourcePolicy::contract(),serde_json::to_vec(&withdrawn).unwrap()),
+            ("catalog_withdrawn",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
+            ("conflict",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
+            ("old",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Exact {revision:1})).unwrap()),
+            ("current",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Current)).unwrap()),
+        ] {
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap();
+            if case=="absent_source" || case=="conflict" {
+                assert!(completed.is_err());
+                continue;
+            }
+            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+            let output=&receipt.artifacts[&"result".into()].payload;
+            if contract.reference==CommitSourcePolicy::contract().reference {
+                let result:SourcePolicyReceiptV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(result.recorded.recorded_by,"ci-native-principal");
+                assert!(result.recorded.recorded_at_utc_seconds>0);
+                if case=="commit" {
+                    assert_eq!(result.recorded.policy,first.policy);
+                    recorded_first=Some(result.recorded);
+                } else {
+                    assert_eq!(result.recorded.policy,withdrawn.policy);
+                    recorded_second=Some(result.recorded);
+                }
+            } else if contract.reference==ReadSourceCatalog::contract().reference {
+                use truth_domain::source_catalog::{SourceCatalogReadResultV1,SourceFreshnessV1};
+                let result:SourceCatalogReadResultV1=serde_json::from_slice(output).unwrap();
+                let SourceCatalogReadResultV1::Listed {sources,next_after}=result else {panic!("expected policy catalog")};
+                assert_eq!(sources.len(),2);assert!(next_after.is_none());
+                for source in sources {
+                    let expected=if case=="catalog_enabled" {recorded_first.as_ref()} else {recorded_second.as_ref()};
+                    assert_eq!(source.assessment.policy.as_ref(),expected);
+                    if case=="catalog_enabled" {
+                        assert!(matches!(source.assessment.freshness,SourceFreshnessV1::Stale {..}));
+                    } else {
+                        assert_eq!(source.assessment.freshness,SourceFreshnessV1::Withdrawn);
+                    }
+                }
+            } else {
+                let result:SourcePolicyReadResultV1=serde_json::from_slice(output).unwrap();
+                let expected=match case {
+                    "missing"=>SourcePolicyReadResultV1::NotFound,
+                    "old"=>SourcePolicyReadResultV1::Found {recorded:recorded_first.clone().unwrap()},
+                    "current"=>SourcePolicyReadResultV1::Found {recorded:recorded_second.clone().unwrap()},
+                    _=>panic!("unknown policy read case"),
+                };
+                assert_eq!(result,expected);
+            }
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        }
+        let count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.source_policy_revisions_v1 WHERE context_key=$1),
+                    (SELECT count(*) FROM pipeline.source_policy_receipts_v1 WHERE context_key=$1)")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,(2,2));
+        // A SQL-only storage boundary probe; no fabricated capture is
+        // admitted through the owner. Roll back this fixture before the
+        // next subject scenario. A noncompressible URL exercises the index.
+        {
+            let prefix="https://example.test/";
+            let mut url=prefix.to_owned();
+            while url.len()<4096 {
+                url.push_str(&Uuid::new_v4().simple().to_string());
+            }
+            url.truncate(4096);
+            let mut policy=first.policy.clone();
+            policy.source=PolicySourceV1::Captured {key:url.clone()};
+            policy.validate(tenant).unwrap();
+            let mut tx=pg.pool.begin().await.unwrap();
+            let stored:(String,i32)=sqlx::query_as(
+                "INSERT INTO kb.source_policy_revisions_v1
+                    (context_key,source_kind,source_key,revision,policy_doc,recorded_by)
+                 VALUES($1,'captured',$2,1,$3,'ci-native-principal')
+                 RETURNING source_key,octet_length(source_key_hash)")
+                .bind(topic.context_key()).bind(&url).bind(sqlx::types::Json(&policy))
+                .fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(stored,(url.clone(),32));
+            let result:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+                "SELECT pipeline.source_catalog_with_policies_v1($1,$2)")
+                .bind(topic.context_key()).bind(sqlx::types::Json(serde_json::json!([
+                    {"kind":"captured","source_key":url},
+                    {"kind":"captured","source_key":"https://example.test/other"}
+                ]))).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(result.0[0]["policy"]["policy"],serde_json::to_value(&policy).unwrap());
+            assert!(result.0[1]["policy"].is_null());
+            tx.rollback().await.unwrap();
+            eprintln!("CI_LONG_SOURCE_POLICY_INDEX=PASS exact_4096_bytes compact_index exact_lookup no_fabricated_capture");
+        }
+        eprintln!("CI_SOURCE_POLICY=PASS versioned_actor withdraw historical_read missing_source conflict no_approval_no_grant");
+    }
+    // Generic candidate persistence against the stored schema, dictionary and
+    // authored source. Exact quotation alone must not become verified Truth.
+    {
+        use operation_protocol::compile_unadmitted_inline_step_v1;
+        use truth_domain::authored_source::{
+            AuthoredSourceImportV1,AuthoredSourceOriginV1,DeclaredMaterialPermissionV1,
+        };
+        use truth_domain::knowledge_candidate_store::{
+            CandidateFindingV1,KnowledgeCandidateCommitV1,KnowledgeCandidateCommitResultV1,
+            KnowledgeCandidateReadV1,KnowledgeCandidateReadResultV1,CandidateExpertDecisionV1,
+            ExpertConclusionV1,ExpertEvidenceV1,ExpertEvidenceRelationV1,RecordedCandidateExpertDecisionV1,ExpertDecisionQueryV1,
+            ExpertDecisionCursorV1,ExpertDecisionViewV1,ExpertDecisionPageV1,
+            AdmissibilityFindingV1,KnowledgeAdmissibilityRequestV1,KnowledgeAdmissibilityReportV1,
+            VerifiedKnowledgeCommitV1,VerifiedKnowledgeChangeV1,VerifiedKnowledgeCommitResultV1,
+            VerifiedKnowledgeFindingV1,
+        };
+        use truth_domain::knowledge_model::{
+            ClaimAssessmentStatusV1,ClaimEvidenceV1,ClaimIssueCodeV1,ClaimValidityV1,
+            EntityRefV1,KnowledgeClaimV1,KnowledgeValueV1,
+        };
+        use truth_domain::operations::{FactApplicabilityV1,FactAuthorityClassV1,FactSourcePolicyV1};
+        use truth_domain::source_policy::{PolicySourceV1,SourcePolicyCommitV1,SourcePolicyV1,SourcePolicyStatusV1};
+        let now:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&pg.pool).await.unwrap();
+        let material=AuthoredSourceImportV1 {
+            scope:schema_scope.clone(),
+            origin:AuthoredSourceOriginV1::SuppliedDocument,origin_reference:"Table A specification".into(),
+            permission:DeclaredMaterialPermissionV1::InternalResearch,observed_at_utc_seconds:now as u64,
+            text:"Table A is made of oak.".into(),
+        };
+        let section=material.section(0).unwrap();
+        let candidate=KnowledgeCandidateCommitV1 {
+            expected_revision:0,revision:1,dictionary_revision:2,
+            claim:KnowledgeClaimV1 {
+                claim_key:"table-a-material".into(),scope:schema_scope.clone(),schema_key:"warranty".into(),
+                schema_revision:4,subject:EntityRefV1 {entity_key:"a".into(),entity_type:"table".into()},
+                predicate_key:"material".into(),value:KnowledgeValueV1::Text {value:"oak".into()},
+                applicability:FactApplicabilityV1::Global,validity:ClaimValidityV1::Timeless,
+                evidence:ClaimEvidenceV1 {source:section.source,section_content_hash:material.summary().content_hash,
+                    quote:material.text.clone(),byte_start:0,byte_end:material.text.len()},
+            },
+        };
+        let mut bad_quote=candidate.clone();bad_quote.claim.evidence.quote="forged".into();
+        let mut bad_subject=candidate.clone();bad_subject.claim.subject.entity_key="missing".into();
+        let mut bad_source=candidate.clone();bad_source.claim.evidence.source.snapshot_ref="missing".into();
+        let mut bad_dictionary=candidate.clone();bad_dictionary.dictionary_revision=999;
+        let mut next=candidate.clone();next.expected_revision=1;next.revision=2;
+        next.claim.validity=ClaimValidityV1::Unknown;
+        let candidate_read=|version| serde_json::to_vec(&KnowledgeCandidateReadV1 {
+            scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),version,
+        }).unwrap();
+        let mut supplemental=material.clone();
+        supplemental.origin_reference="Independent material certificate".into();
+        supplemental.text="Oak certificate, batch A.".into();
+        let supplemental_section=supplemental.section(0).unwrap();
+        let citation=ExpertEvidenceV1 {
+            evidence:ClaimEvidenceV1 {source:supplemental_section.source,
+                section_content_hash:supplemental.summary().content_hash,
+                quote:supplemental.text.clone(),byte_start:0,byte_end:supplemental.text.len()},
+            relation:ExpertEvidenceRelationV1::Supports,
+        };
+        let first_decision=CandidateExpertDecisionV1 {
+            scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),candidate_revision:1,
+            expected_decision_revision:0,decision_revision:1,conclusion:ExpertConclusionV1::Confirm,
+            reason:"Exact material supports the candidate; applicability still needs admissibility checks".into(),
+            additional_evidence:vec![citation],
+        };
+        let mut missing_evidence=first_decision.clone();
+        missing_evidence.additional_evidence[0].evidence.source.snapshot_ref="missing".into();
+        let mut forged_evidence=first_decision.clone();
+        forged_evidence.additional_evidence[0].evidence.section_content_hash="0".repeat(64);
+        let mut second_decision=first_decision.clone();
+        second_decision.candidate_revision=2;
+        second_decision.conclusion=ExpertConclusionV1::NeedsResearch;
+        second_decision.reason="Unknown validity requires more research".into();
+        let mut resolved=second_decision.clone();
+        resolved.expected_decision_revision=1;resolved.decision_revision=2;
+        resolved.conclusion=ExpertConclusionV1::Reject;
+        resolved.reason="Validity could not be established; do not promote".into();
+        let expert_query=|view,after,limit| serde_json::to_vec(&ExpertDecisionQueryV1 {
+            scope:schema_scope.clone(),claim_key:Some(candidate.claim.claim_key.clone()),
+            view,after,limit,
+        }).unwrap();
+        let cursor=ExpertDecisionCursorV1 {claim_key:candidate.claim.claim_key.clone(),
+            candidate_revision:1,decision_revision:1};
+        let admission=|candidate_revision,decision_revision| serde_json::to_vec(&KnowledgeAdmissibilityRequestV1 {
+            scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),
+            candidate_revision,decision_revision,
+        }).unwrap();
+        let policy=SourcePolicyCommitV1 {
+            expected_revision:0,policy:SourcePolicyV1 {
+                scope:schema_scope.clone(),source:PolicySourceV1::Authored {key:material.source_key()},
+                revision:1,status:SourcePolicyStatusV1::Enabled,
+                authority:FactSourcePolicyV1 {authority_class:FactAuthorityClassV1::OfficialPublisher,
+                    trust_level:3,independence_group_key:Some("manufacturer".into())},
+                freshness_ttl_days:30,reason:"Dated manufacturer specification".into(),
+            },
+        };
+        let mut withdrawn=policy.clone();withdrawn.expected_revision=1;withdrawn.policy.revision=2;
+        withdrawn.policy.status=SourcePolicyStatusV1::Withdrawn;
+        let verified=VerifiedKnowledgeCommitV1 {
+            scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),
+            expected_revision:0,revision:1,change:VerifiedKnowledgeChangeV1::Confirm {
+                candidate_revision:1,decision_revision:1,source_policy_revision:1,
+            },reason:"Record the supported material".into(),
+        };
+        let mut wrong_policy=verified.clone();
+        wrong_policy.change=VerifiedKnowledgeChangeV1::Confirm {
+            candidate_revision:1,decision_revision:1,source_policy_revision:2,
+        };
+        // A structurally valid but competing judgment must not silently win.
+        let mut rival=candidate.clone();rival.claim.claim_key="table-a-material-rival".into();
+        rival.claim.value=KnowledgeValueV1::Text {value:"pine".into()};
+        let mut rival_decision=first_decision.clone();rival_decision.claim_key=rival.claim.claim_key.clone();
+        let mut rival_commit=verified.clone();rival_commit.claim_key=rival.claim.claim_key.clone();
+        let mut replacement=verified.clone();replacement.expected_revision=1;replacement.revision=2;
+        replacement.reason="Reconfirm the same supported revision".into();
+        let mut revoke=replacement.clone();revoke.expected_revision=2;revoke.revision=3;
+        revoke.change=VerifiedKnowledgeChangeV1::Revoke;
+        revoke.reason="Source withdrawn; no longer assert the material".into();
+        use truth_domain::verified_knowledge_read::{VerifiedKnowledgeReadV1,VerifiedKnowledgeReadResultV1,
+            VerifiedKnowledgeSelectionV1,VerifiedKnowledgeUseV1,VerifiedKnowledgeSearchV1,
+            VerifiedKnowledgeSearchSelectionV1,VerifiedKnowledgeSearchPageV1};
+        let verified_read=|selection| serde_json::to_vec(&VerifiedKnowledgeReadV1 {
+            scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),selection,
+        }).unwrap();
+        let search=VerifiedKnowledgeSearchV1 {
+            scope:schema_scope.clone(),schema_key:Some(candidate.claim.schema_key.clone()),
+            subject:Some(candidate.claim.subject.clone()),predicate_key:Some(candidate.claim.predicate_key.clone()),
+            selection:VerifiedKnowledgeSearchSelectionV1::Current,after_claim_key:None,limit:1,
+        };
+        let mut wrong_subject=search.clone();wrong_subject.subject.as_mut().unwrap().entity_key="missing".into();
+        let mut after=search.clone();after.after_claim_key=Some(candidate.claim.claim_key.clone());
+        let search_bytes=serde_json::to_vec(&search).unwrap();
+        use truth_domain::research_questions::{ResearchQuestionCommitV1,ResearchQuestionCommitResultV1,
+            ResearchQuestionStateV1,ResearchQuestionQueryV1,ResearchQuestionViewV1,ResearchQuestionPageV1,
+            ResearchQuestionCursorV1};
+        let question=ResearchQuestionCommitV1 {
+            scope:schema_scope.clone(),question_key:"material-origin".into(),
+            expected_revision:0,revision:1,question:"Which certificate establishes the material origin?".into(),
+            state:ResearchQuestionStateV1::Open,reason:"No candidate needed to research this question".into(),
+        };
+        let mut duplicate=question.clone();duplicate.question_key="material-origin-copy".into();
+        let mut resolved_question=question.clone();resolved_question.expected_revision=1;resolved_question.revision=2;
+        resolved_question.state=ResearchQuestionStateV1::Resolved;
+        resolved_question.reason="Manufacturer documentation answers the question".into();
+        let mut reopened=resolved_question.clone();reopened.expected_revision=2;reopened.revision=3;
+        reopened.state=ResearchQuestionStateV1::Open;reopened.reason="New evidence requires a second look".into();
+        let question_query=|view,after,limit| serde_json::to_vec(&ResearchQuestionQueryV1 {
+            scope:schema_scope.clone(),question_key:None,view,after,limit,
+        }).unwrap();
+        use truth_domain::source_fragment_decisions::{SourceFragmentDecisionV1,SourceFragmentDecisionResultV1,
+            SourceFragmentDecisionReadV1,SourceFragmentDecisionReadResultV1};
+        let fragment=SourceFragmentDecisionV1 {
+            scope:schema_scope.clone(),decision_key:"specification-fragment".into(),expected_revision:0,revision:1,
+            evidence:candidate.claim.evidence.clone(),conclusion:ExpertConclusionV1::Confirm,
+            reason:"This exact source fragment is useful for material research".into(),
+        };
+        let mut fragment_forged=fragment.clone();fragment_forged.evidence.section_content_hash="0".repeat(64);
+        let mut fragment_missing=fragment.clone();fragment_missing.evidence.source.snapshot_ref="missing".into();
+        let mut fragment_next=fragment.clone();fragment_next.expected_revision=1;fragment_next.revision=2;
+        fragment_next.conclusion=ExpertConclusionV1::NeedsResearch;
+        fragment_next.reason="Check whether the documentation remains applicable".into();
+        let fragment_read=|version| serde_json::to_vec(&SourceFragmentDecisionReadV1 {
+            scope:schema_scope.clone(),decision_key:fragment.decision_key.clone(),version,
+        }).unwrap();
+        for (case,contract,bytes) in [
+            ("fragment_empty",ReadSourceFragmentDecision::contract(),fragment_read(KnowledgeSchemaVersionV1::Current)),
+            ("question_empty",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::CurrentOpen,None,16)),
+            ("question_open",CommitResearchQuestion::contract(),serde_json::to_vec(&question).unwrap()),
+            ("question_duplicate",CommitResearchQuestion::contract(),serde_json::to_vec(&duplicate).unwrap()),
+            ("question_current",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::CurrentOpen,None,16)),
+            ("question_resolve",CommitResearchQuestion::contract(),serde_json::to_vec(&resolved_question).unwrap()),
+            ("question_closed",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::CurrentOpen,None,16)),
+            ("question_reopen",CommitResearchQuestion::contract(),serde_json::to_vec(&reopened).unwrap()),
+            ("question_history",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::History,None,1)),
+            ("question_history_next",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::History,
+                Some(ResearchQuestionCursorV1 {question_key:question.question_key.clone(),revision:1}),16)),
+            ("question_reopened",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::CurrentOpen,None,16)),
+            ("question_stale",CommitResearchQuestion::contract(),serde_json::to_vec(&resolved_question).unwrap()),
+            ("search_empty",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
+            ("verified_missing",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("admission_missing",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
+            ("missing",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
+            ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("supplemental_import",ImportAuthoredSource::contract(),serde_json::to_vec(&supplemental).unwrap()),
+            ("fragment_missing",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment_missing).unwrap()),
+            ("fragment_forged",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment_forged).unwrap()),
+            ("fragment_first",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment).unwrap()),
+            ("fragment_next",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment_next).unwrap()),
+            ("fragment_current",ReadSourceFragmentDecision::contract(),fragment_read(KnowledgeSchemaVersionV1::Current)),
+            ("fragment_exact",ReadSourceFragmentDecision::contract(),fragment_read(KnowledgeSchemaVersionV1::Exact {revision:1})),
+            ("fragment_stale",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment).unwrap()),
+            ("bad_quote",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_quote).unwrap()),
+            ("bad_subject",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_subject).unwrap()),
+            ("bad_source",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_source).unwrap()),
+            ("bad_dictionary",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_dictionary).unwrap()),
+            ("commit",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&candidate).unwrap()),
+            ("admission_no_decision",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
+            ("expert_missing_evidence",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&missing_evidence).unwrap()),
+            ("expert_forged_evidence",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&forged_evidence).unwrap()),
+            ("expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&first_decision).unwrap()),
+            ("admission_no_policy",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
+            ("admission_policy",CommitSourcePolicy::contract(),serde_json::to_vec(&policy).unwrap()),
+            ("verified_wrong_policy",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_policy).unwrap()),
+            ("verified_first",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&verified).unwrap()),
+            ("verified_current",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("search_current",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
+            ("search_wrong_subject",SearchVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_subject).unwrap()),
+            ("search_after",SearchVerifiedKnowledge::contract(),serde_json::to_vec(&after).unwrap()),
+            ("search_as_of",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
+            ("rival_candidate",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&rival).unwrap()),
+            ("rival_expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&rival_decision).unwrap()),
+            ("verified_rival",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&rival_commit).unwrap()),
+            ("admission_eligible",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
+            ("verified_replace",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&replacement).unwrap()),
+            ("verified_exact",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:1})),
+            ("closed_first",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::CurrentUnresolved,None,16)),
+            ("next",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&next).unwrap()),
+            ("admission_stale",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
+            ("stale_expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&first_decision).unwrap()),
+            ("research",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&second_decision).unwrap()),
+            ("unresolved",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::CurrentUnresolved,None,16)),
+            ("history_first",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::History,None,1)),
+            ("history_next",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::History,Some(cursor.clone()),1)),
+            ("resolve",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&resolved).unwrap()),
+            ("closed_second",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::CurrentUnresolved,None,16)),
+            ("history_all",QueryExpertDecisions::contract(),expert_query(ExpertDecisionViewV1::History,None,16)),
+            ("admission_withdraw",CommitSourcePolicy::contract(),serde_json::to_vec(&withdrawn).unwrap()),
+            ("admission_held",AssessKnowledgeAdmissibility::contract(),admission(2,2)),
+            ("verified_held_current",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("search_held",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
+            ("verified_revoke",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&revoke).unwrap()),
+            ("verified_revoked",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
+            ("search_revoked",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
+            ("verified_old_after_revoke",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:2})),
+            ("verified_before_history",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:1})),
+            ("verified_as_of",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:1})),
+            ("conflict",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&candidate).unwrap()),
+            ("exact",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:1})),
+            ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
+            ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
+        ] {
+            let bytes=if case=="verified_as_of" {
+                let timestamp:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&pg.pool).await.unwrap();
+                verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:timestamp as u64})
+            } else if case=="search_as_of" {
+                let timestamp:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&pg.pool).await.unwrap();
+                let mut historical=search.clone();
+                historical.selection=VerifiedKnowledgeSearchSelectionV1::AsOf {utc_seconds:timestamp as u64};
+                serde_json::to_vec(&historical).unwrap()
+            } else {bytes};
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap();
+            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" {
+                assert!(completed.is_err());
+                continue;
+            }
+            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+            if contract.reference==RecordSourceFragmentDecision::contract().reference {
+                let result:SourceFragmentDecisionResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                match case {
+                    "fragment_missing"=>assert_eq!(result,SourceFragmentDecisionResultV1::SectionNotFound),
+                    "fragment_forged"=>assert_eq!(result,SourceFragmentDecisionResultV1::EvidenceMismatch),
+                    "fragment_first"|"fragment_next"=>{
+                        let SourceFragmentDecisionResultV1::Recorded {record}=result else {panic!("fragment not recorded")};
+                        assert_eq!(record.decision,if case=="fragment_first" {fragment.clone()} else {fragment_next.clone()});
+                        assert_eq!(record.recorded_by,"ci-native-principal");
+                    }
+                    _=>panic!("unknown fragment write"),
+                }
+            } else if contract.reference==ReadSourceFragmentDecision::contract().reference {
+                let result:SourceFragmentDecisionReadResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                if case=="fragment_empty" {
+                    assert_eq!(result,SourceFragmentDecisionReadResultV1::NotFound);
+                } else {
+                    let SourceFragmentDecisionReadResultV1::Found {record}=result else {panic!("fragment missing")};
+                    assert_eq!(record.decision,if case=="fragment_exact" {fragment.clone()} else {fragment_next.clone()});
+                }
+            } else if contract.reference==CommitResearchQuestion::contract().reference {
+                let result:ResearchQuestionCommitResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                if case=="question_duplicate" {
+                    assert!(matches!(result,ResearchQuestionCommitResultV1::Duplicate {existing} if existing.commit==question));
+                } else {
+                    let ResearchQuestionCommitResultV1::Recorded {record}=result else {panic!("question not recorded")};
+                    let expected=match case {
+                        "question_open"=>&question,"question_resolve"=>&resolved_question,
+                        "question_reopen"=>&reopened,_=>panic!("unknown question write"),
+                    };
+                    assert_eq!(&record.commit,expected);assert_eq!(record.recorded_by,"ci-native-principal");
+                }
+            } else if contract.reference==QueryResearchQuestions::contract().reference {
+                let page:ResearchQuestionPageV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                let actual=page.records.iter().map(|r|r.commit.clone()).collect::<Vec<_>>();
+                let expected=match case {
+                    "question_empty"|"question_closed"=>vec![],
+                    "question_current"|"question_history"=>vec![question.clone()],
+                    "question_history_next"=>vec![resolved_question.clone(),reopened.clone()],
+                    "question_reopened"=>vec![reopened.clone()],_=>panic!("unknown question query"),
+                };
+                assert_eq!(actual,expected);
+                assert_eq!(page.next_after,if case=="question_history" {
+                    Some(ResearchQuestionCursorV1 {question_key:question.question_key.clone(),revision:1})
+                } else {None});
+            } else if contract.reference==SearchVerifiedKnowledge::contract().reference {
+                let page:VerifiedKnowledgeSearchPageV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert!(page.next_after_claim_key.is_none());
+                match case {
+                    "search_empty"|"search_wrong_subject"|"search_after"|"search_revoked"=>assert!(page.hits.is_empty()),
+                    "search_current"|"search_held"|"search_as_of"=>{
+                        assert_eq!(page.hits.len(),1);
+                        let hit=&page.hits[0];
+                        assert_eq!(hit.claim_key,candidate.claim.claim_key);
+                        assert_eq!(hit.value,candidate.claim.value);
+                        assert_eq!(hit.subject,candidate.claim.subject);
+                        assert_eq!(hit.predicate_key,candidate.claim.predicate_key);
+                        let (revision,status)=match case {
+                            "search_current"=>(1,VerifiedKnowledgeUseV1::CurrentEligible),
+                            "search_held"=>(2,VerifiedKnowledgeUseV1::CurrentHeld),
+                            _=>(1,VerifiedKnowledgeUseV1::Historical),
+                        };
+                        assert_eq!((hit.verified_revision,hit.use_state),(revision,status));
+                    }
+                    _=>panic!("unexpected verified search"),
+                }
+            } else if contract.reference==ReadVerifiedKnowledge::contract().reference {
+                let result:VerifiedKnowledgeReadResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                if case=="verified_missing" || case=="verified_before_history" {
+                    assert_eq!(result,VerifiedKnowledgeReadResultV1::NotFound);
+                } else {
+                    let VerifiedKnowledgeReadResultV1::Found {record}=result else {panic!("verified read missing")};
+                    let (revision,latest,status)=match case {
+                        "verified_current"=>(1,1,VerifiedKnowledgeUseV1::CurrentEligible),
+                        "verified_exact"=>(1,2,VerifiedKnowledgeUseV1::Historical),
+                        "verified_held_current"=>(2,2,VerifiedKnowledgeUseV1::CurrentHeld),
+                        "verified_revoked"|"verified_as_of"=>(3,3,VerifiedKnowledgeUseV1::Revoked),
+                        "verified_old_after_revoke"=>(2,3,VerifiedKnowledgeUseV1::Historical),
+                        _=>panic!("unexpected verified read"),
+                    };
+                    assert_eq!((record.receipt.commit.revision,record.latest_revision,record.use_state),(revision,latest,status));
+                    assert_eq!(record.superseded_by_revision,(revision<latest).then_some(revision+1));
+                    if status==VerifiedKnowledgeUseV1::Revoked {
+                        assert!(record.evidence.is_none());
+                    } else {
+                        let evidence=record.evidence.unwrap();
+                        assert_eq!(evidence.candidate,candidate);
+                        assert_eq!(evidence.decision.decision,first_decision);
+                        assert_eq!(evidence.source_policy.policy,policy.policy);
+                        assert_eq!(evidence.observed_at_utc_seconds,now as u64);
+                    }
+                    match status {
+                        VerifiedKnowledgeUseV1::CurrentEligible=>assert!(record.current_assessment.unwrap().usable()),
+                        VerifiedKnowledgeUseV1::CurrentHeld=>{
+                            let assessment=record.current_assessment.unwrap();
+                            assert!(assessment.source_policy_changed);
+                            assert!(assessment.report.findings.contains(&AdmissibilityFindingV1::SourceWithdrawn));
+                        }
+                        _=>assert!(record.current_assessment.is_none()),
+                    }
+                }
+            } else if contract.reference==CommitVerifiedKnowledge::contract().reference {
+                let result:VerifiedKnowledgeCommitResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                if case=="verified_wrong_policy" {
+                    assert!(matches!(result,VerifiedKnowledgeCommitResultV1::Held {report,findings}
+                        if report.basis_eligible() && findings.contains(&VerifiedKnowledgeFindingV1::SourcePolicyChanged)));
+                } else if case=="verified_rival" {
+                    assert!(matches!(result,VerifiedKnowledgeCommitResultV1::Held {report,findings}
+                        if report.basis_eligible() && findings.iter().any(|finding|
+                            matches!(finding,VerifiedKnowledgeFindingV1::CompetingKnowledge {claim_key,comparison,..}
+                                if claim_key==&candidate.claim.claim_key
+                                    && *comparison==truth_domain::knowledge_model::ClaimComparisonV1::SingleValueConflict))));
+                } else {
+                    let VerifiedKnowledgeCommitResultV1::Committed {receipt}=result else {panic!("verified commit held")};
+                    let expected=match case {
+                        "verified_first"=>&verified,"verified_replace"=>&replacement,"verified_revoke"=>&revoke,
+                        _=>panic!("unknown verified case"),
+                    };
+                    assert_eq!(&receipt.commit,expected);
+                    assert_eq!(receipt.recorded_by,"ci-native-principal");
+                    assert_eq!(receipt.basis.is_some(),case!="verified_revoke");
+                }
+            } else if contract.reference==AssessKnowledgeAdmissibility::contract().reference {
+                let result:KnowledgeAdmissibilityReportV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                use AdmissibilityFindingV1 as F;
+                match case {
+                    "admission_missing"=>assert_eq!(result.findings,vec![F::CandidateNotFound]),
+                    "admission_no_decision"=>assert!(result.findings.contains(&F::DecisionNotFound)),
+                    "admission_no_policy"=>assert!(result.findings.contains(&F::SourcePolicyNotFound)),
+                    "admission_eligible"=>assert!(result.basis_eligible(),"{:?}",result.findings),
+                    "admission_stale"=>assert!(result.findings.contains(&F::CandidateChanged)),
+                    "admission_held"=>assert!(result.findings.contains(&F::SourceWithdrawn)
+                        && result.findings.contains(&F::ExpertDidNotConfirm)
+                        && result.findings.contains(&F::CandidateNeedsReview)),
+                    _=>panic!("unexpected admissibility case"),
+                }
+            } else if contract.reference==CommitSourcePolicy::contract().reference {
+                let result:truth_domain::source_policy::SourcePolicyReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.recorded.policy,if case=="admission_policy" {policy.policy.clone()} else {withdrawn.policy.clone()});
+            } else if contract.reference==RecordCandidateExpertDecision::contract().reference {
+                let result:RecordedCandidateExpertDecisionV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.decision,match case {
+                    "expert"=>first_decision.clone(),"research"=>second_decision.clone(),"resolve"=>resolved.clone(),
+                    "rival_expert"=>rival_decision.clone(),
+                    _=>panic!("unexpected expert decision"),
+                });
+                assert_eq!(result.recorded_by,"ci-native-principal");
+                assert!(result.recorded_at_utc_seconds>0);
+            } else if contract.reference==QueryExpertDecisions::contract().reference {
+                let page:ExpertDecisionPageV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                let actual=page.records.iter().map(|r| r.decision.clone()).collect::<Vec<_>>();
+                let expected=match case {
+                    "closed_first"|"closed_second"=>vec![],
+                    "unresolved"|"history_next"=>vec![second_decision.clone()],
+                    "history_first"=>vec![first_decision.clone()],
+                    "history_all"=>vec![first_decision.clone(),second_decision.clone(),resolved.clone()],
+                    _=>panic!("unexpected expert query"),
+                };
+                assert_eq!(actual,expected);
+                assert_eq!(page.next_after,if case=="history_first" {Some(cursor.clone())} else {None});
+                assert!(page.records.iter().all(|r|r.recorded_by=="ci-native-principal"));
+            } else if contract.reference==ReadKnowledgeCandidate::contract().reference {
+                let result:KnowledgeCandidateReadResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                match case {
+                    "missing"|"missing_revision"=>assert_eq!(result,KnowledgeCandidateReadResultV1::NotFound),
+                    "exact"|"current"=>{
+                        let KnowledgeCandidateReadResultV1::Found {recorded}=result else {panic!("candidate revision missing")};
+                        assert_eq!(recorded.candidate,if case=="exact" {candidate.clone()} else {next.clone()});
+                        assert!(recorded.recorded_at_utc_seconds>0);
+                        let dispatch:String=sqlx::query_scalar(
+                            "SELECT dispatch_key FROM pipeline.knowledge_candidate_receipts_v1
+                             WHERE context_key=$1 AND claim_key=$2 AND revision=$3")
+                            .bind(topic.context_key()).bind(&recorded.candidate.claim.claim_key)
+                            .bind(recorded.candidate.revision as i64).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(recorded.dispatch_key,dispatch);
+                    }
+                    _=>panic!("unknown candidate read case"),
+                }
+            } else if contract.reference==ImportAuthoredSource::contract().reference {
+                let result:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.source,if case=="import" {material.summary()} else {supplemental.summary()});
+            } else {
+                let result:KnowledgeCandidateCommitResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                match case {
+                    "bad_quote"=>assert!(matches!(result,KnowledgeCandidateCommitResultV1::Rejected {
+                        finding:CandidateFindingV1::InvalidClaim {assessment}
+                    } if assessment.issues.contains(&ClaimIssueCodeV1::EvidenceMismatch))),
+                    "bad_subject"=>assert_eq!(result,KnowledgeCandidateCommitResultV1::Rejected {
+                        finding:CandidateFindingV1::SubjectNotFound}),
+                    "bad_source"=>assert_eq!(result,KnowledgeCandidateCommitResultV1::Rejected {
+                        finding:CandidateFindingV1::SourceSectionNotFound}),
+                    "bad_dictionary"=>assert_eq!(result,KnowledgeCandidateCommitResultV1::Rejected {
+                        finding:CandidateFindingV1::DictionaryNotFound}),
+                    "rival_candidate"=>assert!(matches!(result,KnowledgeCandidateCommitResultV1::Committed {receipt}
+                        if receipt.candidate==rival && receipt.assessment.status==ClaimAssessmentStatusV1::StructurallyValid)),
+                    "commit"|"next"=>assert!(matches!(result,KnowledgeCandidateCommitResultV1::Committed {receipt}
+                        if receipt.candidate==(if case=="commit" {candidate.clone()} else {next.clone()})
+                        && receipt.assessment.status==(if case=="commit" {ClaimAssessmentStatusV1::StructurallyValid}
+                            else {ClaimAssessmentStatusV1::NeedsReview}))),
+                    _=>panic!("unknown candidate case"),
+                }
+            }
+            let counts:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0));
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+        }
+        let count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
+                    (SELECT count(*) FROM pipeline.knowledge_candidate_receipts_v1 WHERE context_key=$1)")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,(3,3));
+        let decisions:i64=sqlx::query_scalar("SELECT count(*) FROM kb.candidate_expert_decisions_v1 WHERE context_key=$1")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(decisions,4);
+        let revisions:Vec<i64>=sqlx::query_scalar(
+            "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
+            .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(revisions,vec![1,2,3]);
+        let questions:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM kb.research_question_revisions_v1 WHERE context_key=$1")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(questions,3);
+        let fragments:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM kb.source_fragment_decision_revisions_v1 WHERE context_key=$1")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(fragments,2);
+        eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
+        eprintln!("CI_RESEARCH_QUESTIONS=PASS independent_without_candidate duplicate resolve reopen history stale_revision");
+        eprintln!("CI_VERIFIED_KNOWLEDGE_SEARCH=PASS typed_subject_predicate scope_cursor historical held excludes_revoked");
+        eprintln!("CI_VERIFIED_KNOWLEDGE_READ=PASS current historical pinned_evidence held_after_policy_change revoked as_of_absence_and_record");
+        eprintln!("CI_VERIFIED_KNOWLEDGE=PASS direct_confirm policy_revision_hold competing_claim_hold replacement revoke_after_withdrawal no_approval_no_grant");
+        eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
+        eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution supplementary_evidence_missing_and_forged_rollback");
+        eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
+    }
+    // SQL boundary fixture only: the trusted adapter's capability is tested
+    // with an isolated synthetic producer, never claimed as Temporal History.
+    // No product operation or compatibility is fabricated in the catalog.
+    {
+        use operation_protocol::{compile_unadmitted_inline_recipe, InlinePureRecipe,
+            InlinePureRecipeStep, InlinePureSource, OperationContract, OperationRef,PortId,
+            ProducedArtifactEvidenceV1};
+        let consumer=ReadKnowledgeSchema::contract();
+        let input_schema=consumer.inputs[&PortId::from("input")].clone();
+        let producer=OperationContract::pure_single_port(
+            OperationRef {id:"fixture.knowledge_request".into(),revision:1},
+            "fixture_owner".into(),
+            ArtifactSchema {id:"fixture.request".into(),revision:1},
+            input_schema.clone(),
+        );
+        let mut fixture_routes=routes.clone();
+        fixture_routes.register(producer.clone(),PinnedOwnerRouteV1 {
+            operation:producer.reference.clone(),owner:producer.owner.clone(),
+            contract_hash:producer.fingerprint().unwrap(),workflow_type:operation_protocol::OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue:"fixture-knowledge-request".into(),build_id:build.clone(),
+        }).unwrap();
+        let recipe=InlinePureRecipe {steps:vec![
+            InlinePureRecipeStep {id:"producer".into(),operation:producer.reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {payload:b"{}".to_vec()})]),
+                after:BTreeSet::new()},
+            InlinePureRecipeStep {id:"read".into(),operation:consumer.reference,
+                inputs:BTreeMap::from([("input".into(),InlinePureSource::Produced {step:"producer".into(),port:"output".into()})]),
+                after:BTreeSet::new()},
+        ]};
+        let run_id=Uuid::new_v4();
+        let parent_run=Uuid::new_v4().to_string();
+        let (run,_)=compile_unadmitted_inline_recipe(&fixture_routes,tenant,&run_id.to_string(),&recipe).unwrap();
+        let start=serde_json::to_vec(&run).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        let request=KnowledgeSchemaReadRequestV1 {
+            scope:schema_scope.clone(),schema_key:"warranty".into(),version:KnowledgeSchemaVersionV1::Current,
+        };
+        let payload=serde_json::to_vec(&request).unwrap();
+        let mut changed=request.clone();changed.schema_key="forged".into();
+        let forged=serde_json::to_vec(&changed).unwrap();
+        let evidence=ProducedArtifactEvidenceV1 {
+            producer:"producer".into(),port:"output".into(),artifact_id:"produced:producer:output".into(),
+            dispatch_execution_key:"a".repeat(64),child_workflow_id:operation_protocol::owner_child_workflow_id_v2(&"a".repeat(64)),
+            result_hash:"b".repeat(64),receipt_hash:"c".repeat(64),
+            payload_hash:operation_protocol::owner_content_hash(&payload),
+        };
+        let read=|bytes:&[u8]|sqlx::query_scalar::<_,sqlx::types::Json<KnowledgeSchemaReadResultV1>>(
+            "SELECT pipeline.read_knowledge_schema_v2($1,$2,$3,$4,$5)")
+            .bind(run_id).bind(parent_run.clone()).bind(start.clone()).bind(bytes.to_vec()).bind("read");
+        let record=|bytes:&[u8],proof:&ProducedArtifactEvidenceV1|sqlx::query_scalar::<_,bool>(
+            "SELECT pipeline.record_site_architect_produced_input_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(run_id).bind(parent_run.clone()).bind(start.clone()).bind("read").bind("input")
+            .bind(input_schema.id.as_str().to_owned()).bind(input_schema.revision as i32)
+            .bind(bytes.to_vec()).bind(sqlx::types::Json(proof.clone()));
+        assert!(read(&payload).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(record(&payload,&evidence).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(record(&payload,&evidence).fetch_one(&schema_writer_pg).await.is_err());
+        let mut wrong=evidence.clone();wrong.artifact_id="unplanned".into();
+        assert!(record(&payload,&wrong).fetch_one(&effect_pool).await.is_err());
+        assert!(record(&payload,&evidence).fetch_one(&effect_pool).await.unwrap());
+        assert!(record(&payload,&evidence).fetch_one(&effect_pool).await.unwrap());
+        assert!(record(&forged,&evidence).fetch_one(&effect_pool).await.is_err());
+        assert!(read(&forged).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(read(&payload).fetch_one(&schema_foreign_pg).await.is_err());
+        let result=read(&payload).fetch_one(&schema_reader_pg).await.unwrap().0;
+        assert!(matches!(result,KnowledgeSchemaReadResultV1::Found {schema}
+            if schema.scope==request.scope && schema.schema_key==request.schema_key));
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
+            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,1);
+        eprintln!("CI_PRODUCED_SQL_FENCE=PASS fixture_only exact_input edge distinct_login immutable_repeat changed_bytes_denied");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }

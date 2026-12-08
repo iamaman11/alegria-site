@@ -19,8 +19,12 @@ use crate::{
     SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
 };
 
-const MAX_LITERAL_BYTES: usize = 8 * 1024;
-pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = 64 * 1024;
+/// A single literal may use the whole existing command payload budget.
+/// The aggregate literal budget and the actual serialized DAG budget still
+/// apply. The authenticated command envelope consumes part of this budget.
+pub const INLINE_RECIPE_MAX_LITERAL_BYTES: usize =
+    crate::signed_native_mcp_v1::NATIVE_MCP_MAX_PAYLOAD_BYTES;
+pub(crate) const MAX_TOTAL_LITERAL_BYTES: usize = INLINE_RECIPE_MAX_LITERAL_BYTES;
 const MAX_STEP_ID_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,7 +110,7 @@ pub(crate) enum InlinePureLayout {
 impl InlinePureLayout {
     fn literal_limit(self) -> usize {
         match self {
-            Self::Recipe => MAX_LITERAL_BYTES,
+            Self::Recipe => INLINE_RECIPE_MAX_LITERAL_BYTES,
             Self::SingleV1 => MAX_TOTAL_LITERAL_BYTES,
         }
     }
@@ -282,7 +286,7 @@ pub(crate) fn compile_inline_pure_recipe_inner(
                         .get(producer)
                         .ok_or(InlinePureRecipeError::InvalidBinding)?;
                     if producer == &step.id
-                        || !producer_contract.outputs.contains_key(producer_port)
+                        || producer_contract.outputs.get(producer_port) != contract.inputs.get(port)
                     {
                         return Err(InlinePureRecipeError::InvalidBinding);
                     }
@@ -359,8 +363,14 @@ pub(crate) fn compile_inline_pure_recipe_inner(
     };
     // SingleV1 has already checked its one-node shape above; all layouts
     // use exactly the same native plan/route/payload preflight.
-    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected)
-        .map_err(|_| InlinePureRecipeError::ContractMismatch)?;
+    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected).map_err(|error| {
+        match error {
+            crate::SiteArchitectStartPreflightError::InvalidRun(crate::GenericDagError::Run(
+                crate::JsonBudgetError::ResourceBudgetExceeded { .. },
+            )) => InlinePureRecipeError::InvalidLiteral,
+            _ => InlinePureRecipeError::ContractMismatch,
+        }
+    })?;
     Ok((run, expected))
 }
 
@@ -492,6 +502,66 @@ mod tests {
     }
 
     #[test]
+    fn catalog_discovers_exact_versioned_ports_and_compiler_rejects_mismatch() {
+        let baseline = installed();
+        let recipe = example_recipe();
+        let producer = &recipe.steps[0].operation;
+        let consumer = &recipe.steps[1].operation;
+        let ports = baseline.catalog().port_compatibility(consumer).unwrap();
+        assert_eq!(
+            ports.producers_by_input[&PortId::from("input")],
+            vec![crate::CompatibleOperationPortV1 {
+                operation: producer.clone(),
+                port: "output".into(),
+            }]
+        );
+        assert!(ports.consumers_by_output[&PortId::from("output")].is_empty());
+        let ports = baseline.catalog().port_compatibility(producer).unwrap();
+        assert_eq!(
+            ports.consumers_by_output[&PortId::from("output")],
+            vec![crate::CompatibleOperationPortV1 {
+                operation: consumer.clone(),
+                port: "input".into(),
+            }]
+        );
+        assert!(ports.producers_by_input[&PortId::from("input")].is_empty());
+
+        let mut routes = TrustedRouteCatalog::default();
+        for step in &recipe.steps {
+            let mut contract = baseline
+                .catalog()
+                .contract(&step.operation)
+                .unwrap()
+                .clone();
+            let mut route = baseline
+                .trusted_snapshot_for([&step.operation])
+                .unwrap()
+                .remove(0);
+            if &step.operation == consumer {
+                contract
+                    .inputs
+                    .get_mut(&PortId::from("input"))
+                    .unwrap()
+                    .revision = 2;
+                route.contract_hash = contract.fingerprint().unwrap();
+            }
+            routes.register(contract, route).unwrap();
+        }
+        let ports = routes.catalog().port_compatibility(consumer).unwrap();
+        assert!(ports.producers_by_input[&PortId::from("input")].is_empty());
+        assert_eq!(
+            compile_unadmitted_inline_recipe(
+                &routes,
+                "tenant",
+                "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a",
+                &recipe,
+            )
+            .unwrap_err(),
+            InlinePureRecipeError::InvalidBinding
+        );
+    }
+
+    #[test]
     fn structural_authoring_derives_effects_but_pure_execution_compiler_refuses_them() {
         let baseline = installed();
         let recipe = example_recipe();
@@ -532,6 +602,75 @@ mod tests {
         assert_eq!(
             compile_inline_pure_recipe(&routes, "tenant", id, &recipe).unwrap_err(),
             InlinePureRecipeError::OperationNotEligible
+        );
+    }
+
+    #[test]
+    fn large_literal_uses_shared_budget_and_preserves_exact_bytes() {
+        let installed = installed();
+        let run_id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        let mut recipe = example_recipe();
+        let payload = format!("{{\"raw_text\":\"{}\"}}", "Ж".repeat(128 * 1024)).into_bytes();
+        assert!(payload.len() > 8 * 1024);
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal {
+                payload: payload.clone(),
+            },
+        );
+        let (run, _) = compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap();
+        assert_eq!(run.admitted.values().next().unwrap().payload, payload);
+        assert!(serde_json::to_vec(&run).unwrap().len() <= crate::DAG_MAX_INPUT_BYTES);
+
+        let oversized = format!(
+            "{{\"raw_text\":\"{}\"}}",
+            "x".repeat(INLINE_RECIPE_MAX_LITERAL_BYTES)
+        )
+        .into_bytes();
+        recipe.steps[0].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal { payload: oversized },
+        );
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
+        );
+
+        // A valid literal below the command budget can still exceed the
+        // actual serialized Start envelope because of JSON byte arrays.
+        let mut recipe = example_recipe();
+        let payload = format!(
+            "{{\"raw_text\":\"{}\"}}",
+            "Ж".repeat((INLINE_RECIPE_MAX_LITERAL_BYTES - 32) / 2)
+        )
+        .into_bytes();
+        assert!(payload.len() < INLINE_RECIPE_MAX_LITERAL_BYTES);
+        recipe.steps[0]
+            .inputs
+            .insert("input".into(), InlinePureSource::Literal { payload });
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
+        );
+
+        // Individually valid literals must not bypass the aggregate budget.
+        let mut recipe = example_recipe();
+        let payload = format!(
+            "{{\"raw_text\":\"{}\"}}",
+            "x".repeat(INLINE_RECIPE_MAX_LITERAL_BYTES / 2)
+        )
+        .into_bytes();
+        for step in &mut recipe.steps {
+            step.inputs.insert(
+                "input".into(),
+                InlinePureSource::Literal {
+                    payload: payload.clone(),
+                },
+            );
+        }
+        assert_eq!(
+            compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidLiteral
         );
     }
 

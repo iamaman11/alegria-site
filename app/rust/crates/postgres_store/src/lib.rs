@@ -9,6 +9,7 @@ pub mod monitoring_observations;
 pub mod planning_navigation;
 pub mod planning_projection;
 pub mod planning_write;
+pub mod produced_input;
 pub mod raw_snapshot_write;
 pub mod runtime_outbox_write;
 pub mod scoped_observation;

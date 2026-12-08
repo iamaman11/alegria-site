@@ -2,6 +2,7 @@
 //! No stdin/stdout, environment reads, HTTP, or provider selection belongs here.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     time::{Duration, Instant},
 };
@@ -12,8 +13,9 @@ use futures_util::StreamExt;
 use operation_protocol::{
     compile_inline_pure_recipe, compile_inline_pure_step_v1, compile_unadmitted_inline_recipe,
     compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
-    InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1, OperationDagRunV6,
-    OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, InlinePureStepV1Error,
+    OperationDagReceiptV1, OperationDagRunV6, OperationRef, PlanHash, PortId, TrustedRouteCatalog,
+    INLINE_RECIPE_MAX_LITERAL_BYTES, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -99,7 +101,47 @@ pub(super) struct PureCatalogOperation {
     operation: TrustedOperationDeclarationV1,
     operation_readiness: TrustedOperationReadinessV1,
     owner_schema: Option<OwnerSchemaView>,
+    structural_port_compatibility: Option<operation_protocol::OperationPortCompatibilityV1>,
+    native_single_input: Option<NativeSingleInput>,
     readiness: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeSingleInputShape {
+    OwnerDto,
+    PortObjects,
+}
+
+#[derive(Serialize)]
+struct NativeSingleInput {
+    shape: NativeSingleInputShape,
+    input_ports: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+    output_ports: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+    /// Upper bound before command-envelope and serialized DAG overhead.
+    max_canonical_input_json_bytes: usize,
+    max_command_json_bytes: usize,
+    max_serialized_dag_input_bytes: usize,
+    max_serialized_dag_result_bytes: usize,
+}
+
+impl NativeSingleInput {
+    fn from_contract(contract: &operation_protocol::OperationContract) -> Self {
+        Self {
+            shape: if contract.inputs.len() == 1 {
+                NativeSingleInputShape::OwnerDto
+            } else {
+                NativeSingleInputShape::PortObjects
+            },
+            input_ports: contract.inputs.clone(),
+            output_ports: contract.outputs.clone(),
+            max_canonical_input_json_bytes: INLINE_RECIPE_MAX_LITERAL_BYTES,
+            max_command_json_bytes:
+                operation_protocol::signed_native_mcp_v1::NATIVE_MCP_MAX_PAYLOAD_BYTES,
+            max_serialized_dag_input_bytes: operation_protocol::DAG_MAX_INPUT_BYTES,
+            max_serialized_dag_result_bytes: operation_protocol::DAG_MAX_RESULT_BYTES,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -179,6 +221,17 @@ impl PureApplication {
                 .map(OwnerSchemaView::from_pin)
                 .transpose()
                 .map_err(PureApplicationError::CatalogUnavailable)?,
+            structural_port_compatibility: self
+                .catalog
+                .routes
+                .catalog()
+                .port_compatibility(operation),
+            native_single_input: self
+                .catalog
+                .routes
+                .catalog()
+                .contract(operation)
+                .map(NativeSingleInput::from_contract),
             readiness: "declaration_only; runtime_not_attested",
         })
     }
@@ -200,13 +253,15 @@ impl PureApplication {
         request: &PureRequest,
     ) -> Result<OperationDagRunV6, PureApplicationError> {
         let (run, _) = match request {
-            PureRequest::Single { operation, input } => compile_unadmitted_inline_step_v1(
-                &self.catalog.routes,
-                self.tenant.as_str(),
-                request_id.as_str(),
-                operation,
-                input,
-            )?,
+            PureRequest::Single { .. } => {
+                return compile_single_request(
+                    &self.catalog.routes,
+                    self.tenant.as_str(),
+                    request_id.as_str(),
+                    request,
+                    false,
+                );
+            }
             PureRequest::Recipe(recipe) => compile_unadmitted_inline_recipe(
                 &self.catalog.routes,
                 self.tenant.as_str(),
@@ -244,13 +299,16 @@ impl PureApplication {
         request: &PureRequest,
     ) -> Result<PreparedRun, PureApplicationError> {
         let (run, _) = match request {
-            PureRequest::Single { operation, input } => compile_inline_pure_step_v1(
-                &self.catalog.routes,
-                self.tenant.as_str(),
-                request_id.as_str(),
-                operation,
-                input,
-            )?,
+            PureRequest::Single { .. } => {
+                return compile_single_request(
+                    &self.catalog.routes,
+                    self.tenant.as_str(),
+                    request_id.as_str(),
+                    request,
+                    true,
+                )
+                .map(PreparedRun);
+            }
             PureRequest::Recipe(recipe) => compile_inline_pure_recipe(
                 &self.catalog.routes,
                 self.tenant.as_str(),
@@ -260,6 +318,79 @@ impl PureApplication {
         };
         Ok(PreparedRun(run))
     }
+}
+
+/// Author one node for every installed operation, including multiple
+/// inputs/outputs. Preserve the existing single-port layout and use the
+/// very same recipe compiler for all other declared port sets.
+fn compile_single_request(
+    installed: &TrustedRouteCatalog,
+    tenant: &str,
+    run_id: &str,
+    request: &PureRequest,
+    pure_only: bool,
+) -> Result<OperationDagRunV6, PureApplicationError> {
+    let PureRequest::Single {
+        operation,
+        input,
+        port_inputs,
+    } = request
+    else {
+        return Err(PureApplicationError::SingleCompile(
+            InlinePureStepV1Error::InvalidInput,
+        ));
+    };
+    let contract = installed
+        .catalog()
+        .contract(operation)
+        .ok_or(PureApplicationError::OperationNotInstalled)?;
+    if contract.inputs.len() == 1 && contract.outputs.len() == 1 {
+        let (run, _) = if pure_only {
+            compile_inline_pure_step_v1(installed, tenant, run_id, operation, input)?
+        } else {
+            compile_unadmitted_inline_step_v1(installed, tenant, run_id, operation, input)?
+        };
+        return Ok(run);
+    }
+
+    let inputs = if contract.inputs.len() == 1 {
+        BTreeMap::from([(
+            contract.inputs.keys().next().expect("one input").clone(),
+            InlinePureSource::Literal {
+                payload: input.clone(),
+            },
+        )])
+    } else {
+        port_inputs
+            .as_ref()
+            .ok_or(PureApplicationError::RecipeCompile(
+                InlinePureRecipeError::InvalidBinding,
+            ))?
+            .iter()
+            .map(|(port, payload)| {
+                (
+                    port.clone(),
+                    InlinePureSource::Literal {
+                        payload: payload.clone(),
+                    },
+                )
+            })
+            .collect()
+    };
+    let recipe = InlinePureRecipe {
+        steps: vec![InlinePureRecipeStep {
+            id: "one_step".into(),
+            operation: operation.clone(),
+            inputs,
+            after: BTreeSet::new(),
+        }],
+    };
+    let (run, _) = if pure_only {
+        compile_inline_pure_recipe(installed, tenant, run_id, &recipe)?
+    } else {
+        compile_unadmitted_inline_recipe(installed, tenant, run_id, &recipe)?
+    };
+    Ok(run)
 }
 
 #[derive(Serialize)]
@@ -387,6 +518,8 @@ pub(super) enum PureRequest {
     Single {
         operation: OperationRef,
         input: Vec<u8>,
+        /// Opaque port payloads extracted only at the native JSON boundary.
+        port_inputs: Option<BTreeMap<PortId, Vec<u8>>>,
     },
     Recipe(InlinePureRecipe),
 }
@@ -814,6 +947,106 @@ mod tests {
             report.user_acceptance,
             DiagnosticCheck::NotAssessed
         ));
+    }
+
+    #[test]
+    fn single_request_derives_all_ports_from_installed_contract() {
+        use operation_protocol::{
+            ArtifactSchema, OperationContract, PinnedOwnerRouteV1, OWNER_OPERATION_CHILD_TYPE_V1,
+        };
+        let operation = OperationRef {
+            id: "fixture.multi_port".into(),
+            revision: 1,
+        };
+        let schema = |id: &str| ArtifactSchema {
+            id: id.into(),
+            revision: 1,
+        };
+        let mut contract = OperationContract::pure_single_port(
+            operation.clone(),
+            "fixture_owner".into(),
+            schema("fixture.input"),
+            schema("fixture.output"),
+        );
+        contract
+            .inputs
+            .insert("context".into(), schema("fixture.context"));
+        contract
+            .outputs
+            .insert("report".into(), schema("fixture.report"));
+        let authoring = NativeSingleInput::from_contract(&contract);
+        assert_eq!(authoring.shape, NativeSingleInputShape::PortObjects);
+        assert_eq!(authoring.input_ports, contract.inputs);
+        assert_eq!(authoring.output_ports, contract.outputs);
+        assert_eq!(
+            authoring.max_canonical_input_json_bytes,
+            INLINE_RECIPE_MAX_LITERAL_BYTES
+        );
+        let mut single = contract.clone();
+        single.inputs.remove(&PortId::from("context"));
+        assert_eq!(
+            NativeSingleInput::from_contract(&single).shape,
+            NativeSingleInputShape::OwnerDto
+        );
+        let mut routes = TrustedRouteCatalog::default();
+        routes
+            .register(
+                contract.clone(),
+                PinnedOwnerRouteV1 {
+                    operation: operation.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: contract.fingerprint().unwrap(),
+                    workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                    task_queue: "fixture-queue".into(),
+                    build_id: "a".repeat(40),
+                },
+            )
+            .unwrap();
+        let id = RequestId::new();
+        let fields = BTreeMap::from([
+            ("input".into(), b"{}".to_vec()),
+            ("context".into(), b"{}".to_vec()),
+        ]);
+        let request = |port_inputs| PureRequest::Single {
+            operation: operation.clone(),
+            input: br#"{"context":{},"input":{}}"#.to_vec(),
+            port_inputs,
+        };
+        for pure_only in [true, false] {
+            let run = compile_single_request(
+                &routes,
+                "tenant",
+                id.as_str(),
+                &request(Some(fields.clone())),
+                pure_only,
+            )
+            .unwrap();
+            assert_eq!(run.plan.nodes.len(), 1);
+            let node = &run.plan.nodes[0];
+            assert_eq!(node.inputs.len(), 2);
+            assert_eq!(node.outputs.len(), 2);
+            assert_eq!(run.admitted.len(), 2);
+            assert_eq!(node.outputs.values().collect::<BTreeSet<_>>().len(), 2);
+            assert!(run.plan.allowed_effects.is_empty());
+            for invalid in [
+                None,
+                Some(BTreeMap::from([("input".into(), b"{}".to_vec())])),
+                Some(BTreeMap::from([
+                    ("input".into(), b"{}".to_vec()),
+                    ("context".into(), b"{}".to_vec()),
+                    ("extra".into(), b"{}".to_vec()),
+                ])),
+            ] {
+                assert!(compile_single_request(
+                    &routes,
+                    "tenant",
+                    id.as_str(),
+                    &request(invalid),
+                    pure_only,
+                )
+                .is_err());
+            }
+        }
     }
 
     #[test]
