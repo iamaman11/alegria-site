@@ -6,10 +6,10 @@ SET LOCAL lock_timeout='5s';
 CREATE FUNCTION pipeline.authorize_source_vector_index_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_context TEXT,
     p_request_sha TEXT,p_embeddings_sha TEXT)
-RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_parent JSONB;v_node JSONB;v_compute JSONB;v_prepare JSONB;
-    v_compute_id TEXT;v_prepare_id TEXT;
+    v_compute_id TEXT;v_prepare_id TEXT;v_origin TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
@@ -55,6 +55,10 @@ BEGIN
     THEN RAISE EXCEPTION 'Source index exact paid receipt denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_policy_start_v1(
         p_run,p_parent_run,p_parent,p_context,'qdrant.knowledge.source_vectors.index');
+    SELECT coalesce(a.reused_from_dispatch_key,a.dispatch_key) INTO STRICT v_origin
+        FROM pipeline.knowledge_vector_paid_dispatches_v2 a
+        WHERE a.run_id=p_run AND a.instance=v_compute_id;
+    RETURN v_origin;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_source_vector_index_v1(

@@ -212,7 +212,7 @@ pub fn source_vector_collection(
     profile: crate::vector_embedding_contract::EmbeddingProfileV1,
 ) -> String {
     format!(
-        "knowledge_source_v1_{}_{}",
+        "knowledge_paid_vectors_v1_{}_{}",
         profile.model.id(),
         profile.dimension.size()
     )

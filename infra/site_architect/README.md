@@ -183,10 +183,11 @@ Bounded inline DTOs currently include vector arrays in Temporal History for
 replay and pure computation. The Temporal service's persistence database is
 not the business vector store. Before large-scale clustering/multimodal work,
 review artifact sizes and prefer typed immutable Qdrant references for large
-results; do not make a new storage service. The exact paid Dot representation
-and normalized source-search projection currently coexist in Qdrant. Their
-different identity/metric requirements are explicit; consolidate only if
-readback, independent execution and source lineage remain exact.
+results; do not make a new storage service. The new vector contour stores one exact paid Dot representation in Qdrant.
+Voyage unit length is checked before storage; source search uses the same
+coordinates, activated by an independently authorized metadata update.
+Native grouping by source identity prevents repeated hits from overlapping
+batches; partial reuse of overlapping requests remains a separate requirement.
 
 Current code audit: the native PG owner has an explicit forbidden provider
 dependency fence; the default generic orchestrator does not link site domain
@@ -208,9 +209,9 @@ PostgreSQL stores only SHA-256 request/result digests, original dispatch identit
 state and usage; never embedding coordinates or duplicate request text. The
 existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
 Qdrant Dot collection, reads them back before confirming SQL, and resolves reuse
-from the original dispatch without a new provider call. The cosine source index
-is a derived searchable projection in the same Qdrant instance, not a second
-vector database. Missing or altered paid points deny reuse, not another charge.
+from the original dispatch without a new provider call. Source indexing only
+sets a checked search-visibility marker on those same points, never writes a
+second copy. Missing or altered paid points deny reuse, not another charge.
 No new service or per-request manual grant is needed for these routes.
 
 For the existing vector login, apply canonical migrations and grant EXECUTE

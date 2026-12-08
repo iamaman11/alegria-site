@@ -107,7 +107,7 @@ impl VectorActivities {
             "topic|{}|{}",
             input.request.scope.site_key, input.request.scope.topic_key
         );
-        sqlx::query("SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6,$7)")
+        let origin: String = sqlx::query_scalar("SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6,$7)")
             .bind(run)
             .bind(&invocation.parent.run_id)
             .bind(proof.parent_start_bytes())
@@ -115,7 +115,7 @@ impl VectorActivities {
             .bind(&context)
             .bind(embedding_result_sha256(&request.artifact.payload))
             .bind(embedding_result_sha256(&embeddings.artifact.payload))
-            .execute(&self.pool)
+            .fetch_one(&self.pool)
             .await
             .map_err(read_error)?;
         let qdrant = connect_qdrant(&self.provider.qdrant_url)
@@ -126,6 +126,7 @@ impl VectorActivities {
             &input.request,
             &input.embeddings,
             &sections,
+            &origin,
             tenant,
         )
         .await

@@ -188,6 +188,11 @@ impl VectorActivities {
         let token_ceiling = u64::try_from(reservation.token_ceiling).map_err(|_| unknown())?;
         let token_rate = u64::try_from(reservation.token_rate).map_err(|_| unknown())?;
         let reserved_cost = u64::try_from(reservation.reservation).map_err(|_| unknown())?;
+        if reservation.state == "started" {
+            prepare_embedding_storage(&qdrant, &request)
+                .await
+                .map_err(|_| terminal("knowledge.embeddings.storage_preparation_unconfirmed"))?;
+        }
         tx.commit().await.map_err(read_error)?;
         let (bytes, hash, tokens, cost) = match (
             reservation.state.as_str(),
@@ -200,11 +205,6 @@ impl VectorActivities {
             ("started", Some(nonce), None, None, None, None) if !nonce.is_nil() => {
                 let key = key.ok_or_else(unknown)?;
                 let budget = budget.as_ref().ok_or_else(unknown)?;
-                prepare_embedding_storage(&qdrant, &request)
-                    .await
-                    .map_err(|_| {
-                        terminal("knowledge.embeddings.storage_preparation_unconfirmed")
-                    })?;
                 let metered = execute_admitted_embedding(&request, tenant, key, budget)
                     .await
                     .map_err(|_| unknown())?;

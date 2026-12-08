@@ -6,7 +6,8 @@ use anyhow::{ensure, Context, Result};
 use truth_domain::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use truth_domain::operations::FactSourceV1;
 use truth_domain::vector_embedding_contract::{
-    ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingProfileV1,
+    embedding_result_point_id, ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1,
+    EmbeddingProfileV1,
     EmbeddingRequestV1, EmbeddingSetV1,
 };
 use truth_domain::vector_sources::{
@@ -14,11 +15,14 @@ use truth_domain::vector_sources::{
     SourceVectorIndexReceiptV1, SourceVectorMatchesV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
-use vector_qdrant::{Condition, DenseEmbeddingPoint, Filter, Qdrant};
+use vector_qdrant::{Condition, Filter, Qdrant};
+
+use crate::embedding_storage::{descriptors, read_embedding_result};
 
 fn partition(scope: &KnowledgeScopeV1, profile: EmbeddingProfileV1) -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("kind".into(), "knowledge.source_vector.v1".into()),
+        ("kind".into(), "knowledge.paid_embedding.v1".into()),
+        ("source_indexed".into(), "true".into()),
         ("tenant_id".into(), scope.tenant_id.clone()),
         ("site_key".into(), scope.site_key.clone()),
         ("topic_key".into(), scope.topic_key.clone()),
@@ -28,79 +32,33 @@ fn partition(scope: &KnowledgeScopeV1, profile: EmbeddingProfileV1) -> BTreeMap<
     ])
 }
 
-/// Prepare deterministic upserts only from exact independently checked
-/// material and its embedding result. Never copy a source body into Qdrant.
-pub fn source_projection_points(
-    request: &EmbeddingRequestV1,
-    embeddings: &EmbeddingSetV1,
-    sections: &[EvidenceSectionV1],
-    tenant: &str,
-) -> Result<Vec<DenseEmbeddingPoint>> {
-    verify_source_projection(request, embeddings, sections, tenant)?;
-    embeddings
-        .items
-        .iter()
-        .map(|item| {
-            let identity = &item.identity;
-            let source = identity
-                .source
-                .as_ref()
-                .context("missing source identity")?;
-            let point_id = source_point_id(&embeddings.scope, embeddings.profile, identity)?;
-            let mut payload = partition(&embeddings.scope, embeddings.profile);
-            payload.extend([
-                ("item_key".into(), point_id.clone()),
-                ("text_hash".into(), identity.text_hash.clone()),
-                ("source_key".into(), source.source_key.clone()),
-                ("snapshot_ref".into(), source.snapshot_ref.clone()),
-                ("section_id".into(), source.section_id.clone()),
-            ]);
-            if let Some(context) = &identity.context {
-                payload.extend([
-                    ("document_key".into(), context.document_key.clone()),
-                    ("document_hash".into(), context.document_hash.clone()),
-                    ("chunk_order".into(), context.chunk_order.to_string()),
-                ]);
-            }
-            Ok(DenseEmbeddingPoint {
-                point_id,
-                vector: item.vector.clone(),
-                payload,
-            })
-        })
-        .collect()
-}
-
-/// Materialize a checked source projection using only its existing vectors.
-/// An actual provider readback, not the upsert acknowledgement, completes it.
-/// The Temporal caller must independently verify provenance and admission.
+/// Activate source search on the already persisted paid points. Only the
+/// existing owner can authorize this metadata effect using History and SQL.
 pub async fn index_source_vectors(
     client: &Qdrant,
     request: &EmbeddingRequestV1,
     embeddings: &EmbeddingSetV1,
     sections: &[EvidenceSectionV1],
+    origin: &str,
     tenant: &str,
 ) -> Result<SourceVectorIndexReceiptV1> {
-    let points = source_projection_points(request, embeddings, sections, tenant)?;
+    verify_source_projection(request, embeddings, sections, tenant)?;
     let collection = truth_domain::vector_sources::source_vector_collection(embeddings.profile);
-    vector_qdrant::ensure_checked_dense_collection(
-        client,
-        &collection,
-        embeddings.profile.dimension.size() as u64,
-        vector_qdrant::Distance::Cosine,
-    )
-    .await?;
-    if !vector_qdrant::verify_dense_embedding_points(client, &collection, &points).await? {
-        vector_qdrant::upsert_embedding_points(client, &collection, points.clone()).await?;
-        ensure!(
-            vector_qdrant::verify_dense_embedding_points(client, &collection, &points).await?,
-            "source vector readback mismatch"
-        );
-    }
+    let expected = descriptors(request, origin, tenant)?;
+    let stored = read_embedding_result(client, request, origin, tenant).await?;
+    ensure!(&stored == embeddings, "source index paid vector mismatch");
+    let ids: Vec<_> = expected.iter().map(|(id, _)| id.clone()).collect();
+    vector_qdrant::mark_source_points_indexed(client, &collection, &ids).await?;
+    let vectors =
+        vector_qdrant::read_indexable_dense_vectors(client, &collection, &expected, true).await?;
+    ensure!(
+        vectors.iter().zip(&stored.items).all(|(vector, item)| vector == &item.vector),
+        "source index altered paid vectors"
+    );
     Ok(SourceVectorIndexReceiptV1 {
         scope: embeddings.scope.clone(),
         profile: embeddings.profile,
-        point_ids: points.into_iter().map(|point| point.point_id).collect(),
+        point_ids: ids,
     })
 }
 
@@ -114,7 +72,7 @@ fn parse_hit(
         expected
             .iter()
             .all(|(key, value)| payload.get(key) == Some(value))
-            && (-1.0..=1.0).contains(&score),
+            && (-1.0001..=1.0001).contains(&score),
         "source search returned a foreign partition or invalid score"
     );
     let field = |key: &str| -> Result<String> {
@@ -179,7 +137,7 @@ fn parse_hit(
             source: Some(source.clone()),
             context,
         },
-        score,
+        score: score.clamp(-1.0, 1.0),
         read: exact_source_read(&query.query.scope, source),
     })
 }
@@ -197,7 +155,7 @@ pub async fn search_source_vectors(
         client,
         collection,
         query.query.profile.dimension.size() as u64,
-        vector_qdrant::Distance::Cosine,
+        vector_qdrant::Distance::Dot,
     )
     .await?;
     let filter = Filter::must(
@@ -206,12 +164,16 @@ pub async fn search_source_vectors(
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
-    let points = vector_qdrant::search_dense(
+    let vector = &query.query.items[0].vector;
+    let norm = vector.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>().sqrt();
+    ensure!(norm.is_finite() && norm > 0.0, "invalid source query norm");
+    let points = vector_qdrant::search_dense_grouped(
         client,
         collection,
-        query.query.items[0].vector.clone(),
+        vector.iter().map(|&v| (f64::from(v) / norm) as f32).collect(),
         u64::from(query.limit),
-        Some(filter),
+        "item_key",
+        filter,
     )
     .await?;
     ensure!(
@@ -223,19 +185,21 @@ pub async fn search_source_vectors(
     let mut profile = query.query.profile;
     profile.mode = EmbeddingModeV1::Document;
     for point in points {
-        let hit = parse_hit(
-            query,
-            &vector_qdrant::scored_point_payload_map(&point),
-            point.score,
-        )?;
+        let payload = vector_qdrant::scored_point_payload_map(&point);
+        let hit = parse_hit(query, &payload, point.score)?;
         let key = source_point_id(&query.query.scope, profile, &hit.identity)?;
+        let origin = payload.get("origin").context("missing paid dispatch")?;
+        let ordinal: usize = payload.get("ordinal").context("missing paid ordinal")?.parse()?;
+        let point_id = embedding_result_point_id(origin, ordinal)?;
         ensure!(
-            point.id == Some(key.clone().into()) && seen.insert(key),
+            hit.identity.key == key
+                && point.id == Some(point_id.into())
+                && seen.insert(key),
             "foreign or duplicate source vector point identity"
         );
         hits.push(hit);
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.identity.key.cmp(&b.identity.key)));
     Ok(SourceVectorMatchesV1 {
         query: query.query.items[0].identity.clone(),
         profile: query.query.profile,

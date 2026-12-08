@@ -426,7 +426,8 @@ async fn knowledge_a13_canonical_vector_retrieval_uses_real_qdrant_and_hitl_gate
 async fn knowledge_a13_source_vector_exact_grpc_readback() {
     use vector_qdrant::{
         connect_qdrant, ensure_default_dense_collection, ensure_dense_collection,
-        read_exact_dense_vectors, upsert_embedding_points, verify_dense_collection,
+        mark_source_points_indexed, read_exact_dense_vectors, read_indexable_dense_vectors,
+        search_dense_grouped, upsert_embedding_points, verify_dense_collection,
         verify_dense_embedding_points,
         DenseEmbeddingPoint, Distance,
     };
@@ -473,4 +474,23 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(read_exact_dense_vectors(&client,paid,&wrong).await.is_err());
     vector_qdrant::delete_point_ids(&client,paid,vec![expected[0].point_id.clone()]).await.unwrap();
     assert!(read_exact_dense_vectors(&client,paid,&descriptors).await.is_err());
+    // Reuse the same collection and points for indexed retrieval. Two
+    // overlapping paid artifacts may share a source identity but produce
+    // only one hit in a grouped search. Index activation changes no vector.
+    let mut points=expected.clone();
+    points[0].vector=vec![0.6,0.8];
+    points[0].payload.insert("item_key".into(),"same-source".into());
+    let mut overlap=points[0].clone();
+    overlap.point_id=Uuid::new_v4().to_string();
+    points.push(overlap);
+    let descriptors:Vec<_>=points.iter().map(|p|(p.point_id.clone(),p.payload.clone())).collect();
+    let ids:Vec<_>=points.iter().map(|p|p.point_id.clone()).collect();
+    upsert_embedding_points(&client,paid,points).await.unwrap();
+    let filter=vector_qdrant::Filter::must([vector_qdrant::Condition::matches("source_indexed","true".to_string())]);
+    assert!(search_dense_grouped(&client,paid,vec![0.6,0.8],10,"item_key",filter.clone()).await.unwrap().is_empty());
+    assert!(read_indexable_dense_vectors(&client,paid,&descriptors,true).await.is_err());
+    let original=read_indexable_dense_vectors(&client,paid,&descriptors,false).await.unwrap();
+    mark_source_points_indexed(&client,paid,&ids).await.unwrap();
+    assert_eq!(read_indexable_dense_vectors(&client,paid,&descriptors,true).await.unwrap(),original);
+    assert_eq!(search_dense_grouped(&client,paid,vec![0.6,0.8],10,"item_key",filter).await.unwrap().len(),1);
 }

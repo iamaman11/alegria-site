@@ -458,6 +458,27 @@ pub async fn read_exact_dense_vectors(
     collection: &str,
     expected: &[(String, BTreeMap<String, String>)],
 ) -> Result<Vec<Vec<f32>>> {
+    read_dense_vectors(client, collection, expected, false, false).await
+}
+
+/// Permit exactly one separately authorized mutable field, and no other
+/// metadata drift. The paid vector identity remains immutable.
+pub async fn read_indexable_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+    require_indexed: bool,
+) -> Result<Vec<Vec<f32>>> {
+    read_dense_vectors(client, collection, expected, true, require_indexed).await
+}
+
+async fn read_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+    allow_indexed: bool,
+    require_indexed: bool,
+) -> Result<Vec<Vec<f32>>> {
     use qdrant_client::qdrant::vector_output::Vector;
     if expected.is_empty() {
         bail!("empty vector artifact");
@@ -481,8 +502,22 @@ pub async fn read_exact_dense_vectors(
             .position(|(id, _)| actual.id == Some(id.clone().into()))
             .context("foreign vector artifact point")?;
         let payload: Payload = actual.payload.into();
-        let actual_payload: Value = payload.into();
-        if ordered[index].is_some() || actual_payload != serde_json::to_value(&expected[index].1)? {
+        let mut actual_payload: Value = payload.into();
+        let marker = actual_payload
+            .as_object_mut()
+            .context("invalid vector artifact payload")?
+            .remove("source_indexed");
+        if marker.is_some()
+            && (!allow_indexed
+                || !expected[index].1.contains_key("item_key")
+                || marker.as_ref().and_then(Value::as_str) != Some("true"))
+        {
+            bail!("invalid vector source index marker");
+        }
+        if (require_indexed && marker.is_none())
+            || ordered[index].is_some()
+            || actual_payload != serde_json::to_value(&expected[index].1)?
+        {
             bail!("vector artifact identity mismatch");
         }
         let Some(Vector::Dense(vector)) = actual.vectors.and_then(|v| v.get_vector()) else {
@@ -494,6 +529,65 @@ pub async fn read_exact_dense_vectors(
     ordered
         .into_iter()
         .map(|vector| vector.context("missing vector artifact point"))
+        .collect()
+}
+
+/// Activate source search on existing points, without writing a vector.
+pub async fn mark_source_points_indexed(
+    client: &Qdrant,
+    collection: &str,
+    ids: &[String],
+) -> Result<()> {
+    use qdrant_client::qdrant::SetPayloadPointsBuilder;
+    if ids.is_empty() {
+        bail!("empty source index activation");
+    }
+    let payload: Payload = serde_json::json!({"source_indexed": "true"}).try_into()?;
+    let response = client
+        .set_payload(
+            SetPayloadPointsBuilder::new(collection, payload)
+                .points_selector(PointsIdsList {
+                    ids: ids.iter().map(|id| id.clone().into()).collect(),
+                })
+                .wait(true),
+        )
+        .await?;
+    ensure_completed_grpc_update(response)
+}
+
+/// One hit per canonical source identity, even when overlapping paid
+/// requests produced independently addressed immutable artifacts.
+pub async fn search_dense_grouped(
+    client: &Qdrant,
+    collection: &str,
+    vector: Vec<f32>,
+    limit: u64,
+    group_by: &str,
+    filter: Filter,
+) -> Result<Vec<ScoredPoint>> {
+    use qdrant_client::qdrant::QueryPointGroupsBuilder;
+    validate_dense_vector(&vector)?;
+    let result = client
+        .query_groups(
+            QueryPointGroupsBuilder::new(collection, group_by)
+                .query(vector)
+                .limit(limit)
+                .group_size(1u64)
+                .filter(filter)
+                .with_payload(true),
+        )
+        .await?
+        .result
+        .context("missing Qdrant grouped query result")?;
+    result
+        .groups
+        .into_iter()
+        .map(|group| {
+            if group.hits.len() != 1 {
+                bail!("unexpected Qdrant source group size");
+            }
+            group.hits.into_iter().next().context("missing source hit")
+        })
         .collect()
 }
 
