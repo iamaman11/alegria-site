@@ -721,9 +721,9 @@ pub async fn read_verified_knowledge(
                 .map_err(|_| Failure::ReceiptInvalid)?;
             let source_key = &candidate.claim.evidence.source.source_key;
             let source = match source_key.strip_prefix("authored:") {
-                Some(key) => truth_domain::source_policy::PolicySourceV1::Authored {
-                    key: key.into(),
-                },
+                Some(key) => {
+                    truth_domain::source_policy::PolicySourceV1::Authored { key: key.into() }
+                }
                 None => truth_domain::source_policy::PolicySourceV1::Captured {
                     key: source_key.clone(),
                 },
