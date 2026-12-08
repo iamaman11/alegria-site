@@ -14,6 +14,7 @@ pub mod budget;
 pub mod embedding;
 pub mod embedding_reuse;
 pub mod embedding_storage;
+pub mod rerank;
 pub mod source_retrieval;
 
 pub struct SearchConfig<'a> {

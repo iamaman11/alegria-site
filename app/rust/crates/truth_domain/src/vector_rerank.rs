@@ -1,0 +1,298 @@
+//! Independent V03 relevance ordering. Ranking is not a truth decision,
+//! embedding computation, source read, or discovery of additional candidates.
+use std::collections::{BTreeMap, BTreeSet};
+
+use operation_protocol::{Operation, OperationContract};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::knowledge_model::KnowledgeScopeV1;
+use crate::operations::FactSourceV1;
+
+pub const MAX_RERANK_DOCUMENTS: usize = 32;
+pub const MAX_RERANK_TEXT_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RerankModelV1 {
+    #[serde(rename = "rerank-3")]
+    Rerank3,
+    #[serde(rename = "rerank-3-lite")]
+    Rerank3Lite,
+}
+
+impl RerankModelV1 {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Rerank3 => "rerank-3",
+            Self::Rerank3Lite => "rerank-3-lite",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RerankDocumentV1 {
+    pub key: String,
+    pub text: String,
+    /// Optional declared source lineage, not independent source attestation.
+    pub source: Option<FactSourceV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RerankRequestV1 {
+    pub scope: KnowledgeScopeV1,
+    pub model: RerankModelV1,
+    pub query: String,
+    pub documents: Vec<RerankDocumentV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RankedDocumentV1 {
+    pub key: String,
+    pub text_hash: String,
+    pub source: Option<FactSourceV1>,
+    pub relevance_score: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RerankResultV1 {
+    pub scope: KnowledgeScopeV1,
+    pub model: RerankModelV1,
+    pub query_hash: String,
+    pub ranked: Vec<RankedDocumentV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RerankFailureV1 {
+    InvalidScope,
+    InvalidInput,
+    BudgetExceeded,
+    InvalidRanking,
+    ProviderUnavailable,
+    ReceiptInvalid,
+}
+
+impl std::fmt::Display for RerankFailureV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for RerankFailureV1 {}
+
+fn hash(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_hex().to_string()
+}
+
+impl RerankRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), RerankFailureV1> {
+        use RerankFailureV1 as Failure;
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::InvalidScope);
+        }
+        let mut keys = BTreeSet::new();
+        if self.query.trim().is_empty()
+            || self.documents.is_empty()
+            || self.documents.len() > MAX_RERANK_DOCUMENTS
+            || self.documents.iter().any(|doc| {
+                doc.key.is_empty()
+                    || doc.key.len() > 128
+                    || doc.key.trim() != doc.key
+                    || doc.key.chars().any(char::is_control)
+                    || !keys.insert(&doc.key)
+                    || doc.text.trim().is_empty()
+                    || doc
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| !source.reference_valid())
+            })
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let bytes = self
+            .documents
+            .iter()
+            .try_fold(self.query.len(), |sum, doc| sum.checked_add(doc.text.len()));
+        if bytes.is_none_or(|bytes| bytes > MAX_RERANK_TEXT_BYTES) {
+            return Err(Failure::BudgetExceeded);
+        }
+        Ok(())
+    }
+
+    /// The provider index is never exposed as business identity. The entire
+    /// input set is retained, in score order, with stable input provenance.
+    pub fn rank(
+        &self,
+        scores: &[(usize, f32)],
+        tenant: &str,
+    ) -> Result<RerankResultV1, RerankFailureV1> {
+        use RerankFailureV1 as Failure;
+        self.validate(tenant)?;
+        let mut seen = BTreeSet::new();
+        if scores.len() != self.documents.len()
+            || scores.iter().any(|(index, score)| {
+                *index >= self.documents.len()
+                    || !seen.insert(*index)
+                    || !(0.0..=1.0).contains(score)
+            })
+            || scores.windows(2).any(|pair| pair[0].1 < pair[1].1)
+        {
+            return Err(Failure::InvalidRanking);
+        }
+        let mut ranked = scores
+            .iter()
+            .map(|(index, score)| {
+                let doc = &self.documents[*index];
+                RankedDocumentV1 {
+                    key: doc.key.clone(),
+                    text_hash: hash(&doc.text),
+                    source: doc.source.clone(),
+                    relevance_score: *score,
+                }
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by(|left, right| {
+            right
+                .relevance_score
+                .total_cmp(&left.relevance_score)
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        let result = RerankResultV1 {
+            scope: self.scope.clone(),
+            model: self.model,
+            query_hash: hash(&self.query),
+            ranked,
+        };
+        result.validate_for(self, tenant)?;
+        Ok(result)
+    }
+}
+
+impl RerankResultV1 {
+    pub fn validate_for(
+        &self,
+        request: &RerankRequestV1,
+        tenant: &str,
+    ) -> Result<(), RerankFailureV1> {
+        use RerankFailureV1 as Failure;
+        request.validate(tenant)?;
+        let mut expected: BTreeMap<_, _> = request
+            .documents
+            .iter()
+            .map(|doc| (doc.key.as_str(), doc))
+            .collect();
+        if self.scope != request.scope
+            || self.model != request.model
+            || self.query_hash != hash(&request.query)
+            || self.ranked.len() != request.documents.len()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        for item in &self.ranked {
+            let doc = expected
+                .remove(item.key.as_str())
+                .ok_or(Failure::ReceiptInvalid)?;
+            if item.text_hash != hash(&doc.text)
+                || item.source != doc.source
+                || !(0.0..=1.0).contains(&item.relevance_score)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+        }
+        if !expected.is_empty()
+            || self.ranked.windows(2).any(|pair| {
+                pair[0].relevance_score < pair[1].relevance_score
+                    || (pair[0].relevance_score == pair[1].relevance_score
+                        && pair[0].key > pair[1].key)
+            })
+        {
+            return Err(Failure::InvalidRanking);
+        }
+        Ok(())
+    }
+}
+
+/// Paid independent effect. Runtime registration requires the native owner,
+/// installed tariff, durable receipt and History proof.
+pub struct RerankDocuments;
+
+impl Operation for RerankDocuments {
+    type Input = RerankRequestV1;
+    type Output = RerankResultV1;
+    type Failure = RerankFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.rerank",
+            "knowledge_vector",
+            &[("input", "knowledge.rerank_request")],
+            ("output", "knowledge.rerank_result"),
+            Some("knowledge.rerank"),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> RerankRequestV1 {
+        RerankRequestV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "chairs".into(),
+            },
+            model: RerankModelV1::Rerank3,
+            query: "Гарантия на кресло".into(),
+            documents: ["z", "a", "m"]
+                .into_iter()
+                .map(|key| RerankDocumentV1 {
+                    key: key.into(),
+                    text: format!("Document {key}"),
+                    source: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn ranking_preserves_every_identity_and_stable_ties() {
+        let request = request();
+        let result = request
+            .rank(&[(0, 0.9), (1, 0.9), (2, 0.1)], "tenant")
+            .unwrap();
+        assert_eq!(
+            result
+                .ranked
+                .iter()
+                .map(|doc| doc.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "z", "m"]
+        );
+        let mut changed = result.clone();
+        changed.ranked[0].text_hash = "bad".into();
+        assert!(changed.validate_for(&request, "tenant").is_err());
+        assert!(result.validate_for(&request, "foreign").is_err());
+    }
+
+    #[test]
+    fn malformed_rankings_and_inputs_fail_closed() {
+        let mut request = request();
+        for scores in [
+            vec![(0, 0.9), (0, 0.8), (2, 0.1)],
+            vec![(0, 0.9), (1, 0.8), (3, 0.1)],
+            vec![(0, 0.9), (1, 0.8)],
+            vec![(0, f32::NAN), (1, 0.8), (2, 0.1)],
+            vec![(0, 0.1), (1, 0.9), (2, 0.1)],
+        ] {
+            assert!(request.rank(&scores, "tenant").is_err());
+        }
+        request.documents[1].key = request.documents[0].key.clone();
+        assert!(request.validate("tenant").is_err());
+    }
+}
