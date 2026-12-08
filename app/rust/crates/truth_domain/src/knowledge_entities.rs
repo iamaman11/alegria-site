@@ -147,7 +147,11 @@ pub fn assess_dictionary(
             finding(&mut findings, Issue::DuplicateEntityKey, path.clone());
         }
         if entity.aliases.len() > MAX_ALIASES {
-            finding(&mut findings, Issue::InvalidAlias, format!("{path}.aliases"));
+            finding(
+                &mut findings,
+                Issue::InvalidAlias,
+                format!("{path}.aliases"),
+            );
             continue;
         }
         let mut aliases = BTreeSet::new();
@@ -402,7 +406,9 @@ mod tests {
         assert_eq!(
             lookup_entities(
                 &dictionary,
-                &EntityLookupV1::EntityKey { key: "table".into() }
+                &EntityLookupV1::EntityKey {
+                    key: "table".into()
+                }
             )
             .status,
             EntityLookupStatusV1::Unique
@@ -439,12 +445,16 @@ mod tests {
         request.dictionary.entities[0].label = "New table label".into();
         assert!(assess_dictionary_commit(&request, &schema, Some(&previous), "tenant").is_empty());
         request.dictionary.entities.pop();
-        assert!(assess_dictionary_commit(&request, &schema, Some(&previous), "tenant")
-            .iter()
-            .any(|finding| finding.code == EntityDictionaryIssueV1::EntityIdentityChanged));
+        assert!(
+            assess_dictionary_commit(&request, &schema, Some(&previous), "tenant")
+                .iter()
+                .any(|finding| finding.code == EntityDictionaryIssueV1::EntityIdentityChanged)
+        );
         request.expected_revision = 0;
-        assert!(assess_dictionary_commit(&request, &schema, Some(&previous), "tenant")
-            .iter()
-            .any(|finding| finding.code == EntityDictionaryIssueV1::PreviousRevisionMismatch));
+        assert!(
+            assess_dictionary_commit(&request, &schema, Some(&previous), "tenant")
+                .iter()
+                .any(|finding| finding.code == EntityDictionaryIssueV1::PreviousRevisionMismatch)
+        );
     }
 }
