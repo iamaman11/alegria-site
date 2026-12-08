@@ -423,7 +423,7 @@ async fn knowledge_a13_canonical_vector_retrieval_uses_real_qdrant_and_hitl_gate
 #[cfg(feature = "e2e")]
 #[tokio::test]
 #[serial]
-async fn knowledge_source_vector_exact_grpc_readback() {
+async fn knowledge_a13_source_vector_exact_grpc_readback() {
     use vector_qdrant::{
         connect_qdrant, ensure_default_dense_collection, upsert_embedding_points,
         verify_dense_embedding_points, DenseEmbeddingPoint,

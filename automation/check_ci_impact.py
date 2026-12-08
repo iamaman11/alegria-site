@@ -580,7 +580,7 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_OUTBOX_WORKER_BIN": "outbox_worker",
         })
         self.assertEqual(E2E_SHARD_RUNS["outbox"], (("outbox_a14", "outbox_a14_", 9),))
-        self.assertEqual(E2E_SHARD_RUNS["qdrant_knowledge"], (("knowledge_a13", "knowledge_a13_", 3),))
+        self.assertEqual(E2E_SHARD_RUNS["qdrant_knowledge"], (("knowledge_a13", "knowledge_a13_", 4),))
         self.assertEqual(E2E_SHARD_RUNS["vector"], (
             ("vector_projection", "qdrant_rest_outbox_upsert_is_visible_to_grpc_retrieval", 1),
             ("vector_admitted_projection", "admitted_qdrant_keyword_projection_recovers_after_receipt_failure_without_second_rpc", 1),
@@ -719,14 +719,14 @@ class ImpactFixtures(unittest.TestCase):
                       E2E_SHARD_RUNS["pg_app_delivery"])
 
     def test_real_qdrant_owner_discovers_each_native_projection_test_exactly_once(self) -> None:
-        # All five tests use a real Qdrant container. The new PG-admitted
+        # All six tests use a real Qdrant container. The new PG-admitted
         # external effect must never disappear behind the older qdrant_rest_
         # filter or become a mock-only Python surface test.
         root = Path(__file__).resolve().parents[1] / "app/rust/crates/integration_qdrant_e2e/src"
         library = (root / "lib.rs").read_text(encoding="utf-8")
         names: list[str] = []
         for filename, expected in (
-            ("knowledge_read_tests.rs", 3),
+            ("knowledge_read_tests.rs", 4),
             ("qdrant_rest_projection_tests.rs", 1),
             ("admitted_qdrant_projection_tests.rs", 1),
         ):
@@ -740,14 +740,14 @@ class ImpactFixtures(unittest.TestCase):
             self.assertEqual(len(declared), expected)
             names.extend(declared)
         selected = {
-            "knowledge_a13": ("knowledge_a13_", 3),
+            "knowledge_a13": ("knowledge_a13_", 4),
             "vector_projection": ("qdrant_rest_outbox_upsert_is_visible_to_grpc_retrieval", 1),
             "vector_admitted_projection": (
                 "admitted_qdrant_keyword_projection_recovers_after_receipt_failure_without_second_rpc", 1,
             ),
         }
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 5)
+        self.assertEqual(len(names), 6)
         for suite, (prefix, count) in selected.items():
             self.assertEqual(SUITE_OWNERS[suite]["command"][3], "integration_qdrant_e2e")
             self.assertEqual(SUITE_OWNERS[suite]["command"][7], prefix)
