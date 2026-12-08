@@ -914,9 +914,7 @@ pub fn assess_verified_competitors(
     tenant: &str,
 ) -> Result<Vec<VerifiedKnowledgeFindingV1>, Failure> {
     if competitors.len() > MAX_VERIFIED_COMPETITORS {
-        return Ok(vec![
-            VerifiedKnowledgeFindingV1::TooManyCompetingClaims,
-        ]);
+        return Ok(vec![VerifiedKnowledgeFindingV1::TooManyCompetingClaims]);
     }
     let mut findings = Vec::new();
     for other in competitors {

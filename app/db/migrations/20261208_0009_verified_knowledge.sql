@@ -159,6 +159,13 @@ BEGIN
                    OR v_admission#>>'{decision,decision,conclusion}' IS DISTINCT FROM 'confirm'
                    OR v_admission#>'{policy,policy,revision}' IS DISTINCT FROM to_jsonb(v_policy)
                    OR v_admission#>>'{policy,policy,status}' IS DISTINCT FROM 'enabled'
+                   OR coalesce((v_admission#>>'{policy,policy,authority,trust_level}')::int,0)<=0
+                   OR coalesce((v_admission#>>'{basis,observed_at_utc_seconds}')::bigint,0)<=0
+                   OR (v_admission#>>'{basis,observed_at_utc_seconds}')::bigint >
+                       (v_admission->>'evaluated_at_utc_seconds')::bigint
+                   OR (v_admission->>'evaluated_at_utc_seconds')::bigint -
+                       (v_admission#>>'{basis,observed_at_utc_seconds}')::bigint >=
+                       (v_admission#>>'{policy,policy,freshness_ttl_days}')::bigint*86400
                    OR v_admission->'candidate_receipt_valid' IS DISTINCT FROM 'true'::jsonb
                    OR v_admission#>'{candidate,claim,schema_revision}' IS DISTINCT FROM v_admission->'current_schema_revision'
                    OR v_admission#>'{candidate,dictionary_revision}' IS DISTINCT FROM v_admission->'current_dictionary_revision'
