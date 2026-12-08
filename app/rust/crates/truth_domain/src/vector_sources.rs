@@ -79,7 +79,11 @@ pub fn verify_source_projection(
     }
     let mut seen = BTreeSet::new();
     for item in &set.items {
-        let source = item.identity.source.as_ref().ok_or(Failure::InvalidCorpus)?;
+        let source = item
+            .identity
+            .source
+            .as_ref()
+            .ok_or(Failure::InvalidCorpus)?;
         let key = source_key(source);
         let text = exact.get(&key).ok_or(Failure::ReceiptInvalid)?;
         if !seen.insert(key)

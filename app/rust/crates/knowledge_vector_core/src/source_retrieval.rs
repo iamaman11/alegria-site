@@ -6,8 +6,8 @@ use anyhow::{ensure, Context, Result};
 use truth_domain::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use truth_domain::operations::FactSourceV1;
 use truth_domain::vector_embedding_contract::{
-    ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingProfileV1, EmbeddingRequestV1,
-    EmbeddingSetV1,
+    ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingProfileV1,
+    EmbeddingRequestV1, EmbeddingSetV1,
 };
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, verify_source_projection, SourceVectorHitV1,
@@ -41,7 +41,10 @@ pub fn source_projection_points(
         .iter()
         .map(|item| {
             let identity = &item.identity;
-            let source = identity.source.as_ref().context("missing source identity")?;
+            let source = identity
+                .source
+                .as_ref()
+                .context("missing source identity")?;
             let mut payload = partition(&embeddings.scope, embeddings.profile);
             payload.extend([
                 ("item_key".into(), identity.key.clone()),
@@ -73,12 +76,17 @@ fn parse_hit(
 ) -> Result<SourceVectorHitV1> {
     let expected = partition(&query.query.scope, query.query.profile);
     ensure!(
-        expected.iter().all(|(key, value)| payload.get(key) == Some(value))
+        expected
+            .iter()
+            .all(|(key, value)| payload.get(key) == Some(value))
             && (-1.0..=1.0).contains(&score),
         "source search returned a foreign partition or invalid score"
     );
     let field = |key: &str| -> Result<String> {
-        payload.get(key).cloned().with_context(|| format!("missing source field {key}"))
+        payload
+            .get(key)
+            .cloned()
+            .with_context(|| format!("missing source field {key}"))
     };
     let source = FactSourceV1 {
         source_key: field("source_key")?,
@@ -87,14 +95,19 @@ fn parse_hit(
     };
     let digest_valid = |value: &str| {
         value.len() == 64
-            && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
     let text_hash = field("text_hash")?;
     let key = field("item_key")?;
     ensure!(
-        source.reference_valid() && digest_valid(&text_hash)
-            && !key.trim().is_empty() && key.len() <= 128
-            && key.trim() == key && !key.chars().any(char::is_control),
+        source.reference_valid()
+            && digest_valid(&text_hash)
+            && !key.trim().is_empty()
+            && key.len() <= 128
+            && key.trim() == key
+            && !key.chars().any(char::is_control),
         "invalid source vector identity"
     );
     let context = if query.query.profile.model.id() == "voyage-context-4" {
@@ -102,8 +115,10 @@ fn parse_hit(
         let document_hash = field("document_hash")?;
         let chunk_order: usize = field("chunk_order")?.parse()?;
         ensure!(
-            digest_valid(&document_hash) && !document_key.trim().is_empty()
-                && document_key.len() <= 128 && document_key.trim() == document_key
+            digest_valid(&document_hash)
+                && !document_key.trim().is_empty()
+                && document_key.len() <= 128
+                && document_key.trim() == document_key
                 && !document_key.chars().any(char::is_control)
                 && chunk_order < truth_domain::vector_embedding_contract::MAX_EMBEDDING_ITEMS,
             "invalid contextual source identity"
@@ -157,13 +172,20 @@ pub async fn search_source_vectors(
         Some(filter),
     )
     .await?;
-    ensure!(points.len() <= usize::from(query.limit), "source hit limit exceeded");
+    ensure!(
+        points.len() <= usize::from(query.limit),
+        "source hit limit exceeded"
+    );
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
     let mut profile = query.query.profile;
     profile.mode = EmbeddingModeV1::Document;
     for point in points {
-        let hit = parse_hit(query, &vector_qdrant::scored_point_payload_map(&point), point.score)?;
+        let hit = parse_hit(
+            query,
+            &vector_qdrant::scored_point_payload_map(&point),
+            point.score,
+        )?;
         let key = source_point_id(&query.query.scope, profile, &hit.identity)?;
         ensure!(seen.insert(key), "duplicate source vector identity");
         hits.push(hit);
