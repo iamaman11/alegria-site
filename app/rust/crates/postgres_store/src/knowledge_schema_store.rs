@@ -317,7 +317,10 @@ impl CandidateWriteState {
         let identity = &request.claim.evidence.source;
         match (&self.authored, &self.captured, &self.captured_hash) {
             (Some(material), None, None) => {
-                if material.validate(tenant).is_err() || material.scope != request.claim.scope {
+                if material.validate(tenant).is_err()
+                    || material.scope != request.claim.scope
+                    || self.observed_at_utc_seconds != Some(material.observed_at_utc_seconds)
+                {
                     return Err(Failure::ReceiptInvalid);
                 }
                 let Ok(order) = identity.section_id.parse::<usize>() else {

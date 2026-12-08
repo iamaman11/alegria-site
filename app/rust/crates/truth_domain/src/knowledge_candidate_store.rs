@@ -285,6 +285,11 @@ impl RecordedCandidateExpertDecisionV1 {
             || self.recorded_by.len() > 256
             || self.recorded_at_utc_seconds == 0
             || self.dispatch_key != dispatch_key
+            || self.dispatch_key.len() != 64
+            || !self
+                .dispatch_key
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             return Err(Failure::ReceiptInvalid);
         }
@@ -389,11 +394,6 @@ impl ExpertDecisionQueryV1 {
                 || record
                     .validate_for(&record.decision, &record.dispatch_key)
                     .is_err()
-                || record.dispatch_key.len() != 64
-                || !record
-                    .dispatch_key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 || self
                     .claim_key
                     .as_ref()
@@ -671,18 +671,12 @@ pub fn assess_admissibility(
             if policy.policy.authority.trust_level == 0 {
                 findings.push(Finding::SourceTrustUnassessed);
             }
-            match basis.observed_at_utc_seconds {
-                None | Some(0) => findings.push(Finding::ObservationTimeMissing),
-                Some(time) if time > basis.evaluated_at_utc_seconds => {
-                    findings.push(Finding::ObservationInFuture);
-                }
-                Some(time)
-                    if basis.evaluated_at_utc_seconds - time
-                        >= u64::from(policy.policy.freshness_ttl_days) * 86_400 =>
-                {
-                    findings.push(Finding::SourceStale);
-                }
-                _ => {}
+            if let Some(finding) = source_freshness_finding(
+                basis.observed_at_utc_seconds,
+                basis.evaluated_at_utc_seconds,
+                policy.policy.freshness_ttl_days,
+            ) {
+                findings.push(finding);
             }
         } else {
             findings.push(Finding::SourcePolicyNotFound);
@@ -706,6 +700,44 @@ pub fn assess_admissibility(
         evaluated_at_utc_seconds: basis.evaluated_at_utc_seconds,
         findings,
     })
+}
+
+fn source_freshness_finding(
+    observed: Option<u64>,
+    evaluated: u64,
+    ttl_days: u32,
+) -> Option<AdmissibilityFindingV1> {
+    use AdmissibilityFindingV1 as Finding;
+    match observed {
+        None | Some(0) => Some(Finding::ObservationTimeMissing),
+        Some(time) if time > evaluated => Some(Finding::ObservationInFuture),
+        Some(time) if evaluated - time >= u64::from(ttl_days) * 86_400 => Some(Finding::SourceStale),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod admissibility_tests {
+    use super::*;
+
+    #[test]
+    fn freshness_is_based_on_observation_not_recording_time() {
+        use AdmissibilityFindingV1 as F;
+        assert_eq!(
+            source_freshness_finding(None, 100, 1),
+            Some(F::ObservationTimeMissing)
+        );
+        assert_eq!(
+            source_freshness_finding(Some(101), 100, 1),
+            Some(F::ObservationInFuture)
+        );
+        assert_eq!(source_freshness_finding(Some(1), 86_400, 1), None);
+        assert_eq!(
+            source_freshness_finding(Some(1), 86_401, 1),
+            Some(F::SourceStale)
+        );
+        assert_eq!(source_freshness_finding(Some(1), 86_401, 2), None);
+    }
 }
 
 pub struct AssessKnowledgeAdmissibility;
