@@ -995,18 +995,17 @@ pub async fn record_source_fragment_decision(
 ) -> Result<SourceFragmentDecisionResultV1, Failure> {
     request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let Json(state): Json<FragmentDecisionState> = sqlx::query_scalar(
-        "SELECT pipeline.record_source_fragment_decision_v1($1,$2,$3,$4,$5,$6)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(dispatch_key)
-    .bind(run.instance)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let Json(state): Json<FragmentDecisionState> =
+        sqlx::query_scalar("SELECT pipeline.record_source_fragment_decision_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
     state.record.validate(run.tenant_id)?;
     if &state.record.decision != request || state.record.dispatch_key != dispatch_key {
         return Err(Failure::ReceiptInvalid);
