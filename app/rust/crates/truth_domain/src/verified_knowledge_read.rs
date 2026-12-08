@@ -8,7 +8,11 @@ use crate::knowledge_candidate_store::{
     KnowledgeAdmissibilityReportV1, KnowledgeCandidateCommitV1, RecordedCandidateExpertDecisionV1,
     VerifiedKnowledgeReceiptV1,
 };
-use crate::knowledge_model::{key_valid, CalendarDateV1, ClaimValidityV1, KnowledgeScopeV1};
+use crate::knowledge_model::{
+    key_valid, CalendarDateV1, ClaimValidityV1, EntityRefV1, KnowledgeClaimV1, KnowledgeScopeV1,
+    KnowledgeValueV1,
+};
+use crate::operations::FactApplicabilityV1;
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
 use crate::source_policy::RecordedSourcePolicyV1;
 
@@ -154,5 +158,140 @@ mod tests {
         assert!(!validity_contains(&validity, end));
         assert!(!validity_contains(&ClaimValidityV1::Unknown, start));
         assert!(validity_contains(&ClaimValidityV1::Timeless, end));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerifiedKnowledgeSearchSelectionV1 {
+    Current,
+    AsOf { utc_seconds: u64 },
+}
+
+impl From<VerifiedKnowledgeSearchSelectionV1> for VerifiedKnowledgeSelectionV1 {
+    fn from(selection: VerifiedKnowledgeSearchSelectionV1) -> Self {
+        match selection {
+            VerifiedKnowledgeSearchSelectionV1::Current => Self::Current,
+            VerifiedKnowledgeSearchSelectionV1::AsOf { utc_seconds } => Self::AsOf { utc_seconds },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeSearchV1 {
+    pub scope: KnowledgeScopeV1,
+    pub schema_key: Option<String>,
+    pub subject: Option<EntityRefV1>,
+    pub predicate_key: Option<String>,
+    pub selection: VerifiedKnowledgeSearchSelectionV1,
+    pub after_claim_key: Option<String>,
+    pub limit: u16,
+}
+
+impl VerifiedKnowledgeSearchV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !(1..=4).contains(&self.limit)
+            || [&self.schema_key, &self.predicate_key, &self.after_claim_key]
+                .into_iter()
+                .flatten()
+                .any(|key| !key_valid(key))
+            || self.subject.as_ref().is_some_and(|subject| {
+                !key_valid(&subject.entity_key) || !key_valid(&subject.entity_type)
+            })
+            || matches!(self.selection, VerifiedKnowledgeSearchSelectionV1::AsOf { utc_seconds }
+                if !(1..=253_402_300_799).contains(&utc_seconds))
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, claim: &KnowledgeClaimV1) -> bool {
+        claim.scope == self.scope
+            && self
+                .schema_key
+                .as_ref()
+                .is_none_or(|key| key == &claim.schema_key)
+            && self
+                .subject
+                .as_ref()
+                .is_none_or(|subject| subject == &claim.subject)
+            && self
+                .predicate_key
+                .as_ref()
+                .is_none_or(|key| key == &claim.predicate_key)
+            && self
+                .after_claim_key
+                .as_ref()
+                .is_none_or(|key| key < &claim.claim_key)
+    }
+
+    pub fn page(
+        &self,
+        mut hits: Vec<VerifiedKnowledgeSearchHitV1>,
+    ) -> Result<VerifiedKnowledgeSearchPageV1, Failure> {
+        let limit = usize::from(self.limit);
+        if hits.len() > limit + 1
+            || hits
+                .windows(2)
+                .any(|pair| pair[0].claim_key >= pair[1].claim_key)
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let next_after_claim_key = if hits.len() > limit {
+            hits.truncate(limit);
+            hits.last().map(|hit| hit.claim_key.clone())
+        } else {
+            None
+        };
+        Ok(VerifiedKnowledgeSearchPageV1 {
+            hits,
+            next_after_claim_key,
+        })
+    }
+}
+
+/// Compact discovery result. Use the exact revision with verified.read to
+/// recover the original evidence; never infer evidence from a search hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeSearchHitV1 {
+    pub claim_key: String,
+    pub verified_revision: u64,
+    pub schema_key: String,
+    pub subject: EntityRefV1,
+    pub predicate_key: String,
+    pub value: KnowledgeValueV1,
+    pub applicability: FactApplicabilityV1,
+    pub validity: ClaimValidityV1,
+    pub use_state: VerifiedKnowledgeUseV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeSearchPageV1 {
+    pub hits: Vec<VerifiedKnowledgeSearchHitV1>,
+    pub next_after_claim_key: Option<String>,
+}
+
+pub struct SearchVerifiedKnowledge;
+
+impl Operation for SearchVerifiedKnowledge {
+    type Input = VerifiedKnowledgeSearchV1;
+    type Output = VerifiedKnowledgeSearchPageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.verified.search",
+            "postgres_store",
+            &[("input", "knowledge.verified_search")],
+            ("output", "knowledge.verified_search_page"),
+            Some("postgres.knowledge.verified.search"),
+        )
     }
 }

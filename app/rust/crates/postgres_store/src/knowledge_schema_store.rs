@@ -36,6 +36,7 @@ use truth_domain::source_policy::{
 use truth_domain::verified_knowledge_read::{
     validity_contains, CurrentKnowledgeAssessmentV1, VerifiedKnowledgeEvidenceV1,
     VerifiedKnowledgeReadResultV1, VerifiedKnowledgeReadV1, VerifiedKnowledgeRecordV1,
+    VerifiedKnowledgeSearchHitV1, VerifiedKnowledgeSearchPageV1, VerifiedKnowledgeSearchV1,
     VerifiedKnowledgeSelectionV1, VerifiedKnowledgeUseV1,
 };
 use uuid::Uuid;
@@ -674,9 +675,19 @@ pub async fn read_verified_knowledge(
     let Some(Json(state)) = state else {
         return Ok(VerifiedKnowledgeReadResultV1::NotFound);
     };
+    Ok(VerifiedKnowledgeReadResultV1::Found {
+        record: verified_record(request, state, run.tenant_id)?,
+    })
+}
+
+fn verified_record(
+    request: &VerifiedKnowledgeReadV1,
+    state: VerifiedReadState,
+    tenant: &str,
+) -> Result<VerifiedKnowledgeRecordV1, Failure> {
     let receipt = state.receipt;
     let commit = &receipt.commit;
-    commit.validate(run.tenant_id)?;
+    commit.validate(tenant)?;
     receipt.validate_for(commit, &receipt.dispatch_key)?;
     if commit.scope != request.scope
         || commit.claim_key != request.claim_key
@@ -706,17 +717,17 @@ pub async fn read_verified_knowledge(
             let decision = state.decision.ok_or(Failure::ReceiptInvalid)?;
             let policy = state.policy.ok_or(Failure::ReceiptInvalid)?;
             let refs = receipt.basis.as_ref().ok_or(Failure::ReceiptInvalid)?;
-            candidate.validate(run.tenant_id)?;
-            decision.decision.validate(run.tenant_id)?;
+            candidate.validate(tenant)?;
+            decision.decision.validate(tenant)?;
             decision.validate_for(&decision.decision, &decision.dispatch_key)?;
-            policy.validate(run.tenant_id)?;
-            let section = basis.section(&candidate, run.tenant_id)?;
+            policy.validate(tenant)?;
+            let section = basis.section(&candidate, tenant)?;
             let assessment = candidate
                 .assess(
                     basis.schema.as_ref(),
                     basis.dictionary.as_ref(),
                     section.as_ref(),
-                    run.tenant_id,
+                    tenant,
                 )
                 .map_err(|_| Failure::ReceiptInvalid)?;
             let source_key = &candidate.claim.evidence.source.source_key;
@@ -780,7 +791,7 @@ pub async fn read_verified_knowledge(
             let report = evaluate_admissibility_state(
                 &admission_request,
                 state.current_admission.ok_or(Failure::ReceiptInvalid)?,
-                run.tenant_id,
+                tenant,
             )?;
             let assessment = CurrentKnowledgeAssessmentV1 {
                 source_policy_changed: report.policy.as_ref().map(|p| p.policy.revision)
@@ -806,16 +817,65 @@ pub async fn read_verified_knowledge(
             (VerifiedKnowledgeUseV1::Historical, None)
         }
     };
-    Ok(VerifiedKnowledgeReadResultV1::Found {
-        record: VerifiedKnowledgeRecordV1 {
-            receipt,
-            evidence,
-            latest_revision: state.latest_revision,
-            superseded_by_revision: state.superseded_by_revision,
-            use_state,
-            current_assessment,
-        },
+    Ok(VerifiedKnowledgeRecordV1 {
+        receipt,
+        evidence,
+        latest_revision: state.latest_revision,
+        superseded_by_revision: state.superseded_by_revision,
+        use_state,
+        current_assessment,
     })
+}
+
+pub async fn search_verified_knowledge(
+    pool: &PgPool,
+    request: &VerifiedKnowledgeSearchV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<VerifiedKnowledgeSearchPageV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(states): Json<Vec<VerifiedReadState>> =
+        sqlx::query_scalar("SELECT pipeline.search_verified_knowledge_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    if states.len() > usize::from(request.limit) + 1 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let mut hits = Vec::with_capacity(states.len());
+    for state in states {
+        let read = VerifiedKnowledgeReadV1 {
+            scope: request.scope.clone(),
+            claim_key: state.receipt.commit.claim_key.clone(),
+            selection: request.selection.into(),
+        };
+        read.validate(run.tenant_id)?;
+        let record = verified_record(&read, state, run.tenant_id)?;
+        let claim = record
+            .evidence
+            .ok_or(Failure::ReceiptInvalid)?
+            .candidate
+            .claim;
+        if !request.matches(&claim) {
+            return Err(Failure::ReceiptInvalid);
+        }
+        hits.push(VerifiedKnowledgeSearchHitV1 {
+            claim_key: claim.claim_key,
+            verified_revision: record.receipt.commit.revision,
+            schema_key: claim.schema_key,
+            subject: claim.subject,
+            predicate_key: claim.predicate_key,
+            value: claim.value,
+            applicability: claim.applicability,
+            validity: claim.validity,
+            use_state: record.use_state,
+        });
+    }
+    request.page(hits)
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
