@@ -18,11 +18,13 @@ use crate::operations::{
     ClassifySourcePageInput, DomBlockRelevanceInput, HtmlSnapshotV1, StrictDomBlockInput,
 };
 use crate::source_relevance::BlockRole;
-use operation_protocol::DAG_MAX_INPUT_BYTES;
 use primitives::hash::{blake3_hex, content_hash_v1};
 
 const MAX_CAPTURED_HTML_BYTES_V1: usize = 2 * 1024 * 1024;
 const MAX_VISIBLE_TEXT_BYTES_V1: usize = 256 * 1024;
+// Bound the derived owner DTO independently of the enclosing DAG Start.
+// A larger orchestration envelope must not silently relax source admission.
+const MAX_DERIVED_INPUT_JSON_BYTES_V1: usize = 512 * 1024;
 const MAX_TITLE_BYTES_V1: usize = 4 * 1024;
 const MAX_DOM_BLOCKS_V1: usize = 128;
 
@@ -383,7 +385,7 @@ pub fn dom_block_relevance_payload_from_pinned_html_v1(
     }
     let input = DomBlockRelevanceInput { blocks };
     let payload = serde_json::to_vec(&input).map_err(|_| Error::WireSerializationFailed)?;
-    if payload.len() > DAG_MAX_INPUT_BYTES {
+    if payload.len() > MAX_DERIVED_INPUT_JSON_BYTES_V1 {
         return Err(Error::WirePayloadTooLarge);
     }
     Ok(DerivedDomBlockRelevanceV1 {
@@ -403,7 +405,7 @@ pub fn classify_source_page_payload_from_pinned_html_v1(
     let (input, raw_content_hash) = derive_classifier_input_v1(source)?;
     let payload = serde_json::to_vec(&input)
         .map_err(|_| TrustedSourceTransformErrorV1::WireSerializationFailed)?;
-    if payload.len() > DAG_MAX_INPUT_BYTES {
+    if payload.len() > MAX_DERIVED_INPUT_JSON_BYTES_V1 {
         return Err(TrustedSourceTransformErrorV1::WirePayloadTooLarge);
     }
     let payload_hash = blake3_hex(&payload);
@@ -432,7 +434,7 @@ pub fn html_section_payload_from_pinned_html_v1(
     };
     let payload = serde_json::to_vec(&input)
         .map_err(|_| TrustedSourceTransformErrorV1::WireSerializationFailed)?;
-    if payload.len() > DAG_MAX_INPUT_BYTES {
+    if payload.len() > MAX_DERIVED_INPUT_JSON_BYTES_V1 {
         return Err(TrustedSourceTransformErrorV1::WirePayloadTooLarge);
     }
     Ok(DerivedHtmlSectionInputV1 {
