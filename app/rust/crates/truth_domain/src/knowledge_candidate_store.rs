@@ -512,9 +512,6 @@ mod expert_query_tests {
             query.page(vec![closed], "tenant"),
             Err(Failure::ReceiptInvalid)
         );
-        assert_eq!(
-            query.page(vec![second], "tenant").unwrap().next_after,
-            None
-        );
+        assert_eq!(query.page(vec![second], "tenant").unwrap().next_after, None);
     }
 }
