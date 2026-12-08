@@ -1872,7 +1872,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         use truth_domain::knowledge_candidate_store::{
             CandidateFindingV1,KnowledgeCandidateCommitV1,KnowledgeCandidateCommitResultV1,
             KnowledgeCandidateReadV1,KnowledgeCandidateReadResultV1,CandidateExpertDecisionV1,
-            ExpertConclusionV1,RecordedCandidateExpertDecisionV1,ExpertDecisionQueryV1,
+            ExpertConclusionV1,ExpertEvidenceV1,ExpertEvidenceRelationV1,RecordedCandidateExpertDecisionV1,ExpertDecisionQueryV1,
             ExpertDecisionCursorV1,ExpertDecisionViewV1,ExpertDecisionPageV1,
             AdmissibilityFindingV1,KnowledgeAdmissibilityRequestV1,KnowledgeAdmissibilityReportV1,
             VerifiedKnowledgeCommitV1,VerifiedKnowledgeChangeV1,VerifiedKnowledgeCommitResultV1,
@@ -1913,11 +1913,26 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let candidate_read=|version| serde_json::to_vec(&KnowledgeCandidateReadV1 {
             scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),version,
         }).unwrap();
+        let mut supplemental=material.clone();supplemental.source_key="certificate".into();
+        supplemental.origin_reference="Independent material certificate".into();
+        supplemental.text="Oak certificate, batch A.".into();
+        let supplemental_section=supplemental.section(0).unwrap();
+        let citation=ExpertEvidenceV1 {
+            evidence:ClaimEvidenceV1 {source:supplemental_section.source,
+                section_content_hash:supplemental.summary().content_hash,
+                quote:supplemental.text.clone(),byte_start:0,byte_end:supplemental.text.len()},
+            relation:ExpertEvidenceRelationV1::Supports,
+        };
         let first_decision=CandidateExpertDecisionV1 {
             scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),candidate_revision:1,
             expected_decision_revision:0,decision_revision:1,conclusion:ExpertConclusionV1::Confirm,
             reason:"Exact material supports the candidate; applicability still needs admissibility checks".into(),
+            additional_evidence:vec![citation],
         };
+        let mut missing_evidence=first_decision.clone();
+        missing_evidence.additional_evidence[0].evidence.source.snapshot_ref="missing".into();
+        let mut forged_evidence=first_decision.clone();
+        forged_evidence.additional_evidence[0].evidence.section_content_hash="0".repeat(64);
         let mut second_decision=first_decision.clone();
         second_decision.candidate_revision=2;
         second_decision.conclusion=ExpertConclusionV1::NeedsResearch;
@@ -2032,6 +2047,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("admission_missing",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
             ("missing",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("supplemental_import",ImportAuthoredSource::contract(),serde_json::to_vec(&supplemental).unwrap()),
             ("fragment_missing",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment_missing).unwrap()),
             ("fragment_forged",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment_forged).unwrap()),
             ("fragment_first",RecordSourceFragmentDecision::contract(),serde_json::to_vec(&fragment).unwrap()),
@@ -2045,6 +2061,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("bad_dictionary",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_dictionary).unwrap()),
             ("commit",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&candidate).unwrap()),
             ("admission_no_decision",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
+            ("expert_missing_evidence",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&missing_evidence).unwrap()),
+            ("expert_forged_evidence",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&forged_evidence).unwrap()),
             ("expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&first_decision).unwrap()),
             ("admission_no_policy",AssessKnowledgeAdmissibility::contract(),admission(1,1)),
             ("admission_policy",CommitSourcePolicy::contract(),serde_json::to_vec(&policy).unwrap()),
@@ -2111,7 +2129,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
-            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" {
+            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" {
                 assert!(completed.is_err());
                 continue;
             }

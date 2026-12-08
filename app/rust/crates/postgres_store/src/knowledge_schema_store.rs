@@ -467,6 +467,57 @@ pub async fn read_candidate(
     Ok(KnowledgeCandidateReadResultV1::Found { recorded })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpertWriteState {
+    record: RecordedCandidateExpertDecisionV1,
+    materials: Vec<FragmentMaterial>,
+}
+
+fn check_expert_materials(
+    decision: Option<&RecordedCandidateExpertDecisionV1>,
+    materials: &[FragmentMaterial],
+    tenant: &str,
+) -> Result<(), Failure> {
+    let Some(record) = decision else {
+        return if materials.is_empty() {
+            Ok(())
+        } else {
+            Err(Failure::ReceiptInvalid)
+        };
+    };
+    record.decision.validate(tenant)?;
+    if record.decision.additional_evidence.len() != materials.len() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    for (index, (item, material)) in record
+        .decision
+        .additional_evidence
+        .iter()
+        .zip(materials)
+        .enumerate()
+    {
+        let section = resolve_section(
+            &record.decision.scope,
+            &item.evidence.source,
+            material.authored.as_ref(),
+            material.captured.as_ref(),
+            material.captured_hash.as_deref(),
+            material.observed_at_utc_seconds,
+            tenant,
+        )?;
+        let Some(section) = section else {
+            eprintln!("KNOWLEDGE_EXPERT_EVIDENCE_MISSING index={index}");
+            return Err(Failure::ReceiptInvalid);
+        };
+        if !truth_domain::knowledge_model::evidence_matches_section(&item.evidence, &section) {
+            eprintln!("KNOWLEDGE_EXPERT_EVIDENCE_MISMATCH index={index}");
+            return Err(Failure::ReceiptInvalid);
+        }
+    }
+    Ok(())
+}
+
 pub async fn record_candidate_expert_decision(
     pool: &PgPool,
     request: &CandidateExpertDecisionV1,
@@ -475,7 +526,7 @@ pub async fn record_candidate_expert_decision(
 ) -> Result<RecordedCandidateExpertDecisionV1, Failure> {
     request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let stored: Json<RecordedCandidateExpertDecisionV1> = sqlx::query_scalar(
+    let stored: Json<ExpertWriteState> = sqlx::query_scalar(
         "SELECT pipeline.record_candidate_expert_decision_v1($1,$2,$3,$4,$5,$6)",
     )
     .bind(run.run_id)
@@ -487,9 +538,10 @@ pub async fn record_candidate_expert_decision(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
-    stored.0.validate_for(request, dispatch_key)?;
+    stored.0.record.validate_for(request, dispatch_key)?;
+    check_expert_materials(Some(&stored.0.record), &stored.0.materials, run.tenant_id)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
-    Ok(stored.0)
+    Ok(stored.0.record)
 }
 
 pub async fn query_expert_decisions(
@@ -520,6 +572,7 @@ struct AdmissibilityReadState {
     current_schema_revision: Option<u64>,
     current_dictionary_revision: Option<u64>,
     decision: Option<RecordedCandidateExpertDecisionV1>,
+    additional_materials: Vec<FragmentMaterial>,
     policy: Option<RecordedSourcePolicyV1>,
     evaluated_at_utc_seconds: u64,
 }
@@ -551,6 +604,7 @@ fn evaluate_admissibility_state(
     if !state.candidate_receipt_valid {
         return Err(Failure::ReceiptInvalid);
     }
+    check_expert_materials(state.decision.as_ref(), &state.additional_materials, tenant)?;
     let (assessment, observed_at) = match (&state.candidate, &state.basis) {
         (Some(candidate), Some(basis)) => {
             let section = basis.section(candidate, tenant)?;
@@ -685,6 +739,7 @@ struct VerifiedReadState {
     candidate_receipt_valid: bool,
     basis: Option<CandidateWriteState>,
     decision: Option<RecordedCandidateExpertDecisionV1>,
+    additional_materials: Vec<FragmentMaterial>,
     policy: Option<RecordedSourcePolicyV1>,
     current_admission: Option<AdmissibilityReadState>,
     evaluated_date_utc: CalendarDateV1,
@@ -740,6 +795,7 @@ fn verified_record(
     {
         return Err(Failure::ReceiptInvalid);
     }
+    check_expert_materials(state.decision.as_ref(), &state.additional_materials, tenant)?;
     let evidence = match commit.change {
         VerifiedKnowledgeChangeV1::Confirm {
             candidate_revision,
