@@ -33,6 +33,10 @@ use truth_domain::research_questions::{
     RecordedResearchQuestionV1, ResearchQuestionCommitResultV1, ResearchQuestionCommitV1,
     ResearchQuestionPageV1, ResearchQuestionQueryV1,
 };
+use truth_domain::source_fragment_decisions::{
+    RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
+    SourceFragmentDecisionReadV1, SourceFragmentDecisionResultV1, SourceFragmentDecisionV1,
+};
 use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
@@ -951,6 +955,111 @@ pub async fn query_research_questions(
             .await
             .map_err(db_error)?;
     request.page(records.0, run.tenant_id)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FragmentMaterial {
+    authored: Option<AuthoredSourceImportV1>,
+    captured: Option<EvidenceSectionV1>,
+    captured_hash: Option<String>,
+    observed_at_utc_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FragmentDecisionState {
+    record: RecordedSourceFragmentDecisionV1,
+    material: FragmentMaterial,
+}
+
+impl FragmentDecisionState {
+    fn section(&self, tenant: &str) -> Result<Option<EvidenceSectionV1>, Failure> {
+        resolve_section(
+            &self.record.decision.scope,
+            &self.record.decision.evidence.source,
+            self.material.authored.as_ref(),
+            self.material.captured.as_ref(),
+            self.material.captured_hash.as_deref(),
+            self.material.observed_at_utc_seconds,
+            tenant,
+        )
+    }
+}
+
+pub async fn record_source_fragment_decision(
+    pool: &PgPool,
+    request: &SourceFragmentDecisionV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<SourceFragmentDecisionResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let Json(state): Json<FragmentDecisionState> = sqlx::query_scalar(
+        "SELECT pipeline.record_source_fragment_decision_v1($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(run.run_id)
+    .bind(run.parent_run)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .bind(dispatch_key)
+    .bind(run.instance)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    state.record.validate(run.tenant_id)?;
+    if &state.record.decision != request || state.record.dispatch_key != dispatch_key {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let Some(section) = state.section(run.tenant_id)? else {
+        tx.rollback().await.map_err(db_error)?;
+        return Ok(SourceFragmentDecisionResultV1::SectionNotFound);
+    };
+    if !request.matches_section(&section) {
+        tx.rollback().await.map_err(db_error)?;
+        return Ok(SourceFragmentDecisionResultV1::EvidenceMismatch);
+    }
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(SourceFragmentDecisionResultV1::Recorded {
+        record: state.record,
+    })
+}
+
+pub async fn read_source_fragment_decision(
+    pool: &PgPool,
+    request: &SourceFragmentDecisionReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SourceFragmentDecisionReadResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let state: Option<Json<FragmentDecisionState>> =
+        sqlx::query_scalar("SELECT pipeline.read_source_fragment_decision_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let Some(Json(state)) = state else {
+        return Ok(SourceFragmentDecisionReadResultV1::NotFound);
+    };
+    state.record.validate(run.tenant_id)?;
+    let decision = &state.record.decision;
+    if decision.scope != request.scope
+        || decision.decision_key != request.decision_key
+        || matches!(request.version, truth_domain::knowledge_schema_store::KnowledgeSchemaVersionV1::Exact { revision }
+            if decision.revision != revision)
+        || !state
+            .section(run.tenant_id)?
+            .as_ref()
+            .is_some_and(|section| decision.matches_section(section))
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(SourceFragmentDecisionReadResultV1::Found {
+        record: state.record,
+    })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {

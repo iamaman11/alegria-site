@@ -15,8 +15,8 @@ use postgres_store::{
         commit_source_policy, commit_verified_knowledge, import_authored_source,
         query_expert_decisions, query_research_questions, read, read_admissibility,
         read_authored_source, read_candidate, read_dictionary, read_source_policy,
-        read_verified_knowledge, record_candidate_expert_decision, search_verified_knowledge,
-        KnowledgeSchemaRun,
+        read_source_fragment_decision, read_verified_knowledge, record_candidate_expert_decision,
+        record_source_fragment_decision, search_verified_knowledge, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -40,6 +40,9 @@ use truth_domain::knowledge_schema_store::{
     ReadKnowledgeSchema,
 };
 use truth_domain::research_questions::{CommitResearchQuestion, QueryResearchQuestions};
+use truth_domain::source_fragment_decisions::{
+    ReadSourceFragmentDecision, RecordSourceFragmentDecision,
+};
 use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
 use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 use uuid::Uuid;
@@ -130,6 +133,10 @@ knowledge_operations! {
         "pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)";
     QueryQuestions: QueryResearchQuestions, Reader,
         "pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)";
+    RecordFragment: RecordSourceFragmentDecision, Writer,
+        "pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)";
+    ReadFragment: ReadSourceFragmentDecision, Reader,
+        "pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)";
 }
 
 fn registration(operation: &OperationRef) -> Option<&'static Registration> {
@@ -473,6 +480,19 @@ impl KnowledgeSchemaOwner {
             }
             Request::QueryQuestions(input) => {
                 let output = query_research_questions(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::RecordFragment(input) => {
+                let output =
+                    record_source_fragment_decision(pool, &input, run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadFragment(input) => {
+                let output = read_source_fragment_decision(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

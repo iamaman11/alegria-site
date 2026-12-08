@@ -113,6 +113,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)`
 - `pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)`
 - `pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)`
 
 **Reader:**
 
@@ -126,6 +127,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,
