@@ -22,6 +22,10 @@ use crate::operations::{
     PureAcquisitionOperation, SectionHtml,
 };
 
+use crate::source_version_comparison::{
+    CompareSourceVersions, SourceVersionComparisonInputV1,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcquisitionPureWireError {
     UnknownOperation,
@@ -59,7 +63,18 @@ pub fn validate_acquisition_pure_input(
     if operation == &PrepareEntitySpanInput::contract().reference {
         return prepare(payload).map(|_| ());
     }
+    if operation == &CompareSourceVersions::contract().reference {
+        return decode_comparison(payload).map(|_| ());
+    }
     Err(AcquisitionPureWireError::UnknownOperation)
+}
+
+fn decode_comparison(
+    payload: &[u8],
+) -> Result<SourceVersionComparisonInputV1, AcquisitionPureWireError> {
+    let unique = operation_protocol::decode_unique_schema_json(payload)
+        .map_err(|_| AcquisitionPureWireError::InvalidInput)?;
+    serde_json::from_value(unique).map_err(|_| AcquisitionPureWireError::InvalidInput)
 }
 
 fn decode_input<O>(payload: &[u8]) -> Result<(), AcquisitionPureWireError>
@@ -95,6 +110,11 @@ pub fn execute_acquisition_pure(
     }
     if operation == &PrepareEntitySpanInput::contract().reference {
         return encode_output(&prepare(payload)?);
+    }
+    if operation == &CompareSourceVersions::contract().reference {
+        return encode_output(&CompareSourceVersions::evaluate(&decode_comparison(
+            payload,
+        )?));
     }
     Err(AcquisitionPureWireError::UnknownOperation)
 }
@@ -232,6 +252,7 @@ pub fn acquisition_owner_schemas(
         generated_owner_schema::<PrepareEntitySpanInput>(failure)?,
         generated_owner_schema::<SectionHtml>(infallible())?,
         generated_owner_schema::<ParsePdf>(pdf_failure)?,
+        generated_owner_schema::<CompareSourceVersions>(infallible())?,
     ];
     Ok(entries
         .into_iter()
@@ -247,7 +268,7 @@ mod tests {
     #[test]
     fn owner_schemas_are_generated_from_real_input_and_output_dtos() {
         let schemas = acquisition_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 5);
+        assert_eq!(schemas.len(), 6);
         for (operation, pinned) in schemas {
             let contract = if operation == ClassifySourcePage::contract().reference {
                 ClassifySourcePage::contract()
@@ -257,6 +278,8 @@ mod tests {
                 PrepareEntitySpanInput::contract()
             } else if operation == ParsePdf::contract().reference {
                 ParsePdf::contract()
+            } else if operation == CompareSourceVersions::contract().reference {
+                CompareSourceVersions::contract()
             } else {
                 SectionHtml::contract()
             };
@@ -272,8 +295,14 @@ mod tests {
                     schema["$schema"],
                     "https://json-schema.org/draft/2020-12/schema"
                 );
-                assert_eq!(schema["type"], "object");
-                assert!(schema["properties"].is_object());
+                if operation == CompareSourceVersions::contract().reference
+                    && descriptor.schema_id.as_str() == "evidence.source_versions.comparison_result"
+                {
+                    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 3);
+                } else {
+                    assert_eq!(schema["type"], "object");
+                    assert!(schema["properties"].is_object());
+                }
             }
             if operation != PrepareEntitySpanInput::contract().reference
                 && operation != ParsePdf::contract().reference

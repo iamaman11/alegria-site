@@ -68,14 +68,14 @@ pub trait PureAcquisitionOperation: Operation<Failure = Infallible> {
     fn evaluate(input: &Self::Input) -> Self::Output;
 }
 
-fn artifact_v1(id: &str) -> ArtifactSchema {
+pub(crate) fn artifact_v1(id: &str) -> ArtifactSchema {
     ArtifactSchema {
         id: id.into(),
         revision: 1,
     }
 }
 
-fn pure_contract(id: &str, input_type: &str, output: ArtifactSchema) -> OperationContract {
+pub(crate) fn pure_contract(id: &str, input_type: &str, output: ArtifactSchema) -> OperationContract {
     OperationContract::pure_single_port(
         OperationRef {
             id: OperationId::from(id),
@@ -303,6 +303,7 @@ pub fn acquisition_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<PrepareEntitySpanInput>()?;
     catalog.register::<SectionHtml>()?;
     catalog.register::<ParsePdf>()?;
+    catalog.register::<crate::source_version_comparison::CompareSourceVersions>()?;
     Ok(catalog)
 }
 

@@ -564,6 +564,13 @@
       "operations": [
         "knowledge.entities.commit@1"
       ]
+    },
+    {
+      "id": "KN-SRC-08",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.source_versions.compare@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -650,7 +657,8 @@
     "knowledge.coverage.assess@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
     "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
     "knowledge.entities.commit@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
-    "knowledge.entities.read@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs"
+    "knowledge.entities.read@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
+    "evidence.source_versions.compare@1": "app/rust/crates/acquisition/src/source_version_comparison.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
