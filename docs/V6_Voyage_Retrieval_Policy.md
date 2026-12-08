@@ -55,7 +55,23 @@ Retrieval may widen analysis. It may not redefine truth authority.
 
 Historical defaults such as `voyage-3-large` and `voyage-multilingual-2` are not current target policy.
 
-### 3.2 Parameter policy
+### 3.2 Stage 3 target profiles (checked 08 December 2026)
+
+The provider's [model lifecycle](https://docs.voyageai.com/docs/choose-a-model)
+lists the following active models: `voyage-4-large`, `voyage-4`,
+`voyage-4-lite`, `voyage-context-4`, `voyage-multimodal-3.5`,
+`rerank-3` and `rerank-3-lite`. The current runtime defaults above
+remain descriptive until the corresponding owner, tariff and collection
+migration are accepted. In particular, never query an existing contextual
+index with a different embedding model solely because its dimension matches.
+
+Stage 3 starts with the existing single-send, metered Voyage transport:
+text batches and contextual documents use exact response indexes, dimensions,
+model identity and provider usage. The contextual request disables provider
+auto-chunking for already identified fragments. These transport methods are
+not yet public Site Architect operations and do not grant paid-call authority.
+
+### 3.3 Parameter policy
 
 - retrieval indexing:
   - `input_type=document`
