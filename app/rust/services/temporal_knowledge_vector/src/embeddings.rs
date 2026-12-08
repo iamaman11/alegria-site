@@ -40,8 +40,7 @@ impl Reservation {
             max_cost_usd_micros: u64::try_from(self.reservation)?,
         };
         ensure!(
-            budget.maximum_cost(request, &request.scope.tenant_id)?
-                == budget.max_cost_usd_micros,
+            budget.maximum_cost(request, &request.scope.tenant_id)? == budget.max_cost_usd_micros,
             "embedding reservation mismatch"
         );
         Ok(budget)
@@ -66,7 +65,9 @@ impl VectorActivities {
             workflow_id: info.workflow_id.clone().ok_or_else(denied)?,
             run_id: info.workflow_run_id.clone().ok_or_else(denied)?,
         };
-        invocation.verify_integrity(&self.routes).map_err(|_| denied())?;
+        invocation
+            .verify_integrity(&self.routes)
+            .map_err(|_| denied())?;
         let checked = &invocation.checked_dispatch;
         let installed = contract();
         let bound = invocation

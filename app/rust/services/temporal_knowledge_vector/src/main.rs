@@ -541,12 +541,13 @@ impl AlegriaOwnerValidateV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|s| s.request.clone());
         if embeddings::is_embedding(&request.operation) {
-            truth_domain::operation_owner_schema_json::validate_embedding_request(&request)
-                .map_err(|error| {
+            truth_domain::operation_owner_schema_json::validate_embedding_request(&request).map_err(
+                |error| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
                         std::io::Error::other(format!("knowledge.embeddings.invalid: {error}")),
                     ))
-                })
+                },
+            )
         } else {
             validate_vector_search_request(&request).map_err(workflow_error)
         }
