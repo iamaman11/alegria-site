@@ -87,13 +87,47 @@ CREATE INDEX knowledge_vector_reuse_items_v1
     USING GIN ((reference_manifest->'items') jsonb_path_ops)
     WHERE reference_manifest IS NOT NULL;
 
+-- Shared identity for discovery and admission; no separate registry.
+CREATE FUNCTION pipeline.knowledge_embedding_input_units_v1(p_input JSONB)
+RETURNS TEXT[] LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE v_units TEXT[];
+BEGIN
+    -- Hash the actual provider input units of the admitted request, not
+    -- caller labels, source revisions or the request's batch arrangement.
+    -- Contextual documents are indivisible ordered units.
+    IF p_input#>>'{corpus,kind}'='text' THEN
+        SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
+            SELECT encode(public.digest(convert_to(jsonb_build_array(
+                'knowledge.embedding.unit.v1',p_input->'profile','text',
+                item->'text')::text,'UTF8'),'sha256'),'hex') AS h
+            FROM jsonb_array_elements(p_input#>'{corpus,items}') item
+        ) units;
+    ELSIF p_input#>>'{corpus,kind}'='contextual' THEN
+        SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
+            SELECT encode(public.digest(convert_to(jsonb_build_array(
+                'knowledge.embedding.unit.v1',p_input->'profile','contextual',
+                (SELECT jsonb_agg(chunk.value->'text' ORDER BY chunk.ordinality)
+                    FROM jsonb_array_elements(doc->'chunks') WITH ORDINALITY
+                        AS chunk(value,ordinality)))::text,'UTF8'),'sha256'),'hex') AS h
+            FROM jsonb_array_elements(p_input#>'{corpus,documents}') doc
+        ) units;
+    ELSE
+        RAISE EXCEPTION 'Embedding input units invalid' USING ERRCODE='AV001';
+    END IF;
+    IF coalesce(cardinality(v_units),0) NOT BETWEEN 1 AND 16
+    THEN RAISE EXCEPTION 'Embedding input unit bound exceeded' USING ERRCODE='AV001'; END IF;
+    RETURN v_units;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.knowledge_embedding_input_units_v1(JSONB) FROM PUBLIC;
+
 CREATE FUNCTION pipeline.find_knowledge_embedding_reuse_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,
     p_input BYTEA,p_identities JSONB)
 RETURNS SETOF JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
-    v_input JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_unit TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
        OR p_run IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
@@ -102,6 +136,7 @@ BEGIN
     THEN RAISE EXCEPTION 'Embedding reuse lookup identity denied' USING ERRCODE='AV001'; END IF;
     IF jsonb_array_length(p_identities) NOT BETWEEN 1 AND 16
     THEN RAISE EXCEPTION 'Embedding reuse lookup bound exceeded' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
     SELECT * INTO STRICT b FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=p_run;
     IF b.tenant_id IS DISTINCT FROM v_tenant
     THEN RAISE EXCEPTION 'Embedding reuse scope denied' USING ERRCODE='AV001'; END IF;
@@ -114,6 +149,11 @@ BEGIN
        OR ('topic|'||(v_input#>>'{scope,site_key}')||'|'||(v_input#>>'{scope,topic_key}'))
           IS DISTINCT FROM b.context_key
     THEN RAISE EXCEPTION 'Embedding reuse input scope denied' USING ERRCODE='AV001'; END IF;
+    -- Discovery and begin must share one transaction to freeze candidates.
+    FOREACH v_unit IN ARRAY pipeline.knowledge_embedding_input_units_v1(v_input) LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            'voyage-embedding-unit|'||jsonb_build_array(v_tenant,b.context_key,v_unit)::text,0));
+    END LOOP;
     -- The trusted owner derives identities from admitted request bytes.
     -- Context matching uses document hash and ordinal, not business labels.
     RETURN QUERY
@@ -224,30 +264,7 @@ BEGIN
         WHERE model=p_model AND enabled FOR SHARE;
     IF NOT FOUND
     THEN RAISE EXCEPTION 'Embedding installed tariff mismatch' USING ERRCODE='AV001'; END IF;
-    -- Hash the actual provider input units of the admitted request, not
-    -- caller labels, source revisions or the request's batch arrangement.
-    -- Contextual documents are indivisible ordered units.
-    IF v_scope#>>'{corpus,kind}'='text' THEN
-        SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
-            SELECT encode(public.digest(convert_to(jsonb_build_array(
-                'knowledge.embedding.unit.v1',v_scope->'profile','text',
-                item->'text')::text,'UTF8'),'sha256'),'hex') AS h
-            FROM jsonb_array_elements(v_scope#>'{corpus,items}') item
-        ) units;
-    ELSIF v_scope#>>'{corpus,kind}'='contextual' THEN
-        SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
-            SELECT encode(public.digest(convert_to(jsonb_build_array(
-                'knowledge.embedding.unit.v1',v_scope->'profile','contextual',
-                (SELECT jsonb_agg(chunk.value->'text' ORDER BY chunk.ordinality)
-                    FROM jsonb_array_elements(doc->'chunks') WITH ORDINALITY
-                        AS chunk(value,ordinality)))::text,'UTF8'),'sha256'),'hex') AS h
-            FROM jsonb_array_elements(v_scope#>'{corpus,documents}') doc
-        ) units;
-    ELSE
-        RAISE EXCEPTION 'Embedding input units invalid' USING ERRCODE='AV001';
-    END IF;
-    IF coalesce(cardinality(v_units),0) NOT BETWEEN 1 AND 16
-    THEN RAISE EXCEPTION 'Embedding input unit bound exceeded' USING ERRCODE='AV001'; END IF;
+    v_units:=pipeline.knowledge_embedding_input_units_v1(v_scope);
     -- All overlapping requests take the same unit locks in the same order.
     -- Independent inputs do not share a global model/tenant lock.
     FOREACH v_unit IN ARRAY v_units LOOP
@@ -310,7 +327,7 @@ CREATE FUNCTION pipeline.confirm_knowledge_embedding_v2(
     p_tokens BIGINT,p_cost BIGINT,p_reference BYTEA)
 RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
-    v_sha TEXT;v_ref JSONB;
+    v_sha TEXT;v_ref JSONB;v_unit TEXT;
 BEGIN
     IF NOT pipeline.knowledge_vector_worker_identity_v1()
        OR current_setting('transaction_isolation')<>'read committed'
@@ -331,6 +348,12 @@ BEGIN
        OR p_cost<>ceil(p_tokens::numeric*a.rate_micros_per_million/1000000)
        OR p_cost NOT BETWEEN 1 AND a.reserved_cost
     THEN RAISE EXCEPTION 'Embedding send permit or usage denied' USING ERRCODE='AV001'; END IF;
+    -- Confirmation uses the same lock order, so a discovery snapshot cannot
+    -- race a transition from pending to confirmed.
+    FOREACH v_unit IN ARRAY a.input_units LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            'voyage-embedding-unit|'||jsonb_build_array(a.tenant_id,a.context_key,v_unit)::text,0));
+    END LOOP;
     v_ref:=convert_from(p_reference,'UTF8')::jsonb;
     IF jsonb_typeof(v_ref) IS DISTINCT FROM 'object'
        OR v_ref->>'origin' IS DISTINCT FROM a.dispatch_key

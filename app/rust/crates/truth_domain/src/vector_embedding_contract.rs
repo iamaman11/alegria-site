@@ -383,9 +383,10 @@ impl EmbeddingReferenceV1 {
             || !valid_digest(&self.request_sha256)
             || !valid_digest(&self.result_sha256)
             || self.points.len() != self.items.len()
-            || self.points.iter().any(|point| {
-                !valid_digest(&point.origin) || point.ordinal >= MAX_EMBEDDING_ITEMS
-            })
+            || self
+                .points
+                .iter()
+                .any(|point| !valid_digest(&point.origin) || point.ordinal >= MAX_EMBEDDING_ITEMS)
         {
             return Err(EmbeddingFailureV1::ReceiptInvalid);
         }

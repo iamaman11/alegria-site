@@ -25,7 +25,10 @@ fn descriptors_for_identities(
     items: &[EmbeddingIdentityV1],
     addresses: &[EmbeddingPointAddressV1],
 ) -> Result<Vec<(String, BTreeMap<String, String>)>> {
-    ensure!(items.len() == addresses.len(), "embedding address count mismatch");
+    ensure!(
+        items.len() == addresses.len(),
+        "embedding address count mismatch"
+    );
     items
         .iter()
         .zip(addresses)
@@ -132,11 +135,7 @@ pub async fn read_embedding_reference(
     let unique: Vec<_> = unique.into_iter().collect();
     let vectors =
         vector_qdrant::read_indexable_dense_vectors(client, &name, &unique, false).await?;
-    let vectors: BTreeMap<_, _> = unique
-        .into_iter()
-        .map(|(id, _)| id)
-        .zip(vectors)
-        .collect();
+    let vectors: BTreeMap<_, _> = unique.into_iter().map(|(id, _)| id).zip(vectors).collect();
     let vectors = expected
         .iter()
         .map(|(id, _)| vectors[id].clone())
@@ -308,13 +307,17 @@ pub async fn persist_addressed_embedding_result(
     let stored = read_embedding_reference(client, reference, tenant).await?;
     ensure!(
         &stored == result
-            && stored.items.iter().zip(&result.items).all(|(stored, sent)| {
-                stored
-                    .vector
-                    .iter()
-                    .zip(&sent.vector)
-                    .all(|(a, b)| a.to_bits() == b.to_bits())
-            }),
+            && stored
+                .items
+                .iter()
+                .zip(&result.items)
+                .all(|(stored, sent)| {
+                    stored
+                        .vector
+                        .iter()
+                        .zip(&sent.vector)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                }),
         "addressed embedding exact Qdrant readback mismatch"
     );
     Ok(stored)

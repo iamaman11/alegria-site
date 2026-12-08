@@ -3,9 +3,8 @@
 //! identifies candidates, not authority to trust bytes or send to Voyage.
 use anyhow::Result as AnyResult;
 use truth_domain::vector_embedding_contract::{
-    EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1,
-    EmbeddingModeV1, EmbeddingPointAddressV1, EmbeddingReferenceV1, EmbeddingRequestV1,
-    EmbeddingSetV1,
+    EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1,
+    EmbeddingPointAddressV1, EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
 };
 
 /// Address into an existing immutable result. The owner must resolve and
