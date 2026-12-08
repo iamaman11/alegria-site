@@ -911,7 +911,9 @@ mod produced_completion_tests {
         bound.produced_evidence = None;
         assert!(invocation.single_bound_input(&contract, &command).is_ok());
         assert_eq!(
-            invocation.single_external_payload(&contract, &command).unwrap(),
+            invocation
+                .single_external_payload(&contract, &command)
+                .unwrap(),
             b"real-upstream-projection-bytes"
         );
         assert!(invocation.single_bound_input(&contract, b"wrong").is_err());
