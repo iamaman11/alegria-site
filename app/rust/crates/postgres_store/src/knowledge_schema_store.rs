@@ -312,13 +312,18 @@ impl CatalogRow {
                     || redirect_chain.first() != Some(requested_url)
                     || redirect_chain.last() != Some(source_key)
                     || section_ids.iter().any(|id| *id <= 0)
-                    || section_ids.iter().collect::<std::collections::BTreeSet<_>>().len()
+                    || section_ids
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
                         != section_ids.len()
                 {
                     return Err(Failure::ReceiptInvalid);
                 }
                 SourceSnapshotSummaryV1 {
-                    first_section: section_ids.first().map(|id| reference.fragment(id.to_string())),
+                    first_section: section_ids
+                        .first()
+                        .map(|id| reference.fragment(id.to_string())),
                     reference,
                     provenance: SourceProvenanceV1::Captured {
                         requested_url: requested_url.clone(),
@@ -338,7 +343,10 @@ impl CatalogRow {
             || summary.observed_at_utc_seconds == 0
             || summary.recorded_at_utc_seconds == 0
             || summary.content_hash.len() != 64
-            || !summary.content_hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !summary
+                .content_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(Failure::ReceiptInvalid);
         }
@@ -350,11 +358,15 @@ impl CatalogRow {
         identity: &truth_domain::operations::FactSourceV1,
     ) -> Option<truth_domain::operations::FactSourceV1> {
         match self {
-            Self::Authored { material, .. } => identity.section_id.parse::<usize>().ok()
+            Self::Authored { material, .. } => identity
+                .section_id
+                .parse::<usize>()
+                .ok()
                 .and_then(|order| order.checked_add(1))
                 .and_then(|order| material.section(order))
                 .map(|section| section.source),
-            Self::Captured { section_ids, .. } => section_ids.iter()
+            Self::Captured { section_ids, .. } => section_ids
+                .iter()
                 .position(|id| id.to_string() == identity.section_id)
                 .and_then(|position| section_ids.get(position + 1))
                 .map(|id| truth_domain::operations::FactSourceV1 {
@@ -393,7 +405,9 @@ pub async fn read_source_catalog(
             if state.material.is_some() {
                 return Err(Failure::ReceiptInvalid);
             }
-            let summaries = state.rows.iter()
+            let summaries = state
+                .rows
+                .iter()
                 .map(|row| row.summary(&request.scope, run.tenant_id))
                 .collect::<Result<Vec<_>, _>>()?;
             request.page(summaries)

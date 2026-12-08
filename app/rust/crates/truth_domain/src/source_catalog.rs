@@ -1,5 +1,7 @@
 //! One catalog for saved evidence regardless of acquisition mechanism.
-use operation_protocol::{Operation, OperationContract};
+use operation_protocol::{
+    enforce_json_budget, JsonBudgetError, Operation, OperationContract, DAG_MAX_RESULT_BYTES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -102,7 +104,9 @@ impl SourceCatalogReadV1 {
                     && source_key.as_ref().is_none_or(|key| bounded(key, 4096))
                     && after.as_ref().is_none_or(|cursor| {
                         cursor.valid()
-                            && source_key.as_ref().is_none_or(|key| key == &cursor.source_key)
+                            && source_key
+                                .as_ref()
+                                .is_none_or(|key| key == &cursor.source_key)
                     })
             }
             SourceCatalogSelectionV1::ExactSection { reference } => {
@@ -121,7 +125,11 @@ impl SourceCatalogReadV1 {
         &self,
         mut sources: Vec<SourceSnapshotSummaryV1>,
     ) -> Result<SourceCatalogReadResultV1, Failure> {
-        let SourceCatalogSelectionV1::ListSnapshots { source_key, after, limit } = &self.selection
+        let SourceCatalogSelectionV1::ListSnapshots {
+            source_key,
+            after,
+            limit,
+        } = &self.selection
         else {
             return Err(Failure::InvalidInput);
         };
@@ -132,20 +140,47 @@ impl SourceCatalogReadV1 {
         let mut previous = after.as_ref();
         for source in &sources {
             if !source.reference.valid()
-                || source_key.as_ref().is_some_and(|key| key != &source.reference.source_key)
+                || source_key
+                    .as_ref()
+                    .is_some_and(|key| key != &source.reference.source_key)
                 || previous.is_some_and(|key| key >= &source.reference)
             {
                 return Err(Failure::ReceiptInvalid);
             }
             previous = Some(&source.reference);
         }
-        let next_after = if sources.len() > limit {
-            sources.truncate(limit);
-            sources.last().map(|source| source.reference.clone())
-        } else {
-            None
-        };
-        Ok(SourceCatalogReadResultV1::Listed { sources, next_after })
+        let total = sources.len();
+        sources.truncate(limit);
+        loop {
+            let next_after = if sources.len() < total {
+                sources.last().map(|source| source.reference.clone())
+            } else {
+                None
+            };
+            let result = SourceCatalogReadResultV1::Listed {
+                sources,
+                next_after,
+            };
+            // Leave room for the native byte-array envelope and receipt.
+            match enforce_json_budget(&result, DAG_MAX_RESULT_BYTES / 4, "source catalog page") {
+                Ok(()) => return Ok(result),
+                Err(JsonBudgetError::EnvelopeSerialization(_)) => return Err(Failure::WireInvalid),
+                Err(JsonBudgetError::ResourceBudgetExceeded { .. }) => {
+                    let SourceCatalogReadResultV1::Listed {
+                        sources: mut oversized,
+                        ..
+                    } = result
+                    else {
+                        return Err(Failure::ReceiptInvalid);
+                    };
+                    if oversized.len() <= 1 {
+                        return Err(Failure::ResultTooLarge);
+                    }
+                    oversized.pop();
+                    sources = oversized;
+                }
+            }
+        }
     }
 }
 
@@ -183,5 +218,61 @@ impl Operation for ReadSourceCatalog {
             ("output", "evidence.source_catalog_read_result"),
             Some("postgres.evidence.sources.read"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(key: &str) -> SourceSnapshotSummaryV1 {
+        let reference = SourceSnapshotRefV1 {
+            source_key: key.into(),
+            snapshot_ref: "first".into(),
+        };
+        SourceSnapshotSummaryV1 {
+            first_section: Some(reference.fragment("0".into())),
+            reference,
+            provenance: SourceProvenanceV1::Authored {
+                origin: AuthoredSourceOriginV1::CustomerQuestion,
+                origin_reference: "customer interview".into(),
+                permission: DeclaredMaterialPermissionV1::InternalResearch,
+            },
+            observed_at_utc_seconds: 123,
+            recorded_at_utc_seconds: 456,
+            published_at_utc_seconds: None,
+            content_hash: "a".repeat(64),
+            section_count: 1,
+        }
+    }
+
+    #[test]
+    fn catalog_pages_preserve_exact_snapshot_identity() {
+        let first = summary("authored:a");
+        let second = summary("authored:b");
+        let request = SourceCatalogReadV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            selection: SourceCatalogSelectionV1::ListSnapshots {
+                source_key: None,
+                after: None,
+                limit: 1,
+            },
+        };
+        assert_eq!(request.validate("foreign"), Err(Failure::AdmissionDenied));
+        assert_eq!(
+            request.page(vec![first.clone(), second.clone()]),
+            Ok(SourceCatalogReadResultV1::Listed {
+                sources: vec![first.clone()],
+                next_after: Some(first.reference.clone()),
+            })
+        );
+        assert_eq!(
+            request.page(vec![second, first]),
+            Err(Failure::ReceiptInvalid)
+        );
     }
 }

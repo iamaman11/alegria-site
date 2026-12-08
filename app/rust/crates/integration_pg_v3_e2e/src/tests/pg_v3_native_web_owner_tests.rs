@@ -707,6 +707,25 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert_eq!(resolved["captured"]["text"],quote);
         assert_eq!(resolved["captured_hash"],quote_hash);
         assert!(resolved["observed_at_utc_seconds"].as_u64().is_some());
+        // The shared catalog uses the same registered evidence, including
+        // original URL and distinct observation/registration timestamps.
+        let catalog=|context:&str,tenant:&str| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,$4,NULL,NULL,2)")
+                .bind(context.to_owned()).bind(tenant.to_owned())
+                .bind(fixture_final_url).bind(identity["snapshot_ref"].as_str().unwrap().to_owned())
+        };
+        let rows=catalog(&context,&tenant).fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(rows.as_array().unwrap().len(),1);
+        assert_eq!(rows[0]["kind"],"captured");
+        assert_eq!(rows[0]["source_key"],fixture_final_url);
+        assert_eq!(rows[0]["requested_url"],"https://example.org/");
+        assert_eq!(rows[0]["redirect_chain"],serde_json::json!(redirect_chain));
+        assert_eq!(rows[0]["section_ids"],serde_json::json!(inserted.section_ids));
+        assert_eq!(rows[0]["observed_at_utc_seconds"],resolved["observed_at_utc_seconds"]);
+        assert!(rows[0]["recorded_at_utc_seconds"].as_u64().is_some());
+        assert_eq!(catalog("foreign-context",&tenant).fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
+        assert!(catalog(&context,&tenant).fetch_one(&reader_pool).await.is_err());
         let mut wrong_snapshot=identity.clone();
         wrong_snapshot["snapshot_ref"]="pg-page:1:forged".into();
         assert!(resolve(&context,&tenant,wrong_snapshot).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());
