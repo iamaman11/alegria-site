@@ -977,6 +977,19 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert_eq!(hash,content_hash);
         assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
         assert_eq!(html.len(),body_bytes as usize);
+        for section_id in &record.section_ids {
+            let identity=serde_json::json!({"source_key":record.final_url,
+                "snapshot_ref":format!("pg-page:{}:{}",record.page_id,hash),
+                "section_id":section_id.to_string()});
+            let scope=serde_json::json!({"tenant_id":tenant,"site_key":"catalog","topic_key":"fees"});
+            let resolved:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+                "SELECT pipeline.resolve_knowledge_source_section_v1($1,$2,$3,$4)")
+                .bind(&context).bind(&tenant).bind(sqlx::types::Json(scope))
+                .bind(sqlx::types::Json(identity.clone())).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(resolved.0["captured"]["source"],identity);
+            let section_text=resolved.0["captured"]["text"].as_str().expect("registered section text");
+            assert_eq!(resolved.0["captured_hash"],operation_protocol::owner_content_hash(section_text.as_bytes()));
+        }
         let exact_time:bool=sqlx::query_scalar(
             "SELECT snapshot_at=coalesce($2::text::timestamptz,
                  to_timestamp($3::bigint::double precision / 1000)) AND crawled_at=snapshot_at
