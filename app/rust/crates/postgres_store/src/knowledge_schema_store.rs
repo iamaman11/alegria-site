@@ -17,6 +17,10 @@ use truth_domain::knowledge_schema_store::{
     KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
 };
+use truth_domain::source_policy::{
+    RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
+    SourcePolicyReceiptV1,
+};
 use uuid::Uuid;
 
 pub struct KnowledgeSchemaRun<'a> {
@@ -226,6 +230,63 @@ pub async fn read_authored_source(
             .await
             .map_err(db_error)?;
     request.read_result(stored.0, run.tenant_id)
+}
+
+pub async fn commit_source_policy(
+    pool: &PgPool,
+    request: &SourcePolicyCommitV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<SourcePolicyReceiptV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let recorded: Json<RecordedSourcePolicyV1> =
+        sqlx::query_scalar("SELECT pipeline.commit_source_policy_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    recorded.0.validate(run.tenant_id)?;
+    if recorded.0.policy != request.policy {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let receipt = SourcePolicyReceiptV1 {
+        recorded: recorded.0,
+        dispatch_key: dispatch_key.into(),
+    };
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(receipt)
+}
+
+pub async fn read_source_policy(
+    pool: &PgPool,
+    request: &SourcePolicyReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SourcePolicyReadResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let recorded: Option<Json<RecordedSourcePolicyV1>> =
+        sqlx::query_scalar("SELECT pipeline.read_source_policy_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let Some(Json(recorded)) = recorded else {
+        return Ok(SourcePolicyReadResultV1::NotFound);
+    };
+    recorded.validate(run.tenant_id)?;
+    if !request.matches(&recorded) {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(SourcePolicyReadResultV1::Found { recorded })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
