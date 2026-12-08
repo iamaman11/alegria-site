@@ -1,0 +1,133 @@
+-- Author-supplied evidence is not a trusted remote capture or verified fact.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+
+CREATE TABLE kb.authored_source_snapshots_v1 (
+    context_key TEXT NOT NULL,
+    source_key TEXT NOT NULL CHECK(source_key COLLATE "C" ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+    snapshot_key TEXT NOT NULL CHECK(snapshot_key COLLATE "C" ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+    material JSONB NOT NULL CHECK(jsonb_typeof(material)='object'),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(context_key,source_key,snapshot_key),
+    CHECK(octet_length(material::text)<=524288)
+);
+CREATE TABLE pipeline.authored_source_receipts_v1 (
+    run_id UUID NOT NULL REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
+    instance TEXT NOT NULL CHECK(octet_length(instance) BETWEEN 1 AND 128),
+    dispatch_key TEXT NOT NULL UNIQUE CHECK(dispatch_key ~ '^[0-9a-f]{64}$'),
+    input_sha256 TEXT NOT NULL CHECK(input_sha256 ~ '^[0-9a-f]{64}$'),
+    context_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    snapshot_key TEXT NOT NULL,
+    PRIMARY KEY(run_id,instance),
+    FOREIGN KEY(context_key,source_key,snapshot_key)
+        REFERENCES kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key)
+);
+ALTER TABLE kb.authored_source_snapshots_v1 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pipeline.authored_source_receipts_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON kb.authored_source_snapshots_v1,pipeline.authored_source_receipts_v1 FROM PUBLIC;
+
+CREATE FUNCTION kb.guard_authored_source_immutable_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'Authored source snapshots and receipts are immutable' USING ERRCODE='AV001';
+END;
+$$;
+REVOKE ALL ON FUNCTION kb.guard_authored_source_immutable_v1() FROM PUBLIC;
+CREATE TRIGGER authored_snapshot_immutable BEFORE UPDATE OR DELETE
+    ON kb.authored_source_snapshots_v1 FOR EACH ROW EXECUTE FUNCTION kb.guard_authored_source_immutable_v1();
+CREATE TRIGGER authored_snapshot_no_truncate BEFORE TRUNCATE
+    ON kb.authored_source_snapshots_v1 FOR EACH STATEMENT EXECUTE FUNCTION kb.guard_authored_source_immutable_v1();
+CREATE TRIGGER authored_receipt_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.authored_source_receipts_v1 FOR EACH ROW EXECUTE FUNCTION kb.guard_authored_source_immutable_v1();
+CREATE TRIGGER authored_receipt_no_truncate BEFORE TRUNCATE
+    ON pipeline.authored_source_receipts_v1 FOR EACH STATEMENT EXECUTE FUNCTION kb.guard_authored_source_immutable_v1();
+
+CREATE FUNCTION pipeline.import_authored_source_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_material JSONB;v_sha TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_old pipeline.authored_source_receipts_v1%ROWTYPE;
+BEGIN
+    IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
+       OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
+    THEN RAISE EXCEPTION 'Authored source input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    v_source:=v_req->>'source_key';v_snapshot:=v_req->>'snapshot_key';
+    IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_source,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_snapshot,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
+       OR coalesce(v_req->>'origin','') NOT IN ('author_statement','customer_question','supplied_document')
+       OR coalesce(v_req->>'permission','') NOT IN ('internal_research','reproduction_permitted')
+       OR jsonb_typeof(v_req->'origin_reference') IS DISTINCT FROM 'string'
+       OR octet_length(v_req->>'origin_reference') NOT BETWEEN 1 AND 512
+       OR jsonb_typeof(v_req->'text') IS DISTINCT FROM 'string'
+       OR octet_length(v_req->>'text') NOT BETWEEN 1 AND 262144
+       OR btrim(v_req->>'text')=''
+       OR jsonb_typeof(v_req->'observed_at_utc_seconds') IS DISTINCT FROM 'number'
+       OR coalesce(v_req->>'observed_at_utc_seconds','') !~ '^[0-9]+$'
+       OR (v_req->>'observed_at_utc_seconds')::numeric NOT BETWEEN 1 AND 9223372036854775807
+    THEN RAISE EXCEPTION 'Authored source scope or material denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,'evidence.authored_source.import',
+        'postgres_store','postgres.evidence.authored_source.import','evidence.authored_source_import');
+    PERFORM pg_advisory_xact_lock(hashtextextended('authored-source|'||v_context||'|'||v_source||'|'||v_snapshot,0));
+    v_sha:=encode(public.digest(p_input,'sha256'),'hex');
+    SELECT * INTO v_old FROM pipeline.authored_source_receipts_v1 WHERE run_id=p_run AND instance=p_instance;
+    IF FOUND AND (v_old.dispatch_key IS DISTINCT FROM p_dispatch OR v_old.input_sha256 IS DISTINCT FROM v_sha
+        OR v_old.context_key IS DISTINCT FROM v_context OR v_old.source_key IS DISTINCT FROM v_source
+        OR v_old.snapshot_key IS DISTINCT FROM v_snapshot)
+    THEN RAISE EXCEPTION 'Authored source receipt conflict' USING ERRCODE='AV005'; END IF;
+    SELECT material INTO v_material FROM kb.authored_source_snapshots_v1
+        WHERE context_key=v_context AND source_key=v_source AND snapshot_key=v_snapshot;
+    IF FOUND THEN
+        IF v_material IS DISTINCT FROM v_req
+        THEN RAISE EXCEPTION 'Authored source snapshot conflict' USING ERRCODE='AV005'; END IF;
+    ELSE
+        IF v_old.run_id IS NOT NULL
+        THEN RAISE EXCEPTION 'Authored source receipt invalid' USING ERRCODE='AV003'; END IF;
+        INSERT INTO kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key,material)
+            VALUES(v_context,v_source,v_snapshot,v_req);
+    END IF;
+    IF v_old.run_id IS NULL THEN
+        INSERT INTO pipeline.authored_source_receipts_v1
+            VALUES(p_run,p_instance,p_dispatch,v_sha,v_context,v_source,v_snapshot);
+    END IF;
+    RETURN v_req;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.import_authored_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.read_authored_source_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_material JSONB;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Authored source read input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    v_source:=v_req->>'source_key';v_snapshot:=v_req->>'snapshot_key';
+    IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_source,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_snapshot,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
+    THEN RAISE EXCEPTION 'Authored source read scope denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,'evidence.authored_source.read',
+        'postgres_store','postgres.evidence.authored_source.read','evidence.authored_source_read');
+    SELECT material INTO v_material FROM kb.authored_source_snapshots_v1
+        WHERE context_key=v_context AND source_key=v_source AND snapshot_key=v_snapshot;
+    RETURN v_material;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.read_authored_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+COMMIT;

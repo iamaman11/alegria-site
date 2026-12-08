@@ -3,6 +3,9 @@
 
 use serde::Deserialize;
 use sqlx::{types::Json, PgPool};
+use truth_domain::authored_source::{
+    AuthoredSourceImportV1, AuthoredSourceReadResultV1, AuthoredSourceReadV1, AuthoredSourceReceiptV1,
+};
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
     EntityDictionaryCommitRequestV1, EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1,
@@ -173,6 +176,65 @@ pub async fn read_dictionary(
         .as_ref()
         .map(|query| lookup_entities(&dictionary, query));
     Ok(EntityDictionaryReadResultV1::Found { dictionary, lookup })
+}
+
+pub async fn import_authored_source(
+    pool: &PgPool,
+    request: &AuthoredSourceImportV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<AuthoredSourceReceiptV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let stored: Json<AuthoredSourceImportV1> =
+        sqlx::query_scalar("SELECT pipeline.import_authored_source_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    if stored.0 != *request {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let receipt = AuthoredSourceReceiptV1 {
+        source: stored.0.summary(),
+        dispatch_key: dispatch_key.into(),
+    };
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(receipt)
+}
+
+pub async fn read_authored_source(
+    pool: &PgPool,
+    request: &AuthoredSourceReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<AuthoredSourceReadResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let stored: Option<Json<AuthoredSourceImportV1>> =
+        sqlx::query_scalar("SELECT pipeline.read_authored_source_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let Some(Json(material)) = stored else {
+        return Ok(AuthoredSourceReadResultV1::SnapshotNotFound);
+    };
+    if !request.matches(&material) || material.validate(run.tenant_id).is_err() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let source = material.summary();
+    Ok(match material.section(request.section_order) {
+        Some(section) => AuthoredSourceReadResultV1::Found { source, section },
+        None => AuthoredSourceReadResultV1::SectionNotFound { source },
+    })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
