@@ -31,6 +31,7 @@ BEGIN
             'recorded_by',CASE WHEN b.tenant_id=v_tenant AND b.context_key=v_context
                                AND b.policy_principal_id=d.recorded_by THEN d.recorded_by END,
             'recorded_at_utc_seconds',floor(extract(epoch FROM d.recorded_at))::bigint,'dispatch_key',d.dispatch_key) END,
+        'additional_materials',pipeline.resolve_expert_evidence_v1(v_context,v_tenant,d.decision_doc),
         'policy',CASE WHEN p.revision IS NULL THEN NULL ELSE jsonb_build_object(
             'policy',p.policy_doc,'recorded_by',p.recorded_by,
             'recorded_at_utc_seconds',floor(extract(epoch FROM p.recorded_at))::bigint) END,

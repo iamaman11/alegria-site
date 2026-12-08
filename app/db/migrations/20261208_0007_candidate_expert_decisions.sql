@@ -28,6 +28,16 @@ CREATE TRIGGER candidate_expert_decision_immutable BEFORE UPDATE OR DELETE
 CREATE TRIGGER candidate_expert_decision_no_truncate BEFORE TRUNCATE
     ON kb.candidate_expert_decisions_v1 FOR EACH STATEMENT EXECUTE FUNCTION kb.guard_knowledge_candidate_immutable_v1();
 
+-- Private shared material resolution for supplementary citations.
+CREATE FUNCTION pipeline.resolve_expert_evidence_v1(v_context TEXT,v_tenant TEXT,v_doc JSONB)
+RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(jsonb_agg(pipeline.resolve_knowledge_source_section_v1(
+        v_context,v_tenant,v_doc->'scope',item.doc#>'{evidence,source}') ORDER BY item.ordinality),'[]'::jsonb)
+    FROM jsonb_array_elements(coalesce(v_doc->'additional_evidence','[]'::jsonb))
+        WITH ORDINALITY AS item(doc,ordinality)
+$$;
+REVOKE ALL ON FUNCTION pipeline.resolve_expert_evidence_v1(TEXT,TEXT,JSONB) FROM PUBLIC;
+
 CREATE FUNCTION pipeline.record_candidate_expert_decision_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
@@ -51,10 +61,19 @@ BEGIN
        OR jsonb_typeof(v_req->'reason') IS DISTINCT FROM 'string'
        OR octet_length(v_req->>'reason') NOT BETWEEN 1 AND 4096
        OR btrim(v_req->>'reason')<>v_req->>'reason'
+       OR jsonb_typeof(v_req->'additional_evidence') IS DISTINCT FROM 'array'
        OR EXISTS(SELECT 1 FROM unnest(ARRAY['candidate_revision','expected_decision_revision','decision_revision']) AS keys(key)
            WHERE jsonb_typeof(v_req->key) IS DISTINCT FROM 'number'
               OR coalesce(v_req->>key,'') !~ '^[0-9]+$')
     THEN RAISE EXCEPTION 'Expert decision scope or identity denied' USING ERRCODE='AV001'; END IF;
+    IF jsonb_array_length(v_req->'additional_evidence')>4
+       OR EXISTS(SELECT 1 FROM jsonb_array_elements(v_req->'additional_evidence') AS item(doc)
+          WHERE jsonb_typeof(item.doc->'evidence') IS DISTINCT FROM 'object'
+             OR coalesce(item.doc->>'relation','') NOT IN ('supports','contradicts','context')
+             OR jsonb_typeof(item.doc#>'{evidence,quote}') IS DISTINCT FROM 'string')
+       OR (SELECT coalesce(sum(octet_length(item.doc#>>'{evidence,quote}')),0)
+           FROM jsonb_array_elements(v_req->'additional_evidence') AS item(doc))>4096
+    THEN RAISE EXCEPTION 'Expert evidence denied' USING ERRCODE='AV001'; END IF;
     IF (v_req->>'candidate_revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
        OR (v_req->>'decision_revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
        OR (v_req->>'expected_decision_revision')::numeric>=9223372036854775807
@@ -92,8 +111,9 @@ BEGIN
             VALUES(v_context,v_claim,v_candidate,v_revision,v_req,v_principal,p_run,p_instance,p_dispatch,v_sha)
             RETURNING * INTO v_row;
     END IF;
-    RETURN jsonb_build_object('decision',v_row.decision_doc,'recorded_by',v_row.recorded_by,
-        'recorded_at_utc_seconds',floor(extract(epoch FROM v_row.recorded_at))::bigint,'dispatch_key',v_row.dispatch_key);
+    RETURN jsonb_build_object('record',jsonb_build_object('decision',v_row.decision_doc,'recorded_by',v_row.recorded_by,
+        'recorded_at_utc_seconds',floor(extract(epoch FROM v_row.recorded_at))::bigint,'dispatch_key',v_row.dispatch_key),
+        'materials',pipeline.resolve_expert_evidence_v1(v_context,v_tenant,v_row.decision_doc));
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.record_candidate_expert_decision_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;

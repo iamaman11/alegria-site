@@ -536,13 +536,27 @@ fn source_identity_valid(source: &FactSourceV1) -> bool {
         })
 }
 
+impl ClaimEvidenceV1 {
+    pub fn reference_valid(&self) -> bool {
+        source_identity_valid(&self.source)
+            && self.section_content_hash.len() == 64
+            && self
+                .section_content_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && text_valid(&self.quote, MAX_TEXT_BYTES)
+            && self.byte_start < self.byte_end
+            && self.byte_end <= MAX_EVIDENCE_BYTES
+            && self.byte_end - self.byte_start == self.quote.len()
+    }
+}
+
 /// Exact byte evidence validation shared by claims and independent fragment
 /// judgments. It does not establish semantic truth or source authority.
 pub fn evidence_matches_section(evidence: &ClaimEvidenceV1, section: &EvidenceSectionV1) -> bool {
-    source_identity_valid(&evidence.source)
+    evidence.reference_valid()
         && evidence.source == section.source
         && text_valid(&section.text, MAX_EVIDENCE_BYTES)
-        && text_valid(&evidence.quote, MAX_TEXT_BYTES)
         && section.text.get(evidence.byte_start..evidence.byte_end) == Some(evidence.quote.as_str())
         && blake3::hash(section.text.as_bytes()).to_hex().as_str() == evidence.section_content_hash
 }

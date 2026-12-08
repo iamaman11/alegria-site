@@ -39,6 +39,7 @@ BEGIN
                                AND db_run.policy_principal_id=d.recorded_by THEN d.recorded_by END,
             'recorded_at_utc_seconds',floor(extract(epoch FROM d.recorded_at))::bigint,
             'dispatch_key',d.dispatch_key) END,
+        'additional_materials',pipeline.resolve_expert_evidence_v1(v_context,v_tenant,d.decision_doc),
         'policy',CASE WHEN p.revision IS NULL THEN NULL ELSE jsonb_build_object(
             'policy',p.policy_doc,'recorded_by',CASE WHEN EXISTS(
                 SELECT 1 FROM pipeline.source_policy_receipts_v1 r

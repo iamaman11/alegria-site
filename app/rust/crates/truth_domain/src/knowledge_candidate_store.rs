@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::knowledge_entities::{assess_dictionary, EntityDictionaryV1};
 use crate::knowledge_model::{
     assess_claim, compare_assessed_claims, key_valid, ClaimAssessmentStatusV1, ClaimAssessmentV1,
-    ClaimComparisonV1, EvidenceSectionV1, KnowledgeClaimV1, KnowledgeSchemaV1, KnowledgeScopeV1,
+    ClaimComparisonV1, ClaimEvidenceV1, EvidenceSectionV1, KnowledgeClaimV1, KnowledgeSchemaV1,
+    KnowledgeScopeV1,
 };
 use crate::knowledge_model::{EntityRefV1, KnowledgeValueV1};
 use crate::knowledge_schema_store::{
@@ -233,6 +234,24 @@ pub enum ExpertConclusionV1 {
     NeedsResearch,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertEvidenceRelationV1 {
+    Supports,
+    Contradicts,
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpertEvidenceV1 {
+    pub evidence: ClaimEvidenceV1,
+    pub relation: ExpertEvidenceRelationV1,
+}
+
+pub const MAX_EXPERT_EVIDENCE: usize = 4;
+pub const MAX_EXPERT_EVIDENCE_QUOTE_BYTES: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateExpertDecisionV1 {
@@ -243,6 +262,9 @@ pub struct CandidateExpertDecisionV1 {
     pub decision_revision: u64,
     pub conclusion: ExpertConclusionV1,
     pub reason: String,
+    /// Supplementary citations preserve expert reasoning, not automatic
+    /// independent authority. The primary evidence policy remains required.
+    pub additional_evidence: Vec<ExpertEvidenceV1>,
 }
 
 impl CandidateExpertDecisionV1 {
@@ -254,6 +276,24 @@ impl CandidateExpertDecisionV1 {
             || !(1..=i64::MAX as u64).contains(&self.candidate_revision)
             || !(1..=i64::MAX as u64).contains(&self.decision_revision)
             || self.expected_decision_revision.checked_add(1) != Some(self.decision_revision)
+            || self.additional_evidence.len() > MAX_EXPERT_EVIDENCE
+            || self
+                .additional_evidence
+                .iter()
+                .any(|item| !item.evidence.reference_valid())
+            || self
+                .additional_evidence
+                .iter()
+                .map(|item| item.evidence.quote.len())
+                .sum::<usize>()
+                > MAX_EXPERT_EVIDENCE_QUOTE_BYTES
+            || self.additional_evidence.iter().enumerate().any(|(index, item)| {
+                self.additional_evidence[..index].iter().any(|previous| {
+                    previous.evidence.source == item.evidence.source
+                        && previous.evidence.byte_start == item.evidence.byte_start
+                        && previous.evidence.byte_end == item.evidence.byte_end
+                })
+            })
             || self.reason.trim().is_empty()
             || self.reason.len() > 4096
             || self.reason.trim() != self.reason
@@ -465,6 +505,7 @@ mod expert_query_tests {
                 decision_revision: revision,
                 conclusion: ExpertConclusionV1::NeedsResearch,
                 reason: "Check material certificate".into(),
+                additional_evidence: Vec::new(),
             },
             recorded_by: "installed-principal".into(),
             recorded_at_utc_seconds: 123,

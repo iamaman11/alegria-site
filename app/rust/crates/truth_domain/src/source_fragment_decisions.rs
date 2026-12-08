@@ -29,29 +29,10 @@ impl SourceFragmentDecisionV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        let source = &self.evidence.source;
         if !key_valid(&self.decision_key)
             || !(1..=i64::MAX as u64).contains(&self.revision)
             || self.expected_revision.checked_add(1) != Some(self.revision)
-            || ![&source.source_key, &source.snapshot_ref, &source.section_id]
-                .into_iter()
-                .all(|value| {
-                    !value.is_empty()
-                        && value.len() <= 512
-                        && value.trim() == value
-                        && !value.chars().any(char::is_control)
-                })
-            || self.evidence.section_content_hash.len() != 64
-            || !self
-                .evidence
-                .section_content_hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || self.evidence.quote.trim().is_empty()
-            || self.evidence.quote.len() > 16_384
-            || self.evidence.byte_start >= self.evidence.byte_end
-            || self.evidence.byte_end > 262_144
-            || self.evidence.byte_end - self.evidence.byte_start != self.evidence.quote.len()
+            || !self.evidence.reference_valid()
             || self.reason.trim().is_empty()
             || self.reason.len() > 4096
             || self.reason.trim() != self.reason
