@@ -10,7 +10,9 @@ use operation_protocol::{
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
-    knowledge_schema_store::{commit, commit_dictionary, read, read_dictionary, KnowledgeSchemaRun},
+    knowledge_schema_store::{
+        commit, commit_dictionary, read, read_dictionary, KnowledgeSchemaRun,
+    },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
@@ -168,8 +170,8 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
         request.validate(tenant)?;
         Ok(Request::CommitEntities(request))
     } else {
-        let request = EntityDictionaryReadRequestV1::deserialize(value)
-            .map_err(|_| Failure::WireInvalid)?;
+        let request =
+            EntityDictionaryReadRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::ReadEntities(request))
     }
@@ -238,7 +240,11 @@ impl KnowledgeSchemaOwner {
             "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",
         )
         .await?;
-        if writer.is_none() && reader.is_none() && entity_writer.is_none() && entity_reader.is_none() {
+        if writer.is_none()
+            && reader.is_none()
+            && entity_writer.is_none()
+            && entity_reader.is_none()
+        {
             return Ok(None);
         }
         if let (Some(writer), Some(reader)) = (&writer, &reader) {

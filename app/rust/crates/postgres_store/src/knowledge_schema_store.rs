@@ -168,7 +168,10 @@ pub async fn read_dictionary(
     {
         return Err(Failure::ReceiptInvalid);
     }
-    let lookup = request.lookup.as_ref().map(|query| lookup_entities(&dictionary, query));
+    let lookup = request
+        .lookup
+        .as_ref()
+        .map(|query| lookup_entities(&dictionary, query));
     Ok(EntityDictionaryReadResultV1::Found { dictionary, lookup })
 }
 
