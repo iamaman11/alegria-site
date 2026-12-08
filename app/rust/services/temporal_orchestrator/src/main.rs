@@ -24,6 +24,8 @@ use temporalio_common as _;
 
 use trusted_owner_catalog as owner_catalog;
 mod direct_pure;
+mod native_mcp;
+mod native_policy;
 mod pure_application;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
@@ -70,6 +72,11 @@ async fn main() -> Result<()> {
     // A replay-only invocation must not require provider secrets or database.
     let mut args = env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == std::ffi::OsStr::new("--serve-native-mcp") {
+            anyhow::ensure!(args.next().is_none(), "unexpected native MCP arguments");
+            native_mcp::serve().await?;
+            return Ok(());
+        }
         if argument == std::ffi::OsStr::new("--list-pure-operations") {
             anyhow::ensure!(args.next().is_none(), "unexpected catalog arguments");
             direct_pure::list_from_env()?;
@@ -186,6 +193,10 @@ async fn main() -> Result<()> {
         }
         anyhow::bail!("unexpected temporal_orchestrator argument: {argument:?}");
     }
+    anyhow::ensure!(
+        !cfg!(feature = "native-policy"),
+        "native-policy executable is a client only; use the default worker binary"
+    );
     let config = checked_live_config(|name| env::var(name).ok())?;
     if matches!(
         config.mode,

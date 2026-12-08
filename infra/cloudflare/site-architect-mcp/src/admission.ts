@@ -83,7 +83,7 @@ function signedInlinePureMessage(
   ].join("\n");
 }
 
-async function hmacHex(keyHex: string, message: string): Promise<string> {
+export async function hmacHex(keyHex: string, message: string): Promise<string> {
   if (!SIGNING_KEY_HEX.test(keyHex)) throw new Error("invalid installed HMAC key");
   const bytes = new Uint8Array(32);
   for (let i = 0; i < bytes.length; i++) {
@@ -249,6 +249,10 @@ export function validVerifiedSubject(subject: VerifiedSubject): boolean {
 /** Stable bytes for preview → independently granted Start. Reordered JSON
  * object keys must never change the SQL-pinned source payload digest. */
 export function canonicalInlineInputJson(input: Record<string, unknown>): string {
+  return canonicalBoundedJson(input, MAX_INLINE_INPUT_JSON_BYTES);
+}
+
+export function canonicalBoundedJson(input: Record<string, unknown>, maxBytes: number): string {
   let nodes = 0;
   const normalize = (value: unknown, depth: number): unknown => {
     if (++nodes > 4096 || depth > 32) throw new Error("unbounded inline JSON");
@@ -265,7 +269,7 @@ export function canonicalInlineInputJson(input: Record<string, unknown>): string
   };
   const canonical = JSON.stringify(normalize(input, 0));
   if (!canonical.startsWith("{") || !canonical.endsWith("}")
-    || new TextEncoder().encode(canonical).byteLength > MAX_INLINE_INPUT_JSON_BYTES) {
+    || new TextEncoder().encode(canonical).byteLength > maxBytes) {
     throw new Error("inline JSON envelope exceeds fixed budget");
   }
   return canonical;

@@ -1,18 +1,17 @@
 //! Typed knowledge schema persistence on the existing PG owner queues.
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
-    decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
-    ArtifactBinding, ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
-    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
+    OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
     knowledge_schema_store::{commit, read, KnowledgeSchemaRun},
-    truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
+    truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -92,6 +91,7 @@ struct CatalogEntry {
     route: PinnedOwnerRouteV1,
     parameter_schema: ParameterSchema,
     owner_schema: PinnedOwnerOperationSchemaV3,
+    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
 }
 
 #[derive(Serialize)]
@@ -114,6 +114,8 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schema(&contract.reference)?,
+                native_effect_admission:
+                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -154,22 +156,9 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
 pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
-    request.validate_shape()?;
     let contract = contract_for(&request.operation)?;
-    ensure!(
-        request.owner == contract.owner
-            && request.contract_hash == contract.fingerprint()?
-            && request.input_schemas == contract.inputs
-            && request.command_bytes == b"{}"
-            && request.produced_input_ports.is_empty()
-            && request.external_inputs.len() == 1,
-        "Knowledge schema envelope denied"
-    );
-    let input = request
-        .external_inputs
-        .get(&PortId::from("input"))
-        .context("Knowledge schema request absent")?;
-    decode(&request.operation, &input.payload, &request.scope.tenant_id)?;
+    let bytes = request.single_external_payload(&contract, b"{}")?;
+    decode(&request.operation, bytes, &request.scope.tenant_id)?;
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
@@ -178,25 +167,9 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
-    let port = PortId::from("input");
-    let bound = invocation
-        .bound_inputs
-        .get(&port)
-        .ok_or(Failure::InvalidInput)?;
-    if checked.owner != contract.owner
-        || checked.effects != contract.effects
-        || checked.idempotency != contract.idempotency
-        || invocation.command_bytes != b"{}"
-        || invocation.bound_inputs.len() != 1
-        || !matches!(&bound.source, ArtifactBinding::External { artifact }
-            if artifact == &bound.artifact_id)
-        || bound.produced_evidence.is_some()
-        || bound.artifact.scope != checked.scope
-        || bound.artifact.schema != contract.inputs[&port]
-    {
-        return Err(Failure::AdmissionDenied);
-    }
-    let bytes = bound.artifact.payload.as_slice();
+    let bytes = invocation
+        .single_external_payload(&contract, b"{}")
+        .map_err(|_| Failure::AdmissionDenied)?;
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,
@@ -211,15 +184,6 @@ pub(crate) struct KnowledgeSchemaOwner {
     routes: TrustedRouteCatalog,
 }
 
-#[derive(Serialize)]
-struct KnowledgeSchemaReceipt<'a> {
-    schema_revision: u16,
-    operation: &'a OperationRef,
-    dispatch_execution_key: &'a str,
-    plan_hash: &'a str,
-    payload_hash: String,
-}
-
 impl KnowledgeSchemaOwner {
     pub(crate) async fn from_env(
         effect_pool: &PgPool,
@@ -229,13 +193,13 @@ impl KnowledgeSchemaOwner {
         let writer = super::function_role::connect_exact_role(
             effect_pool,
             "PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",
-            "pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text)",
+            "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",
         )
         .await?;
         let reader = super::function_role::connect_exact_role(
             effect_pool,
             "PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",
-            "pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)",
+            "pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",
         )
         .await?;
         if writer.is_none() && reader.is_none() {
@@ -261,7 +225,9 @@ impl KnowledgeSchemaOwner {
             ensure!(
                 bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                     && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                        == vec![route(&contract, &build)?],
+                        == vec![route(&contract, &build)?]
+                    && bundle.native_start_mode(&contract.reference)
+                        == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
                 "Knowledge schema route differs from compiled owner"
             );
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
@@ -280,40 +246,16 @@ impl KnowledgeSchemaOwner {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        invocation
-            .verify_integrity(&self.routes)
-            .map_err(|_| terminal(Failure::AdmissionDenied))?;
-        let info = ctx.info();
-        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
-            || info.task_queue != PG_EFFECT_TASK_QUEUE
-        {
-            return Err(terminal(Failure::AdmissionDenied));
-        }
-        let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info
-                .workflow_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::AdmissionDenied))?,
-            run_id: info
-                .workflow_run_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::AdmissionDenied))?,
-        };
-        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
-            &self.client,
-            &self.namespace,
-            invocation,
-            &execution,
-            &self.routes,
-            &[],
-        )
-        .await
-        .map_err(|_| terminal(Failure::AdmissionDenied))?;
+        let proof =
+            super::attest_pg_owner(ctx, &self.client, &self.namespace, invocation, &self.routes)
+                .await
+                .map_err(|_| terminal(Failure::AdmissionDenied))?;
         let (bytes, request) = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
         let run = KnowledgeSchemaRun {
             run_id: Uuid::parse_str(&checked.scope.run_id)
                 .map_err(|_| terminal(Failure::InvalidInput))?,
+            instance: checked.instance.as_str(),
             parent_run: &invocation.parent.run_id,
             parent_start: proof.parent_start_bytes(),
             input_bytes: bytes,
@@ -358,35 +300,20 @@ impl KnowledgeSchemaOwner {
     ) -> Result<OwnerResultV1, ActivityError> {
         let checked = &invocation.checked_dispatch;
         let payload = serde_json::to_vec(output).map_err(|_| terminal(Failure::WireInvalid))?;
-        let receipt_bytes = serde_json::to_vec(&KnowledgeSchemaReceipt {
-            schema_revision: 1,
-            operation: &checked.operation,
-            dispatch_execution_key: &checked.execution_key,
-            plan_hash: checked.plan_hash.as_str(),
-            payload_hash: owner_content_hash(&payload),
+        OwnerResultV1::from_single_payload(
+            checked,
+            &self.routes,
+            payload,
+            "pg.knowledge_schema.v1",
+            None,
+        )
+        .map_err(|error| {
+            terminal(match error {
+                OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
+                OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
+                OwnerPayloadResultError::Integrity(_) => Failure::ReceiptInvalid,
+            })
         })
-        .map_err(|_| terminal(Failure::WireInvalid))?;
-        let contract = contract_for(&checked.operation).map_err(terminal)?;
-        let port = PortId::from("output");
-        let result = OwnerResultV1 {
-            dispatch_execution_key: checked.execution_key.clone(),
-            outputs: BTreeMap::from([(
-                port.clone(),
-                AdmittedArtifactV1 {
-                    schema: contract.outputs[&port].clone(),
-                    scope: checked.scope.clone(),
-                    provenance: format!("pg.knowledge_schema.v1:{}", checked.execution_key),
-                    payload,
-                },
-            )]),
-            receipt_bytes,
-        };
-        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Knowledge schema result")
-            .map_err(|_| terminal(Failure::ResultTooLarge))?;
-        result
-            .verify_integrity(checked, &self.routes)
-            .map_err(|_| terminal(Failure::ReceiptInvalid))?;
-        Ok(result)
     }
 }
 

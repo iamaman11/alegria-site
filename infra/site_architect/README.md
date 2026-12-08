@@ -98,15 +98,16 @@ live readiness or successful deployment.
 
 The existing PostgreSQL owner exports `knowledge.schema.commit@1` and
 `knowledge.schema.read@1`; no additional service or queue is needed. Apply
-canonical migrations `20261207_0009_authored_knowledge_schema.sql` and
-`20261207_0010_knowledge_schema_start_admission.sql` in order with the standard
+canonical migrations `20261207_0009_authored_knowledge_schema.sql`,
+`20261207_0010_knowledge_schema_start_admission.sql` and
+`20261208_0001_installed_execution_policy.sql` in order with the standard
 database migration owner before activation. Configure separate tenant-bound,
 non-inheriting LOGIN identities in the existing protected PG secret volume:
 `knowledge-schema-writer.dsn` and `knowledge-schema-reader.dsn`. Each identity
 requires USAGE on pipeline and EXECUTE on its own exact function only:
 
-- writer: `pipeline.commit_knowledge_schema_v1(uuid,text,bytea,bytea,text)`
-- reader: `pipeline.read_knowledge_schema_v1(uuid,text,bytea,bytea)`
+- writer: `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
+- reader: `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
 
 Neither identity may have application table privileges or another owner's
 SECURITY DEFINER capability. The generic effect LOGIN remains separate. These
@@ -114,9 +115,140 @@ are administrator-provisioned identities, not request-supplied credentials.
 CI verifies exact independent Start, immutable revisions, SQL/child readback,
 conflict, scope and both child History replays using disposable roles. Catalog
 export and the release Compose configuration do not provision real roles,
-start a Workflow or prove installed MCP access. The current effect admission
-is the existing independently authorized one-step path; generalized policy
-admission and multi-node effects remain subject to #150.
+start a Workflow or prove installed MCP access. The migrated SQL owner uses
+the installed policy described below; the old one-step path is not a fallback.
+Native MCP effect admission and Produced inputs remain subject to #150.
+
+## Installed execution policy (first owner cutover)
+
+Policy is configured by the administrator once per authenticated principal and owned
+context. A function-only Start login calls `authorize_site_architect_local_run_v1`
+automatically for the exact compiled Start bytes. It records the existing business-run
+identity and policy revision; it does not mint a user approval, one-use grant or
+reservation. The independently attested owner binds the real Temporal parent Run ID
+inside its effect transaction in the existing governance evidence table. Exact input,
+scope, idempotency, revocation and revision checks remain mandatory.
+
+Knowledge Schema Commit/Read, Scoped Observation (site state and knowledge
+evidence), and Monitoring persist/query use the same installed policy. Their SQL paths do not consult one-step
+approvals or grants, even if a historical grant exists. Scoped reads use one
+read-committed function-only transaction to bind technical governance; lineage
+checks and returned data share one SQL snapshot. The native PostgreSQL CI
+fixtures exercise all six operations under the installed policy. The
+native MCP and CLI Start share an automatic policy admission path in the
+client-only `native-policy` build. The default Temporal worker is built without
+this optional SQL dependency. Configure the function-only Start DSN via
+`SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE`, the installed context via
+`SITE_ARCHITECT_NATIVE_POLICY_CONTEXT` and the authenticated subject via
+`SITE_ARCHITECT_NATIVE_MCP_SUBJECT`. Grant only EXECUTE on
+`authorize_site_architect_local_run_v1(uuid,text,text,bytea)` and
+`verify_site_architect_local_start_v1(uuid,text,text,bytea)` plus schema USAGE.
+No policy credentials or context-selection fields enter MCP commands.
+The existing CI fixture starts a real five-node, cross-domain DAG via the native CLI
+and checks exact History, duplicate refusal and foreign-context refusal.
+The same fixture exercises signed native HTTP readback of that CLI run and a
+fresh effectful single Start, then verifies duplicate refusal and no legacy
+grants. CI loopback is not a deployed Cloudflare MCP connection.
+The existing attested orchestrator image packages both executables:
+`/usr/local/bin/temporal_orchestrator` remains the default provider-free
+worker entrypoint, and `/usr/local/bin/temporal_orchestrator_native_policy`
+is the policy-enabled command client. Launch the latter with the existing
+`--serve-native-mcp` or native CLI arguments, not as a second Temporal worker.
+The release workflow verifies both executable files and the client-only
+worker-mode refusal without network access. No new image target, owner,
+or public port is added. Only the authenticated command process receives
+the function-only policy DSN and signing key; do not mount them into the
+generic worker. Its exact source image, trusted catalog, owned context and
+private network must be provisioned during installation. A successful PR
+build is not an attested image or physical MCP acceptance.
+
+### Automatic native effect registration
+The existing immutable V3 owner export carries the typed optional
+`native_effect_admission: "local_policy_v1"` capability for independently
+enforced bounded local effects. The common catalog loader derives
+native Start eligibility from that field and the registered contract,
+never from a separate operation/effect-name list. Pure routes need no
+capability marker. Unmarked effect routes, schema-only declarations and
+unknown capability versions cannot enter the local native Start path.
+Idempotency is independent of permission: an at-most-once contract may
+Start under installed policy, but its effect Activity has one attempt;
+idempotent effects may retry with the same execution key. Knowledge Schema,
+Scoped Observation and Monitoring emit the capability in their existing owner exports
+and check it at boot. Their existing contracts and fingerprints remain unchanged.
+The catalog readiness projection exposes the derived `native_start_mode`
+so callers do not have to guess whether an effect supports native Start.
+Common owner preflight and single external DTO binding checks now live
+in the existing operation protocol and are used by Knowledge Schema,
+Monitoring and Scoped Observation; their business validation, History
+attestation, SQL fences and domain failures remain independent. The same
+three owners use one common single-output envelope and payload receipt
+constructor. Output schema and port come from the trusted contract; the
+owner retains its typed DTO and durable evidence. The existing receipt
+wire fields and provenance namespace are preserved. The same three owners
+share the actual ActivityInfo/Temporal History attestation boundary; each
+still enforces its own provenance constraints and SQL authority.
+The existing offline V3 release catalog audit automatically compiles one
+structural DAG per routed contract and rejects a missing/extra input port.
+These probes do not validate concrete owner DTOs or execute any business
+operation, and cannot upgrade runtime readiness.
+Registration is not permission or runtime evidence: SQL evaluates the
+installed principal/context/effect policy and the actual owner still
+verifies the exact Temporal History, domain scope, durable transaction
+and receipt. Paid-provider and publication effects must not claim local
+policy support before their dedicated metering or release fences exist.
+The native command client's single policy adapter records a new request or returns
+typed denial, exact duplicate, or unknown-outcome diagnostics. Exact duplicates
+and uncertain SQL outcomes require original run reconciliation, never a new Start;
+a changed payload with the same run ID is denied. The SQL function is the sole policy authority; neither transport replaces owner preflight. The initial
+gate supports the marked Knowledge Schema, Scoped Observation and Monitoring effects, not other local
+effects, provider spend or publication. The owner supplies the exact node
+identity from independently attested History; SQL binds that node to its input.
+Knowledge Schema and Monitoring write receipts are keyed by run and instance,
+not the entire run. All three owners share the exact single external DTO
+SQL fence; their domain validators and transactions remain independent. Repeated
+commits and identical read inputs are covered by an actual Temporal DAG fixture.
+Produced inputs remain unsupported pending producer attestation, not a fallback
+to legacy admission. The superseded run-wide SQL interfaces are removed; existing
+receipt rows retain their dispatch keys.
+Other owners retain their existing fences until their sequential cutover. No fallback
+to old approvals is permitted for migrated owners; keep historical audit rows.
+
+## Unified native MCP (stage 2, source integration)
+
+The current nine-command Worker uses one private `NATIVE_COMMAND` VPC
+binding and the policy-enabled command binary in the existing orchestrator image
+in `--serve-native-mcp` mode. The same executable serves pure and supported
+effectful requests; the Temporal worker entrypoint remains provider-free.
+The old five-tool SQL-grant pilot is not the new public command surface.
+Native authentication pins Access issuer, resource and subject to one
+installed tenant, with a separate 32-byte HMAC key in a protected file.
+No caller chooses the catalog, tenant, task queue, provider or SQL authority.
+The listener is opt-in and loopback by default; its reported bound address
+is listener evidence only, not owner/Temporal readiness.
+
+`get_operation` returns the actual pinned V3 JSON Schema for input/output/
+failure (or exact hex protobuf descriptor bytes); `validate` defaults to
+structural-only and returns owner_validation=not_performed and
+domain_outcome=not_evaluated. With `mode: owners` and a fresh caller-generated
+request UUID it starts a distinct typed validation-only parent on the
+existing V2 queue, using the same installed catalog, compiler, machine and
+owner ValidateOnly workflows. No business execution child is reachable.
+`get_run` reconstructs the successful report from the actual Child requests
+and completions in parent History; Produced input ports remain explicitly
+deferred. A rejected DTO fails that validation run without business execution.
+The successful validation report is neither business output nor effect
+admission and does not authorize later execution; an execution still runs
+its own owner validation against its immutable plan.
+`execute` / `execute_dag` are asynchronous Starts (Pure without SQL, migrated effects under installed policy in the client build), and any uncertain
+Start (including owner validation) must be reconciled via the original
+request UUID with `get_run`. Use a new UUID for a later execution.
+An observed parent receipt does not independently attest its owner.
+
+The native mixed-owner CI fixture also exercises this exact HTTP executable
+against its disposable Temporal namespace and three independent owner workers.
+This is not an installed Cloudflare tunnel or user acceptance. Private release
+topology and effect admission remain separate work under #150; do not deploy
+the changed Worker using legacy pilot bindings.
 
 ## Windows B: repeatable **transport-only** pilot lifecycle
 

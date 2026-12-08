@@ -71,8 +71,9 @@ def pure_orchestrator_dependency_violations(
     """Walk runtime/build/target Cargo edges, detecting transitive SDK ingress.
 
     Never resolve repository Cargo features by guessing from filenames. This
-    conservative union rejects even a dormant optional local provider edge;
-    `cargo metadata`/rustc timing remains the authoritative physical proof.
+    conservative union rejects even a dormant optional local provider edge.
+    The exact client-only SQLx feature is separately pinned and CI builds both
+    binaries; `cargo metadata`/rustc remains the physical proof.
     """
     visited: set[Path] = set()
     pending = [manifest.resolve()]
@@ -94,7 +95,21 @@ def pure_orchestrator_dependency_violations(
         for table in tables:
             for key in ("dependencies", "build-dependencies"):
                 for dep_name, dep_value in table.get(key, {}).items():
-                    if dep_name in PROVIDER_DEPENDENCY_DENY:
+                    # Exactly one reviewed client-only feature in the existing
+                    # orchestrator package. No SQL edge is permitted in a
+                    # default worker, legacy feature, target or nested crate.
+                    client_only_sql = (
+                        current == PURE_ORCHESTRATOR_MANIFEST.resolve()
+                        and table is package and key == "dependencies"
+                        and dep_name == "sqlx"
+                        and dep_value == {"workspace": True, "optional": True}
+                        and package.get("features", {}).get("native-policy") == ["dep:sqlx"]
+                        and package.get("features", {}).get("default", []) == []
+                        and all(not {"sqlx", "dep:sqlx", "native-policy"} & set(values)
+                                for feature, values in package.get("features", {}).items()
+                                if feature != "native-policy")
+                    )
+                    if dep_name in PROVIDER_DEPENDENCY_DENY and not client_only_sql:
                         errors.append(f"pure Temporal `{name}` imports forbidden provider `{dep_name}`")
                     if isinstance(dep_value, dict) and "path" in dep_value:
                         nested = (current.parent / dep_value["path"] / "Cargo.toml").resolve()

@@ -1,0 +1,521 @@
+//! Authenticated private HTTP adapter. The application owns all Temporal
+//! commands; no process spawning, caller-controlled route or grant issuance.
+
+use std::{
+    env,
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{ensure, Context, Result};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
+    routing::post,
+    Json, Router,
+};
+use operation_protocol::{
+    decode_unique_schema_json,
+    signed_native_mcp_v1::{
+        verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
+        NATIVE_MCP_MAX_WIRE_BYTES,
+    },
+    OperationRef,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::{
+    direct_pure,
+    native_policy::NativePolicy,
+    pure_application::{self, PureApplicationError, PureExecution, RequestId},
+};
+
+const MAX_REPLY_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone)]
+struct Config {
+    key: [u8; 32],
+    issuer: String,
+    resource: String,
+    subject: String,
+    policy: Option<NativePolicy>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Available,
+    StructurallyValid,
+    Accepted,
+    Observed,
+    CancelRequested,
+    Invalid,
+    NotReady,
+    StartOutcomeUnknown,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Evidence {
+    Result {
+        result: Value,
+    },
+    Error {
+        code: &'static str,
+        diagnostic: Option<pure_application::PureDiagnostic>,
+    },
+}
+
+#[derive(Serialize)]
+struct Reply {
+    schema_revision: u16,
+    action: NativeMcpAction,
+    request_id: String,
+    status: Status,
+    #[serde(flatten)]
+    evidence: Evidence,
+}
+
+impl Reply {
+    fn result(command: &SignedNativeMcpCommandV1, status: Status, value: impl Serialize) -> Self {
+        match serde_json::to_value(value) {
+            Ok(result) => Self {
+                schema_revision: 1,
+                action: command.action,
+                request_id: command.request_id.clone(),
+                status,
+                evidence: Evidence::Result { result },
+            },
+            Err(_) => Self::error(command, Status::Unavailable, "result_serialization_failed"),
+        }
+    }
+
+    fn error(command: &SignedNativeMcpCommandV1, status: Status, code: &'static str) -> Self {
+        Self {
+            schema_revision: 1,
+            action: command.action,
+            request_id: command.request_id.clone(),
+            status,
+            evidence: Evidence::Error {
+                code,
+                diagnostic: None,
+            },
+        }
+    }
+
+    fn application(command: &SignedNativeMcpCommandV1, error: PureApplicationError) -> Self {
+        use PureApplicationError::*;
+        let status = match &error {
+            StartOutcomeUnknown(_)
+            | MissingServerRunId
+            | PolicyAlreadyRecorded
+            | PolicyOutcomeUnknown => Status::StartOutcomeUnknown,
+            InvalidRequestId | SingleCompile(_) | RecipeCompile(_) | InvalidRunComparison
+            | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => Status::Invalid,
+            InvalidTenant
+            | CatalogUnavailable(_)
+            | InvalidTemporalConfig(_)
+            | TemporalConnection(_)
+            | PolicyUnavailable
+            | NativeAdmissionNotInstalled => Status::NotReady,
+            _ => Status::Unavailable,
+        };
+        Self {
+            schema_revision: 1,
+            action: command.action,
+            request_id: command.request_id.clone(),
+            status,
+            evidence: Evidence::Error {
+                code: "native_application_error",
+                diagnostic: Some(error.diagnostic()),
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationRequest {
+    operation: OperationRef,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ValidationMode {
+    Structure,
+    Owners,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareRequest {
+    first_request_id: String,
+    second_request_id: String,
+}
+
+async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePolicy>) -> Reply {
+    use NativeMcpAction::*;
+    let invalid = || Reply::error(command, Status::Invalid, "invalid_payload");
+    let not_ready = || Reply::error(command, Status::NotReady, "installation_unavailable");
+    let mut payload = match decode_unique_schema_json(command.payload_json.as_bytes()) {
+        Ok(value) if value.is_object() => value,
+        _ => return invalid(),
+    };
+    let request_id = match RequestId::parse(&command.request_id) {
+        Ok(id) => id,
+        Err(error) => return Reply::application(command, error),
+    };
+    if matches!(
+        command.action,
+        ListOperations | GetRun | CancelRun | Diagnostics
+    ) && payload != json!({})
+    {
+        return invalid();
+    }
+    match command.action {
+        Diagnostics => {
+            let application = direct_pure::installed_application().ok();
+            let config = direct_pure::installed_temporal_config().ok();
+            Reply::result(
+                command,
+                Status::Available,
+                pure_application::diagnostics(application.as_ref(), config.as_ref()).await,
+            )
+        }
+        ListOperations | GetOperation | Validate | Execute | ExecuteDag => {
+            let Ok(application) = direct_pure::installed_application() else {
+                return not_ready();
+            };
+            match command.action {
+                ListOperations => match application.list_operations() {
+                    Ok(result) => Reply::result(command, Status::Available, result),
+                    Err(error) => Reply::application(command, error),
+                },
+                GetOperation => {
+                    let Ok(request) = serde_json::from_value::<OperationRequest>(payload) else {
+                        return invalid();
+                    };
+                    match application.get_operation(&request.operation) {
+                        Ok(result) => Reply::result(command, Status::Available, result),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
+                Validate | Execute | ExecuteDag => {
+                    let recipe = command.action != Execute;
+                    let mode = if command.action == Validate {
+                        match payload
+                            .as_object_mut()
+                            .expect("checked object")
+                            .remove("mode")
+                        {
+                            None => ValidationMode::Structure,
+                            Some(value) => match serde_json::from_value::<ValidationMode>(value) {
+                                Ok(mode) => mode,
+                                Err(_) => return invalid(),
+                            },
+                        }
+                    } else {
+                        ValidationMode::Structure
+                    };
+                    let recipe_bytes = match serde_json::to_vec(&payload) {
+                        Ok(bytes) => bytes,
+                        Err(_) => return invalid(),
+                    };
+                    let Ok(request) = direct_pure::decode_request(&recipe_bytes, recipe) else {
+                        return invalid();
+                    };
+                    if command.action == Validate && mode == ValidationMode::Structure {
+                        return match application.validate_structure(&request_id, &request) {
+                            Ok(result) => Reply::result(command, Status::StructurallyValid, result),
+                            Err(error) => Reply::application(command, error),
+                        };
+                    }
+                    let compiled = if mode == ValidationMode::Owners {
+                        application.prepare(&request_id, &request)
+                    } else {
+                        application.prepare_execution(&request_id, &request)
+                    };
+                    let prepared = match compiled {
+                        Ok(run) => run,
+                        Err(error) => return Reply::application(command, error),
+                    };
+                    let Ok(config) = direct_pure::installed_temporal_config() else {
+                        return not_ready();
+                    };
+                    let client = match config.connect().await {
+                        Ok(client) => client,
+                        Err(error) => return Reply::application(command, error),
+                    };
+                    let execution = if mode == ValidationMode::Owners {
+                        pure_application::start_owner_validation(&client, &prepared).await
+                    } else {
+                        pure_application::execute(&client, &prepared, false, policy).await
+                    };
+                    match execution {
+                        Ok(PureExecution::Accepted { server_run_id }) => Reply::result(
+                            command,
+                            Status::Accepted,
+                            json!({
+                                "status": "accepted",
+                                "request_id": request_id.as_str(),
+                                "step_count": prepared.step_count(),
+                                "run_kind": if mode == ValidationMode::Owners {
+                                    "owner_validation"
+                                } else {
+                                    "execution"
+                                },
+                                "parent_workflow_id": prepared.workflow_id(),
+                                "parent_workflow_run_id": server_run_id,
+                            }),
+                        ),
+                        Ok(PureExecution::Completed { .. }) => Reply::error(
+                            command,
+                            Status::StartOutcomeUnknown,
+                            "unexpected_start_result",
+                        ),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
+                _ => unreachable!("checked catalog command"),
+            }
+        }
+        GetRun | CancelRun | CompareRuns => {
+            let Ok(tenant) = direct_pure::installed_tenant() else {
+                return not_ready();
+            };
+            let Ok(config) = direct_pure::installed_temporal_config() else {
+                return not_ready();
+            };
+            let comparison = if command.action == CompareRuns {
+                let Ok(request) = serde_json::from_value::<CompareRequest>(payload) else {
+                    return invalid();
+                };
+                match (
+                    RequestId::parse(&request.first_request_id),
+                    RequestId::parse(&request.second_request_id),
+                ) {
+                    (Ok(first), Ok(second)) if first.as_str() != second.as_str() => {
+                        Some((first, second))
+                    }
+                    _ => return invalid(),
+                }
+            } else {
+                None
+            };
+            let client = match config.connect().await {
+                Ok(client) => client,
+                Err(error) => return Reply::application(command, error),
+            };
+            match command.action {
+                GetRun => {
+                    match pure_application::observe(client, &config, &request_id, &tenant, policy)
+                        .await
+                    {
+                        Ok(result) => Reply::result(command, Status::Observed, result),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
+                CancelRun => {
+                    match pure_application::cancel(client, &config, &request_id, &tenant, policy)
+                        .await
+                    {
+                        Ok(result) => Reply::result(command, Status::CancelRequested, result),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
+                CompareRuns => {
+                    let (first, second) = comparison.expect("checked comparison");
+                    match pure_application::compare(
+                        client, &config, &first, &second, &tenant, policy,
+                    )
+                    .await
+                    {
+                        Ok(result) => Reply::result(command, Status::Available, result),
+                        Err(error) => Reply::application(command, error),
+                    }
+                }
+                _ => unreachable!("checked History command"),
+            }
+        }
+    }
+}
+
+async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, Json<Value>) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let Ok(command) = verify_signed_native_mcp_command_v1(
+        &body,
+        &config.key,
+        &config.issuer,
+        &config.resource,
+        &config.subject,
+        now,
+    ) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid_signed_native_command"})),
+        );
+    };
+    let reply = dispatch(&command, config.policy.as_ref()).await;
+    let reply = match serde_json::to_vec(&reply) {
+        Ok(bytes) if bytes.len() <= MAX_REPLY_BYTES => reply,
+        _ => Reply::error(
+            &command,
+            if matches!(
+                command.action,
+                NativeMcpAction::Execute | NativeMcpAction::ExecuteDag | NativeMcpAction::Validate
+            ) {
+                Status::StartOutcomeUnknown
+            } else {
+                Status::Unavailable
+            },
+            "native_reply_budget_exceeded",
+        ),
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::to_value(reply).expect("fixed reply serializable")),
+    )
+}
+
+fn router(config: Config) -> Router {
+    Router::new()
+        .route("/v1/site-architect/command", post(handle))
+        .layer(DefaultBodyLimit::max(NATIVE_MCP_MAX_WIRE_BYTES))
+        .with_state(Arc::new(config))
+}
+
+pub(super) async fn serve() -> Result<()> {
+    ensure!(
+        env::var("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP")
+            .ok()
+            .as_deref()
+            == Some("true"),
+        "native MCP is disabled"
+    );
+    direct_pure::ensure_enabled()?;
+    // The operator binds a single verified subject to the installed tenant.
+    // No subject or tenant selection can be supplied by an MCP request.
+    direct_pure::installed_tenant()?;
+    let key_file = env::var("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE")
+        .context("missing private native MCP key file")?;
+    let raw = std::fs::read_to_string(key_file).context("read private native MCP key")?;
+    let raw = raw.trim_end_matches(['\r', '\n']);
+    ensure!(
+        raw.len() == 64
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "invalid private native MCP key"
+    );
+    let key: [u8; 32] = hex::decode(raw)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid key length"))?;
+    ensure!(key != [0; 32], "zero native MCP key");
+    let config = Config {
+        key,
+        issuer: env::var("SITE_ARCHITECT_NATIVE_MCP_ISSUER")?,
+        resource: env::var("SITE_ARCHITECT_NATIVE_MCP_RESOURCE")?,
+        subject: env::var("SITE_ARCHITECT_NATIVE_MCP_SUBJECT")?,
+        policy: NativePolicy::load()?,
+    };
+    ensure!(
+        config.issuer.starts_with("https://")
+            && config.issuer.len() <= 512
+            && config.resource.starts_with("https://")
+            && config.resource.ends_with("/mcp")
+            && config.resource.len() <= 512
+            && !config.subject.is_empty()
+            && config.subject.len() <= 256
+            && config
+                .subject
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            && !config.issuer.bytes().any(|b| b.is_ascii_control())
+            && !config.resource.bytes().any(|b| b.is_ascii_control()),
+        "invalid installed native MCP identity"
+    );
+    let bind: SocketAddr = env::var("SITE_ARCHITECT_NATIVE_MCP_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8788".into())
+        .parse()?;
+    ensure!(
+        bind.ip().is_loopback()
+            || env::var("SITE_ARCHITECT_NATIVE_MCP_ALLOW_PRIVATE_CONTAINER_BIND")
+                .ok()
+                .as_deref()
+                == Some("true"),
+        "nonloopback bind requires private container opt-in"
+    );
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    // The operator and the native fixture observe the actual listener.
+    // Listener availability is not Temporal or owner readiness evidence.
+    println!("NATIVE_MCP_LISTENING={}", listener.local_addr()?);
+    axum::serve(listener, router(config)).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(action: NativeMcpAction, payload: &str) -> SignedNativeMcpCommandV1 {
+        SignedNativeMcpCommandV1 {
+            schema_revision: 1,
+            request_id: RequestId::new().as_str().to_owned(),
+            issuer: "https://issuer.example".into(),
+            resource: "https://mcp.example/mcp".into(),
+            subject: "subject".into(),
+            action,
+            issued_at_unix_seconds: 1,
+            expires_at_unix_seconds: 31,
+            nonce: RequestId::new().as_str().to_owned(),
+            payload_json: payload.into(),
+            payload_sha256_hex: String::new(),
+            signature_hex: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_and_authority_fields_refused_before_any_dependency() {
+        for payload in [r#"{"tenant":"foreign"}"#, r#"{"x":1,"x":2}"#, "[]"] {
+            let result = dispatch(&command(NativeMcpAction::ListOperations, payload), None).await;
+            assert_eq!(result.status, Status::Invalid);
+            let wire = serde_json::to_value(result).unwrap();
+            assert!(wire.get("result").is_none());
+            assert_eq!(wire["code"], "invalid_payload");
+        }
+    }
+
+    #[test]
+    fn ambiguous_start_preserves_exact_request_id_without_retry() {
+        let command = command(NativeMcpAction::Execute, "{}");
+        let reply = Reply::application(&command, PureApplicationError::MissingServerRunId);
+        assert_eq!(reply.status, Status::StartOutcomeUnknown);
+        let wire = serde_json::to_value(reply).unwrap();
+        assert_eq!(wire["request_id"], command.request_id);
+        assert_eq!(
+            wire["diagnostic"]["next_action"],
+            "inspect_original_run_before_retry"
+        );
+        assert!(wire.get("result").is_none());
+    }
+
+    #[tokio::test]
+    async fn unsigned_wire_is_refused_before_application_dispatch() {
+        let config = Config {
+            key: [7; 32],
+            issuer: "https://issuer.example".into(),
+            resource: "https://mcp.example/mcp".into(),
+            subject: "subject".into(),
+            policy: None,
+        };
+        let (status, _) = handle(State(Arc::new(config)), Bytes::from_static(b"{}")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}

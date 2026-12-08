@@ -234,6 +234,42 @@ pub enum RouteCatalogError {
 }
 
 impl OwnerInvocationV1 {
+    /// Structural owner-side extraction of one externally supplied typed
+    /// payload, shared by independent owners. Never substitutes for
+    /// verify_integrity(), reciprocal server History or SQL admission.
+    pub fn single_external_payload(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<&[u8], RouteCatalogError> {
+        let checked = &self.checked_dispatch;
+        if checked.operation != contract.reference
+            || checked.owner != contract.owner
+            || checked.effects != contract.effects
+            || checked.idempotency != contract.idempotency
+            || self.command_bytes != expected_command
+            || contract.inputs.len() != 1
+            || self.bound_inputs.len() != 1
+        {
+            return Err(RouteCatalogError::InvalidInvocation);
+        }
+        let (port, bound) = self
+            .bound_inputs
+            .iter()
+            .next()
+            .ok_or(RouteCatalogError::InvalidInvocation)?;
+        if !matches!(&bound.source, ArtifactBinding::External { artifact }
+            if artifact == &bound.artifact_id)
+            || bound.produced_evidence.is_some()
+            || bound.artifact.scope != checked.scope
+            || contract.inputs.get(port) != Some(&bound.artifact.schema)
+            || bound.artifact.provenance.trim().is_empty()
+        {
+            return Err(RouteCatalogError::InvalidInvocation);
+        }
+        Ok(bound.artifact.payload.as_slice())
+    }
+
     pub fn verify_integrity(&self, catalog: &TrustedRouteCatalog) -> Result<(), RouteCatalogError> {
         if self.schema_revision != OWNER_INVOCATION_SCHEMA_REVISION
             || self.parent.workflow_id.trim().is_empty()
@@ -393,7 +429,83 @@ impl OwnerInvocationV1 {
     }
 }
 
+/// Failure to construct a transport envelope, not a business failure.
+#[derive(Debug, Error)]
+pub enum OwnerPayloadResultError {
+    #[error("owner payload receipt serialization failed")]
+    Wire(#[from] serde_json::Error),
+    #[error(transparent)]
+    Budget(#[from] crate::JsonBudgetError),
+    #[error(transparent)]
+    Integrity(#[from] RouteCatalogError),
+}
+
+/// Common payload receipt for owners that have already performed their
+/// subject-specific work. This is not a durable transaction receipt and
+/// does not replace independent readback or server History verification.
+#[derive(Serialize)]
+struct OwnerPayloadReceiptV1<'a> {
+    schema_revision: u16,
+    operation: &'a OperationRef,
+    dispatch_execution_key: &'a str,
+    plan_hash: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_at: Option<&'a str>,
+    payload_hash: String,
+}
+
 impl OwnerResultV1 {
+    /// Materialize a single typed output with the common payload receipt.
+    /// The caller serializes its concrete Output DTO, and retains ownership
+    /// of all domain validation, durable evidence and effect semantics.
+    pub fn from_single_payload(
+        dispatch: &CheckedDispatch,
+        catalog: &TrustedRouteCatalog,
+        payload: Vec<u8>,
+        provenance_namespace: &str,
+        observed_at: Option<&str>,
+    ) -> Result<Self, OwnerPayloadResultError> {
+        let contract = catalog
+            .catalog()
+            .contract(&dispatch.operation)
+            .ok_or_else(|| RouteCatalogError::Unregistered(dispatch.operation.clone()))?;
+        if contract.outputs.len() != 1
+            || provenance_namespace.trim().is_empty()
+            || observed_at.is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(RouteCatalogError::InvalidOwnerResult.into());
+        }
+        let (port, schema) = contract
+            .outputs
+            .iter()
+            .next()
+            .ok_or(RouteCatalogError::InvalidOwnerResult)?;
+        let receipt_bytes = serde_json::to_vec(&OwnerPayloadReceiptV1 {
+            schema_revision: 1,
+            operation: &dispatch.operation,
+            dispatch_execution_key: &dispatch.execution_key,
+            plan_hash: dispatch.plan_hash.as_str(),
+            observed_at,
+            payload_hash: owner_content_hash(&payload),
+        })?;
+        let result = Self {
+            dispatch_execution_key: dispatch.execution_key.clone(),
+            outputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: schema.clone(),
+                    scope: dispatch.scope.clone(),
+                    provenance: format!("{provenance_namespace}:{}", dispatch.execution_key),
+                    payload,
+                },
+            )]),
+            receipt_bytes,
+        };
+        crate::enforce_json_budget(&result, crate::DAG_MAX_RESULT_BYTES, "Owner result")?;
+        result.verify_integrity(dispatch, catalog)?;
+        Ok(result)
+    }
+
     /// Actual owner state is confirmed by its own server History/receipt.
     /// This checks the *shape* before materializing outputs into the DAG.
     pub fn verify_integrity(
@@ -631,6 +743,105 @@ mod produced_completion_tests {
             upstream,
             result,
         )
+    }
+
+    #[test]
+    fn common_result_uses_registered_output_and_preserves_receipt_shape() {
+        let (invocation, _, _) = fixture();
+        let checked = &invocation.checked_dispatch;
+        let port = PortId::from("new_output");
+        let schema = ArtifactSchema {
+            id: "fixture.output".into(),
+            revision: 1,
+        };
+        let contract = OperationContract {
+            reference: checked.operation.clone(),
+            owner: checked.owner.clone(),
+            inputs: BTreeMap::new(),
+            outputs: BTreeMap::from([(port.clone(), schema.clone())]),
+            invalidates: BTreeSet::new(),
+            effects: checked.effects.clone(),
+            idempotency: checked.idempotency,
+        };
+        let route = PinnedOwnerRouteV1 {
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+            task_queue: "fixture-owner".into(),
+            build_id: "fixture-build".into(),
+        };
+        let mut catalog = TrustedRouteCatalog::default();
+        catalog.register(contract, route).unwrap();
+        let payload = br#"{"value":7}"#.to_vec();
+        let result =
+            OwnerResultV1::from_single_payload(checked, &catalog, payload.clone(), "fixture", None)
+                .unwrap();
+        assert_eq!(result.outputs[&port].schema, schema);
+        assert_eq!(result.outputs[&port].payload, payload);
+        assert_eq!(result.outputs[&port].scope, checked.scope);
+        // Independently pin the former receipt field order and wire types.
+        #[derive(Serialize)]
+        struct ExpectedReceipt<'a> {
+            schema_revision: u16,
+            operation: &'a OperationRef,
+            dispatch_execution_key: &'a str,
+            plan_hash: &'a str,
+            payload_hash: String,
+        }
+        let expected = ExpectedReceipt {
+            schema_revision: 1,
+            operation: &checked.operation,
+            dispatch_execution_key: &checked.execution_key,
+            plan_hash: checked.plan_hash.as_str(),
+            payload_hash: owner_content_hash(&payload),
+        };
+        assert_eq!(result.receipt_bytes, serde_json::to_vec(&expected).unwrap());
+        let observed = OwnerResultV1::from_single_payload(
+            checked,
+            &catalog,
+            payload.clone(),
+            "fixture",
+            Some("2026-12-08T00:00:00Z"),
+        )
+        .unwrap();
+        #[derive(Serialize)]
+        struct ExpectedObservedReceipt<'a> {
+            schema_revision: u16,
+            operation: &'a OperationRef,
+            dispatch_execution_key: &'a str,
+            plan_hash: &'a str,
+            observed_at: &'a str,
+            payload_hash: String,
+        }
+        let expected = ExpectedObservedReceipt {
+            schema_revision: 1,
+            operation: &checked.operation,
+            dispatch_execution_key: &checked.execution_key,
+            plan_hash: checked.plan_hash.as_str(),
+            observed_at: "2026-12-08T00:00:00Z",
+            payload_hash: owner_content_hash(&payload),
+        };
+        assert_eq!(
+            observed.receipt_bytes,
+            serde_json::to_vec(&expected).unwrap()
+        );
+        let mut foreign = checked.clone();
+        foreign.owner = "foreign".into();
+        assert!(matches!(
+            OwnerResultV1::from_single_payload(&foreign, &catalog, payload, "fixture", None),
+            Err(OwnerPayloadResultError::Integrity(_))
+        ));
+        assert!(matches!(
+            OwnerResultV1::from_single_payload(
+                checked,
+                &catalog,
+                vec![0; crate::DAG_MAX_RESULT_BYTES],
+                "fixture",
+                None,
+            ),
+            Err(OwnerPayloadResultError::Budget(_))
+        ));
     }
 
     #[test]

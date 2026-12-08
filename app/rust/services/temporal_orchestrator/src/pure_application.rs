@@ -6,13 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::native_policy::NativePolicy;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
-    compile_inline_pure_recipe, compile_inline_pure_step_v1, operation_dag_parent_workflow_id_v2,
-    InlinePureRecipe, InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1,
-    OperationDagRunV6, OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2,
-    OPERATION_DAG_PARENT_TYPE_V2,
+    compile_inline_pure_recipe, compile_inline_pure_step_v1, compile_unadmitted_inline_recipe,
+    compile_unadmitted_inline_step_v1, operation_dag_parent_workflow_id_v2, InlinePureRecipe,
+    InlinePureRecipeError, InlinePureStepV1Error, OperationDagReceiptV1, OperationDagRunV6,
+    OperationRef, PlanHash, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::Serialize;
 use temporalio_client::{
@@ -31,6 +32,9 @@ use trusted_owner_catalog::{
 };
 
 mod history;
+mod owner_schema_view;
+
+use owner_schema_view::OwnerSchemaView;
 
 /// Validated caller correlation; the installed tenant is not request-controlled.
 pub(super) struct RequestId(String);
@@ -94,6 +98,7 @@ pub(super) struct PureCatalogSnapshot {
 pub(super) struct PureCatalogOperation {
     operation: TrustedOperationDeclarationV1,
     operation_readiness: TrustedOperationReadinessV1,
+    owner_schema: Option<OwnerSchemaView>,
     readiness: &'static str,
 }
 
@@ -103,7 +108,31 @@ pub(super) struct PureValidation {
     step_count: usize,
     plan_hash: PlanHash,
     owner_dto_validated: bool,
+    owner_validation: &'static str,
     execution_started: bool,
+    domain_outcome: &'static str,
+    required_effects: std::collections::BTreeSet<operation_protocol::EffectId>,
+    effect_policy: &'static str,
+}
+
+impl PureValidation {
+    fn from_run(run: &OperationDagRunV6) -> Self {
+        Self {
+            validation_level: "installed_contract_and_dag_structure_only",
+            step_count: run.plan.nodes.len(),
+            plan_hash: run.plan.hash.clone(),
+            owner_dto_validated: false,
+            owner_validation: "not_performed",
+            execution_started: false,
+            domain_outcome: "not_evaluated",
+            required_effects: run.plan.allowed_effects.clone(),
+            effect_policy: if run.plan.allowed_effects.is_empty() {
+                "not_required"
+            } else {
+                "not_evaluated"
+            },
+        }
+    }
 }
 
 impl PureApplication {
@@ -144,15 +173,76 @@ impl PureApplication {
         Ok(PureCatalogOperation {
             operation: declaration,
             operation_readiness: readiness,
+            owner_schema: self
+                .catalog
+                .owner_schema(operation)
+                .map(OwnerSchemaView::from_pin)
+                .transpose()
+                .map_err(PureApplicationError::CatalogUnavailable)?,
             readiness: "declaration_only; runtime_not_attested",
         })
+    }
+
+    /// Inspect any installed recipe without creating an executable capability.
+    pub(super) fn validate_structure(
+        &self,
+        request_id: &RequestId,
+        request: &PureRequest,
+    ) -> Result<PureValidation, PureApplicationError> {
+        Ok(PureValidation::from_run(
+            &self.compile_structure(request_id, request)?,
+        ))
+    }
+
+    fn compile_structure(
+        &self,
+        request_id: &RequestId,
+        request: &PureRequest,
+    ) -> Result<OperationDagRunV6, PureApplicationError> {
+        let (run, _) = match request {
+            PureRequest::Single { operation, input } => compile_unadmitted_inline_step_v1(
+                &self.catalog.routes,
+                self.tenant.as_str(),
+                request_id.as_str(),
+                operation,
+                input,
+            )?,
+            PureRequest::Recipe(recipe) => compile_unadmitted_inline_recipe(
+                &self.catalog.routes,
+                self.tenant.as_str(),
+                request_id.as_str(),
+                recipe,
+            )?,
+        };
+        Ok(run)
+    }
+
+    /// The compiled run is not an authorization. The shared execute()
+    /// applies the installed policy automatically when effects are required.
+    pub(super) fn prepare_execution(
+        &self,
+        request_id: &RequestId,
+        request: &PureRequest,
+    ) -> Result<PreparedRun, PureApplicationError> {
+        let run = self.compile_structure(request_id, request)?;
+        for node in &run.plan.nodes {
+            use trusted_owner_catalog::NativeStartModeV1;
+            match self.catalog.native_start_mode(&node.operation) {
+                Some(NativeStartModeV1::Pure | NativeStartModeV1::InstalledPolicy) => {}
+                Some(NativeStartModeV1::Unavailable) => {
+                    return Err(PureApplicationError::NativeAdmissionNotInstalled);
+                }
+                None => return Err(PureApplicationError::OperationNotInstalled),
+            }
+        }
+        Ok(PreparedRun(run))
     }
 
     pub(super) fn prepare(
         &self,
         request_id: &RequestId,
         request: &PureRequest,
-    ) -> Result<PreparedPureRun, PureApplicationError> {
+    ) -> Result<PreparedRun, PureApplicationError> {
         let (run, _) = match request {
             PureRequest::Single { operation, input } => compile_inline_pure_step_v1(
                 &self.catalog.routes,
@@ -168,7 +258,7 @@ impl PureApplication {
                 recipe,
             )?,
         };
-        Ok(PreparedPureRun(run))
+        Ok(PreparedRun(run))
     }
 }
 
@@ -251,10 +341,15 @@ pub(super) async fn observe(
     config: &TemporalConfig,
     request_id: &RequestId,
     tenant: &TenantId,
+    policy: Option<&NativePolicy>,
 ) -> Result<history::PureRunObservation, PureApplicationError> {
-    history::observe(client, config, request_id.as_str(), tenant.as_str())
+    history::observe(client, config, request_id.as_str(), tenant.as_str(), policy)
         .await
-        .map_err(PureApplicationError::HistoryUnavailable)
+        .map_err(|error| {
+            error
+                .downcast::<PureApplicationError>()
+                .unwrap_or_else(PureApplicationError::HistoryUnavailable)
+        })
 }
 
 pub(super) async fn cancel(
@@ -262,8 +357,9 @@ pub(super) async fn cancel(
     config: &TemporalConfig,
     request_id: &RequestId,
     tenant: &TenantId,
+    policy: Option<&NativePolicy>,
 ) -> Result<history::PureCancelRequested, PureApplicationError> {
-    let observation = observe(client.clone(), config, request_id, tenant).await?;
+    let observation = observe(client.clone(), config, request_id, tenant, policy).await?;
     history::cancel_observed(client, config, observation).await
 }
 
@@ -273,13 +369,14 @@ pub(super) async fn compare(
     first: &RequestId,
     second: &RequestId,
     tenant: &TenantId,
+    policy: Option<&NativePolicy>,
 ) -> Result<history::PureRunComparison, PureApplicationError> {
     if first.as_str() == second.as_str() {
         return Err(PureApplicationError::InvalidRunComparison);
     }
     let (first, second) = tokio::try_join!(
-        observe(client.clone(), config, first, tenant),
-        observe(client, config, second, tenant),
+        observe(client.clone(), config, first, tenant, policy),
+        observe(client, config, second, tenant, policy),
     )?;
     history::compare_observed(first, second)
 }
@@ -294,26 +391,16 @@ pub(super) enum PureRequest {
     Recipe(InlinePureRecipe),
 }
 
-/// Only successful checked compilation can construct an executable pure plan.
-pub(super) struct PreparedPureRun(OperationDagRunV6);
+/// A compiled plan, not an effect authorization.
+pub(super) struct PreparedRun(OperationDagRunV6);
 
-impl PreparedPureRun {
+impl PreparedRun {
     pub(super) fn workflow_id(&self) -> String {
         operation_dag_parent_workflow_id_v2(&self.0.plan.scope.run_id)
     }
 
     pub(super) fn step_count(&self) -> usize {
         self.0.plan.nodes.len()
-    }
-
-    pub(super) fn validation(&self) -> PureValidation {
-        PureValidation {
-            validation_level: "installed_pure_contract_and_dag_structure_only",
-            step_count: self.step_count(),
-            plan_hash: self.0.plan.hash.clone(),
-            owner_dto_validated: false,
-            execution_started: false,
-        }
     }
 }
 
@@ -397,6 +484,18 @@ pub(super) enum PureApplicationError {
     RunsNotBothCompleted,
     #[error("operation is absent from the installed catalog")]
     OperationNotInstalled,
+    #[error("registered operation does not support native execution in this installation")]
+    NativeAdmissionNotInstalled,
+    #[error("installed effect policy unavailable")]
+    PolicyUnavailable,
+    #[error("installed effect policy denied this operation or request identity")]
+    PolicyDenied,
+    #[cfg_attr(not(feature = "native-policy"), allow(dead_code))]
+    #[error("effect request already recorded; inspect original run before retry")]
+    PolicyAlreadyRecorded,
+    #[cfg_attr(not(feature = "native-policy"), allow(dead_code))]
+    #[error("policy recording outcome unknown; inspect original run before retry")]
+    PolicyOutcomeUnknown,
     #[error("Temporal Start outcome unknown; inspect the original History before retrying")]
     StartOutcomeUnknown(#[source] anyhow::Error),
     #[error("missing server-issued Run ID after Start; inspect the original History")]
@@ -508,6 +607,27 @@ impl PureApplicationError {
                 "operation_not_installed",
                 "inspect_installed_catalog",
             ),
+            Self::NativeAdmissionNotInstalled => (
+                "catalog",
+                "native_admission_not_installed",
+                "inspect_installed_operation",
+            ),
+            Self::PolicyUnavailable => (
+                "policy",
+                "effect_policy_not_installed",
+                "inspect_installation_diagnostics",
+            ),
+            Self::PolicyDenied => ("policy", "effect_policy_denied", "inspect_installed_policy"),
+            Self::PolicyAlreadyRecorded => (
+                "policy",
+                "request_already_recorded",
+                "inspect_original_run_before_retry",
+            ),
+            Self::PolicyOutcomeUnknown => (
+                "policy",
+                "policy_recording_outcome_unknown",
+                "inspect_original_run_before_retry",
+            ),
             Self::StartOutcomeUnknown(_) | Self::MissingServerRunId => (
                 "start",
                 "start_outcome_unknown",
@@ -548,7 +668,39 @@ pub(super) enum PureExecution {
 /// Both asynchronous Start and the blocking CLI use the same SDK call.
 pub(super) async fn execute(
     client: &Client,
-    prepared: &PreparedPureRun,
+    prepared: &PreparedRun,
+    await_result: bool,
+    policy: Option<&NativePolicy>,
+) -> std::result::Result<PureExecution, PureApplicationError> {
+    if !prepared.0.plan.allowed_effects.is_empty() {
+        policy
+            .ok_or(PureApplicationError::PolicyUnavailable)?
+            .authorize(&prepared.0)
+            .await?;
+    }
+    start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
+}
+
+pub(super) async fn start_owner_validation(
+    client: &Client,
+    prepared: &PreparedRun,
+) -> std::result::Result<PureExecution, PureApplicationError> {
+    if !prepared.0.plan.allowed_effects.is_empty() {
+        return Err(PureApplicationError::PolicyDenied);
+    }
+    start_prepared(
+        client,
+        prepared,
+        operation_protocol::OWNER_VALIDATION_PARENT_TYPE_V1,
+        false,
+    )
+    .await
+}
+
+async fn start_prepared(
+    client: &Client,
+    prepared: &PreparedRun,
+    workflow_type: &'static str,
     await_result: bool,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
     let workflow_id = prepared.workflow_id();
@@ -556,7 +708,7 @@ pub(super) async fn execute(
     let handle = timeout(
         Duration::from_secs(20),
         client.start_workflow(
-            UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            UntypedWorkflow::new(workflow_type),
             RawValue::from_value(run, &PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2, workflow_id)
                 .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)

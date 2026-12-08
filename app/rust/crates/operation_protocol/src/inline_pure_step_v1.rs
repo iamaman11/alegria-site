@@ -12,8 +12,9 @@ use thiserror::Error;
 
 use crate::{
     inline_pure_recipe::{
-        compile_inline_pure_recipe_inner, valid_scope, InlinePureLayout, InlinePureRecipe,
-        InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource, MAX_TOTAL_LITERAL_BYTES,
+        compile_inline_pure_recipe_inner, valid_scope, AuthoringMode, InlinePureLayout,
+        InlinePureRecipe, InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource,
+        MAX_TOTAL_LITERAL_BYTES,
     },
     IdempotencyPolicy, OperationDagRunV6, OperationRef, SiteArchitectExpectedStartV1,
     TrustedRouteCatalog,
@@ -42,6 +43,43 @@ pub fn compile_inline_pure_step_v1(
     operation: &OperationRef,
     input_bytes: &[u8],
 ) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureStepV1Error> {
+    compile_inline_step_inner(
+        installed,
+        tenant_id,
+        run_id,
+        operation,
+        input_bytes,
+        AuthoringMode::PureOnly,
+    )
+}
+
+/// Structural single-step authoring, including installed effects. This does
+/// not confer execution authority and uses the same identities as Pure Start.
+pub fn compile_unadmitted_inline_step_v1(
+    installed: &TrustedRouteCatalog,
+    tenant_id: &str,
+    run_id: &str,
+    operation: &OperationRef,
+    input_bytes: &[u8],
+) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureStepV1Error> {
+    compile_inline_step_inner(
+        installed,
+        tenant_id,
+        run_id,
+        operation,
+        input_bytes,
+        AuthoringMode::StructuralOnly,
+    )
+}
+
+fn compile_inline_step_inner(
+    installed: &TrustedRouteCatalog,
+    tenant_id: &str,
+    run_id: &str,
+    operation: &OperationRef,
+    input_bytes: &[u8],
+    mode: AuthoringMode,
+) -> Result<(OperationDagRunV6, SiteArchitectExpectedStartV1), InlinePureStepV1Error> {
     if !valid_scope(tenant_id, run_id) {
         return Err(InlinePureStepV1Error::InvalidScope);
     }
@@ -62,8 +100,8 @@ pub fn compile_inline_pure_step_v1(
     // This authoring capability is not a shortcut to a provider call or
     // Truth commit. The sole port names belong to the installed owner, not
     // to a hard-coded input/output convention in the generic runner.
-    if contract.idempotency != IdempotencyPolicy::Pure
-        || !contract.effects.is_empty()
+    if (mode == AuthoringMode::PureOnly
+        && (contract.idempotency != IdempotencyPolicy::Pure || !contract.effects.is_empty()))
         || contract.inputs.len() != 1
         || contract.outputs.len() != 1
     {
@@ -93,6 +131,7 @@ pub fn compile_inline_pure_step_v1(
         run_id,
         &recipe,
         InlinePureLayout::SingleV1,
+        mode,
     )
     .map_err(|error| match error {
         InlinePureRecipeError::InvalidScope => InlinePureStepV1Error::InvalidScope,
@@ -254,6 +293,28 @@ mod tests {
         };
         assert_eq!(
             compile_inline_pure_step_v1(&installed, "pilot", run, &wrong, b"{}").unwrap_err(),
+            InlinePureStepV1Error::OperationNotEligible
+        );
+    }
+
+    #[test]
+    fn structural_single_accepts_installed_effect_without_enabling_pure_start() {
+        let (installed, operation) = catalog(true);
+        let id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        let (run, expected) =
+            compile_unadmitted_inline_step_v1(&installed, "pilot", id, &operation, b"{}").unwrap();
+        assert_eq!(run.plan.nodes.len(), 1);
+        assert_eq!(
+            run.plan.allowed_effects,
+            BTreeSet::from(["provider.read".into()])
+        );
+        assert_eq!(
+            run.plan.nodes[0].permitted_effects,
+            run.plan.allowed_effects
+        );
+        assert_eq!(run.plan.hash, expected.plan_hash);
+        assert_eq!(
+            compile_inline_pure_step_v1(&installed, "pilot", id, &operation, b"{}").unwrap_err(),
             InlinePureStepV1Error::OperationNotEligible
         );
     }

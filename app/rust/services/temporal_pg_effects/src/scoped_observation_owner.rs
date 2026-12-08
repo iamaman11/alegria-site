@@ -1,22 +1,19 @@
 //! Native PG owner for two independent scoped observations. One protected
 //! read-only LOGIN, existing command/Activity queues and exact History proof.
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
-    decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
-    ArtifactBinding, ArtifactSchema, Operation, OperationContract, OperationRef, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
-    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
+    OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1};
 use postgres_store::{
     scoped_observation::{query_knowledge_evidence, read_site_state, ObservationRun},
-    truth_review_effect_v3::{
-        assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
-    },
+    truth_review_effect_v3::{assert_unprivileged_pg_effect_role, PG_OWNER_TASK_QUEUE_V1},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -95,6 +92,7 @@ struct CatalogEntry {
     route: PinnedOwnerRouteV1,
     parameter_schema: ParameterSchema,
     owner_schema: PinnedOwnerOperationSchemaV3,
+    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
 }
 
 #[derive(Serialize)]
@@ -117,6 +115,8 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schema(&contract.reference)?,
+                native_effect_admission:
+                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -156,22 +156,9 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
 pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
-    request.validate_shape()?;
     let contract = contract_for(&request.operation)?;
-    ensure!(
-        request.owner == contract.owner
-            && request.contract_hash == contract.fingerprint()?
-            && request.input_schemas == contract.inputs
-            && request.command_bytes == b"{}"
-            && request.produced_input_ports.is_empty()
-            && request.external_inputs.len() == 1,
-        "Observation envelope denied"
-    );
-    let input = request
-        .external_inputs
-        .get(&PortId::from("input"))
-        .context("Observation request absent")?;
-    decode(&request.operation, &input.payload, &request.scope.tenant_id)?;
+    let bytes = request.single_external_payload(&contract, b"{}")?;
+    decode(&request.operation, bytes, &request.scope.tenant_id)?;
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
@@ -180,25 +167,9 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
-    let port = PortId::from("input");
-    let bound = invocation
-        .bound_inputs
-        .get(&port)
-        .ok_or(Failure::InvalidInput)?;
-    if checked.owner != contract.owner
-        || checked.effects != contract.effects
-        || checked.idempotency != contract.idempotency
-        || invocation.command_bytes != b"{}"
-        || invocation.bound_inputs.len() != 1
-        || !matches!(&bound.source, ArtifactBinding::External { artifact }
-            if artifact == &bound.artifact_id)
-        || bound.produced_evidence.is_some()
-        || bound.artifact.scope != checked.scope
-        || bound.artifact.schema != contract.inputs[&port]
-    {
-        return Err(Failure::ReadDenied);
-    }
-    let bytes = bound.artifact.payload.as_slice();
+    let bytes = invocation
+        .single_external_payload(&contract, b"{}")
+        .map_err(|_| Failure::ReadDenied)?;
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,
@@ -210,16 +181,6 @@ pub(crate) struct ObservationOwner {
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
-}
-
-#[derive(Serialize)]
-struct ObservationReceipt<'a> {
-    schema_revision: u16,
-    operation: &'a OperationRef,
-    dispatch_execution_key: &'a str,
-    plan_hash: &'a str,
-    observed_at: &'a str,
-    payload_hash: String,
 }
 
 impl ObservationOwner {
@@ -286,7 +247,9 @@ impl ObservationOwner {
             ensure!(
                 bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                     && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                        == vec![route(&contract, &build)?],
+                        == vec![route(&contract, &build)?]
+                    && bundle.native_start_mode(&contract.reference)
+                        == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
                 "Observation route differs from compiled owner"
             );
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
@@ -304,35 +267,10 @@ impl ObservationOwner {
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        invocation
-            .verify_integrity(&self.routes)
-            .map_err(|_| terminal(Failure::ReadDenied))?;
-        let info = ctx.info();
-        if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
-            || info.task_queue != PG_EFFECT_TASK_QUEUE
-        {
-            return Err(terminal(Failure::ReadDenied));
-        }
-        let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info
-                .workflow_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::ReadDenied))?,
-            run_id: info
-                .workflow_run_id
-                .clone()
-                .ok_or_else(|| terminal(Failure::ReadDenied))?,
-        };
-        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
-            &self.client,
-            &self.namespace,
-            invocation,
-            &execution,
-            &self.routes,
-            &[],
-        )
-        .await
-        .map_err(|_| terminal(Failure::ReadDenied))?;
+        let proof =
+            super::attest_pg_owner(ctx, &self.client, &self.namespace, invocation, &self.routes)
+                .await
+                .map_err(|_| terminal(Failure::ReadDenied))?;
         let (bytes, request) = prepare_invocation(invocation).map_err(terminal)?;
         let checked = &invocation.checked_dispatch;
         let run = ObservationRun {
@@ -359,36 +297,20 @@ impl ObservationOwner {
             }
         };
         let payload = payload.map_err(|_| terminal(Failure::WireInvalid))?;
-        let receipt_bytes = serde_json::to_vec(&ObservationReceipt {
-            schema_revision: 1,
-            operation: &checked.operation,
-            dispatch_execution_key: &checked.execution_key,
-            plan_hash: checked.plan_hash.as_str(),
-            observed_at: &observed_at,
-            payload_hash: owner_content_hash(&payload),
+        OwnerResultV1::from_single_payload(
+            checked,
+            &self.routes,
+            payload,
+            "pg.scoped_observation.read_v1",
+            Some(&observed_at),
+        )
+        .map_err(|error| {
+            terminal(match error {
+                OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
+                OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
+                OwnerPayloadResultError::Integrity(_) => Failure::EvidenceInvalid,
+            })
         })
-        .map_err(|_| terminal(Failure::WireInvalid))?;
-        let contract = contract_for(&checked.operation).map_err(terminal)?;
-        let port = PortId::from("output");
-        let result = OwnerResultV1 {
-            dispatch_execution_key: checked.execution_key.clone(),
-            outputs: BTreeMap::from([(
-                port.clone(),
-                AdmittedArtifactV1 {
-                    schema: contract.outputs[&port].clone(),
-                    scope: checked.scope.clone(),
-                    provenance: format!("pg.scoped_observation.read_v1:{}", checked.execution_key),
-                    payload,
-                },
-            )]),
-            receipt_bytes,
-        };
-        enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "Observation result")
-            .map_err(|_| terminal(Failure::ResultTooLarge))?;
-        result
-            .verify_integrity(checked, &self.routes)
-            .map_err(|_| terminal(Failure::EvidenceInvalid))?;
-        Ok(result)
     }
 }
 

@@ -1817,7 +1817,15 @@ jobs:
       - name: Compile default provider-free Temporal DAG and independent PostgreSQL Worker
         working-directory: app/rust
         run: cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bin temporal_orchestrator --bin temporal_pg_effects
-      - name: Bind provider-free generic parent and PostgreSQL Worker to exact source
+      - name: Compile native command client with installed policy
+        working-directory: app/rust
+        run: |
+          set -euo pipefail
+          cp target/debug/temporal_orchestrator target/debug/temporal_orchestrator_default
+          cargo build --locked --no-default-features -p temporal_orchestrator --bin temporal_orchestrator --features native-policy
+          cp target/debug/temporal_orchestrator target/debug/temporal_orchestrator_native_policy
+          mv target/debug/temporal_orchestrator_default target/debug/temporal_orchestrator
+      - name: Bind provider-free generic parent, native command client and PostgreSQL Worker to exact source
         run: |
           python3 automation/rust_ci_artifacts.py pack --kind v3 --source-sha "$GITHUB_SHA" \
             --directory automation/reports/rust-ci-artifacts/v3
@@ -4149,6 +4157,24 @@ jobs:
               --entrypoint /bin/sh "alegria-site-architect-${owner}:${SOURCE_SHA}" \
               -ec "test -x /usr/local/bin/$binary"
           done
+
+      - name: Verify the packaged native policy client and unchanged worker entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="alegria-site-architect-orchestrator:${SOURCE_SHA}"
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --entrypoint /bin/sh "$tag" -ec '
+              test -x /usr/local/bin/temporal_orchestrator
+              test -x /usr/local/bin/temporal_orchestrator_native_policy
+              if output=$(/usr/local/bin/temporal_orchestrator_native_policy 2>&1); then
+                exit 1
+              fi
+              case "$output" in
+                *"native-policy executable is a client only; use the default worker binary"*) ;;
+                *) exit 1 ;;
+              esac
+            '
 
       - name: Download canonical same-source Worker image for offline catalog export
         uses: actions/download-artifact@v7

@@ -424,4 +424,268 @@ async fn mixed_pure_native_v2_three_distinct_owners_and_incompatible_produced_re
         assert!(validations.iter().max() < operations.iter().min(),
             "all owner-local validation must precede any executable owner Child");
     }
+    verify_native_mcp_http(&temporal, &client, &catalog, first_run).await;
+
+}
+
+
+// Signed transport fixture against the actual orchestrator executable and
+// the SAME disposable server, protected catalog and three native pollers.
+#[cfg(feature = "e2e")]
+async fn verify_native_mcp_http(
+    temporal: &TemporalHarness,
+    client: &Client,
+    catalog: &SiteArchitectV2CiRootCatalog,
+    sample: &operation_protocol::OperationDagRunV6,
+) {
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2,
+        signed_native_mcp_v1::{NativeMcpAction, SignedNativeMcpCommandV1},
+        OperationDagReceiptV1,
+    };
+    use serde_json::{json, Value};
+    use std::{io::BufRead, process::Stdio};
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::{Digest, Sha256};
+
+    const KEY: [u8;32] = [0xab;32];
+    const ISSUER: &str = "https://ci-native-issuer.example.test";
+    const RESOURCE: &str = "https://ci-native-mcp.example.test/mcp";
+    const SUBJECT: &str = "ci_native_subject";
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    fn proof(action: NativeMcpAction, id: &str, payload: &Value) -> SignedNativeMcpCommandV1 {
+        let issued = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs() as i64;
+        let payload_json = payload.to_string();
+        let payload_sha256_hex = hex(&Sha256::digest(payload_json.as_bytes()));
+        let nonce = Uuid::new_v4().to_string();
+        // Independent signer mirrors the Worker wire contract.
+        let message = format!(
+            "site-architect-native-mcp-v1\n{id}\n{ISSUER}\n{RESOURCE}\n{SUBJECT}\n{}\n{issued}\n{}\n{nonce}\n{payload_sha256_hex}\n",
+            action.as_str(), issued + 30,
+        );
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&KEY).unwrap();
+        mac.update(message.as_bytes());
+        SignedNativeMcpCommandV1 {
+            schema_revision: 1, request_id: id.to_owned(), issuer: ISSUER.into(),
+            resource: RESOURCE.into(), subject: SUBJECT.into(), action,
+            issued_at_unix_seconds: issued, expires_at_unix_seconds: issued + 30,
+            nonce, payload_json, payload_sha256_hex,
+            signature_hex: hex(&mac.finalize().into_bytes()),
+        }
+    }
+
+    // Native loopback HTTP/1 fixture only. No external provider SDK enters
+    // this integration crate. The server closes each request connection.
+    async fn post(address: std::net::SocketAddr, body: Vec<u8>) -> (u16, Value) {
+        tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut socket = std::net::TcpStream::connect_timeout(
+                &address, Duration::from_secs(5)).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(50))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(socket, "POST /v1/site-architect/command HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            socket.write_all(&body).unwrap();
+            let mut response = Vec::new();
+            socket.take(2 * 1024 * 1024).read_to_end(&mut response).unwrap();
+            let end = response.windows(4).position(|w| w == b"\r\n\r\n")
+                .expect("HTTP response header");
+            let headers = std::str::from_utf8(&response[..end]).unwrap();
+            let status = headers.lines().next().unwrap().split_whitespace()
+                .nth(1).unwrap().parse::<u16>().unwrap();
+            let bytes = &response[end+4..];
+            let length = headers.lines().filter_map(|line| line.split_once(':'))
+                .find(|(name,_)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_,value)| value.trim().parse::<usize>().unwrap())
+                .expect("bounded native JSON response has exact Content-Length");
+            assert_eq!(bytes.len(), length);
+            (status, serde_json::from_slice(bytes).unwrap())
+        }).await.unwrap()
+    }
+    async fn call(address: std::net::SocketAddr, action: NativeMcpAction,
+                  id: &str, payload: Value) -> Value {
+        let (status, wire) = post(address, serde_json::to_vec(&proof(action,id,&payload)).unwrap()).await;
+        assert_eq!(status, 200);
+        assert_eq!(wire["schema_revision"], 1);
+        assert_eq!(wire["action"], action.as_str());
+        assert_eq!(wire["request_id"], id);
+        wire
+    }
+
+    struct KeyGuard(PathBuf);
+    impl Drop for KeyGuard {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+    }
+
+    let key = KeyGuard(secret("ci-native-mcp", &hex(&KEY)));
+    let mut child = Command::new(binary("INTEGRATION_EFFECT_DAG_WORKER_BIN"))
+        .arg("--serve-native-mcp")
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP", "true")
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE", "true")
+        .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID", &sample.plan.scope.tenant_id)
+        .env("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE", &key.0)
+        .env("SITE_ARCHITECT_NATIVE_MCP_ISSUER", ISSUER)
+        .env("SITE_ARCHITECT_NATIVE_MCP_RESOURCE", RESOURCE)
+        .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT", SUBJECT)
+        .env("SITE_ARCHITECT_NATIVE_MCP_BIND", "127.0.0.1:0")
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+        .env("TEMPORAL_URL", &temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+        .env_remove("DATABASE_URL")
+        .stdout(Stdio::piped())
+        .spawn().expect("native HTTP operator");
+    let stdout = child.stdout.take().unwrap();
+    let _guard = ChildGuard(Some(child));
+    let line = timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    })).await.expect("native listener readiness deadline").unwrap();
+    let address: std::net::SocketAddr = line.trim_end().strip_prefix("NATIVE_MCP_LISTENING=")
+        .expect("actual bound native listener").parse().unwrap();
+    assert!(address.ip().is_loopback());
+
+    let fresh = || Uuid::new_v4().to_string();
+    use NativeMcpAction::*;
+
+    assert_eq!(post(address, b"{}".to_vec()).await.0, 401);
+    let mut forged = proof(ListOperations, &fresh(), &json!({}));
+    forged.action = Diagnostics;
+    assert_eq!(post(address, serde_json::to_vec(&forged).unwrap()).await.0, 401);
+
+    let listed = call(address,ListOperations,&fresh(),json!({})).await;
+    assert_eq!(listed["status"],"available");
+    assert_eq!(listed["result"]["operations"].as_array().unwrap().len(),sample.plan.nodes.len());
+    let acquisition = sample.plan.nodes.iter().find(|node| node.instance.as_str()=="acquisition").unwrap();
+    let operation = &acquisition.operation;
+    let input: Value = serde_json::from_slice(&sample.admitted[&"acquisition_source".into()].payload).unwrap();
+    let declared = call(address,GetOperation,&fresh(),json!({"operation":operation})).await;
+    assert_eq!(declared["status"],"available");
+    assert_eq!(declared["result"]["operation"]["contract"]["reference"],json!(operation));
+    let schema = &declared["result"]["owner_schema"];
+    assert_eq!(schema["inputs"]["input"]["format"],"json_schema2020_12");
+    assert_eq!(schema["fingerprint"],declared["result"]["operation"]["owner_schema_hash"]);
+    assert!(schema["inputs"]["input"]["json_schema"].is_object());
+    assert_eq!(schema["failure"]["json_schema"],false);
+
+    let steps: Vec<Value> = sample.plan.nodes.iter().map(|node| {
+        let artifact_id = format!("{}_source",node.instance.as_str());
+        let value:Value = serde_json::from_slice(&sample.admitted[&artifact_id.as_str().into()].payload).unwrap();
+        json!({"id":node.instance,"operation":node.operation,
+            "inputs":{"input":{"kind":"literal","value":value}}})
+    }).collect();
+    let validation_id = fresh();
+    let validation = call(address,Validate,&validation_id,json!({"steps":steps})).await;
+    assert_eq!(validation["status"],"structurally_valid");
+    assert_eq!(validation["result"]["owner_validation"],"not_performed");
+    assert_eq!(validation["result"]["execution_started"],false);
+    assert_eq!(validation["result"]["domain_outcome"],"not_evaluated");
+    assert_eq!(call(address,GetRun,&validation_id,json!({})).await["status"],"unavailable");
+
+    let owner_validation_id = fresh();
+    let accepted = call(address,Validate,&owner_validation_id,
+        json!({"steps":steps,"mode":"owners"})).await;
+    assert_eq!(accepted["status"],"accepted","{accepted}");
+    assert_eq!(accepted["result"]["run_kind"],"owner_validation");
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(
+        operation_dag_parent_workflow_id_v2(&owner_validation_id));
+    let completed = timeout(Duration::from_secs(90),
+        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+    let report: operation_protocol::OwnerValidationReportV1 =
+        completed.to_value(&PayloadConverter::serde_json());
+    let owner_validation = call(address,GetRun,&owner_validation_id,json!({})).await;
+    assert_eq!(owner_validation["status"],"observed","{owner_validation}");
+    assert_eq!(owner_validation["result"]["status"],"completed_owner_validation_observed");
+    assert_eq!(owner_validation["result"]["run_kind"],"owner_validation");
+    assert_eq!(owner_validation["result"]["validation_children_started"],3);
+    assert_eq!(owner_validation["result"]["execution_children_initiated"],0);
+    assert_eq!(owner_validation["result"]["execution_children_started"],0);
+    assert!(owner_validation["result"]["receipt"].is_null());
+    assert_eq!(owner_validation["result"]["owner_validation_report"],serde_json::to_value(&report).unwrap());
+    assert_eq!(report.steps.len(),3);
+    assert!(report.steps.values().all(|step|step.deferred_input_ports.is_empty()));
+    let rejected_validation_id = fresh();
+    let bad_steps = json!([{"id":"invalid","operation":operation,
+        "inputs":{"input":{"kind":"literal","value":{}}}}]);
+    assert_eq!(call(address,Validate,&rejected_validation_id,
+        json!({"steps":bad_steps,"mode":"owners"})).await["status"],"accepted");
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(
+        operation_dag_parent_workflow_id_v2(&rejected_validation_id));
+    assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+        .await.unwrap().is_err());
+    let rejected = call(address,GetRun,&rejected_validation_id,json!({})).await;
+    assert_eq!(rejected["result"]["run_kind"],"owner_validation");
+    assert_eq!(rejected["result"]["status"],"temporal_failed");
+    assert_eq!(rejected["result"]["execution_children_initiated"],0);
+    assert!(rejected["result"]["owner_validation_report"].is_null());
+
+    let single_id = fresh();
+    let request = json!({"operation":operation,"input":input});
+    let start = call(address,Execute,&single_id,request.clone()).await;
+    assert_eq!(start["status"],"accepted","{start}");
+    let workflow_id = operation_dag_parent_workflow_id_v2(&single_id);
+    assert_eq!(start["result"]["parent_workflow_id"],workflow_id);
+    let single_handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id);
+    let result = timeout(Duration::from_secs(90),
+        single_handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+    let receipt: OperationDagReceiptV1 = result.to_value(&PayloadConverter::serde_json());
+    let observed = call(address,GetRun,&single_id,json!({})).await;
+    assert_eq!(observed["status"],"observed","{observed}");
+    assert_eq!(observed["result"]["status"],"completed_history_observed_owner_unverified");
+    assert_eq!(observed["result"]["validation_children_started"],1);
+    assert_eq!(observed["result"]["execution_children_started"],1);
+    assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+    assert_eq!(observed["result"]["owner_receipt_independently_verified"],false);
+    assert_eq!(observed["result"]["parent_workflow_run_id"],start["result"]["parent_workflow_run_id"]);
+
+    // Duplicate Start must not create another run. Reconcile only original
+    // History, even when the second transport attempt cannot confirm Start.
+    let duplicate = call(address,Execute,&single_id,request.clone()).await;
+    assert_eq!(duplicate["status"],"start_outcome_unknown","{duplicate}");
+    let recovered = call(address,GetRun,&single_id,json!({})).await;
+    assert_eq!(recovered["result"]["parent_workflow_run_id"],observed["result"]["parent_workflow_run_id"]);
+    assert_eq!(recovered["result"]["receipt"],observed["result"]["receipt"]);
+
+    let second_id = fresh();
+    assert_eq!(call(address,Execute,&second_id,request).await["status"],"accepted");
+    let second = client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&second_id));
+    timeout(Duration::from_secs(90),second.get_result(WorkflowGetResultOptions::default()))
+        .await.unwrap().unwrap();
+    let compared = call(address,CompareRuns,&fresh(),
+        json!({"first_request_id":single_id,"second_request_id":second_id})).await;
+    assert_eq!(compared["status"],"available","{compared}");
+    assert_eq!(compared["result"]["same_observed_output_bytes_and_schemas"],true);
+    assert_eq!(compared["result"]["owner_receipt_independently_verified"],false);
+
+    let bad_id = fresh();
+    assert_eq!(call(address,Execute,&bad_id,json!({"operation":operation,"input":{}})).await["status"],"accepted");
+    let bad = client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&bad_id));
+    assert!(timeout(Duration::from_secs(90),bad.get_result(WorkflowGetResultOptions::default()))
+        .await.unwrap().is_err());
+    let rejected = call(address,GetRun,&bad_id,json!({})).await;
+    assert_eq!(rejected["result"]["status"],"temporal_failed","{rejected}");
+    assert_eq!(rejected["result"]["validation_children_started"],1);
+    assert_eq!(rejected["result"]["execution_children_initiated"],0);
+    assert_eq!(rejected["result"]["execution_children_started"],0);
+
+    let dag_id = fresh();
+    assert_eq!(call(address,ExecuteDag,&dag_id,json!({"steps":steps})).await["status"],"accepted");
+    let dag = client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&dag_id));
+    let completed = timeout(Duration::from_secs(90),dag.get_result(WorkflowGetResultOptions::default()))
+        .await.unwrap().unwrap();
+    let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+    let observed = call(address,GetRun,&dag_id,json!({})).await;
+    assert_eq!(observed["result"]["validation_children_started"],3);
+    assert_eq!(observed["result"]["execution_children_started"],3);
+    assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+    assert_eq!(receipt.owner_results.len(),3);
+    let cancel = call(address,CancelRun,&dag_id,json!({})).await;
+    assert_eq!(cancel["status"],"invalid","completed run must not be canceled: {cancel}");
+    let diagnostics = call(address,Diagnostics,&fresh(),json!({})).await;
+    assert_eq!(diagnostics["result"]["catalog"],"verified");
+    assert_eq!(diagnostics["result"]["temporal_namespace_read"],"verified");
+    assert_eq!(diagnostics["result"]["owner_runtime"],"not_assessed");
+    eprintln!("CI_NATIVE_MCP_HTTP_TEMPORAL=PASS signed_transport structural_validation owner_validation_only owner_validation_refusal single_start duplicate_readback owner_refusal compare three_owner_dag terminal_cancel_refusal diagnostics");
 }

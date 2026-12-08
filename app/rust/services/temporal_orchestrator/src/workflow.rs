@@ -10,8 +10,9 @@ use operation_protocol::EffectChildInvocationV4;
 use operation_protocol::{
     owner_child_workflow_id, owner_child_workflow_id_v2, owner_validation_child_workflow_id_v1,
     OperationDagMachine, OperationDagReceiptV1, OperationDagRunV6, OwnerInvocationV1,
-    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
+    OwnerResultV1, OwnerValidationReportV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+    TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
+    OWNER_VALIDATION_CHILD_TYPE_V1,
 };
 #[cfg(feature = "legacy-workflows")]
 use operation_protocol::{OperationRef, PinnedOwnerOperationSchemaV3, DAG_MAX_INPUT_BYTES};
@@ -280,6 +281,13 @@ struct AlegriaOperationDagV2Workflow {
     immutable_input: OperationDagRunV6,
 }
 
+/// Validation-only parent reuses the exact V2 plan and owner preflight
+/// machine, but can never schedule an executable owner Child.
+#[workflow]
+struct AlegriaOwnerValidationParentV1Workflow {
+    immutable_input: OperationDagRunV6,
+}
+
 #[cfg(feature = "legacy-workflows")]
 pub(crate) fn register(opts: &mut WorkerOptions) -> anyhow::Result<()> {
     opts.register_workflow::<AlegriaPureOperationDagV1Workflow>()?;
@@ -374,6 +382,7 @@ pub(crate) fn register_for_replay_operation_dag_v1(
 
 pub(crate) fn register_operation_dag_v2(opts: &mut WorkerOptions) -> anyhow::Result<()> {
     opts.register_workflow::<AlegriaOperationDagV2Workflow>()?;
+    opts.register_workflow::<AlegriaOwnerValidationParentV1Workflow>()?;
     Ok(())
 }
 
@@ -381,6 +390,7 @@ pub(crate) fn register_for_replay_operation_dag_v2(
     opts: &mut WorkflowReplayerOptions,
 ) -> anyhow::Result<()> {
     opts.register_workflow::<AlegriaOperationDagV2Workflow>()?;
+    opts.register_workflow::<AlegriaOwnerValidationParentV1Workflow>()?;
     Ok(())
 }
 
@@ -480,6 +490,85 @@ impl AlegriaOperationDagV2Workflow {
             }
         }
         machine.finish().map_err(workflow_failure)
+    }
+}
+
+#[workflow_methods]
+impl AlegriaOwnerValidationParentV1Workflow {
+    #[init]
+    fn new(_ctx: &WorkflowContextView, immutable_input: OperationDagRunV6) -> Self {
+        Self { immutable_input }
+    }
+
+    #[run]
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationReportV1> {
+        let routes = TRUSTED_OWNER_CATALOG
+            .get()
+            .ok_or_else(|| workflow_failure("missing trusted owner route catalog"))?
+            .clone();
+        let run = ctx.state(|state| state.immutable_input.clone());
+        if !run.plan.allowed_effects.is_empty()
+            || run.plan.nodes.iter().any(|node| {
+                !node.permitted_effects.is_empty()
+                    || routes
+                        .catalog()
+                        .contract(&node.operation)
+                        .is_none_or(|contract| {
+                            contract.idempotency != operation_protocol::IdempotencyPolicy::Pure
+                                || !contract.effects.is_empty()
+                        })
+            })
+        {
+            return Err(workflow_failure(
+                "validation-only parent requires pure contracts",
+            ));
+        }
+        let parent = TemporalExecutionIdentityV4 {
+            workflow_id: ctx.info().workflow_id().to_string(),
+            run_id: ctx.run_id().to_string(),
+        };
+        let mut machine = OperationDagMachine::new_v2_with_owner_validation(
+            &parent.workflow_id,
+            run.clone(),
+            routes,
+        )
+        .map_err(workflow_failure)?;
+        let validations = machine
+            .v2_owner_validation_requests(parent.clone())
+            .map_err(workflow_failure)?;
+        let mut pending = Vec::with_capacity(validations.len());
+        for (route, request) in validations {
+            if route.workflow_type != OWNER_OPERATION_CHILD_TYPE_V1 {
+                return Err(workflow_failure("untrusted owner validation Task Queue"));
+            }
+            let options = ChildWorkflowOptions::builder()
+                .workflow_id(owner_validation_child_workflow_id_v1(
+                    &parent,
+                    &request.plan_hash,
+                    &request.instance,
+                ))
+                .task_queue(route.task_queue)
+                .build();
+            let child = ctx
+                .start_child_workflow(OwnerValidationV1Definition, request.clone(), options)
+                .await
+                .map_err(workflow_failure)?;
+            pending.push((request, child));
+        }
+        let mut observations = Vec::with_capacity(pending.len());
+        for (request, child) in pending {
+            let result: OwnerValidationResultV1 = child.result().await.map_err(workflow_failure)?;
+            observations.push((request, result));
+        }
+        let results = observations
+            .iter()
+            .map(|(_, result)| result.clone())
+            .collect::<Vec<_>>();
+        machine
+            .complete_v2_owner_validation(parent.clone(), &results)
+            .map_err(workflow_failure)?;
+        OwnerValidationReportV1::from_observed(&run, &parent, &observations)
+            .map_err(workflow_failure)
     }
 }
 

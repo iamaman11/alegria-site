@@ -10,9 +10,11 @@ use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, ArtifactSchema, ExecutionPlan,
-    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, PlanHash, PortId,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
-    OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, OwnerValidationReportV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PlanHash, PortId,
+    TemporalExecutionIdentityV4, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_VALIDATION_CHILD_TYPE_V1,
+    OWNER_VALIDATION_PARENT_TYPE_V1,
 };
 use prost::Message;
 use serde::Serialize;
@@ -27,6 +29,7 @@ use temporalio_common::protos::temporal::api::{
 use tokio::time::timeout;
 
 use super::{PureApplicationError, TemporalConfig};
+use crate::native_policy::NativePolicy;
 
 const MAX_HISTORY_EVENTS: usize = 10_000;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -38,6 +41,7 @@ const MAX_NATIVE_RECEIPT_BYTES: usize = 192 * 1024;
 pub(super) enum PureRunStatus {
     TemporalRunning,
     CompletedHistoryObservedOwnerUnverified,
+    CompletedOwnerValidationObserved,
     TemporalFailed,
     TemporalCanceled,
     TemporalTerminated,
@@ -58,6 +62,8 @@ pub(crate) struct PureRunObservation {
     history_receipt_plan_consistency_verified: bool,
     owner_receipt_independently_verified: bool,
     receipt: Option<OperationDagReceiptV1>,
+    owner_validation_report: Option<OwnerValidationReportV1>,
+    run_kind: &'static str,
 }
 
 fn accumulate_history_bytes(count: usize, total: usize, next: usize) -> Result<usize> {
@@ -113,10 +119,10 @@ fn decode_parent_start(
     };
     ensure!(
         started.event_id == 1
-            && start
-                .workflow_type
-                .as_ref()
-                .is_some_and(|kind| kind.name == OPERATION_DAG_PARENT_TYPE_V2)
+            && start.workflow_type.as_ref().is_some_and(|kind| {
+                kind.name == OPERATION_DAG_PARENT_TYPE_V2
+                    || kind.name == OWNER_VALIDATION_PARENT_TYPE_V1
+            })
             && start
                 .task_queue
                 .as_ref()
@@ -144,8 +150,10 @@ fn decode_parent_start(
         "server Start plan hash is not its independently calculated canonical hash"
     );
     ensure!(
-        matches_pure_scope(&run.plan, request_id, tenant),
-        "native parent Start does not match the installed pure tenant/run scope"
+        run.plan.scope.run_id == request_id
+            && run.plan.scope.tenant_id == tenant
+            && !run.plan.nodes.is_empty(),
+        "native parent Start does not match the installed tenant/run scope"
     );
     Ok(run)
 }
@@ -256,12 +264,129 @@ fn decode_completed_receipt(payloads: Option<&Payloads>) -> Result<OperationDagR
     Ok(receipt)
 }
 
+fn decode_validation_payload<T: serde::de::DeserializeOwned>(
+    payloads: Option<&Payloads>,
+    maximum: usize,
+) -> Result<T> {
+    let payloads = payloads.context("validation History payload missing")?;
+    ensure!(
+        payloads.payloads.len() == 1
+            && !payloads.payloads[0].data.is_empty()
+            && payloads.payloads[0].data.len() <= maximum,
+        "validation History payload exceeds typed wire budget"
+    );
+    Ok(serde_json::from_slice(&payloads.payloads[0].data)?)
+}
+
+/// Independently reconstruct the report from the actual parent History:
+/// every request is the exact sealed plan input, every Child completion
+/// corresponds to its own initiation and started server Run ID, and no
+/// executable or unknown Child is admitted in a validation-only history.
+fn read_owner_validation_report(
+    run: &OperationDagRunV6,
+    parent: &TemporalExecutionIdentityV4,
+    events: &[HistoryEvent],
+    completed: Option<&Payloads>,
+) -> Result<OwnerValidationReportV1> {
+    let reported: OwnerValidationReportV1 =
+        decode_validation_payload(completed, MAX_NATIVE_RECEIPT_BYTES)?;
+    let mut requests = BTreeMap::new();
+    let mut started = BTreeMap::new();
+    let mut observations = Vec::new();
+    for event in events {
+        match &event.attributes {
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(child)) => {
+                ensure!(
+                    child
+                        .workflow_type
+                        .as_ref()
+                        .is_some_and(|kind| kind.name == OWNER_VALIDATION_CHILD_TYPE_V1),
+                    "validation-only History contains another Child type"
+                );
+                let request: OwnerValidationRequestV1 =
+                    decode_validation_payload(child.input.as_ref(), MAX_PARENT_START_BYTES)?;
+                request.verify_against_run(run)?;
+                ensure!(
+                    &request.parent == parent
+                        && child.workflow_id
+                            == operation_protocol::owner_validation_child_workflow_id_v1(
+                                parent,
+                                &request.plan_hash,
+                                &request.instance
+                            )
+                        && run.pinned_routes.iter().any(|route| {
+                            route.operation == request.operation
+                                && child
+                                    .task_queue
+                                    .as_ref()
+                                    .is_some_and(|queue| queue.name == route.task_queue)
+                        }),
+                    "validation Child identity or queue differs from sealed plan"
+                );
+                ensure!(
+                    requests
+                        .insert(event.event_id, (child.workflow_id.clone(), request))
+                        .is_none(),
+                    "duplicate validation initiation"
+                );
+            }
+            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(child)) => {
+                let (workflow_id, _) = requests
+                    .get(&child.initiated_event_id)
+                    .context("unbound validation start")?;
+                let identity = child
+                    .workflow_execution
+                    .as_ref()
+                    .context("missing validation execution")?;
+                ensure!(
+                    event.event_id > child.initiated_event_id
+                        && identity.workflow_id == *workflow_id
+                        && !identity.run_id.is_empty()
+                        && started
+                            .insert(child.initiated_event_id, (event.event_id, identity.clone()))
+                            .is_none(),
+                    "validation started identity mismatch"
+                );
+            }
+            Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(child)) => {
+                let (_, request) = requests
+                    .remove(&child.initiated_event_id)
+                    .context("unbound validation completion")?;
+                let (started_event, identity) = started
+                    .remove(&child.initiated_event_id)
+                    .context("validation completion without start")?;
+                ensure!(
+                    child.started_event_id == started_event
+                        && event.event_id > started_event
+                        && child.workflow_execution.as_ref() == Some(&identity),
+                    "validation completion identity mismatch"
+                );
+                let result: OwnerValidationResultV1 =
+                    decode_validation_payload(child.result.as_ref(), MAX_NATIVE_RECEIPT_BYTES)?;
+                observations.push((request, result));
+            }
+            _ => {}
+        }
+    }
+    ensure!(
+        requests.is_empty() && started.is_empty(),
+        "incomplete validation Child History"
+    );
+    let reconstructed = OwnerValidationReportV1::from_observed(run, parent, &observations)?;
+    ensure!(
+        reported == reconstructed,
+        "validation report differs from actual Child History"
+    );
+    Ok(reconstructed)
+}
+
 /// Observe the exact server run only; never retry or promote owner evidence.
 pub(crate) async fn observe(
     client: Client,
     config: &TemporalConfig,
     request_id: &str,
     tenant: &str,
+    policy: Option<&NativePolicy>,
 ) -> Result<PureRunObservation> {
     let workflow_id = operation_dag_parent_workflow_id_v2(request_id);
     let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
@@ -299,14 +424,57 @@ pub(crate) async fn observe(
         .first()
         .context("native parent Start History not observed")?;
     let run = decode_parent_start(started, request_id, tenant)?;
+    if !matches_pure_scope(&run.plan, request_id, tenant) {
+        let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = &started.attributes
+        else {
+            anyhow::bail!("native parent Start History missing");
+        };
+        let bytes = &start
+            .input
+            .as_ref()
+            .context("missing Start input")?
+            .payloads[0]
+            .data;
+        policy
+            .ok_or(PureApplicationError::PolicyUnavailable)?
+            .verify_start(request_id, bytes)
+            .await?;
+    }
+    let validation_only = matches!(
+        &started.attributes,
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(start))
+            if start.workflow_type.as_ref().is_some_and(|kind| kind.name == OWNER_VALIDATION_PARENT_TYPE_V1)
+    );
     let children = count_child_history(&events)?;
+    if validation_only {
+        ensure!(
+            children.execution_initiated == 0
+                && children.execution_started == 0
+                && events.iter().all(|event| match &event.attributes {
+                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
+                        child,
+                    )) => {
+                        child
+                            .workflow_type
+                            .as_ref()
+                            .is_some_and(|kind| kind.name == OWNER_VALIDATION_CHILD_TYPE_V1)
+                    }
+                    _ => true,
+                }),
+            "validation-only parent contains non-validation child"
+        );
+    }
     let mut state = PureRunStatus::TemporalRunning;
     let mut completed_payload = None;
     for event in &events {
         match event.attributes.as_ref() {
             Some(Attributes::WorkflowExecutionCompletedEventAttributes(completed)) => {
                 completed_payload = completed.result.as_ref();
-                state = PureRunStatus::CompletedHistoryObservedOwnerUnverified;
+                state = if validation_only {
+                    PureRunStatus::CompletedOwnerValidationObserved
+                } else {
+                    PureRunStatus::CompletedHistoryObservedOwnerUnverified
+                };
             }
             Some(Attributes::WorkflowExecutionFailedEventAttributes(_)) => {
                 state = PureRunStatus::TemporalFailed;
@@ -338,6 +506,20 @@ pub(crate) async fn observe(
         } else {
             None
         };
+    let owner_validation_report = if state == PureRunStatus::CompletedOwnerValidationObserved {
+        let parent = TemporalExecutionIdentityV4 {
+            workflow_id: workflow_id.clone(),
+            run_id: server_run_id.clone(),
+        };
+        Some(read_owner_validation_report(
+            &run,
+            &parent,
+            &events,
+            completed_payload,
+        )?)
+    } else {
+        None
+    };
     Ok(PureRunObservation {
         status: state,
         request_id: request_id.to_owned(),
@@ -351,6 +533,12 @@ pub(crate) async fn observe(
         history_receipt_plan_consistency_verified: receipt.is_some(),
         owner_receipt_independently_verified: false,
         receipt,
+        owner_validation_report,
+        run_kind: if validation_only {
+            "owner_validation"
+        } else {
+            "execution"
+        },
     })
 }
 

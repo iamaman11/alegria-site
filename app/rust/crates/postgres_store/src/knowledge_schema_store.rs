@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 pub struct KnowledgeSchemaRun<'a> {
     pub run_id: Uuid,
+    pub instance: &'a str,
     pub parent_run: &'a str,
     pub parent_start: &'a [u8],
     pub input_bytes: &'a [u8],
@@ -25,12 +26,13 @@ pub async fn commit(
     request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let stored: Json<KnowledgeSchemaCommitReceiptV1> =
-        sqlx::query_scalar("SELECT pipeline.commit_knowledge_schema_v1($1,$2,$3,$4,$5)")
+        sqlx::query_scalar("SELECT pipeline.commit_knowledge_schema_v2($1,$2,$3,$4,$5,$6)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
             .bind(run.input_bytes)
             .bind(dispatch_key)
+            .bind(run.instance)
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
@@ -46,11 +48,12 @@ pub async fn read(
 ) -> Result<KnowledgeSchemaReadResultV1, Failure> {
     request.validate(run.tenant_id)?;
     let stored: Json<KnowledgeSchemaReadResultV1> =
-        sqlx::query_scalar("SELECT pipeline.read_knowledge_schema_v1($1,$2,$3,$4)")
+        sqlx::query_scalar("SELECT pipeline.read_knowledge_schema_v2($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
             .bind(run.input_bytes)
+            .bind(run.instance)
             .fetch_one(pool)
             .await
             .map_err(db_error)?;

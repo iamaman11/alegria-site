@@ -14,13 +14,16 @@ use thiserror::Error;
 
 use crate::{
     operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    ArtifactSchema, ContractHash, OperationDagRunV6, OperationInstanceId, OperationOwnerId,
-    OperationRef, PlanHash, PortId, RunScope, TemporalExecutionIdentityV4,
+    ArtifactSchema, ContractHash, OperationContract, OperationDagRunV6, OperationInstanceId,
+    OperationOwnerId, OperationRef, PlanHash, PortId, RunScope, TemporalExecutionIdentityV4,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 
 pub const OWNER_VALIDATION_CHILD_TYPE_V1: &str = "AlegriaOwnerValidateV1Workflow";
 pub const OWNER_VALIDATION_SCHEMA_REVISION_V1: u16 = 1;
+/// Separate history-visible completion type on the existing V2 parent queue.
+/// Never reinterpret an executable V2 parent as a validation-only run.
+pub const OWNER_VALIDATION_PARENT_TYPE_V1: &str = "AlegriaOwnerValidationParentV1Workflow";
 
 /// One pure validation Child per DAG operation, pinned to the same owner
 /// Task Queue as the eventual effect Child. There is no generic SQL/RPC
@@ -120,6 +123,48 @@ impl OwnerValidationRequestV1 {
             return Err(OwnerValidationError::InvalidRequest);
         }
         Ok(())
+    }
+
+    /// Common owner-side preflight: exact contract and command envelope.
+    /// Produced ports are structurally checked here and decoded only after
+    /// the actual producer completes. This method conveys no effect authority.
+    pub fn verify_contract(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<(), OwnerValidationError> {
+        self.validate_shape()?;
+        if self.operation != contract.reference
+            || self.owner != contract.owner
+            || contract.fingerprint().ok().as_ref() != Some(&self.contract_hash)
+            || self.input_schemas != contract.inputs
+            || self.command_bytes != expected_command
+        {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        Ok(())
+    }
+
+    /// The common restricted form for a single externally authored DTO.
+    /// An owner must deliberately support Produced provenance before using
+    /// the more general verify_contract() path.
+    pub fn single_external_payload(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<&[u8], OwnerValidationError> {
+        self.verify_contract(contract, expected_command)?;
+        if contract.inputs.len() != 1
+            || !self.produced_input_ports.is_empty()
+            || self.external_inputs.len() != 1
+        {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        self.external_inputs
+            .values()
+            .next()
+            .map(|input| input.payload.as_slice())
+            .ok_or(OwnerValidationError::InvalidRequest)
     }
 
     /// Independently check a server-observed ValidateOnly request against the
@@ -270,5 +315,153 @@ impl OwnerValidationResultV1 {
             return Err(OwnerValidationError::InvalidResult);
         }
         Ok(())
+    }
+}
+
+/// A report contains only exact accepted validation decisions. Produced
+/// ports remain deferred until an actual upstream payload exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerValidationStepV1 {
+    pub operation: OperationRef,
+    pub owner: OperationOwnerId,
+    pub contract_hash: ContractHash,
+    pub request_hash: String,
+    pub deferred_input_ports: BTreeSet<PortId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerValidationReportV1 {
+    pub schema_revision: u16,
+    pub plan_hash: PlanHash,
+    pub steps: BTreeMap<OperationInstanceId, OwnerValidationStepV1>,
+}
+
+impl OwnerValidationReportV1 {
+    /// Reconstruct the report from exact requests and successful typed
+    /// decisions. It is not effect admission and contains no business output.
+    pub fn from_observed(
+        run: &OperationDagRunV6,
+        parent: &TemporalExecutionIdentityV4,
+        observations: &[(OwnerValidationRequestV1, OwnerValidationResultV1)],
+    ) -> Result<Self, OwnerValidationError> {
+        if observations.len() != run.plan.nodes.len()
+            || observations.is_empty()
+            || !run.plan.allowed_effects.is_empty()
+            || run
+                .plan
+                .nodes
+                .iter()
+                .any(|node| !node.permitted_effects.is_empty())
+        {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        let mut steps = BTreeMap::new();
+        for (request, result) in observations {
+            request.verify_against_run(run)?;
+            if &request.parent != parent {
+                return Err(OwnerValidationError::InvalidRequest);
+            }
+            result.verify_success(request)?;
+            let previous = steps.insert(
+                request.instance.clone(),
+                OwnerValidationStepV1 {
+                    operation: request.operation.clone(),
+                    owner: request.owner.clone(),
+                    contract_hash: request.contract_hash.clone(),
+                    request_hash: result.request_hash.clone(),
+                    deferred_input_ports: request.produced_input_ports.clone(),
+                },
+            );
+            if previous.is_some() {
+                return Err(OwnerValidationError::InvalidResult);
+            }
+        }
+        Ok(Self {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            plan_hash: run.plan.hash.clone(),
+            steps,
+        })
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use crate::{IdempotencyPolicy, OperationContract};
+
+    #[test]
+    fn common_preflight_accepts_registered_contract_and_rejects_changed_envelope() {
+        let mut contract = OperationContract::pure_single_port(
+            OperationRef {
+                id: "fixture.new_operation".into(),
+                revision: 1,
+            },
+            "fixture_owner".into(),
+            ArtifactSchema {
+                id: "fixture.request".into(),
+                revision: 1,
+            },
+            ArtifactSchema {
+                id: "fixture.result".into(),
+                revision: 1,
+            },
+        );
+        contract.effects.insert("fixture.new_effect".into());
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        let scope = RunScope {
+            tenant_id: "fixture".into(),
+            run_id: "fixture-run".into(),
+        };
+        let port = PortId::from("input");
+        let mut request = OwnerValidationRequestV1 {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                run_id: "fixture-parent".into(),
+            },
+            plan_hash: PlanHash("fixture-plan".into()),
+            scope: scope.clone(),
+            instance: "fixture-node".into(),
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            command_bytes: b"{}".to_vec(),
+            input_schemas: contract.inputs.clone(),
+            external_inputs: BTreeMap::from([(
+                port.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.inputs[&port].clone(),
+                    scope,
+                    provenance: "fixture-input".into(),
+                    payload: b"{}".to_vec(),
+                },
+            )]),
+            produced_input_ports: BTreeSet::new(),
+        };
+        assert_eq!(
+            request.single_external_payload(&contract, b"{}").unwrap(),
+            b"{}"
+        );
+        assert!(request.verify_contract(&contract, b"[]").is_err());
+        let mut changed = contract.clone();
+        changed.reference.revision += 1;
+        assert!(request.verify_contract(&changed, b"{}").is_err());
+        let mut changed = request.clone();
+        changed
+            .external_inputs
+            .get_mut(&port)
+            .unwrap()
+            .scope
+            .tenant_id = "foreign".into();
+        assert!(changed.verify_contract(&contract, b"{}").is_err());
+
+        // Produced input is structurally compatible, but the external-only
+        // owner must refuse it until its own provenance policy is implemented.
+        request.external_inputs.clear();
+        request.produced_input_ports.insert(port);
+        assert!(request.verify_contract(&contract, b"{}").is_ok());
+        assert!(request.single_external_payload(&contract, b"{}").is_err());
     }
 }

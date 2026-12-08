@@ -17,7 +17,7 @@ pub struct ObservationRun<'a> {
 
 async fn read_transaction(pool: &PgPool) -> Result<Transaction<'_, Postgres>, Failure> {
     let mut tx = pool.begin().await.map_err(read_error)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE")
         .execute(&mut *tx)
         .await
         .map_err(read_error)?;

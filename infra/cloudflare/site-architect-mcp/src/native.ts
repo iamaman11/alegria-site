@@ -1,0 +1,410 @@
+// Exactly one authenticated Cloudflare MCP transport to the independently
+// installed native siteArchitect command boundary. This does not select a
+// Docker command, Task Queue, owner, SQL grant or user-controlled endpoint.
+import { z } from "zod";
+import { canonicalBoundedJson, hmacHex, validVerifiedSubject, type AdmissionService, type VerifiedSubject } from "./admission.ts";
+
+// Rust accepts canonical, lowercase version-4 IDs only. The broader generic
+// UUID shape would pass MCP validation and then fail native attestation.
+export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+export const operationRefSchema = z.strictObject({
+  id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
+  revision: z.number().int().min(1).max(4_294_967_295),
+});
+export const recipeSourceSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("literal"), value: z.record(z.string(), z.json()) }),
+  z.strictObject({ kind: z.literal("produced"), step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), port: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/) }),
+]);
+export const pureRecipeSchema = z.strictObject({
+  steps: z.array(z.strictObject({
+    id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    operation: operationRefSchema,
+    inputs: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), recipeSourceSchema),
+    after: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(64).optional(),
+  })).min(1).max(64),
+});
+export const nativeActionSchema = z.enum([
+  "list_operations", "get_operation", "validate", "execute", "execute_dag",
+  "get_run", "cancel_run", "diagnostics", "compare_runs",
+]);
+export type NativeAction = z.infer<typeof nativeActionSchema>;
+
+const emptyPayload = z.strictObject({});
+const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json());
+
+/** Exactly one runtime DTO per fixed MCP command. Dynamic owner data lives
+ * only inside typed operation ports, never in transport/control fields. */
+export const nativePayloadSchemas = {
+  list_operations: emptyPayload,
+  get_operation: z.strictObject({ operation: operationRefSchema }),
+  validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional() }),
+  execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
+  execute_dag: pureRecipeSchema,
+  get_run: emptyPayload,
+  cancel_run: emptyPayload,
+  diagnostics: emptyPayload,
+  compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
+    .refine((value) => value.first_request_id !== value.second_request_id, "run identities must differ"),
+} as const satisfies Record<NativeAction, z.ZodType>;
+export type NativePayload<A extends NativeAction> = z.infer<(typeof nativePayloadSchemas)[A]>;
+
+const resultStatus = z.enum(["available", "structurally_valid", "accepted", "observed", "cancel_requested"]);
+const errorStatus = z.enum(["invalid", "not_ready", "start_outcome_unknown", "unavailable"]);
+type NativeErrorStatus = z.infer<typeof errorStatus>;
+const nativeErrorCodeSchema = z.enum([
+  "invalid_payload", "installation_unavailable", "native_application_error",
+  "result_serialization_failed", "unexpected_start_result", "native_reply_budget_exceeded",
+  "invalid_identity_or_request", "private_native_route_not_configured",
+  "native_signing_key_not_configured", "invalid_or_oversized_native_command",
+  "native_command_refused", "native_reply_too_large", "native_reply_unattested",
+  "native_command_outcome_unconfirmed",
+]);
+type NativeErrorCode = z.infer<typeof nativeErrorCodeSchema>;
+const nativeReplyIdentity = {
+  schema_revision: z.literal(1), action: nativeActionSchema, request_id: nativeRequestIdSchema,
+};
+const diagnosticSchema = z.strictObject({
+  stage: z.string().min(1).max(64), code: z.string().min(1).max(128),
+  next_action: z.string().min(1).max(128),
+});
+
+// Dynamic owner payloads are confined to the result field. The transport
+// validates identity, action and precise observation/authority invariants.
+export const nativeResponseSchema = z.discriminatedUnion("status", [
+  z.strictObject({ ...nativeReplyIdentity, status: resultStatus, result: z.record(z.string(), z.json()), code: z.never().optional() }),
+  z.strictObject({ ...nativeReplyIdentity, status: errorStatus, code: nativeErrorCodeSchema,
+    diagnostic: diagnosticSchema.nullable().optional(), result: z.never().optional() }),
+]);
+export type NativeResponse = z.infer<typeof nativeResponseSchema>;
+const successStatus: Record<NativeAction, z.infer<typeof resultStatus>> = {
+  list_operations: "available", get_operation: "available", validate: "structurally_valid",
+  execute: "accepted", execute_dag: "accepted", get_run: "observed",
+  cancel_run: "cancel_requested", diagnostics: "available", compare_runs: "available",
+};
+const fingerprint = z.string().regex(/^[0-9a-f]{64}$/);
+const artifact = z.strictObject({ id: z.string().min(1), revision: z.number().int().positive() });
+const descriptorBase = { schema_id: z.string().min(1), revision: z.number().int().positive() };
+const descriptor = z.discriminatedUnion("format", [
+  z.strictObject({ ...descriptorBase, format: z.literal("json_schema2020_12"),
+    json_schema: z.union([z.boolean(), z.record(z.string(), z.json())]) }),
+  z.strictObject({ ...descriptorBase, format: z.literal("protobuf_file_descriptor_set"),
+    descriptor_hex: z.string().regex(/^(?:[0-9a-f]{2})+$/).max(131_072) }),
+]);
+const ownerSchema = z.strictObject({
+  fingerprint, inputs: z.record(z.string(), descriptor), outputs: z.record(z.string(), descriptor),
+  failure: descriptor,
+});
+const declarationSchema = z.object({
+  contract: z.object({ reference: operationRefSchema, owner: z.string().min(1),
+    inputs: z.record(z.string(), artifact), outputs: z.record(z.string(), artifact),
+    effects: z.array(z.string()), idempotency: z.enum(["pure", "idempotent", "at_most_once"]) }),
+  contract_hash: fingerprint, owner_schema_hash: fingerprint.nullable(),
+  runtime_proof: z.literal("not_assessed"),
+});
+function sameOperation(a: z.infer<typeof operationRefSchema>, b: z.infer<typeof operationRefSchema>) {
+  return a.id === b.id && a.revision === b.revision;
+}
+const acceptedResultSchema = z.strictObject({
+  status: z.literal("accepted"), request_id: nativeRequestIdSchema,
+  step_count: z.number().int().min(1).max(64),
+  run_kind: z.enum(["execution", "owner_validation"]),
+  parent_workflow_id: z.string().min(1), parent_workflow_run_id: z.string().min(1),
+});
+const ownerValidationReport = z.strictObject({
+  schema_revision: z.literal(1), plan_hash: fingerprint,
+  steps: z.record(z.string(), z.strictObject({
+    operation: operationRefSchema, owner: z.string().min(1),
+    contract_hash: fingerprint, request_hash: fingerprint,
+    deferred_input_ports: z.array(z.string().min(1)),
+  })),
+});
+const observedRunResultSchema = z.object({
+  request_id: nativeRequestIdSchema, parent_workflow_id: z.string().min(1),
+  parent_workflow_run_id: z.string().min(1),
+  history_event_count: z.number().int().positive(),
+  validation_children_started: z.number().int().nonnegative(),
+  execution_children_started: z.number().int().nonnegative(),
+  execution_children_initiated: z.number().int().nonnegative(),
+  run_kind: z.enum(["execution", "owner_validation"]),
+  owner_validation_report: ownerValidationReport.nullable(),
+  history_receipt_plan_consistency_verified: z.boolean(),
+  owner_receipt_independently_verified: z.literal(false),
+  receipt: z.record(z.string(), z.json()).nullable(),
+  status: z.enum(["temporal_running", "temporal_failed", "temporal_canceled",
+    "temporal_terminated", "temporal_timed_out", "completed_history_observed_owner_unverified",
+    "completed_owner_validation_observed"]),
+});
+
+function startsNativeRun(action: NativeAction, payload: Record<string, unknown>): boolean {
+  return action === "execute" || action === "execute_dag" || (action === "validate" && payload.mode === "owners");
+}
+
+function nativeResultMatchesAction(
+  action: NativeAction, response: NativeResponse, requestId: string, payload: Record<string, unknown>,
+): boolean {
+  if (response.result === undefined) {
+    return response.status !== "start_outcome_unknown" || startsNativeRun(action, payload);
+  }
+  const expectedStatus = action === "validate" && payload.mode === "owners" ? "accepted" : successStatus[action];
+  if (response.status !== expectedStatus) return false;
+  const result = response.result;
+  switch (action) {
+    case "list_operations": {
+      const parsed = z.object({ operations: z.array(declarationSchema),
+        operation_readiness: z.array(z.object({ operation: operationRefSchema })),
+        readiness: z.literal("declarations_only; live_temporal_owner_and_history_not_assessed") }).safeParse(result);
+      if (!parsed.success) return false;
+      const key = (operation: z.infer<typeof operationRefSchema>) => operation.id + "@" + operation.revision;
+      const ids = new Set(parsed.data.operations.map(row => key(row.contract.reference)));
+      const readiness = new Set(parsed.data.operation_readiness.map(row => key(row.operation)));
+      return ids.size === parsed.data.operations.length && readiness.size === parsed.data.operation_readiness.length
+        && ids.size === readiness.size && [...ids].every(id => readiness.has(id));
+    }
+    case "get_operation": {
+      const parsed = z.object({ operation: declarationSchema, owner_schema: ownerSchema.nullable(),
+        operation_readiness: z.object({ operation: operationRefSchema }),
+        readiness: z.literal("declaration_only; runtime_not_attested") }).safeParse(result);
+      const requested = operationRefSchema.safeParse(payload.operation);
+      return parsed.success && requested.success
+        && sameOperation(parsed.data.operation.contract.reference, requested.data)
+        && sameOperation(parsed.data.operation_readiness.operation, requested.data)
+        && (parsed.data.owner_schema?.fingerprint ?? null) === parsed.data.operation.owner_schema_hash;
+    }
+    case "validate": {
+      if (payload.mode === "owners") {
+        const accepted = acceptedResultSchema.safeParse(result);
+        return accepted.success && accepted.data.request_id === requestId
+          && accepted.data.run_kind === "owner_validation"
+          && Array.isArray(payload.steps) && accepted.data.step_count === payload.steps.length;
+      }
+      const parsed = z.object({
+        validation_level: z.literal("installed_contract_and_dag_structure_only"),
+        required_effects: z.array(z.string().min(1)),
+        effect_policy: z.enum(["not_required", "not_evaluated"]),
+        step_count: z.number().int().min(1).max(64), plan_hash: fingerprint,
+        owner_dto_validated: z.literal(false), owner_validation: z.literal("not_performed"),
+        execution_started: z.literal(false), domain_outcome: z.literal("not_evaluated"),
+      }).safeParse(result);
+      return parsed.success && Array.isArray(payload.steps) && parsed.data.step_count === payload.steps.length
+        && new Set(parsed.data.required_effects).size === parsed.data.required_effects.length
+        && parsed.data.effect_policy === (parsed.data.required_effects.length === 0 ? "not_required" : "not_evaluated");
+    }
+    case "execute":
+    case "execute_dag": {
+      const parsed = acceptedResultSchema.safeParse(result);
+      return parsed.success && parsed.data.request_id === requestId
+        && parsed.data.run_kind === "execution"
+        && parsed.data.step_count === (action === "execute" ? 1
+          : Array.isArray(payload.steps) ? payload.steps.length : -1);
+    }
+    case "get_run": {
+      const parsed = observedRunResultSchema.safeParse(result);
+      if (!parsed.success || parsed.data.request_id !== requestId) return false;
+      const completed = parsed.data.status === "completed_history_observed_owner_unverified";
+      const validationCompleted = parsed.data.status === "completed_owner_validation_observed";
+      return parsed.data.history_receipt_plan_consistency_verified === completed
+        && (parsed.data.receipt !== null) === completed
+        && (parsed.data.owner_validation_report !== null) === validationCompleted
+        && (parsed.data.run_kind === "execution"
+          ? !validationCompleted
+          : !completed && parsed.data.execution_children_started === 0
+            && parsed.data.execution_children_initiated === 0
+            && (!validationCompleted || Object.keys(parsed.data.owner_validation_report!.steps).length
+              === parsed.data.validation_children_started));
+    }
+    case "cancel_run": {
+      const parsed = z.object({ request_id: nativeRequestIdSchema,
+        status: z.literal("cancel_requested"), cancellation_observed: z.literal(false) }).safeParse(result);
+      return parsed.success && parsed.data.request_id === requestId;
+    }
+    case "diagnostics": {
+      const check = z.enum(["verified", "unavailable", "timed_out", "not_assessed"]);
+      return z.object({ catalog: check, temporal_configuration: check, temporal_namespace_read: check,
+        owner_runtime: z.literal("not_assessed"), owner_history: z.literal("not_assessed"),
+        user_acceptance: z.literal("not_assessed") }).safeParse(result).success;
+    }
+    case "compare_runs": {
+      const parsed = z.object({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema,
+        same_exact_plan_hash: z.boolean(), same_observed_output_bytes_and_schemas: z.boolean(),
+        owner_receipt_independently_verified: z.literal(false),
+        comparison_level: z.literal("temporal_history_and_unverified_owner_receipts"),
+      }).safeParse(result);
+      return parsed.success && parsed.data.first_request_id === payload.first_request_id
+        && parsed.data.second_request_id === payload.second_request_id;
+    }
+  }
+}
+
+type NativeDiagnosticStage = "identity" | "configuration" | "preflight" | "dispatch"
+  | "private_http" | "private_transport" | "reply_size" | "reply_decode"
+  | "reply_contract" | "native_reply";
+
+/** Redacted, bounded, request-correlated logs. Never include a subject,
+ * email, signature, input DTO, provider response, raw exception or URL. */
+function logNativeCommand(
+  action: NativeAction, requestId: string, stage: NativeDiagnosticStage, outcome: string,
+  startedAt: number, code?: NativeErrorCode, httpStatus?: number,
+): void {
+  const event = {
+    event: "site_architect.native_command", stage, action,
+    request_id: nativeRequestIdSchema.safeParse(requestId).success ? requestId : null,
+    outcome, ...(code ? { code } : {}),
+    ...(httpStatus !== undefined ? { private_http_status: httpStatus } : {}),
+    elapsed_ms: Math.max(0, Date.now() - startedAt),
+  };
+  const line = JSON.stringify(event);
+  if (["start_outcome_unknown", "unavailable", "not_ready", "failed"].includes(outcome)) {
+    console.warn(line);
+  } else {
+    console.log(line);
+  }
+}
+
+export const signedNativeCommandSchema = z.strictObject({
+  schema_revision: z.literal(1), request_id: nativeRequestIdSchema,
+  issuer: z.string(), resource: z.string(), subject: z.string(),
+  action: nativeActionSchema,
+  issued_at_unix_seconds: z.number().int().safe(),
+  expires_at_unix_seconds: z.number().int().safe(),
+  nonce: nativeRequestIdSchema, payload_json: z.string().min(2).max(65_536),
+  payload_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
+  signature_hex: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type SignedNativeCommand = z.infer<typeof signedNativeCommandSchema>;
+
+const NATIVE_COMMAND_URL = "http://admission.internal/v1/site-architect/command";
+const NATIVE_REPLY_MAX_BYTES = 1024 * 1024;
+const NATIVE_COMMAND_TIMEOUT_MS = 60_000;
+const KEY = /^(?!0{64}$)[0-9a-f]{64}$/;
+
+/** Enforce the reply cap while streaming, rather than allocating an unbounded
+ * ArrayBuffer before testing its length. Large native diagnostics are not an
+ * excuse to exceed the Worker resource budget. */
+async function boundedNativeReplyBytes(response: Response): Promise<Uint8Array | undefined> {
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > NATIVE_REPLY_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function signedNativeMessage(command: Omit<SignedNativeCommand, "signature_hex">): string {
+  return [
+    "site-architect-native-mcp-v1", command.request_id, command.issuer,
+    command.resource, command.subject, command.action,
+    command.issued_at_unix_seconds, command.expires_at_unix_seconds,
+    command.nonce, command.payload_sha256_hex, "",
+  ].join("\n");
+}
+
+export async function sealNativeCommand(
+  subject: VerifiedSubject, requestId: string, action: NativeAction,
+  payload: Record<string, unknown>, signingKeyHex: string,
+  nowSeconds = Math.floor(Date.now() / 1000), nonce = crypto.randomUUID(),
+): Promise<SignedNativeCommand> {
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !nativeRequestIdSchema.safeParse(nonce).success
+    || !validVerifiedSubject(subject) || !KEY.test(signingKeyHex)) {
+    throw new Error("untrusted native command signing inputs");
+  }
+  const parsedPayload = nativePayloadSchemas[action].safeParse(payload);
+  if (!parsedPayload.success) throw new Error("invalid native action payload");
+  const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, 65_536);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
+  const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+  const unsigned = {
+    schema_revision: 1 as const, request_id: requestId,
+    issuer: subject.issuer, resource: subject.resource, subject: subject.subject,
+    action, issued_at_unix_seconds: nowSeconds,
+    expires_at_unix_seconds: nowSeconds + 30, nonce, payload_json, payload_sha256_hex,
+  };
+  const signature_hex = await hmacHex(signingKeyHex, signedNativeMessage(unsigned));
+  return signedNativeCommandSchema.parse({ ...unsigned, signature_hex });
+}
+
+export async function invokeNativeCommand(
+  service: AdmissionService | undefined, subject: VerifiedSubject,
+  signingKeyHex: string | undefined, action: NativeAction,
+  requestId: string, payload: Record<string, unknown>,
+): Promise<NativeResponse> {
+  const startedAt = Date.now();
+  const unavailable = (
+    code: NativeErrorCode, status: NativeErrorStatus = "unavailable",
+    stage: NativeDiagnosticStage = "private_transport", httpStatus?: number,
+  ): NativeResponse => {
+    logNativeCommand(action, requestId, stage, status, startedAt, code, httpStatus);
+    return { schema_revision: 1, action, request_id: requestId, status, code };
+  };
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !validVerifiedSubject(subject)) {
+    return unavailable("invalid_identity_or_request", "unavailable", "identity");
+  }
+  if (!service) return unavailable("private_native_route_not_configured", "unavailable", "configuration");
+  if (!signingKeyHex || !KEY.test(signingKeyHex)) {
+    return unavailable("native_signing_key_not_configured", "unavailable", "configuration");
+  }
+  let command: SignedNativeCommand;
+  try { command = await sealNativeCommand(subject, requestId, action, payload, signingKeyHex); }
+  catch { return unavailable("invalid_or_oversized_native_command", "invalid", "preflight"); }
+  // This is an attempted dispatch, not evidence that the native server
+  // received the command or that Temporal started. Keep its exact request ID.
+  logNativeCommand(action, requestId, "dispatch", "attempted", startedAt);
+  let response: Response;
+  try {
+    response = await service.fetch(new Request(NATIVE_COMMAND_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(command),
+      signal: AbortSignal.timeout(NATIVE_COMMAND_TIMEOUT_MS),
+    }));
+  } catch {
+    // The operator may have persisted Temporal Start before losing its reply.
+    // Never dispatch it again; get_run must reconcile the stable request_id.
+    return unavailable("native_command_outcome_unconfirmed",
+      startsNativeRun(action, payload) ? "start_outcome_unknown" : "unavailable", "private_transport");
+  }
+  const uncertain = startsNativeRun(action, payload) ? "start_outcome_unknown" : "unavailable";
+  if (!response.ok) {
+    return unavailable("native_command_refused", uncertain, "private_http", response.status);
+  }
+  const declaredSize = Number(response.headers.get("content-length") ?? 0);
+  if (!Number.isFinite(declaredSize) || declaredSize > NATIVE_REPLY_MAX_BYTES) {
+    return unavailable("native_reply_too_large", uncertain, "reply_size", response.status);
+  }
+  let bytes: Uint8Array | undefined;
+  try { bytes = await boundedNativeReplyBytes(response); }
+  catch {
+    return unavailable("native_command_outcome_unconfirmed", uncertain, "private_transport", response.status);
+  }
+  if (!bytes) return unavailable("native_reply_too_large", uncertain, "reply_size", response.status);
+  let decoded: unknown;
+  try { decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { return unavailable("native_reply_unattested", uncertain, "reply_decode", response.status); }
+  const reply = nativeResponseSchema.safeParse(decoded);
+  if (!reply.success || reply.data.request_id !== requestId || reply.data.action !== action
+    || !nativeResultMatchesAction(action, reply.data, requestId, payload)) {
+    return unavailable("native_reply_unattested", uncertain, "reply_contract", response.status);
+  }
+  logNativeCommand(action, requestId, "native_reply", reply.data.status,
+    startedAt, "code" in reply.data ? reply.data.code : undefined, response.status);
+  return reply.data;
+}

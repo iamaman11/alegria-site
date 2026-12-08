@@ -27,6 +27,7 @@ mod owner_schema_json;
 pub mod owner_schema_v3;
 pub mod owner_validation;
 pub mod signed_mcp_admission_v1;
+pub mod signed_native_mcp_v1;
 pub use dag_machine::{GenericDagError, OperationDagMachine, OperationDagReceiptV1};
 pub use dag_read_trace::{
     ObservedFailureKind, ObservedStepOutcome, ObservedStepState, OperationDagReadChildPhaseV2,
@@ -53,10 +54,12 @@ pub use independent_user_identity_v1::{
     MAX_OAUTH_ACCESS_TOKEN_LIFETIME_SECONDS_V1, SITE_ARCHITECT_ONE_STEP_OAUTH_SCOPE_V1,
 };
 pub use inline_pure_recipe::{
-    compile_inline_pure_recipe, InlinePureRecipe, InlinePureRecipeError, InlinePureRecipeStep,
-    InlinePureSource,
+    compile_inline_pure_recipe, compile_unadmitted_inline_recipe, InlinePureRecipe,
+    InlinePureRecipeError, InlinePureRecipeStep, InlinePureSource,
 };
-pub use inline_pure_step_v1::{compile_inline_pure_step_v1, InlinePureStepV1Error};
+pub use inline_pure_step_v1::{
+    compile_inline_pure_step_v1, compile_unadmitted_inline_step_v1, InlinePureStepV1Error,
+};
 pub use json_budget::{
     enforce_json_budget, JsonBudgetError, DAG_MAX_INPUT_BYTES, DAG_MAX_NODES, DAG_MAX_RESULT_BYTES,
 };
@@ -73,9 +76,10 @@ pub use owner_dispatch::{
     canonical_owner_dispatch_input_bytes, canonical_owner_result_hash,
     operation_dag_parent_workflow_id, operation_dag_parent_workflow_id_v2, owner_child_workflow_id,
     owner_child_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, BoundArtifactV1,
-    OperationDagRunV6, OwnerCommandWireV1, OwnerInvocationV1, OwnerResultV1, PinnedOwnerRouteV1,
-    ProducedArtifactEvidenceV1, RouteCatalogError, TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE, OPERATION_DAG_PARENT_TYPE_V2,
+    OperationDagRunV6, OwnerCommandWireV1, OwnerInvocationV1, OwnerPayloadResultError,
+    OwnerResultV1, PinnedOwnerRouteV1, ProducedArtifactEvidenceV1, RouteCatalogError,
+    TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE, OPERATION_DAG_PARENT_TYPE_V2,
     OPERATION_DAG_PARENT_WORKFLOW_ID_PREFIX, OPERATION_DAG_PARENT_WORKFLOW_ID_PREFIX_V2,
     OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_INVOCATION_SCHEMA_REVISION,
     OWNER_OPERATION_CHILD_TYPE_V1,
@@ -87,8 +91,10 @@ pub use owner_schema_v3::{
     MAX_OWNER_OPERATION_DESCRIPTORS_BYTES_V3, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 pub use owner_validation::{
-    owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationRequestV1,
-    OwnerValidationResultV1, OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationReportV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, OwnerValidationStepV1,
+    OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_PARENT_TYPE_V1,
+    OWNER_VALIDATION_SCHEMA_REVISION_V1,
 };
 pub use signed_mcp_admission_v1::{
     decode_admission_signing_key_v1, seal_inline_pure_approval_for_private_fixture_v1,
