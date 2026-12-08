@@ -119,6 +119,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,

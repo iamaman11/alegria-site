@@ -12,8 +12,8 @@ use operation_protocol::{
 use postgres_store::{
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_source_policy, import_authored_source,
-        read, read_authored_source, read_candidate, read_dictionary, read_source_policy,
-        record_candidate_expert_decision, KnowledgeSchemaRun,
+        query_expert_decisions, read, read_authored_source, read_candidate, read_dictionary,
+        read_source_policy, record_candidate_expert_decision, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -28,7 +28,8 @@ use truth_domain::authored_source::{
     AuthoredSourceReceiptV1, ImportAuthoredSource, ReadAuthoredSource,
 };
 use truth_domain::knowledge_candidate_store::{
-    CommitKnowledgeCandidate, ReadKnowledgeCandidate, RecordCandidateExpertDecision,
+    CommitKnowledgeCandidate, QueryExpertDecisions, ReadKnowledgeCandidate,
+    RecordCandidateExpertDecision,
 };
 use truth_domain::knowledge_entities::{CommitEntityDictionary, ReadEntityDictionary};
 use truth_domain::knowledge_schema_store::{
@@ -110,6 +111,8 @@ knowledge_operations! {
         "pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)";
     ExpertDecision: RecordCandidateExpertDecision, Writer,
         "pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)";
+    ExpertDecisions: QueryExpertDecisions, Reader,
+        "pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)";
 }
 
 fn registration(operation: &OperationRef) -> Option<&'static Registration> {
@@ -413,6 +416,12 @@ impl KnowledgeSchemaOwner {
                     record_candidate_expert_decision(pool, &input, run, &checked.execution_key)
                         .await
                         .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ExpertDecisions(input) => {
+                let output = query_expert_decisions(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
                 self.result(invocation, &output)
             }
         }

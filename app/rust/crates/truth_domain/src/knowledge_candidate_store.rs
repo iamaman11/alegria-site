@@ -308,3 +308,140 @@ impl Operation for RecordCandidateExpertDecision {
         )
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpertDecisionCursorV1 {
+    pub claim_key: String,
+    pub candidate_revision: u64,
+    pub decision_revision: u64,
+}
+
+impl ExpertDecisionCursorV1 {
+    fn valid(&self) -> bool {
+        key_valid(&self.claim_key)
+            && (1..=i64::MAX as u64).contains(&self.candidate_revision)
+            && (1..=i64::MAX as u64).contains(&self.decision_revision)
+    }
+
+    fn from_record(record: &RecordedCandidateExpertDecisionV1) -> Self {
+        Self {
+            claim_key: record.decision.claim_key.clone(),
+            candidate_revision: record.decision.candidate_revision,
+            decision_revision: record.decision.decision_revision,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertDecisionViewV1 {
+    History,
+    CurrentUnresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpertDecisionQueryV1 {
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: Option<String>,
+    pub view: ExpertDecisionViewV1,
+    pub after: Option<ExpertDecisionCursorV1>,
+    pub limit: u16,
+}
+
+impl ExpertDecisionQueryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !(1..=16).contains(&self.limit)
+            || self.claim_key.as_ref().is_some_and(|key| !key_valid(key))
+            || self.after.as_ref().is_some_and(|cursor| {
+                !cursor.valid()
+                    || self
+                        .claim_key
+                        .as_ref()
+                        .is_some_and(|key| key != &cursor.claim_key)
+            })
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn page(
+        &self,
+        mut records: Vec<RecordedCandidateExpertDecisionV1>,
+        tenant: &str,
+    ) -> Result<ExpertDecisionPageV1, Failure> {
+        self.validate(tenant)?;
+        let limit = usize::from(self.limit);
+        if records.len() > limit + 1 {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut previous = self.after.clone();
+        for record in &records {
+            let cursor = ExpertDecisionCursorV1::from_record(record);
+            if record.decision.validate(tenant).is_err()
+                || record.decision.scope != self.scope
+                || record
+                    .validate_for(&record.decision, &record.dispatch_key)
+                    .is_err()
+                || record.dispatch_key.len() != 64
+                || !record
+                    .dispatch_key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || self
+                    .claim_key
+                    .as_ref()
+                    .is_some_and(|key| key != &cursor.claim_key)
+                || previous.as_ref().is_some_and(|key| key >= &cursor)
+                || (self.view == ExpertDecisionViewV1::CurrentUnresolved
+                    && !matches!(
+                        record.decision.conclusion,
+                        ExpertConclusionV1::Clarify | ExpertConclusionV1::NeedsResearch
+                    ))
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            previous = Some(cursor);
+        }
+        let next_after = if records.len() > limit {
+            records.truncate(limit);
+            records.last().map(ExpertDecisionCursorV1::from_record)
+        } else {
+            None
+        };
+        Ok(ExpertDecisionPageV1 {
+            records,
+            next_after,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpertDecisionPageV1 {
+    pub records: Vec<RecordedCandidateExpertDecisionV1>,
+    pub next_after: Option<ExpertDecisionCursorV1>,
+}
+
+pub struct QueryExpertDecisions;
+
+impl Operation for QueryExpertDecisions {
+    type Input = ExpertDecisionQueryV1;
+    type Output = ExpertDecisionPageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.expert_decisions.query",
+            "postgres_store",
+            &[("input", "knowledge.expert_decision_query")],
+            ("output", "knowledge.expert_decision_page"),
+            Some("postgres.knowledge.expert_decisions.query"),
+        )
+    }
+}
