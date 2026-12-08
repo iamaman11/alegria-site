@@ -120,7 +120,7 @@ fn assess_claims(schema: &KnowledgeSchemaV1, claims: &[ClaimWithEvidenceV1]) -> 
     if claims.len() > MAX_COMPARABLE_CLAIMS {
         batch_issues.push(ClaimSetIssueV1::TooManyClaims);
     }
-    let tenant = schema.scope.tenant_id;
+    let tenant = schema.scope.tenant_id.as_str();
     if !assess_schema(schema, tenant).is_valid() {
         batch_issues.push(ClaimSetIssueV1::InvalidSchema);
     }
@@ -634,6 +634,42 @@ mod tests {
         input.requirements[0].expectation = CoverageExpectationV1::Required;
         assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
             CoverageStatusV1::Missing);
+    }
+
+    #[test]
+    fn coverage_respects_declared_dimensions_and_never_guesses_scope() {
+        let mut input = coverage_sample();
+        input.claims.truncate(1);
+        input.schema.applicability_dimensions.push(
+            crate::knowledge_model::ApplicabilityDimensionV1 {
+                key: "market".into(),
+                values: vec!["pl".into(), "de".into()],
+            },
+        );
+        input.schema.predicates[0].applicability_dimensions = vec!["market".into()];
+        let scope = |market: &str| FactApplicabilityV1::Scoped {
+            dimensions: BTreeMap::from([("market".into(), market.into())]),
+        };
+        input.requirements[0].applicability = scope("pl");
+        input.claims[0].claim.applicability = scope("de");
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::Missing
+        );
+        input.claims[0].claim.applicability = scope("pl");
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::CoveredBySuppliedClaims
+        );
+        input.requirements[0].applicability = FactApplicabilityV1::Global;
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::NeedsReview
+        );
+        input.requirements[0].applicability = FactApplicabilityV1::Unknown;
+        let report = AssessKnowledgeCoverage::evaluate(&input);
+        assert!(!report.evaluation_complete);
+        assert!(report.issues.contains(&CoverageIssueV1::InvalidRequirement));
     }
 
     #[test]
