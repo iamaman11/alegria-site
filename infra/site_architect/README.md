@@ -120,6 +120,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
@@ -147,6 +148,31 @@ requires exact admitted bytes for External and immutable History evidence
 from the distinct login for Produced. Domain scope, revision and source
 checks remain unchanged. Actual compatible product edges still require
 native History acceptance under #150.
+
+## Stage 3 vector owner (development acceptance)
+
+The existing Knowledge Vector owner receives the prepared
+`knowledge.embedding_request@1` from PostgreSQL, computes or reuses
+the exact admitted request, and produces `knowledge.embedding_set@1`.
+The source index uses both Produced edges and the confirmed SQL receipt.
+No new service or per-request manual grant is needed for these routes.
+
+For the existing vector login, apply canonical migrations and grant EXECUTE
+on the following function-only capabilities in addition to the still
+present legacy candidate-search functions:
+
+- `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)`
+- `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,bytea,bigint,bigint)`
+- `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text)`
+- `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea,bytea)`
+
+The existing History evidence login must remain distinct from that vector
+effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the
+restricted History login; never grant its recorder function to the vector
+effect login. Allow the corresponding effects on the installed policy and
+install explicit model tariffs and a per-run monetary limit. No implicit
+tariff, paid credential, or production grant is created by a migration.
+This is a provisioning contract, not live provider acceptance.
 
 ## Installed execution policy (first owner cutover)
 

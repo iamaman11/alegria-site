@@ -28,6 +28,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     };
     use truth_domain::authored_source::ImportAuthoredSource;
     use truth_domain::source_catalog::ReadSourceCatalog;
+    use truth_domain::vector_sources::PrepareSourceEmbeddings;
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
     use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
     use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge,SearchVerifiedKnowledge};
@@ -94,10 +95,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),20);
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),21);
     for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),
+        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -116,6 +117,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<ImportAuthoredSource>(failure).unwrap()
         } else if contract.reference==ReadSourceCatalog::contract().reference {
             owner_schema::<ReadSourceCatalog>(failure).unwrap()
+        } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
+            owner_schema::<PrepareSourceEmbeddings>(failure).unwrap()
         } else if contract.reference==CommitSourcePolicy::contract().reference {
             owner_schema::<CommitSourcePolicy>(failure).unwrap()
         } else if contract.reference==ReadSourcePolicy::contract().reference {
@@ -506,6 +509,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql"),
         include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql"),
         include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql"),
+        include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -517,6 +521,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
@@ -543,6 +548,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)",true),
         ("pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
@@ -584,7 +590,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read'],524288,5,600)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read'],524288,5,600)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -1786,6 +1792,22 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let history_cursor=truth_domain::source_catalog::SourceObservationCursorV1 {
             observed_at_utc_seconds:123,snapshot_ref:second_page.snapshot_key(),
         };
+        use truth_domain::vector_embedding_contract::{
+            EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingProfileV1,
+            EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
+        };
+        use truth_domain::vector_sources::{PrepareSourceEmbeddingsV1,SourceEmbeddingDocumentV1};
+        let preparation=PrepareSourceEmbeddingsV1 {
+            scope:material.scope.clone(),
+            profile:EmbeddingProfileV1 {
+                model:EmbeddingModelV1::Voyage4,
+                dimension:EmbeddingDimensionV1::D256,
+                mode:EmbeddingModeV1::Document,
+            },
+            documents:vec![SourceEmbeddingDocumentV1 {
+                sections:vec![cursor.fragment("0".into())],
+            }],
+        };
         for (case,contract,bytes) in [
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
@@ -1800,6 +1822,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("search_origin_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::Captured,"Exact question",None,None)).unwrap()),
             ("search_date_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"Exact question",Some(124),None)).unwrap()),
             ("exact",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
+            ("prepare",PrepareSourceEmbeddings::contract(),serde_json::to_vec(&preparation).unwrap()),
             ("missing_section",ReadSourceCatalog::contract(),serde_json::to_vec(&read(9)).unwrap()),
         ] {
             let run_id=Uuid::new_v4();
@@ -1821,6 +1844,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
                 let expected=match case {"second"=>&second,"reobserved"=>&reobserved,_=>&material};
                 assert_eq!(result.source,expected.summary());
+            } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
+                let prepared:EmbeddingRequestV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(prepared.scope,preparation.scope);
+                assert_eq!(prepared.profile,preparation.profile);
+                assert_eq!(prepared.identities(tenant).unwrap().len(),1);
+                let EmbeddingCorpusV1::Text {items}=prepared.corpus else {
+                    panic!("expected prepared text corpus");
+                };
+                assert_eq!(items.len(),1);
+                let section=material.section(0).unwrap();
+                assert_eq!(items[0].text,section.text);
+                assert_eq!(items[0].source.as_ref(),Some(&section.source));
             } else {
                 let result:SourceCatalogReadResultV1=serde_json::from_slice(output).unwrap();
                 let check_summary=|source:&truth_domain::source_catalog::SourceSnapshotSummaryV1,
