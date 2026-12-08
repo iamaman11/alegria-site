@@ -337,11 +337,13 @@ pub fn encode_candidate_matches(
 /// The native owner exports its own exact generated descriptor.
 pub fn encode_vector_search_catalog(
     route: &operation_protocol::PinnedOwnerRouteV1,
+    embedding_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
     let contract = SearchCanonicalVectorCandidates::contract();
     let schema = knowledge_vector_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let embedding_schema = embedding_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -349,9 +351,33 @@ pub fn encode_vector_search_catalog(
             "route": route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": schema,
+        }, {
+            "contract": ComputeEmbeddings::contract(),
+            "route": embedding_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": embedding_schema,
+            "native_effect_admission": "local_policy_v1",
         }],
     }))
     .map_err(|_| KnowledgeFailureV1::WireInvalid)
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmbeddingReceiptV1<'a> {
+    pub dispatch_execution_key: &'a str,
+    pub source_content_hash: &'a str,
+    pub result_sha256: &'a str,
+    pub result_content_hash: &'a str,
+    pub model: &'a str,
+    pub used_tokens: u64,
+    pub reserved_cost_usd_micros: u64,
+    pub calculated_cost_usd_micros: u64,
+}
+
+pub fn encode_embedding_receipt(
+    receipt: &EmbeddingReceiptV1<'_>,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    serde_json::to_vec(receipt).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)
 }
 
 /// Revalidate stored typed bytes before returning an immutable receipt.

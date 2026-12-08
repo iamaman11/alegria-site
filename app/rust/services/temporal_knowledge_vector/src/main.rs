@@ -34,16 +34,24 @@ use truth_domain::vector_candidates_contract::{
 use url::Url;
 use uuid::Uuid;
 
+mod embeddings;
+
 const QUEUE: &str = "alegria-knowledge-vector-owner-v1";
 
 fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
+    route_for(build, SearchCanonicalVectorCandidates::contract())
+}
+
+fn route_for(
+    build: &str,
+    contract: operation_protocol::OperationContract,
+) -> Result<PinnedOwnerRouteV1> {
     ensure!(
         build.len() == 40
             && build.bytes().all(|b| b.is_ascii_hexdigit())
             && build.bytes().any(|b| b != b'0'),
         "immutable source SHA required"
     );
-    let contract = SearchCanonicalVectorCandidates::contract();
     Ok(PinnedOwnerRouteV1 {
         operation: contract.reference.clone(),
         owner: contract.owner.clone(),
@@ -511,7 +519,11 @@ impl VectorActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        self.execute(&ctx, &invocation).await
+        if embeddings::is_embedding(&invocation.checked_dispatch.operation) {
+            self.execute_embedding(&ctx, &invocation).await
+        } else {
+            self.execute(&ctx, &invocation).await
+        }
     }
 }
 
@@ -527,7 +539,17 @@ impl AlegriaOwnerValidateV1Workflow {
     }
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
-        validate_vector_search_request(&ctx.state(|s| s.request.clone())).map_err(workflow_error)
+        let request = ctx.state(|s| s.request.clone());
+        if embeddings::is_embedding(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_embedding_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.embeddings.invalid: {error}")),
+                    ))
+                })
+        } else {
+            validate_vector_search_request(&request).map_err(workflow_error)
+        }
     }
 }
 
@@ -578,6 +600,17 @@ async fn run_worker() -> Result<()> {
         "installed knowledge vector route mismatch"
     );
     bundle.verify_caller_schema(&contract.reference, &knowledge_vector_owner_schema()?)?;
+    let embedding = embeddings::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&embedding.reference) == Some(&embedding)
+            && bundle.routes.trusted_snapshot_for([&embedding.reference])?
+                == vec![route_for(&build, embedding.clone())?],
+        "installed embedding route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &embedding.reference,
+        &truth_domain::operation_owner_schema_json::embedding_owner_schema()?,
+    )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
     // refusal, never a paid claim. No caller/plan/catalog contains secrets.
@@ -639,9 +672,13 @@ async fn main() -> Result<()> {
     if let Some(argument) = args.next() {
         if argument == "--export-trusted-catalog-v3" {
             ensure!(args.next().is_none(), "unexpected catalog export argument");
+            let build = std::env::var("WORKER_BUILD_ID")?;
             println!(
                 "{}",
-                encode_vector_search_catalog(&route(&std::env::var("WORKER_BUILD_ID")?)?)?
+                encode_vector_search_catalog(
+                    &route(&build)?,
+                    &route_for(&build, embeddings::contract())?,
+                )?
             );
             return Ok(());
         }

@@ -127,7 +127,7 @@ async fn knowledge_vector_native_acceptance(admitted:Option<VectorAcceptanceConf
     let document: serde_json::Value = serde_json::from_slice(&export.stdout).unwrap();
     let contract = SearchCanonicalVectorCandidates::contract();
     let schema = knowledge_vector_owner_schema().unwrap();
-    assert_eq!(document["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(document["entries"].as_array().unwrap().len(), 2);
     let entry = &document["entries"][0];
     assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
     assert_eq!(entry["owner_schema"], serde_json::to_value(&schema).unwrap());
