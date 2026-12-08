@@ -36,7 +36,7 @@ const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 // Read all valid native execution results, using the same serialized
 // receipt limit as the producer. Keep the existing separate validation
 // and child Start decoding bounds.
-const MAX_PARENT_START_BYTES: usize = 1024 * 1024;
+const MAX_PARENT_START_BYTES: usize = operation_protocol::DAG_MAX_INPUT_BYTES;
 const MAX_NATIVE_RECEIPT_BYTES: usize = operation_protocol::DAG_MAX_RESULT_BYTES;
 const MAX_NATIVE_VALIDATION_BYTES: usize = 192 * 1024;
 
@@ -713,11 +713,11 @@ mod tests {
                     run_id: "fixture-run".into(),
                 },
                 provenance: "fixture".into(),
-                payload: vec![255; 64 * 1024],
+                payload: vec![255; 256 * 1024],
             },
         );
         let bytes = serde_json::to_vec(&large).unwrap();
-        assert!(bytes.len() > 192 * 1024);
+        assert!(bytes.len() > 512 * 1024);
         assert!(bytes.len() <= operation_protocol::DAG_MAX_RESULT_BYTES);
         payloads.payloads[0].data = bytes;
         assert_eq!(

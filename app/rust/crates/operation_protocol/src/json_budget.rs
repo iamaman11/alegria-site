@@ -59,5 +59,8 @@ pub fn enforce_json_budget<T: Serialize>(
 }
 
 pub const DAG_MAX_NODES: usize = 64;
-pub const DAG_MAX_INPUT_BYTES: usize = 512 * 1024;
-pub const DAG_MAX_RESULT_BYTES: usize = 512 * 1024;
+// JSON byte arrays expand up to fourfold. Keep room for the sealed plan,
+// routes and execution receipt without exceeding the existing 2 MiB
+// individual History payload fence. These are serialized envelope budgets.
+pub const DAG_MAX_INPUT_BYTES: usize = 1536 * 1024;
+pub const DAG_MAX_RESULT_BYTES: usize = 1792 * 1024;

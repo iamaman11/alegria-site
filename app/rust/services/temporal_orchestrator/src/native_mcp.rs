@@ -20,7 +20,7 @@ use operation_protocol::{
     decode_unique_schema_json,
     signed_native_mcp_v1::{
         verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
-        NATIVE_MCP_MAX_WIRE_BYTES,
+        NATIVE_MCP_MAX_REPLY_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
     },
     OperationRef,
 };
@@ -33,7 +33,7 @@ use crate::{
     pure_application::{self, PureApplicationError, PureExecution, RequestId},
 };
 
-const MAX_REPLY_BYTES: usize = 1024 * 1024;
+const MAX_REPLY_BYTES: usize = NATIVE_MCP_MAX_REPLY_BYTES;
 
 #[derive(Clone)]
 struct Config {

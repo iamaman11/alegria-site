@@ -359,15 +359,16 @@ route, provider or additional operation is necessary.
 GetOperation also reports `native_single_input`: the exact object shape,
 input/output port schemas and canonical input JSON byte limit used by
 the native authoring boundary. It is absent for uninstalled declarations.
-The command budget is 65536 UTF-8 bytes for the complete JSON command
-(including the operation reference and input object). Individual literal
-DTOs and their aggregate share this upper bound; the command envelope
-and actual serialization reduce usable content size. The checked DAG
-Start and completed receipt each remain bounded at 512 KiB serialized
-JSON, including byte-array expansion. Native History readback accepts
-the full execution receipt budget. Larger material is not silently
-truncated. The 256 KiB authored-source storage limit is not yet a
-full-size authenticated import guarantee.
+The native command budget is 384 KiB of UTF-8 JSON, including the
+operation reference, metadata and escaping. Individual literal DTOs and
+their aggregate share this upper bound. The checked serialized DAG Start
+is bounded at 1536 KiB and the completed receipt at 1792 KiB, including
+byte-array expansion and the retained external artifacts. Both fit the
+existing 2 MiB individual History payload fence. Native readback supports
+the full receipt, with a 2 MiB private reply cap. A normal complete 256 KiB
+UTF-8 authored document needs no split, additional storage or command.
+Pathological JSON escape expansion, a smaller installed policy source
+budget or a large compound DAG may still be rejected. No truncation.
 
 The same installed orchestrator also accepts a bounded, typed DAG recipe.
 The native GetOperation response derives `structural_port_compatibility` from
@@ -405,8 +406,8 @@ pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 `
 ```
 
 The compiler uses trusted installed port schemas (including `source`/`sections`),
-checks produced links and cycles, limits each literal DTO to 8 KiB and the
-whole command to 64 KiB, and forbids effectful operations. `GetRun` reads the
+checks produced links and cycles and enforces the same command and DAG
+budgets described above. Effects require the installed native policy. `GetRun` reads the
 parent Temporal History: it cannot grant, retry or start any operation. The
 receipt remains owner-unverified until independent child-History corroboration.
 

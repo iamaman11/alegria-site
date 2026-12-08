@@ -26,7 +26,7 @@ $ErrorActionPreference = 'Stop'
 
 function Assert-PureCommand([string]$Json) {
     if ([string]::IsNullOrWhiteSpace($Json) -or
-        [Text.Encoding]::UTF8.GetByteCount($Json) -gt 16384) {
+        [Text.Encoding]::UTF8.GetByteCount($Json) -gt (384 * 1024)) {
         throw 'INVALID_PURE_COMMAND: expected bounded operation + input JSON'
     }
     try { $command = ConvertFrom-Json -InputObject $Json -AsHashtable -Depth 24 -ErrorAction Stop }
@@ -50,7 +50,7 @@ function Assert-PureCommand([string]$Json) {
 
 function Assert-PureRecipe([string]$Json) {
     if ([string]::IsNullOrWhiteSpace($Json) -or
-        [Text.Encoding]::UTF8.GetByteCount($Json) -gt 65536) {
+        [Text.Encoding]::UTF8.GetByteCount($Json) -gt (384 * 1024)) {
         throw 'INVALID_PURE_RECIPE: recipe exceeds fixed input budget'
     }
     try { $recipe = ConvertFrom-Json -InputObject $Json -AsHashtable -Depth 40 -ErrorAction Stop }

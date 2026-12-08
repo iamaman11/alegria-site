@@ -604,7 +604,7 @@ mod tests {
         let installed = installed();
         let run_id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
         let mut recipe = example_recipe();
-        let payload = format!("{{\"raw_text\":\"{}\"}}", "Ж".repeat(24_000)).into_bytes();
+        let payload = format!("{{\"raw_text\":\"{}\"}}", "Ж".repeat(128 * 1024)).into_bytes();
         assert!(payload.len() > 8 * 1024);
         recipe.steps[0].inputs.insert(
             "input".into(),
@@ -630,7 +630,7 @@ mod tests {
 
         // Individually valid literals must not bypass the aggregate budget.
         let mut recipe = example_recipe();
-        let payload = format!("{{\"raw_text\":\"{}\"}}", "x".repeat(40_000)).into_bytes();
+        let payload = format!("{{\"raw_text\":\"{}\"}}", "x".repeat(INLINE_RECIPE_MAX_LITERAL_BYTES / 2)).into_bytes();
         for step in &mut recipe.steps {
             step.inputs.insert(
                 "input".into(),

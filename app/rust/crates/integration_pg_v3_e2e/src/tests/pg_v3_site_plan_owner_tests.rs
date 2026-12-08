@@ -1611,6 +1611,48 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
                 .bind(Uuid::parse_str(&read_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
+            // Full-size authored material traverses the actual signed
+            // native HTTP path, Temporal and PostgreSQL without a split.
+            {
+                use truth_domain::authored_source::{
+                    AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReceiptV1,
+                    DeclaredMaterialPermissionV1,
+                };
+                let material=AuthoredSourceImportV1 {
+                    scope:schema_scope.clone(),origin:AuthoredSourceOriginV1::SuppliedDocument,
+                    origin_reference:"native-large-document".into(),
+                    permission:DeclaredMaterialPermissionV1::InternalResearch,
+                    observed_at_utc_seconds:123,text:"Ж".repeat(128*1024),
+                };
+                assert_eq!(material.text.len(),256*1024);
+                material.validate(tenant).unwrap();
+                let request=json!({"operation":ImportAuthoredSource::contract().reference,
+                    "input":&material});
+                let import_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,
+                    &import_id,request).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&import_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let result:AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.source,material.summary());
+                let stored:String=sqlx::query_scalar(
+                    "SELECT material->>'text' FROM kb.authored_source_snapshots_v1
+                        WHERE context_key=$1 AND source_key=$2 AND snapshot_key=$3")
+                    .bind(topic.context_key()).bind(material.source_key()).bind(material.snapshot_key())
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(stored,material.text);
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                    &import_id,json!({})).await;
+                assert_eq!(observed["status"],"observed");
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                eprintln!("CI_NATIVE_LARGE_AUTHORED_SOURCE=PASS 262144_utf8_bytes signed_http temporal postgresql exact_history");
+            }
             eprintln!("CI_NATIVE_INSTALLED_POLICY_HTTP=PASS cli_history shared_signed_start duplicate_no_grant");
         }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
@@ -1848,7 +1890,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(2,4));
+        // The signed HTTP fixture also imported one distinct full-size source.
+        let large_count:(i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1
+                        WHERE context_key=$1 AND material->>'origin_reference'='native-large-document'),
+                    (SELECT count(*) FROM pipeline.authored_source_receipts_v1 r
+                        JOIN kb.authored_source_snapshots_v1 a USING(context_key,source_key,snapshot_key)
+                        WHERE r.context_key=$1 AND a.material->>'origin_reference'='native-large-document')")
+            .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!((count.0-large_count.0,count.1-large_count.1),(2,4));
         let compact:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
             "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,NULL,NULL,NULL,16)")
             .bind(topic.context_key()).bind(tenant).bind(&cursor.source_key)
