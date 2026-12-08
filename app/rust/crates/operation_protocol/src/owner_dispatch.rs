@@ -234,14 +234,14 @@ pub enum RouteCatalogError {
 }
 
 impl OwnerInvocationV1 {
-    /// Structural owner-side extraction of one externally supplied typed
-    /// payload, shared by independent owners. Never substitutes for
-    /// verify_integrity(), reciprocal server History or SQL admission.
-    pub fn single_external_payload(
+    /// One registered bound input, regardless of its delivery source.
+    /// This is a structural check only. A Produced input additionally needs
+    /// independent server History and any required durable effect admission.
+    pub fn single_bound_input(
         &self,
         contract: &OperationContract,
         expected_command: &[u8],
-    ) -> Result<&[u8], RouteCatalogError> {
+    ) -> Result<&BoundArtifactV1, RouteCatalogError> {
         let checked = &self.checked_dispatch;
         if checked.operation != contract.reference
             || checked.owner != contract.owner
@@ -258,16 +258,64 @@ impl OwnerInvocationV1 {
             .iter()
             .next()
             .ok_or(RouteCatalogError::InvalidInvocation)?;
-        if !matches!(&bound.source, ArtifactBinding::External { artifact }
-            if artifact == &bound.artifact_id)
-            || bound.produced_evidence.is_some()
-            || bound.artifact.scope != checked.scope
+        self.verify_input_binding(contract, port, bound)?;
+        Ok(bound)
+    }
+
+    /// Strict external-only adapter for owners whose admission still requires
+    /// caller-authored input. This does not silently opt them into Produced.
+    pub fn single_external_payload(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<&[u8], RouteCatalogError> {
+        let bound = self.single_bound_input(contract, expected_command)?;
+        if !matches!(&bound.source, ArtifactBinding::External { .. }) {
+            return Err(RouteCatalogError::InvalidInvocation);
+        }
+        Ok(bound.artifact.payload.as_slice())
+    }
+
+    fn verify_input_binding(
+        &self,
+        contract: &OperationContract,
+        port: &PortId,
+        bound: &BoundArtifactV1,
+    ) -> Result<(), RouteCatalogError> {
+        let source_artifact = match (&bound.source, &bound.produced_evidence) {
+            (ArtifactBinding::External { artifact }, None) => artifact,
+            (
+                ArtifactBinding::Produced {
+                    producer,
+                    port: producer_port,
+                    artifact,
+                },
+                Some(proof),
+            ) if proof.producer == *producer
+                && proof.port == *producer_port
+                && proof.artifact_id == *artifact
+                && is_canonical_blake3_hash(&proof.dispatch_execution_key)
+                && proof.child_workflow_id
+                    == expected_owner_child_id_for_parent(
+                        &proof.dispatch_execution_key,
+                        &self.parent.workflow_id,
+                    )
+                && is_canonical_blake3_hash(&proof.result_hash)
+                && is_canonical_blake3_hash(&proof.receipt_hash)
+                && proof.payload_hash == owner_content_hash(&bound.artifact.payload) =>
+            {
+                artifact
+            }
+            _ => return Err(RouteCatalogError::InvalidInvocation),
+        };
+        if source_artifact != &bound.artifact_id
             || contract.inputs.get(port) != Some(&bound.artifact.schema)
+            || bound.artifact.scope != self.checked_dispatch.scope
             || bound.artifact.provenance.trim().is_empty()
         {
             return Err(RouteCatalogError::InvalidInvocation);
         }
-        Ok(bound.artifact.payload.as_slice())
+        Ok(())
     }
 
     pub fn verify_integrity(&self, catalog: &TrustedRouteCatalog) -> Result<(), RouteCatalogError> {
@@ -296,40 +344,7 @@ impl OwnerInvocationV1 {
             return Err(RouteCatalogError::InvalidInvocation);
         }
         for (port, bound) in &self.bound_inputs {
-            let source_artifact = match (&bound.source, &bound.produced_evidence) {
-                (ArtifactBinding::External { artifact }, None) => artifact,
-                (
-                    ArtifactBinding::Produced {
-                        producer,
-                        port: producer_port,
-                        artifact,
-                    },
-                    Some(proof),
-                ) if proof.producer == *producer
-                    && proof.port == *producer_port
-                    && proof.artifact_id == *artifact
-                    && is_canonical_blake3_hash(&proof.dispatch_execution_key)
-                    && proof.child_workflow_id
-                        == expected_owner_child_id_for_parent(
-                            &proof.dispatch_execution_key,
-                            &self.parent.workflow_id,
-                        )
-                    && is_canonical_blake3_hash(&proof.result_hash)
-                    && is_canonical_blake3_hash(&proof.receipt_hash)
-                    && proof.payload_hash
-                        == blake3::hash(&bound.artifact.payload).to_hex().to_string() =>
-                {
-                    artifact
-                }
-                _ => return Err(RouteCatalogError::InvalidInvocation),
-            };
-            if source_artifact != &bound.artifact_id
-                || contract.inputs.get(port) != Some(&bound.artifact.schema)
-                || bound.artifact.scope != self.checked_dispatch.scope
-                || bound.artifact.provenance.trim().is_empty()
-            {
-                return Err(RouteCatalogError::InvalidInvocation);
-            }
+            self.verify_input_binding(contract, port, bound)?;
         }
         let bytes = canonical_owner_dispatch_input_bytes(&self.bound_inputs, &self.command_bytes)?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
@@ -842,6 +857,61 @@ mod produced_completion_tests {
             ),
             Err(OwnerPayloadResultError::Budget(_))
         ));
+    }
+
+    #[test]
+    fn common_single_input_checks_both_sources_without_conveying_admission() {
+        let (_, _, mut invocation) = fixture();
+        let checked = &invocation.checked_dispatch;
+        let port = PortId::from("vector_projection");
+        let contract = OperationContract {
+            reference: checked.operation.clone(),
+            owner: checked.owner.clone(),
+            inputs: BTreeMap::from([(
+                port.clone(),
+                invocation.bound_inputs[&port].artifact.schema.clone(),
+            )]),
+            outputs: BTreeMap::new(),
+            effects: checked.effects.clone(),
+            invalidates: BTreeSet::new(),
+            idempotency: checked.idempotency,
+        };
+        let command = invocation.command_bytes.clone();
+        let bound = invocation.single_bound_input(&contract, &command).unwrap();
+        assert_eq!(bound.artifact.payload, b"real-upstream-projection-bytes");
+        assert!(invocation
+            .single_external_payload(&contract, &command)
+            .is_err());
+        let mut bad = invocation.clone();
+        bad.bound_inputs
+            .get_mut(&port)
+            .unwrap()
+            .artifact
+            .payload
+            .push(1);
+        assert!(bad.single_bound_input(&contract, &command).is_err());
+        let mut bad = invocation.clone();
+        bad.bound_inputs
+            .get_mut(&port)
+            .unwrap()
+            .artifact
+            .scope
+            .tenant_id = "foreign".into();
+        assert!(bad.single_bound_input(&contract, &command).is_err());
+        let mut bad = invocation.clone();
+        bad.bound_inputs.get_mut(&port).unwrap().produced_evidence = None;
+        assert!(bad.single_bound_input(&contract, &command).is_err());
+        let bound = invocation.bound_inputs.get_mut(&port).unwrap();
+        bound.source = ArtifactBinding::External {
+            artifact: bound.artifact_id.clone(),
+        };
+        bound.produced_evidence = None;
+        assert!(invocation.single_bound_input(&contract, &command).is_ok());
+        assert_eq!(
+            invocation.single_external_payload(&contract, &command).unwrap(),
+            b"real-upstream-projection-bytes"
+        );
+        assert!(invocation.single_bound_input(&contract, b"wrong").is_err());
     }
 
     #[test]

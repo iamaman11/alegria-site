@@ -145,25 +145,32 @@ impl OwnerValidationRequestV1 {
         Ok(())
     }
 
-    /// The common restricted form for a single externally authored DTO.
-    /// An owner must deliberately support Produced provenance before using
-    /// the more general verify_contract() path.
+    /// Validate one registered input before execution. External bytes can
+    /// be decoded now; None means the actual Produced bytes are deferred.
+    /// An owner must explicitly support deferred provenance before accepting.
+    pub fn single_input_payload(
+        &self,
+        contract: &OperationContract,
+        expected_command: &[u8],
+    ) -> Result<Option<&[u8]>, OwnerValidationError> {
+        self.verify_contract(contract, expected_command)?;
+        if contract.inputs.len() != 1 {
+            return Err(OwnerValidationError::InvalidRequest);
+        }
+        Ok(self
+            .external_inputs
+            .values()
+            .next()
+            .map(|input| input.payload.as_slice()))
+    }
+
+    /// The restricted external-only adapter retains its existing guarantees.
     pub fn single_external_payload(
         &self,
         contract: &OperationContract,
         expected_command: &[u8],
     ) -> Result<&[u8], OwnerValidationError> {
-        self.verify_contract(contract, expected_command)?;
-        if contract.inputs.len() != 1
-            || !self.produced_input_ports.is_empty()
-            || self.external_inputs.len() != 1
-        {
-            return Err(OwnerValidationError::InvalidRequest);
-        }
-        self.external_inputs
-            .values()
-            .next()
-            .map(|input| input.payload.as_slice())
+        self.single_input_payload(contract, expected_command)?
             .ok_or(OwnerValidationError::InvalidRequest)
     }
 

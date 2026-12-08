@@ -101,11 +101,9 @@ pub fn verify_produced_qdrant_owner_invocation(
     if wire.schema_revision != 1 || wire.admission_id.is_nil() {
         return Err(GenericQdrantContractError::InvalidInput);
     }
-    let input_port = PortId::from(QDRANT_PRODUCED_VECTOR_INPUT_PORT_V1);
     let bound = invocation
-        .bound_inputs
-        .get(&input_port)
-        .ok_or(GenericQdrantContractError::InvalidInput)?;
+        .single_bound_input(&contract, &invocation.command_bytes)
+        .map_err(|_| GenericQdrantContractError::ForeignOrInvalidDispatch)?;
     if !matches!(&bound.source, ArtifactBinding::Produced { .. })
         || bound.produced_evidence.is_none()
     {
