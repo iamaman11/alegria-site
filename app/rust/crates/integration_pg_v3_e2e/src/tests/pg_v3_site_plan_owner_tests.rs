@@ -173,15 +173,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_reader="plan_schema_reader";
     let schema_foreign="plan_schema_foreign";
     let policy_start="plan_policy_start";
-    let entity_writer="plan_entity_writer";
-    let entity_reader="plan_entity_reader";
-    let source_writer="plan_source_writer";
-    let source_reader="plan_source_reader";
-    let source_policy_writer="plan_source_policy_writer";
-    let source_policy_reader="plan_source_policy_reader";
-    let candidate_writer="plan_candidate_writer";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start,entity_writer,entity_reader,source_writer,source_reader,source_policy_writer,source_policy_reader,candidate_writer] {
+        schema_writer,schema_reader,schema_foreign,policy_start] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -485,13 +478,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
-         GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {entity_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {entity_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text) TO {source_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text) TO {source_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {source_policy_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {source_policy_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO {candidate_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
@@ -637,11 +630,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         &format!("postgres://{reader}:{password}@"),1,
     );
     struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,schema_writer_dsn:PathBuf,
-        schema_reader_dsn:PathBuf,entity_writer_dsn:PathBuf,entity_reader_dsn:PathBuf,source_writer_dsn:PathBuf,source_reader_dsn:PathBuf,source_policy_writer_dsn:PathBuf,source_policy_reader_dsn:PathBuf,candidate_writer_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf}
+        schema_reader_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.entity_writer_dsn,&self.entity_reader_dsn,&self.source_writer_dsn,&self.source_reader_dsn,&self.source_policy_writer_dsn,&self.source_policy_reader_dsn,&self.candidate_writer_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history] { let _=fs::remove_file(path); }
         }
     }
     let files=Files {
@@ -650,13 +643,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-observation-{marker}.dsn")),
         schema_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-write-{marker}.dsn")),
         schema_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-schema-read-{marker}.dsn")),
-        entity_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-entity-write-{marker}.dsn")),
-        entity_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-entity-read-{marker}.dsn")),
-        source_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-source-write-{marker}.dsn")),
-        source_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-source-read-{marker}.dsn")),
-        source_policy_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-source-policy-write-{marker}.dsn")),
-        source_policy_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-source-policy-read-{marker}.dsn")),
-        candidate_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-candidate-write-{marker}.dsn")),
         policy_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-policy-{marker}.dsn")),
         native_key:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-key-{marker}.hex")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
@@ -669,7 +655,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
-    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(entity_writer,&files.entity_writer_dsn),(entity_reader,&files.entity_reader_dsn),(source_writer,&files.source_writer_dsn),(source_reader,&files.source_reader_dsn),(source_policy_writer,&files.source_policy_writer_dsn),(source_policy_reader,&files.source_policy_reader_dsn),(candidate_writer,&files.candidate_writer_dsn),(policy_start,&files.policy_dsn)] {
+    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(policy_start,&files.policy_dsn)] {
         let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{role}:{password}@"),1);
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
@@ -689,15 +675,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_EFFECT_WORKER_DATABASE_URL",&effect_url)
         .env("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE",&files.dsn)
         .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
-        .env("PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
-        .env("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
-        .env("PG_KNOWLEDGE_ENTITY_WRITER_DATABASE_URL_FILE",&files.entity_writer_dsn)
-        .env("PG_KNOWLEDGE_ENTITY_READER_DATABASE_URL_FILE",&files.entity_reader_dsn)
-        .env("PG_AUTHORED_SOURCE_WRITER_DATABASE_URL_FILE",&files.source_writer_dsn)
-        .env("PG_AUTHORED_SOURCE_READER_DATABASE_URL_FILE",&files.source_reader_dsn)
-        .env("PG_SOURCE_POLICY_WRITER_DATABASE_URL_FILE",&files.source_policy_writer_dsn)
-        .env("PG_SOURCE_POLICY_READER_DATABASE_URL_FILE",&files.source_policy_reader_dsn)
-        .env("PG_KNOWLEDGE_CANDIDATE_WRITER_DATABASE_URL_FILE",&files.candidate_writer_dsn)
+        .env("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
+        .env("PG_KNOWLEDGE_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -1220,8 +1199,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             fs::write(&files.history,bytes).unwrap();
             let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
                 .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
-                .env_remove("PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE")
-                .env_remove("PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE")
+                .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
                 .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
                 .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
                 .output().unwrap();

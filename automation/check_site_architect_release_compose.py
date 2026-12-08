@@ -88,16 +88,13 @@ def check() -> None:
         "truth-review-submit", "raw-source", "verified-truth-commit",
         "verified-truth-reader", "serp-snapshot", "site-plan", "verified-support",
         "scoped-observation", "monitoring-writer", "monitoring-reader",
-        "cms-review", "knowledge-schema-writer", "knowledge-schema-reader",
-        "knowledge-entity-writer", "knowledge-entity-reader",
-        "authored-source-writer", "authored-source-reader",
-        "source-policy-writer", "source-policy-reader", "knowledge-candidate-writer",
+        "cms-review", "knowledge-writer", "knowledge-reader",
     )}
-    assert pg["environment"]["PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE"] == (
-        "/run/alegria/pg/knowledge-schema-writer.dsn"
+    assert pg["environment"]["PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE"] == (
+        "/run/alegria/pg/knowledge-writer.dsn"
     )
-    assert pg["environment"]["PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE"] == (
-        "/run/alegria/pg/knowledge-schema-reader.dsn"
+    assert pg["environment"]["PG_KNOWLEDGE_READER_DATABASE_URL_FILE"] == (
+        "/run/alegria/pg/knowledge-reader.dsn"
     )
     assert all(value.startswith("/run/alegria/pg/") for value in dsns)
     assert "DATABASE_URL" not in pg["environment"]

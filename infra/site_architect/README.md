@@ -94,30 +94,38 @@ wire descriptors still require owner review and a revision bump;
 hashes cannot prove semantic equivalence. Comparison does not establish
 live readiness or successful deployment.
 
-## Knowledge schema owner in the release profile
+## Knowledge and Sources owner in the release profile
 
-The existing PostgreSQL owner exports `knowledge.schema.commit@1` and
-`knowledge.schema.read@1`; no additional service or queue is needed. Apply
-canonical migrations `20261207_0009_authored_knowledge_schema.sql`,
-`20261207_0010_knowledge_schema_start_admission.sql` and
-`20261208_0001_installed_execution_policy.sql` in order with the standard
-database migration owner before activation. Configure separate tenant-bound,
-non-inheriting LOGIN identities in the existing protected PG secret volume:
-`knowledge-schema-writer.dsn` and `knowledge-schema-reader.dsn`. Each identity
-requires USAGE on pipeline and EXECUTE on its own exact function only:
+The existing PostgreSQL owner exports typed Knowledge/Sources operations
+on the same queue. Apply canonical database migrations before activation.
+Configure exactly two tenant-bound non-inheriting LOGIN identities in the
+protected PG secret volume: `knowledge-writer.dsn` and `knowledge-reader.dsn`
+(`PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE` and `PG_KNOWLEDGE_READER_DATABASE_URL_FILE`).
+The owner declaration is the source of the required SQL function sets:
 
-- writer: `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
-- reader: `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
+**Writer:**
 
-Neither identity may have application table privileges or another owner's
-SECURITY DEFINER capability. The generic effect LOGIN remains separate. These
-are administrator-provisioned identities, not request-supplied credentials.
-CI verifies exact independent Start, immutable revisions, SQL/child readback,
-conflict, scope and both child History replays using disposable roles. Catalog
-export and the release Compose configuration do not provision real roles,
-start a Workflow or prove installed MCP access. The migrated SQL owner uses
-the installed policy described below; the old one-step path is not a fallback.
-Native MCP effect admission and Produced inputs remain subject to #150.
+- `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
+- `pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)`
+- `pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)`
+
+**Reader:**
+
+- `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
+- `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
+
+Both require USAGE on pipeline and exactly their own EXECUTE capability set.
+No direct application table access, unrelated SECURITY DEFINER capability,
+role switching or generic effect login is permitted. Start authorization,
+tenant scope, exact Temporal node identity and immutable revision/receipt
+checks remain unchanged. No per-operation credentials and no legacy alias.
+Administrator provisioning remains explicit; CI uses disposable grouped
+roles, not production credentials. Catalog export alone is not live readiness.
+Produced inputs remain subject to #150.
 
 ## Installed execution policy (first owner cutover)
 
