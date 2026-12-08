@@ -208,6 +208,15 @@ identities, never coordinates or source text. Indexing and search resolve this
 reference against the confirmed receipt and exact Qdrant coordinates. Either
 a Produced edge or the exact External reference from a prior run can be used.
 Source indexing additionally requires independently prepared-source lineage.
+The independent `knowledge.rerank` operation ranks the entire supplied
+typed candidate set with rerank-3 or rerank-3-lite. It does not discover
+additional candidates, compute embeddings or read Qdrant. It shares the
+same installed tariff and per-run Voyage budget ledger. Exact confirmed
+requests can be read with zero new tokens and no provider credential.
+Only ranking IDs, hashes, scores and declared source references are
+persisted; no document text or coordinates. Source-catalog preparation
+and produced-input composition for reranking are still to be completed.
+
 The explicit `knowledge.embeddings.read` operation materializes a bounded
 coordinate set for pure mathematics; it never invokes Voyage.
 PostgreSQL stores SHA-256 request/result digests, original dispatch identity,
@@ -268,6 +277,8 @@ For the existing vector login, apply canonical migrations and grant EXECUTE
 on the following function-only capabilities in addition to the still
 present legacy candidate-search functions:
 
+- `pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)`
+- `pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)`
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)`
 - `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)`
 - `pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)`

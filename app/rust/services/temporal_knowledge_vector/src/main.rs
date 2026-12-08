@@ -35,6 +35,7 @@ use url::Url;
 use uuid::Uuid;
 
 mod embeddings;
+mod rerank;
 mod source_index;
 mod source_search;
 
@@ -524,6 +525,8 @@ impl VectorActivities {
     ) -> Result<OwnerResultV1, ActivityError> {
         if embeddings::is_embedding(&invocation.checked_dispatch.operation) {
             self.execute_embedding(&ctx, &invocation).await
+        } else if rerank::is_rerank(&invocation.checked_dispatch.operation) {
+            self.execute_rerank(&ctx, &invocation).await
         } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
             self.execute_source_search(&ctx, &invocation).await
         } else if source_index::is_source_index(&invocation.checked_dispatch.operation)
@@ -554,6 +557,14 @@ impl AlegriaOwnerValidateV1Workflow {
                 |error| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
                         std::io::Error::other(format!("knowledge.embeddings.invalid: {error}")),
+                    ))
+                },
+            )
+        } else if rerank::is_rerank(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_rerank_request(&request).map_err(
+                |error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.rerank.invalid: {error}")),
                     ))
                 },
             )
@@ -687,6 +698,19 @@ async fn run_worker() -> Result<()> {
         &embedding_read.reference,
         &truth_domain::operation_owner_schema_json::embedding_read_owner_schema()?,
     )?;
+    let rerank = rerank::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&rerank.reference) == Some(&rerank)
+            && bundle.routes.trusted_snapshot_for([&rerank.reference])?
+                == vec![route_for(&build, rerank.clone())?]
+            && bundle.native_start_mode(&rerank.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed rerank route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &rerank.reference,
+        &truth_domain::operation_owner_schema_json::rerank_owner_schema()?,
+    )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
     // refusal, never a paid claim. No caller/plan/catalog contains secrets.
@@ -789,6 +813,7 @@ async fn main() -> Result<()> {
                         &build,
                         truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract()
                     )?,
+                    &route_for(&build, rerank::contract())?,
                 )?
             );
             return Ok(());

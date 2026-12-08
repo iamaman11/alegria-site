@@ -33,6 +33,7 @@ use crate::vector_embedding_contract::{
     ComputeEmbeddings, EmbeddingFailureV1, EmbeddingReferenceV1, EmbeddingRequestV1,
     EmbeddingSetV1, ReadEmbeddingResult,
 };
+use crate::vector_rerank::{RerankDocuments, RerankFailureV1, RerankRequestV1, RerankResultV1};
 use crate::vector_similarity::SimilarityPolicyV1;
 use crate::vector_sources::{
     IndexSourceVectors, SearchSourceVectors, SourceVectorIndexReceiptV1, SourceVectorMatchesV1,
@@ -494,6 +495,115 @@ pub fn encode_source_search_matches(
     Ok(bytes)
 }
 
+pub fn rerank_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = RerankDocuments::contract();
+    let input = PortId::from("input");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            input.clone(),
+            descriptor::<RerankRequestV1>(&contract.inputs[&input], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<RerankResultV1>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<RerankFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.rerank_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_rerank_request(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<RerankRequestV1, RerankFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(RerankFailureV1::BudgetExceeded);
+    }
+    let request: RerankRequestV1 =
+        decode_unique_input(bytes).map_err(|_| RerankFailureV1::InvalidInput)?;
+    request.validate(tenant)?;
+    Ok(request)
+}
+
+pub fn validate_rerank_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, RerankFailureV1> {
+    use RerankFailureV1 as Failure;
+    request.validate_shape().map_err(|_| Failure::InvalidInput)?;
+    let contract = RerankDocuments::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidInput)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+    {
+        return Err(Failure::InvalidInput);
+    }
+    let input = request
+        .external_inputs
+        .get(&PortId::from("input"))
+        .ok_or(Failure::InvalidInput)?;
+    decode_rerank_request(&input.payload, &request.scope.tenant_id)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidInput)
+}
+
+pub fn encode_rerank_result(
+    request: &RerankRequestV1,
+    result: &RerankResultV1,
+    tenant: &str,
+) -> Result<Vec<u8>, RerankFailureV1> {
+    result.validate_for(request, tenant)?;
+    let bytes = serde_json::to_vec(result).map_err(|_| RerankFailureV1::ReceiptInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(RerankFailureV1::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
+pub fn decode_rerank_result(
+    request: &RerankRequestV1,
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<RerankResultV1, RerankFailureV1> {
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(RerankFailureV1::BudgetExceeded);
+    }
+    let result: RerankResultV1 =
+        decode_unique_input(bytes).map_err(|_| RerankFailureV1::ReceiptInvalid)?;
+    result.validate_for(request, tenant)?;
+    Ok(result)
+}
+
+#[derive(Debug, Serialize)]
+pub struct RerankReceiptV1<'a> {
+    pub dispatch_execution_key: &'a str,
+    pub source_content_hash: &'a str,
+    pub result_sha256: &'a str,
+    pub result_content_hash: &'a str,
+    pub model: &'a str,
+    pub used_tokens: u64,
+    pub reserved_cost_usd_micros: u64,
+    pub calculated_cost_usd_micros: u64,
+    pub reused_from_dispatch_key: Option<&'a str>,
+}
+
+pub fn encode_rerank_receipt(receipt: &RerankReceiptV1<'_>) -> Result<Vec<u8>, RerankFailureV1> {
+    serde_json::to_vec(receipt).map_err(|_| RerankFailureV1::ReceiptInvalid)
+}
+
 /// Independent vector owner schema. Both the caller and native owner consume
 /// this exact descriptor generated from the same provider-free DTOs.
 pub fn knowledge_vector_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
@@ -558,6 +668,7 @@ pub fn encode_vector_search_catalog(
     source_search_route: &operation_protocol::PinnedOwnerRouteV1,
     source_index_route: &operation_protocol::PinnedOwnerRouteV1,
     embedding_read_route: &operation_protocol::PinnedOwnerRouteV1,
+    rerank_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
@@ -569,6 +680,7 @@ pub fn encode_vector_search_catalog(
     let index_schema =
         source_vector_index_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let read_schema = embedding_read_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let rerank_schema = rerank_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -599,6 +711,12 @@ pub fn encode_vector_search_catalog(
             "route": embedding_read_route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": read_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": RerankDocuments::contract(),
+            "route": rerank_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": rerank_schema,
             "native_effect_admission": "local_policy_v1",
         }],
     }))
