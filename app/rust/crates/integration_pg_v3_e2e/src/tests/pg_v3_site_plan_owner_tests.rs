@@ -26,6 +26,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::knowledge_model::{
         CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
     };
+    use truth_domain::authored_source::{ImportAuthoredSource,ReadAuthoredSource};
     use truth_domain::knowledge_entities::{
         AuthoredEntityV1, CommitEntityDictionary, EntityDictionaryCommitRequestV1,
         EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1, EntityDictionaryReadResultV1,
@@ -87,9 +88,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),4);
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),6);
     for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
-        CommitEntityDictionary::contract(),ReadEntityDictionary::contract()] {
+        CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
+        ImportAuthoredSource::contract(),ReadAuthoredSource::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
@@ -101,7 +103,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<ReadKnowledgeSchema>(failure).unwrap()
         } else if contract.reference==CommitEntityDictionary::contract().reference {
             owner_schema::<CommitEntityDictionary>(failure).unwrap()
-        } else { owner_schema::<ReadEntityDictionary>(failure).unwrap() };
+        } else if contract.reference==ReadEntityDictionary::contract().reference {
+            owner_schema::<ReadEntityDictionary>(failure).unwrap()
+        } else if contract.reference==ImportAuthoredSource::contract().reference {
+            owner_schema::<ImportAuthoredSource>(failure).unwrap()
+        } else {
+            assert_eq!(contract.reference,ReadAuthoredSource::contract().reference);
+            owner_schema::<ReadAuthoredSource>(failure).unwrap()
+        };
         assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
         assert_eq!(route.build_id,build);
@@ -1588,7 +1597,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         use truth_domain::authored_source::{
             AuthoredSourceCursorV1,AuthoredSourceImportV1,AuthoredSourceOriginV1,
             AuthoredSourceReadV1,AuthoredSourceReadResultV1,AuthoredSourceReceiptV1,
-            AuthoredSourceSelectionV1,DeclaredMaterialPermissionV1,ImportAuthoredSource,ReadAuthoredSource,
+            AuthoredSourceSelectionV1,DeclaredMaterialPermissionV1,
         };
         let material=AuthoredSourceImportV1 {
             scope:schema_scope.clone(),source_key:"customer-interviews".into(),
