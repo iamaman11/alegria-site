@@ -8,8 +8,9 @@ use truth_domain::authored_source::{
     AuthoredSourceReceiptV1,
 };
 use truth_domain::knowledge_candidate_store::{
-    KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
-    KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedKnowledgeCandidateV1,
+    CandidateExpertDecisionV1, KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1,
+    KnowledgeCandidateReadResultV1, KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1,
+    RecordedCandidateExpertDecisionV1, RecordedKnowledgeCandidateV1,
 };
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
@@ -413,6 +414,30 @@ pub async fn read_candidate(
     };
     recorded.validate_for(request)?;
     Ok(KnowledgeCandidateReadResultV1::Found { recorded })
+}
+
+pub async fn record_candidate_expert_decision(
+    pool: &PgPool,
+    request: &CandidateExpertDecisionV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<RecordedCandidateExpertDecisionV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let stored: Json<RecordedCandidateExpertDecisionV1> =
+        sqlx::query_scalar("SELECT pipeline.record_candidate_expert_decision_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    stored.0.validate_for(request, dispatch_key)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(stored.0)
 }
 
 fn db_error(error: sqlx::Error) -> Failure {

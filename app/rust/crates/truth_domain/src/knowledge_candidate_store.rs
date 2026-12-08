@@ -220,3 +220,91 @@ impl Operation for ReadKnowledgeCandidate {
         )
     }
 }
+
+/// An expert's explicit assessment of one immutable candidate. No task,
+/// human assignment, vote, or automatic verification is required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertConclusionV1 {
+    Confirm,
+    Reject,
+    Clarify,
+    NeedsResearch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateExpertDecisionV1 {
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: String,
+    pub candidate_revision: u64,
+    pub expected_decision_revision: u64,
+    pub decision_revision: u64,
+    pub conclusion: ExpertConclusionV1,
+    pub reason: String,
+}
+
+impl CandidateExpertDecisionV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !key_valid(&self.claim_key)
+            || !(1..=i64::MAX as u64).contains(&self.candidate_revision)
+            || !(1..=i64::MAX as u64).contains(&self.decision_revision)
+            || self.expected_decision_revision.checked_add(1) != Some(self.decision_revision)
+            || self.reason.trim().is_empty()
+            || self.reason.len() > 4096
+            || self.reason.trim() != self.reason
+            || self.reason.chars().any(char::is_control)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedCandidateExpertDecisionV1 {
+    pub decision: CandidateExpertDecisionV1,
+    pub recorded_by: String,
+    pub recorded_at_utc_seconds: u64,
+    pub dispatch_key: String,
+}
+
+impl RecordedCandidateExpertDecisionV1 {
+    pub fn validate_for(
+        &self,
+        request: &CandidateExpertDecisionV1,
+        dispatch_key: &str,
+    ) -> Result<(), Failure> {
+        if &self.decision != request
+            || self.recorded_by.trim().is_empty()
+            || self.recorded_by.len() > 256
+            || self.recorded_at_utc_seconds == 0
+            || self.dispatch_key != dispatch_key
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct RecordCandidateExpertDecision;
+
+impl Operation for RecordCandidateExpertDecision {
+    type Input = CandidateExpertDecisionV1;
+    type Output = RecordedCandidateExpertDecisionV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.expert_decision.record",
+            "postgres_store",
+            &[("input", "knowledge.candidate_expert_decision")],
+            ("output", "knowledge.recorded_candidate_expert_decision"),
+            Some("postgres.knowledge.expert_decision.record"),
+        )
+    }
+}
