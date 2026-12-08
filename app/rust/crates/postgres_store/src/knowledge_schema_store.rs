@@ -8,7 +8,8 @@ use truth_domain::authored_source::{
     AuthoredSourceReceiptV1,
 };
 use truth_domain::knowledge_candidate_store::{
-    CandidateExpertDecisionV1, ExpertDecisionPageV1, ExpertDecisionQueryV1,
+    assess_admissibility, AdmissibilityBasisV1, CandidateExpertDecisionV1, ExpertDecisionPageV1,
+    ExpertDecisionQueryV1, KnowledgeAdmissibilityReportV1, KnowledgeAdmissibilityRequestV1,
     KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
     KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedCandidateExpertDecisionV1,
     RecordedKnowledgeCandidateV1,
@@ -303,6 +304,7 @@ struct CandidateWriteState {
     authored: Option<AuthoredSourceImportV1>,
     captured: Option<EvidenceSectionV1>,
     captured_hash: Option<String>,
+    observed_at_utc_seconds: Option<u64>,
     committed: bool,
 }
 
@@ -459,6 +461,70 @@ pub async fn query_expert_decisions(
             .await
             .map_err(db_error)?;
     request.page(records.0, run.tenant_id)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissibilityReadState {
+    candidate: Option<KnowledgeCandidateCommitV1>,
+    candidate_receipt_valid: bool,
+    basis: Option<CandidateWriteState>,
+    current_schema_revision: Option<u64>,
+    current_dictionary_revision: Option<u64>,
+    decision: Option<RecordedCandidateExpertDecisionV1>,
+    policy: Option<RecordedSourcePolicyV1>,
+    evaluated_at_utc_seconds: u64,
+}
+
+pub async fn read_admissibility(
+    pool: &PgPool,
+    request: &KnowledgeAdmissibilityRequestV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<KnowledgeAdmissibilityReportV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(state): Json<AdmissibilityReadState> =
+        sqlx::query_scalar("SELECT pipeline.read_knowledge_admissibility_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    if !state.candidate_receipt_valid {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let (assessment, observed_at) = match (&state.candidate, &state.basis) {
+        (Some(candidate), Some(basis)) => {
+            let section = basis.section(candidate, run.tenant_id)?;
+            (
+                Some(candidate.assess(
+                    basis.schema.as_ref(),
+                    basis.dictionary.as_ref(),
+                    section.as_ref(),
+                    run.tenant_id,
+                )),
+                basis.observed_at_utc_seconds,
+            )
+        }
+        (None, None) => (None, None),
+        _ => return Err(Failure::ReceiptInvalid),
+    };
+    assess_admissibility(
+        request,
+        AdmissibilityBasisV1 {
+            candidate: state.candidate,
+            assessment,
+            current_schema_revision: state.current_schema_revision,
+            current_dictionary_revision: state.current_dictionary_revision,
+            decision: state.decision,
+            policy: state.policy,
+            observed_at_utc_seconds: observed_at,
+            evaluated_at_utc_seconds: state.evaluated_at_utc_seconds,
+        },
+        run.tenant_id,
+    )
 }
 
 fn db_error(error: sqlx::Error) -> Failure {

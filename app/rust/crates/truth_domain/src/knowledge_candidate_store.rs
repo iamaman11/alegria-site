@@ -14,6 +14,7 @@ use crate::knowledge_model::{EntityRefV1, KnowledgeValueV1};
 use crate::knowledge_schema_store::{
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaVersionV1,
 };
+use crate::source_policy::{PolicySourceV1, RecordedSourcePolicyV1, SourcePolicyStatusV1};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -513,5 +514,214 @@ mod expert_query_tests {
             Err(Failure::ReceiptInvalid)
         );
         assert_eq!(query.page(vec![second], "tenant").unwrap().next_after, None);
+    }
+}
+
+/// An independent read of current admission bases, not a permission grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeAdmissibilityRequestV1 {
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: String,
+    pub candidate_revision: u64,
+    pub decision_revision: u64,
+}
+
+impl KnowledgeAdmissibilityRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !key_valid(&self.claim_key)
+            || !(1..=i64::MAX as u64).contains(&self.candidate_revision)
+            || !(1..=i64::MAX as u64).contains(&self.decision_revision)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdmissibilityFindingV1 {
+    CandidateNotFound,
+    CandidateChanged,
+    SchemaChanged,
+    DictionaryChanged,
+    CandidateBasisInvalid { finding: CandidateFindingV1 },
+    CandidateNeedsReview,
+    DecisionNotFound,
+    DecisionChanged,
+    ExpertDidNotConfirm,
+    SourcePolicyNotFound,
+    SourceWithdrawn,
+    SourceTrustUnassessed,
+    ObservationTimeMissing,
+    ObservationInFuture,
+    SourceStale,
+}
+
+/// Internal, owner-resolved input to the same deterministic assessment that
+/// the verified writer must repeat. Not a publicly accepted assertion of trust.
+pub struct AdmissibilityBasisV1 {
+    pub candidate: Option<KnowledgeCandidateCommitV1>,
+    pub assessment: Option<Result<ClaimAssessmentV1, CandidateFindingV1>>,
+    pub current_schema_revision: Option<u64>,
+    pub current_dictionary_revision: Option<u64>,
+    pub decision: Option<RecordedCandidateExpertDecisionV1>,
+    pub policy: Option<RecordedSourcePolicyV1>,
+    pub observed_at_utc_seconds: Option<u64>,
+    pub evaluated_at_utc_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeAdmissibilityReportV1 {
+    pub request: KnowledgeAdmissibilityRequestV1,
+    pub candidate_revision: Option<u64>,
+    pub decision_revision: Option<u64>,
+    pub policy: Option<RecordedSourcePolicyV1>,
+    pub assessment: Option<ClaimAssessmentV1>,
+    pub observed_at_utc_seconds: Option<u64>,
+    pub evaluated_at_utc_seconds: u64,
+    pub findings: Vec<AdmissibilityFindingV1>,
+}
+
+impl KnowledgeAdmissibilityReportV1 {
+    /// This is basis eligibility only. The verified writer still checks
+    /// competing confirmed claims and exact current versions atomically.
+    pub fn basis_eligible(&self) -> bool {
+        self.findings.is_empty()
+    }
+}
+
+pub fn assess_admissibility(
+    request: &KnowledgeAdmissibilityRequestV1,
+    basis: AdmissibilityBasisV1,
+    tenant: &str,
+) -> Result<KnowledgeAdmissibilityReportV1, Failure> {
+    use AdmissibilityFindingV1 as Finding;
+    request.validate(tenant)?;
+    if basis.evaluated_at_utc_seconds == 0 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let mut findings = Vec::new();
+    let mut assessment = None;
+    if let Some(candidate) = &basis.candidate {
+        if candidate.validate(tenant).is_err()
+            || candidate.claim.scope != request.scope
+            || candidate.claim.claim_key != request.claim_key
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        if candidate.revision != request.candidate_revision {
+            findings.push(Finding::CandidateChanged);
+        }
+        if basis.current_schema_revision != Some(candidate.claim.schema_revision) {
+            findings.push(Finding::SchemaChanged);
+        }
+        if basis.current_dictionary_revision != Some(candidate.dictionary_revision) {
+            findings.push(Finding::DictionaryChanged);
+        }
+        match basis.assessment.ok_or(Failure::ReceiptInvalid)? {
+            Ok(value) => {
+                if value.status != ClaimAssessmentStatusV1::StructurallyValid {
+                    findings.push(Finding::CandidateNeedsReview);
+                }
+                assessment = Some(value);
+            }
+            Err(finding) => findings.push(Finding::CandidateBasisInvalid { finding }),
+        }
+        if let Some(record) = &basis.decision {
+            if record.decision.validate(tenant).is_err()
+                || record.decision.scope != request.scope
+                || record.decision.claim_key != request.claim_key
+                || record.decision.candidate_revision != candidate.revision
+                || record
+                    .validate_for(&record.decision, &record.dispatch_key)
+                    .is_err()
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            if record.decision.decision_revision != request.decision_revision {
+                findings.push(Finding::DecisionChanged);
+            }
+            if record.decision.conclusion != ExpertConclusionV1::Confirm {
+                findings.push(Finding::ExpertDidNotConfirm);
+            }
+        } else {
+            findings.push(Finding::DecisionNotFound);
+        }
+        if let Some(policy) = &basis.policy {
+            policy.validate(tenant)?;
+            let source_key = &candidate.claim.evidence.source.source_key;
+            let source = match source_key.strip_prefix("authored:") {
+                Some(key) => PolicySourceV1::Authored { key: key.into() },
+                None => PolicySourceV1::Captured {
+                    key: source_key.clone(),
+                },
+            };
+            if policy.policy.scope != request.scope || policy.policy.source != source {
+                return Err(Failure::ReceiptInvalid);
+            }
+            if policy.policy.status != SourcePolicyStatusV1::Enabled {
+                findings.push(Finding::SourceWithdrawn);
+            }
+            if policy.policy.authority.trust_level == 0 {
+                findings.push(Finding::SourceTrustUnassessed);
+            }
+            match basis.observed_at_utc_seconds {
+                None | Some(0) => findings.push(Finding::ObservationTimeMissing),
+                Some(time) if time > basis.evaluated_at_utc_seconds => {
+                    findings.push(Finding::ObservationInFuture);
+                }
+                Some(time)
+                    if basis.evaluated_at_utc_seconds - time
+                        >= u64::from(policy.policy.freshness_ttl_days) * 86_400 =>
+                {
+                    findings.push(Finding::SourceStale);
+                }
+                _ => {}
+            }
+        } else {
+            findings.push(Finding::SourcePolicyNotFound);
+        }
+    } else {
+        if basis.decision.is_some() || basis.policy.is_some() || basis.assessment.is_some() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        findings.push(Finding::CandidateNotFound);
+    }
+    Ok(KnowledgeAdmissibilityReportV1 {
+        request: request.clone(),
+        candidate_revision: basis.candidate.as_ref().map(|candidate| candidate.revision),
+        decision_revision: basis
+            .decision
+            .as_ref()
+            .map(|record| record.decision.decision_revision),
+        policy: basis.policy,
+        assessment,
+        observed_at_utc_seconds: basis.observed_at_utc_seconds,
+        evaluated_at_utc_seconds: basis.evaluated_at_utc_seconds,
+        findings,
+    })
+}
+
+pub struct AssessKnowledgeAdmissibility;
+
+impl Operation for AssessKnowledgeAdmissibility {
+    type Input = KnowledgeAdmissibilityRequestV1;
+    type Output = KnowledgeAdmissibilityReportV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.admissibility.assess",
+            "postgres_store",
+            &[("input", "knowledge.admissibility_request")],
+            ("output", "knowledge.admissibility_report"),
+            Some("postgres.knowledge.admissibility.assess"),
+        )
     }
 }

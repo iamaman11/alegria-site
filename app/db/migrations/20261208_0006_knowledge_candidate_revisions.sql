@@ -52,6 +52,56 @@ CREATE TRIGGER knowledge_candidate_receipt_immutable BEFORE UPDATE OR DELETE
 CREATE TRIGGER knowledge_candidate_receipt_no_truncate BEFORE TRUNCATE
     ON pipeline.knowledge_candidate_receipts_v1 FOR EACH STATEMENT EXECUTE FUNCTION kb.guard_knowledge_candidate_immutable_v1();
 
+-- Shared internal resolver. It runs with the invoking SECURITY DEFINER
+-- owner's rights, never as a public or separately granted operation.
+CREATE FUNCTION pipeline.resolve_knowledge_candidate_basis_v1(
+    v_context TEXT,v_tenant TEXT,v_req JSONB)
+RETURNS JSONB LANGUAGE plpgsql STABLE STRICT SET search_path=pg_catalog AS $$
+DECLARE v_claim JSONB:=v_req->'claim';v_schema_key TEXT:=v_claim->>'schema_key';
+    v_schema_revision BIGINT:=(v_claim->>'schema_revision')::bigint;
+    v_dict_revision BIGINT:=(v_req->>'dictionary_revision')::bigint;
+    v_source TEXT:=v_claim#>>'{evidence,source,source_key}';
+    v_snapshot TEXT:=v_claim#>>'{evidence,source,snapshot_ref}';
+    v_section TEXT:=v_claim#>>'{evidence,source,section_id}';
+    v_schema JSONB;v_dictionary JSONB;v_authored JSONB;v_captured JSONB;v_captured_hash TEXT;
+    v_observed BIGINT;
+BEGIN
+    SELECT schema_doc INTO v_schema FROM kb.knowledge_schema_revisions_v1
+        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_schema_revision;
+    SELECT dictionary INTO v_dictionary FROM kb.knowledge_entity_dictionary_revisions_v1
+        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_dict_revision;
+    IF v_source LIKE 'authored:%' THEN
+        SELECT material INTO v_authored FROM kb.authored_source_snapshots_v1
+            WHERE context_key=v_context AND source_key=substring(v_source FROM 10) AND snapshot_key=v_snapshot;
+    ELSIF v_section COLLATE "C" ~ '^[1-9][0-9]{0,18}$' THEN
+        IF v_section::numeric<=9223372036854775807 THEN
+            -- Existing exact capture registration plus immutable raw section.
+            -- Redirected identity needs a separate generic read path first.
+            SELECT jsonb_build_object('scope',v_claim->'scope','source',
+                jsonb_build_object('source_key',p.url,'snapshot_ref',format('pg-page:%s:%s',p.id,p.content_hash),
+                    'section_id',s.id::text),'text',s.content_md),s.content_hash,
+                floor(extract(epoch FROM p.snapshot_at))::bigint
+                INTO v_captured,v_captured_hash,v_observed
+                FROM raw.sections s JOIN raw.pages p ON p.id=s.page_id
+                JOIN pipeline.raw_source_registration_receipts_v1 r ON r.page_id=p.id
+                JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+                WHERE s.id=v_section::bigint AND s.tenant_id=v_tenant AND p.tenant_id=v_tenant
+                  AND r.tenant_id=v_tenant AND b.tenant_id=v_tenant AND b.context_key=v_context
+                  AND s.id=ANY(r.section_ids) AND p.url=v_source AND p.final_url=p.url AND r.final_url=p.url
+                  AND v_snapshot=format('pg-page:%s:%s',p.id,p.content_hash)
+                  AND s.content_md IS NOT NULL AND s.content_hash IS NOT NULL;
+        END IF;
+    END IF;
+    IF v_authored IS NOT NULL THEN
+        v_observed:=(v_authored->>'observed_at_utc_seconds')::bigint;
+    END IF;
+    RETURN jsonb_build_object('schema',v_schema,'dictionary',v_dictionary,
+        'authored',v_authored,'captured',v_captured,'captured_hash',v_captured_hash,
+        'observed_at_utc_seconds',v_observed,'committed',false);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.resolve_knowledge_candidate_basis_v1(TEXT,TEXT,JSONB) FROM PUBLIC;
+
 -- A private function-only owner resolves exact references under transaction
 -- locks. Rust assesses the actual bytes and dictionary before the write call.
 CREATE FUNCTION pipeline.write_knowledge_candidate_v1(
@@ -61,7 +111,7 @@ SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_claim JSONB;v_context TEXT;v_claim_key TEXT;v_schema_key TEXT;
     v_expected BIGINT;v_revision BIGINT;v_schema_revision BIGINT;v_dict_revision BIGINT;v_current BIGINT;
     v_source TEXT;v_snapshot TEXT;v_section TEXT;v_sha TEXT;v_source_identity JSONB;
-    v_schema JSONB;v_dictionary JSONB;v_authored JSONB;v_captured JSONB;v_captured_hash TEXT;
+    v_basis JSONB;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_old pipeline.knowledge_candidate_receipts_v1%ROWTYPE;
 BEGIN
@@ -118,34 +168,11 @@ BEGIN
             WHERE context_key=v_context AND claim_key=v_claim_key;
         IF v_current<>v_expected THEN RAISE EXCEPTION 'Candidate revision conflict' USING ERRCODE='AV005'; END IF;
     END IF;
-    SELECT schema_doc INTO v_schema FROM kb.knowledge_schema_revisions_v1
-        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_schema_revision;
-    SELECT dictionary INTO v_dictionary FROM kb.knowledge_entity_dictionary_revisions_v1
-        WHERE context_key=v_context AND schema_key=v_schema_key AND revision=v_dict_revision;
-    IF v_source LIKE 'authored:%' THEN
-        SELECT material INTO v_authored FROM kb.authored_source_snapshots_v1
-            WHERE context_key=v_context AND source_key=substring(v_source FROM 10) AND snapshot_key=v_snapshot;
-    ELSIF v_section COLLATE "C" ~ '^[1-9][0-9]{0,18}$' THEN
-        IF v_section::numeric<=9223372036854775807 THEN
-            -- Existing exact capture registration plus immutable raw section.
-            -- Redirected identity needs a separate generic read path first.
-            SELECT jsonb_build_object('scope',v_claim->'scope','source',
-                jsonb_build_object('source_key',p.url,'snapshot_ref',format('pg-page:%s:%s',p.id,p.content_hash),
-                    'section_id',s.id::text),'text',s.content_md),s.content_hash
-                INTO v_captured,v_captured_hash
-                FROM raw.sections s JOIN raw.pages p ON p.id=s.page_id
-                JOIN pipeline.raw_source_registration_receipts_v1 r ON r.page_id=p.id
-                JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
-                WHERE s.id=v_section::bigint AND s.tenant_id=v_tenant AND p.tenant_id=v_tenant
-                  AND r.tenant_id=v_tenant AND b.tenant_id=v_tenant AND b.context_key=v_context
-                  AND s.id=ANY(r.section_ids) AND p.url=v_source AND p.final_url=p.url AND r.final_url=p.url
-                  AND v_snapshot=format('pg-page:%s:%s',p.id,p.content_hash)
-                  AND s.content_md IS NOT NULL AND s.content_hash IS NOT NULL;
-        END IF;
-    END IF;
+    v_basis:=pipeline.resolve_knowledge_candidate_basis_v1(v_context,v_tenant,v_req);
     IF p_write AND v_old.run_id IS NULL THEN
-        IF v_schema IS NULL OR v_dictionary IS NULL OR (v_authored IS NULL AND v_captured IS NULL)
-           OR v_dictionary->'schema_revision' IS DISTINCT FROM to_jsonb(v_schema_revision)
+        IF v_basis->'schema'='null'::jsonb OR v_basis->'dictionary'='null'::jsonb
+           OR (v_basis->'authored'='null'::jsonb AND v_basis->'captured'='null'::jsonb)
+           OR v_basis#>'{dictionary,schema_revision}' IS DISTINCT FROM to_jsonb(v_schema_revision)
         THEN RAISE EXCEPTION 'Candidate reference missing' USING ERRCODE='AV003'; END IF;
         INSERT INTO kb.knowledge_candidate_revisions_v1
             (context_key,claim_key,revision,schema_key,schema_revision,dictionary_revision,candidate_doc)
@@ -154,9 +181,7 @@ BEGIN
             VALUES(p_run,p_instance,p_dispatch,v_sha,v_context,v_claim_key,v_revision);
         v_old.run_id:=p_run;
     END IF;
-    RETURN jsonb_build_object('schema',v_schema,'dictionary',v_dictionary,
-        'authored',v_authored,'captured',v_captured,'captured_hash',v_captured_hash,
-        'committed',v_old.run_id IS NOT NULL);
+    RETURN v_basis || jsonb_build_object('committed',v_old.run_id IS NOT NULL);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.write_knowledge_candidate_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BOOLEAN) FROM PUBLIC;
