@@ -210,8 +210,11 @@ a Produced edge or the exact External reference from a prior run can be used.
 Source indexing additionally requires independently prepared-source lineage.
 The explicit `knowledge.embeddings.read` operation materializes a bounded
 coordinate set for pure mathematics; it never invokes Voyage.
-PostgreSQL stores only SHA-256 request/result digests, original dispatch identity,
-state and usage; never embedding coordinates or duplicate request text. The
+PostgreSQL stores SHA-256 request/result digests, original dispatch identity,
+state, usage and the typed reference manifest of each confirmed original receipt;
+never embedding coordinates or duplicate request text. Scoped reuse discovery
+returns at most one original locator per requested computational input unit.
+The owner must verify the exact Qdrant result before any reuse. The
 existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
 Qdrant Dot collection, reads them back before confirming SQL, and resolves reuse
 from the original dispatch without a new provider call. Source indexing only
@@ -224,7 +227,8 @@ on the following function-only capabilities in addition to the still
 present legacy candidate-search functions:
 
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)`
-- `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint)`
+- `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)`
+- `pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)`
 - `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea)`
 - `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea)`
 - `pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea)`

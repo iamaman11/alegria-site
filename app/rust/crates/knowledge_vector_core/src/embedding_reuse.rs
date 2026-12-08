@@ -2,8 +2,8 @@
 //! Only the owner may supply independently confirmed references. A plan
 //! identifies candidates, not authority to trust bytes or send to Voyage.
 use truth_domain::vector_embedding_contract::{
-    EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingReferenceV1,
-    EmbeddingRequestV1, EmbeddingSetV1,
+    EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1,
+    EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
 };
 
 /// Address into an existing immutable result. The owner must resolve and
@@ -228,13 +228,7 @@ mod tests {
                 })
                 .collect(),
         };
-        EmbeddingReferenceV1::from_result(
-            b"fixture request",
-            &result,
-            origin,
-            "tenant",
-        )
-        .unwrap()
+        EmbeddingReferenceV1::from_result(b"fixture request", &result, origin, "tenant").unwrap()
     }
 
     #[test]
@@ -342,7 +336,12 @@ mod tests {
         assert_eq!(result.items[1].vector, resolved[0].1.items[0].vector);
         assert_eq!(result.items[1].identity.key, "new-key");
         assert_eq!(
-            result.items[1].identity.source.as_ref().unwrap().snapshot_ref,
+            result.items[1]
+                .identity
+                .source
+                .as_ref()
+                .unwrap()
+                .snapshot_ref,
             "rev-2"
         );
         assert!(assemble_reuse(&new, &resolved, None, "tenant").is_err());

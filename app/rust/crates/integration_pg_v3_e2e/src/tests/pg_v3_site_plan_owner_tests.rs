@@ -544,7 +544,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean),
-             pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint),
+             pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea),
+             pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb),
              pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea),
              pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea),
              pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea) TO {vector_owner};"
@@ -1122,7 +1123,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .execute(&pg.pool).await.unwrap();
         for signature in [
             "pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)",
-            "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint)",
+            "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)",
+            "pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)",
         ] {
             for (pool,expected) in [(&vector_owner_pg,true),(&schema_reader_pg,false),
                 (&policy_start_pg,false)] {
@@ -1181,6 +1183,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
                 .bind(&parent).bind(bad).bind("voyage-4").bind(true)
                 .execute(&vector_owner_pg).await.is_err());
+            let request:EmbeddingRequestV1=serde_json::from_slice(input).unwrap();
+            let identities=serde_json::to_value(request.identities(tenant).unwrap()).unwrap();
+            let lookup=|bytes:&Vec<u8>| sqlx::query_scalar::<_,serde_json::Value>(
+                "SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
+                .bind(run).bind(&parent_run).bind(&parent).bind(instance)
+                .bind(bytes.clone()).bind(sqlx::types::Json(identities.clone()));
+            assert!(lookup(bad).fetch_all(&vector_owner_pg).await.is_err());
+            let found=lookup(input).fetch_all(&vector_owner_pg).await.unwrap();
+            assert_eq!(found.len(),usize::from(case=="reuse"),"{case}");
+            if case=="reuse" {
+                assert_eq!(found[0]["origin"].as_str(),origin.as_deref());
+                assert_eq!(found[0]["result_sha256"].as_str(),Some(result_hash.as_str()));
+            }
             let begin=|| sqlx::query_as::<_,(String,Option<Uuid>,Option<String>,Option<String>,
                 Option<i64>,Option<i64>,i64,i64,i64,Option<String>)>(
                 "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
@@ -1194,10 +1209,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(row.6,100);
                     let nonce=row.1.unwrap();
                     assert_eq!(begin().fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                    let manifest=EmbeddingReferenceV1::from_result(
+                        input,&result,&dispatch,tenant).unwrap();
+                    let manifest_bytes=serde_json::to_vec(&manifest).unwrap();
                     let confirm=|cost:i64| sqlx::query_scalar::<_,String>(
-                        "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7)")
+                        "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
                         .bind(run).bind(instance).bind(nonce).bind(&dispatch)
-                        .bind(&result_hash).bind(10_i64).bind(cost);
+                        .bind(&result_hash).bind(10_i64).bind(cost).bind(&manifest_bytes);
                     assert!(confirm(11).fetch_one(&vector_owner_pg).await.is_err());
                     let hash=confirm(10).fetch_one(&vector_owner_pg).await.unwrap();
                     assert_eq!(confirm(10).fetch_one(&vector_owner_pg).await.unwrap(),hash);
@@ -1245,12 +1263,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut wrong_origin=reference.clone();wrong_origin.origin="c".repeat(64);
         let mut wrong_input=reference.clone();wrong_input.request_sha256="d".repeat(64);
         let mut wrong_scope=reference.clone();wrong_scope.scope.topic_key="other".into();
+        let mut wrong_items=reference.clone();wrong_items.items[0].text_hash="e".repeat(64);
         for (case,reference,contract,allowed) in [
             ("read",reference.clone(),&read,true),
             ("wrong_hash",wrong_hash,&read,false),
             ("wrong_origin",wrong_origin,&read,false),
             ("wrong_input",wrong_input,&read,false),
             ("wrong_scope",wrong_scope,&read,false),
+            ("wrong_items",wrong_items,&read,false),
             ("unprepared_source",reference.clone(),&index,false),
         ] {
             let payload=serde_json::to_vec(&reference).unwrap();
@@ -1283,9 +1303,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(counts,(3,1,1,110));
         let payload_columns:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.columns
             WHERE table_schema='pipeline' AND table_name='knowledge_vector_paid_dispatches_v2'
+              AND column_name<>'reference_manifest'
               AND (data_type IN ('bytea','json','jsonb','ARRAY') OR column_name IN ('input_bytes','result_bytes'))")
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(payload_columns,0);
+        let manifests:Vec<serde_json::Value>=sqlx::query_scalar("SELECT reference_manifest
+            FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE reference_manifest IS NOT NULL")
+            .fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(manifests,vec![serde_json::to_value(&reference).unwrap()]);
         eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse uncertain_blocks_resend no_provider");
     }
     let schema_v1=KnowledgeSchemaV1 {

@@ -228,7 +228,7 @@ impl VectorActivities {
                 let hash = &reference.result_sha256;
                 let mut tx = self.pool.begin().await.map_err(read_error)?;
                 let saved: String = sqlx::query_scalar(
-                    "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7)",
+                    "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)",
                 )
                 .bind(run)
                 .bind(instance)
@@ -237,6 +237,7 @@ impl VectorActivities {
                 .bind(hash)
                 .bind(i64::try_from(metered.total_tokens).map_err(|_| unknown())?)
                 .bind(i64::try_from(metered.cost_usd_micros).map_err(|_| unknown())?)
+                .bind(encode_embedding_reference(&reference, tenant).map_err(|_| unknown())?)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(read_error)?;
