@@ -10,7 +10,7 @@ use operation_protocol::{
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
-    knowledge_schema_store::{commit, read, KnowledgeSchemaRun},
+    knowledge_schema_store::{commit, commit_dictionary, read, read_dictionary, KnowledgeSchemaRun},
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,10 @@ use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
 };
+use truth_domain::knowledge_entities::{
+    CommitEntityDictionary, EntityDictionaryCommitRequestV1, EntityDictionaryReadRequestV1,
+    ReadEntityDictionary,
+};
 use truth_domain::knowledge_schema_store::{
     CommitKnowledgeSchema, KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, ReadKnowledgeSchema,
@@ -28,20 +32,22 @@ use uuid::Uuid;
 
 const COMMIT_ID: &str = "knowledge.schema.commit";
 const READ_ID: &str = "knowledge.schema.read";
+const ENTITY_COMMIT_ID: &str = "knowledge.entities.commit";
+const ENTITY_READ_ID: &str = "knowledge.entities.read";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
-    operation.revision == 1 && matches!(operation.id.as_str(), COMMIT_ID | READ_ID)
+    operation.revision == 1
+        && matches!(
+            operation.id.as_str(),
+            COMMIT_ID | READ_ID | ENTITY_COMMIT_ID | ENTITY_READ_ID
+        )
 }
 
 fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> {
-    if !supports(operation) {
-        return Err(Failure::InvalidInput);
-    }
-    Ok(if operation.id.as_str() == COMMIT_ID {
-        CommitKnowledgeSchema::contract()
-    } else {
-        ReadKnowledgeSchema::contract()
-    })
+    contracts()
+        .into_iter()
+        .find(|contract| &contract.reference == operation)
+        .ok_or(Failure::InvalidInput)
 }
 
 fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
@@ -70,10 +76,12 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
         },
         WireRole::SerializeFailure,
     )?;
-    Ok(if operation.id.as_str() == COMMIT_ID {
-        owner_schema::<CommitKnowledgeSchema>(failure)?
-    } else {
-        owner_schema::<ReadKnowledgeSchema>(failure)?
+    Ok(match operation.id.as_str() {
+        COMMIT_ID => owner_schema::<CommitKnowledgeSchema>(failure)?,
+        READ_ID => owner_schema::<ReadKnowledgeSchema>(failure)?,
+        ENTITY_COMMIT_ID => owner_schema::<CommitEntityDictionary>(failure)?,
+        ENTITY_READ_ID => owner_schema::<ReadEntityDictionary>(failure)?,
+        _ => unreachable!("checked supported knowledge operation"),
     })
 }
 
@@ -100,10 +108,12 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn contracts() -> [OperationContract; 2] {
+fn contracts() -> [OperationContract; 4] {
     [
         CommitKnowledgeSchema::contract(),
         ReadKnowledgeSchema::contract(),
+        CommitEntityDictionary::contract(),
+        ReadEntityDictionary::contract(),
     ]
 }
 
@@ -133,6 +143,8 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
 pub(crate) enum Request {
     Commit(KnowledgeSchemaCommitRequestV1),
     Read(KnowledgeSchemaReadRequestV1),
+    CommitEntities(EntityDictionaryCommitRequestV1),
+    ReadEntities(EntityDictionaryReadRequestV1),
 }
 
 fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
@@ -145,11 +157,21 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
             KnowledgeSchemaCommitRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::Commit(request))
-    } else {
+    } else if operation.id.as_str() == READ_ID {
         let request =
             KnowledgeSchemaReadRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::Read(request))
+    } else if operation.id.as_str() == ENTITY_COMMIT_ID {
+        let request = EntityDictionaryCommitRequestV1::deserialize(value)
+            .map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::CommitEntities(request))
+    } else {
+        let request = EntityDictionaryReadRequestV1::deserialize(value)
+            .map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::ReadEntities(request))
     }
 }
 
@@ -179,6 +201,8 @@ pub(crate) fn prepare_invocation(
 pub(crate) struct KnowledgeSchemaOwner {
     writer: Option<PgPool>,
     reader: Option<PgPool>,
+    entity_writer: Option<PgPool>,
+    entity_reader: Option<PgPool>,
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
@@ -202,7 +226,19 @@ impl KnowledgeSchemaOwner {
             "pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",
         )
         .await?;
-        if writer.is_none() && reader.is_none() {
+        let entity_writer = super::function_role::connect_exact_role(
+            effect_pool,
+            "PG_KNOWLEDGE_ENTITY_WRITER_DATABASE_URL_FILE",
+            "pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",
+        )
+        .await?;
+        let entity_reader = super::function_role::connect_exact_role(
+            effect_pool,
+            "PG_KNOWLEDGE_ENTITY_READER_DATABASE_URL_FILE",
+            "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",
+        )
+        .await?;
+        if writer.is_none() && reader.is_none() && entity_writer.is_none() && entity_reader.is_none() {
             return Ok(None);
         }
         if let (Some(writer), Some(reader)) = (&writer, &reader) {
@@ -235,6 +271,8 @@ impl KnowledgeSchemaOwner {
         Ok(Some(Self {
             writer,
             reader,
+            entity_writer,
+            entity_reader,
             client,
             namespace: namespace.into(),
             routes: bundle.routes,
@@ -288,6 +326,26 @@ impl KnowledgeSchemaOwner {
                     .as_ref()
                     .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = read(pool, &input, run).await.map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitEntities(input) => {
+                let pool = self
+                    .entity_writer
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let output = commit_dictionary(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadEntities(input) => {
+                let pool = self
+                    .entity_reader
+                    .as_ref()
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let output = read_dictionary(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
                 self.result(invocation, &output)
             }
         }

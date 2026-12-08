@@ -3,12 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::knowledge_model::{
     assess_schema, entity_valid, key_valid, CardinalityV1, EntityRefV1, KnowledgeSchemaV1,
     KnowledgeScopeV1, KnowledgeValueTypeV1,
+};
+
+use crate::knowledge_schema_store::{
+    KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaVersionV1,
 };
 
 const MAX_ENTITIES: usize = 256;
@@ -331,6 +336,129 @@ pub fn lookup_entities(
         _ => EntityLookupStatusV1::Ambiguous,
     };
     EntityLookupResultV1 { status, matches }
+}
+
+impl EntityDictionaryCommitRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.dictionary.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !key_valid(&self.dictionary.schema_key)
+            || !(1..=i64::MAX as u64).contains(&self.dictionary.schema_revision)
+            || !(1..=i64::MAX as u64).contains(&self.dictionary.revision)
+            || self.expected_revision.checked_add(1) != Some(self.dictionary.revision)
+            || self.dictionary.entities.len() > MAX_ENTITIES
+            || self.dictionary.relations.len() > MAX_RELATIONS
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityDictionaryCommitReceiptV1 {
+    pub scope: KnowledgeScopeV1,
+    pub schema_key: String,
+    pub schema_revision: u64,
+    pub revision: u64,
+    pub previous_revision: u64,
+    pub dispatch_key: String,
+}
+
+impl EntityDictionaryCommitReceiptV1 {
+    pub fn for_request(request: &EntityDictionaryCommitRequestV1, dispatch_key: &str) -> Self {
+        Self {
+            scope: request.dictionary.scope.clone(),
+            schema_key: request.dictionary.schema_key.clone(),
+            schema_revision: request.dictionary.schema_revision,
+            revision: request.dictionary.revision,
+            previous_revision: request.expected_revision,
+            dispatch_key: dispatch_key.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EntityDictionaryCommitResultV1 {
+    Committed { receipt: EntityDictionaryCommitReceiptV1 },
+    Rejected { findings: Vec<EntityDictionaryFindingV1> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityDictionaryReadRequestV1 {
+    pub scope: KnowledgeScopeV1,
+    pub schema_key: String,
+    pub version: KnowledgeSchemaVersionV1,
+    pub lookup: Option<EntityLookupV1>,
+}
+
+impl EntityDictionaryReadRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !key_valid(&self.schema_key)
+            || matches!(self.version, KnowledgeSchemaVersionV1::Exact { revision }
+                if !(1..=i64::MAX as u64).contains(&revision))
+            || self.lookup.as_ref().is_some_and(|lookup| match lookup {
+                EntityLookupV1::EntityKey { key } => !key_valid(key),
+                EntityLookupV1::Name { value } => normalized_name(value).is_none(),
+            })
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EntityDictionaryReadResultV1 {
+    NotFound,
+    Found {
+        dictionary: EntityDictionaryV1,
+        lookup: Option<EntityLookupResultV1>,
+    },
+}
+
+pub struct CommitEntityDictionary;
+
+impl Operation for CommitEntityDictionary {
+    type Input = EntityDictionaryCommitRequestV1;
+    type Output = EntityDictionaryCommitResultV1;
+    type Failure = crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.entities.commit",
+            "postgres_store",
+            &[("input", "knowledge.entities_commit_request")],
+            ("output", "knowledge.entities_commit_result"),
+            Some("postgres.knowledge.entities.commit"),
+        )
+    }
+}
+
+pub struct ReadEntityDictionary;
+
+impl Operation for ReadEntityDictionary {
+    type Input = EntityDictionaryReadRequestV1;
+    type Output = EntityDictionaryReadResultV1;
+    type Failure = crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.entities.read",
+            "postgres_store",
+            &[("input", "knowledge.entities_read_request")],
+            ("output", "knowledge.entities_read_result"),
+            Some("postgres.knowledge.entities.read"),
+        )
+    }
 }
 
 #[cfg(test)]

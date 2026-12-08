@@ -89,6 +89,7 @@ def check() -> None:
         "verified-truth-reader", "serp-snapshot", "site-plan", "verified-support",
         "scoped-observation", "monitoring-writer", "monitoring-reader",
         "cms-review", "knowledge-schema-writer", "knowledge-schema-reader",
+        "knowledge-entity-writer", "knowledge-entity-reader",
     )}
     assert pg["environment"]["PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE"] == (
         "/run/alegria/pg/knowledge-schema-writer.dsn"

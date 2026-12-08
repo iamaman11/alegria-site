@@ -527,7 +527,8 @@
       "id": "KGEN-03",
       "decision": "KEEP",
       "operations": [
-        "knowledge.schema.read@1"
+        "knowledge.schema.read@1",
+        "knowledge.entities.read@1"
       ]
     },
     {
@@ -549,6 +550,13 @@
       "decision": "KEEP",
       "operations": [
         "knowledge.conflicts.classify@1"
+      ]
+    },
+    {
+      "id": "KGEN-14",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.entities.commit@1"
       ]
     }
   ],
@@ -634,7 +642,9 @@
     "knowledge.schema.read@1": "app/rust/crates/truth_domain/src/knowledge_schema_store.rs",
     "knowledge.claims.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
     "knowledge.coverage.assess@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
-    "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs"
+    "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+    "knowledge.entities.commit@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
+    "knowledge.entities.read@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

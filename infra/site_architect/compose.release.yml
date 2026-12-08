@@ -126,6 +126,8 @@ services:
       PG_MONITORING_READER_DATABASE_URL_FILE: /run/alegria/pg/monitoring-reader.dsn
       PG_KNOWLEDGE_SCHEMA_WRITER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-schema-writer.dsn
       PG_KNOWLEDGE_SCHEMA_READER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-schema-reader.dsn
+      PG_KNOWLEDGE_ENTITY_WRITER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-entity-writer.dsn
+      PG_KNOWLEDGE_ENTITY_READER_DATABASE_URL_FILE: /run/alegria/pg/knowledge-entity-reader.dsn
       PG_CMS_REVIEW_DATABASE_URL_FILE: /run/alegria/pg/cms-review.dsn
 
   web:

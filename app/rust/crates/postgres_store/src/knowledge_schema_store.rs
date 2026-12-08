@@ -1,7 +1,14 @@
 //! Existing PostgreSQL owner adapter. The native Temporal admission must
 //! install the private SQL functions before any product action can use them.
 
+use serde::Deserialize;
 use sqlx::{types::Json, PgPool};
+use truth_domain::knowledge_entities::{
+    assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
+    EntityDictionaryCommitRequestV1, EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1,
+    EntityDictionaryReadResultV1, EntityDictionaryV1,
+};
+use truth_domain::knowledge_model::KnowledgeSchemaV1;
 use truth_domain::knowledge_schema_store::{
     KnowledgeSchemaCommitReceiptV1, KnowledgeSchemaCommitRequestV1,
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
@@ -59,6 +66,110 @@ pub async fn read(
             .map_err(db_error)?;
     stored.0.validate_for(request)?;
     Ok(stored.0)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DictionaryWriteState {
+    schema: KnowledgeSchemaV1,
+    previous: Option<EntityDictionaryV1>,
+    receipt: Option<EntityDictionaryCommitReceiptV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredDictionary {
+    schema: KnowledgeSchemaV1,
+    dictionary: EntityDictionaryV1,
+}
+
+/// Read the authoritative schema and previous revision under transaction
+/// locks, validate the proposed dictionary in the domain, then write the
+/// exact admitted bytes in the same transaction. A rejected proposal is
+/// a typed diagnostic result, not a persisted dictionary revision.
+pub async fn commit_dictionary(
+    pool: &PgPool,
+    request: &EntityDictionaryCommitRequestV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<EntityDictionaryCommitResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let query = |write: bool| {
+        sqlx::query_scalar::<_, Json<DictionaryWriteState>>(
+            "SELECT pipeline.write_knowledge_entity_dictionary_v1($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(write)
+    };
+    let state = query(false).fetch_one(&mut *tx).await.map_err(db_error)?.0;
+    let findings = assess_dictionary_commit(
+        request,
+        &state.schema,
+        state.previous.as_ref(),
+        run.tenant_id,
+    );
+    if !findings.is_empty() {
+        if state.receipt.is_some() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        tx.rollback().await.map_err(db_error)?;
+        return Ok(EntityDictionaryCommitResultV1::Rejected { findings });
+    }
+    let expected = EntityDictionaryCommitReceiptV1::for_request(request, dispatch_key);
+    let receipt = match state.receipt {
+        Some(receipt) => receipt,
+        None => {
+            let committed = query(true).fetch_one(&mut *tx).await.map_err(db_error)?.0;
+            if committed.schema != state.schema || committed.previous != state.previous {
+                return Err(Failure::ReceiptInvalid);
+            }
+            committed.receipt.ok_or(Failure::ReceiptInvalid)?
+        }
+    };
+    if receipt != expected {
+        return Err(Failure::ReceiptInvalid);
+    }
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(EntityDictionaryCommitResultV1::Committed { receipt })
+}
+
+pub async fn read_dictionary(
+    pool: &PgPool,
+    request: &EntityDictionaryReadRequestV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<EntityDictionaryReadResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let stored: Option<Json<StoredDictionary>> =
+        sqlx::query_scalar("SELECT pipeline.read_knowledge_entity_dictionary_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let Some(Json(stored)) = stored else {
+        return Ok(EntityDictionaryReadResultV1::NotFound);
+    };
+    let dictionary = stored.dictionary;
+    if dictionary.scope != request.scope
+        || dictionary.schema_key != request.schema_key
+        || matches!(request.version,
+            truth_domain::knowledge_schema_store::KnowledgeSchemaVersionV1::Exact { revision }
+                if revision != dictionary.revision)
+        || !assess_dictionary(&dictionary, &stored.schema, run.tenant_id).is_empty()
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let lookup = request.lookup.as_ref().map(|query| lookup_entities(&dictionary, query));
+    Ok(EntityDictionaryReadResultV1::Found { dictionary, lookup })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
