@@ -365,7 +365,7 @@ pub async fn verify_dense_embedding_points(
     if expected.is_empty() {
         return Ok(false);
     }
-    let ids = expected
+    let ids: Vec<qdrant_client::qdrant::PointId> = expected
         .iter()
         .map(|point| point.point_id.clone().into())
         .collect();
