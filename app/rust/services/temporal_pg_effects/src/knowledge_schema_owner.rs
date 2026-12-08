@@ -27,7 +27,9 @@ use truth_domain::authored_source::{
     AuthoredSourceImportV1, AuthoredSourceReadV1, AuthoredSourceReceiptV1, ImportAuthoredSource,
     ReadAuthoredSource,
 };
-use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate, KnowledgeCandidateCommitV1};
+use truth_domain::knowledge_candidate_store::{
+    CommitKnowledgeCandidate, KnowledgeCandidateCommitV1,
+};
 use truth_domain::knowledge_entities::{
     CommitEntityDictionary, EntityDictionaryCommitRequestV1, EntityDictionaryReadRequestV1,
     ReadEntityDictionary,

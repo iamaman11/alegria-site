@@ -68,7 +68,10 @@ impl KnowledgeCandidateCommitV1 {
             return Err(CandidateFindingV1::DictionaryMismatch);
         }
         let contains = |identity: &EntityRefV1| {
-            dictionary.entities.iter().any(|entry| &entry.identity == identity)
+            dictionary
+                .entities
+                .iter()
+                .any(|entry| &entry.identity == identity)
         };
         if !contains(&self.claim.subject) {
             return Err(CandidateFindingV1::SubjectNotFound);
@@ -109,8 +112,12 @@ pub struct KnowledgeCandidateReceiptV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum KnowledgeCandidateCommitResultV1 {
-    Committed { receipt: KnowledgeCandidateReceiptV1 },
-    Rejected { finding: CandidateFindingV1 },
+    Committed {
+        receipt: KnowledgeCandidateReceiptV1,
+    },
+    Rejected {
+        finding: CandidateFindingV1,
+    },
 }
 
 pub struct CommitKnowledgeCandidate;
