@@ -537,6 +537,47 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     let saved=persist_embedding_result(&client,&request,&set,&origin,"tenant").await.unwrap();
     assert_eq!(saved,set);
     assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
+    // Real Qdrant readback participates in the same reuse algorithm used for
+    // paid inputs. The logical result keeps NEW source lineage; no second
+    // vector is persisted and no Voyage transport is involved in this proof.
+    use knowledge_vector_core::embedding_reuse::{assemble_reuse,resolve_reuse};
+    let mut next_request=request.clone();
+    let EmbeddingCorpusV1::Text {items}=&mut next_request.corpus else {unreachable!()};
+    let mut next_source=source.clone();
+    next_source.snapshot_ref="rev-2".into();
+    items[0].key="current-fragment".into();
+    items[0].source=Some(next_source.clone());
+    items.push(EmbeddingTextV1 {
+        key:"new-fragment".into(),text:"Beech chair".into(),source:None,
+    });
+    let candidates=std::slice::from_ref(&reference);
+    let (plan,reused)=resolve_reuse(&client,&next_request,candidates,"tenant").await.unwrap();
+    assert_eq!(reused.len(),1);
+    assert_eq!(plan.slots[0].as_ref().unwrap().ordinal,0);
+    assert!(plan.slots[1].is_none());
+    let missing=plan.missing_request.unwrap();
+    let mut fresh_vector=vec![0.0;256];fresh_vector[1]=1.0;
+    let fresh=EmbeddingSetV1 {
+        scope:missing.scope.clone(),profile:missing.profile,
+        items:vec![EmbeddedItemV1 {
+            identity:missing.identities("tenant").unwrap().remove(0),vector:fresh_vector,
+        }],
+    };
+    let mixed=assemble_reuse(&next_request,&reused,Some(&fresh),"tenant").unwrap();
+    assert_eq!(mixed.items[0].identity.source.as_ref(),Some(&next_source));
+    assert_eq!(mixed.items[0].identity.key,"current-fragment");
+    assert_eq!(mixed.items[0].vector,set.items[0].vector);
+    assert_eq!(mixed.items[1].vector,fresh.items[0].vector);
+    assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
+    let mut only_saved=next_request.clone();
+    let EmbeddingCorpusV1::Text {items}=&mut only_saved.corpus else {unreachable!()};
+    items.pop();
+    let (plan,all_reused)=resolve_reuse(&client,&only_saved,candidates,"tenant").await.unwrap();
+    assert!(plan.missing_request.is_none());
+    assert_eq!(assemble_reuse(&only_saved,&all_reused,None,"tenant").unwrap().items[0].vector,
+        set.items[0].vector);
+    let mut damaged=reference.clone();damaged.result_sha256="e".repeat(64);
+    assert!(resolve_reuse(&client,&next_request,&[damaged],"tenant").await.is_err());
     let mut query_request=request.clone();
     query_request.profile.mode=EmbeddingModeV1::Query;
     query_request.corpus=EmbeddingCorpusV1::Text {items:vec![EmbeddingTextV1 {
@@ -573,5 +614,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     vector_qdrant::delete_point_ids(&client,&collection,receipt.point_ids).await.unwrap();
     assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());
     assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
+    assert!(resolve_reuse(&client,&next_request,candidates,"tenant").await.is_err());
+    eprintln!("CI_EMBEDDING_REUSE_QDRANT=PASS partial_readback new_lineage zero_missing tamper_denied missing_denied");
     eprintln!("CI_EMBEDDING_REFERENCE_QDRANT=PASS exact_storage reference_read index_in_place query source_lineage tamper_denied missing_denied");
 }

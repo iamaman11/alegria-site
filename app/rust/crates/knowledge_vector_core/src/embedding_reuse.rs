@@ -1,6 +1,7 @@
 //! Internal reuse planning for one admitted embedding request.
 //! Only the owner may supply independently confirmed references. A plan
 //! identifies candidates, not authority to trust bytes or send to Voyage.
+use anyhow::Result as AnyResult;
 use truth_domain::vector_embedding_contract::{
     EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1,
     EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
@@ -113,6 +114,32 @@ pub fn plan_reuse(
         slots,
         missing_request,
     })
+}
+
+/// Resolve only the confirmed result locators actually selected by the plan.
+/// The caller obtains these locators from its admitted SQL receipt lookup.
+/// Never turn a missing or corrupted selected result into a provider cache miss.
+pub async fn resolve_reuse(
+    client: &vector_qdrant::Qdrant,
+    request: &EmbeddingRequestV1,
+    confirmed: &[EmbeddingReferenceV1],
+    tenant: &str,
+) -> AnyResult<(ReusePlan, Vec<(EmbeddingReferenceV1, EmbeddingSetV1)>)> {
+    let plan = plan_reuse(request, confirmed, tenant)?;
+    let mut resolved = Vec::new();
+    for point in plan.slots.iter().flatten() {
+        if resolved
+            .iter()
+            .any(|(reference, _)| reference == &point.reference)
+        {
+            continue;
+        }
+        let result =
+            crate::embedding_storage::read_embedding_reference(client, &point.reference, tenant)
+                .await?;
+        resolved.push((point.reference.clone(), result));
+    }
+    Ok((plan, resolved))
 }
 
 /// Assemble the logical result from independently resolved immutable results
