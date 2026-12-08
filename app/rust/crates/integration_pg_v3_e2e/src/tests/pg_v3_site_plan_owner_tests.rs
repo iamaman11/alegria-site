@@ -488,6 +488,35 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
+    // Prove the two grouped logins retain exact, mutually exclusive
+    // function capabilities. Neither gets direct table access.
+    for (signature,write) in [
+        ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
+        ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
+    ] {
+        for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
+            let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
+                .bind(signature).fetch_one(pool).await.unwrap();
+            assert_eq!(actual,expected,"capability separation: {signature}");
+        }
+    }
+    for pool in [&schema_writer_pg,&schema_reader_pg] {
+        for table in ["kb.knowledge_entity_dictionary_revisions_v1","kb.authored_source_snapshots_v1",
+            "kb.source_policy_revisions_v1","kb.knowledge_candidate_revisions_v1"] {
+            let access:bool=sqlx::query_scalar(
+                "SELECT has_table_privilege(current_user,$1,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')")
+                .bind(table).fetch_one(pool).await.unwrap();
+            assert!(!access,"direct table access: {table}");
+        }
+    }
+    eprintln!("CI_KNOWLEDGE_GROUPED_CAPABILITIES=PASS two_logins exact_functions no_direct_tables");
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)

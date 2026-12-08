@@ -70,7 +70,7 @@ pub(crate) async fn connect_role_group(
                AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) AS f(signature)
                                WHERE p.oid=to_regprocedure(f.signature)))",
     )
-    .bind(functions)
+    .bind(functions.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>())
     .fetch_one(&pool)
     .await?;
     ensure!(

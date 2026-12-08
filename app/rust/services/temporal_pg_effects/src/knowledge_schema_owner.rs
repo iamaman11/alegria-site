@@ -23,7 +23,9 @@ use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
 };
-use truth_domain::authored_source::{AuthoredSourceReceiptV1, ImportAuthoredSource, ReadAuthoredSource};
+use truth_domain::authored_source::{
+    AuthoredSourceReceiptV1, ImportAuthoredSource, ReadAuthoredSource,
+};
 use truth_domain::knowledge_candidate_store::CommitKnowledgeCandidate;
 use truth_domain::knowledge_entities::{CommitEntityDictionary, ReadEntityDictionary};
 use truth_domain::knowledge_schema_store::{
@@ -314,7 +316,8 @@ impl KnowledgeSchemaOwner {
             input_bytes: bytes,
             tenant_id: &checked.scope.tenant_id,
         };
-        let entry = registration(&checked.operation).ok_or_else(|| terminal(Failure::InvalidInput))?;
+        let entry =
+            registration(&checked.operation).ok_or_else(|| terminal(Failure::InvalidInput))?;
         let pool = match entry.access {
             Access::Reader => &self.reader,
             Access::Writer => &self.writer,
@@ -440,6 +443,14 @@ mod tests {
 
     #[test]
     fn exact_contract_schemas_and_scoped_decode() {
+        let writers = functions(Access::Writer);
+        let readers = functions(Access::Reader);
+        let unique: std::collections::BTreeSet<_> = writers.iter().chain(&readers).collect();
+        assert_eq!(unique.len(), REGISTRATIONS.len());
+        assert_eq!(writers.len() + readers.len(), REGISTRATIONS.len());
+        let refs: std::collections::BTreeSet<_> =
+            contracts().map(|contract| contract.reference).collect();
+        assert_eq!(refs.len(), REGISTRATIONS.len());
         let catalog = catalog_document(&"a".repeat(40)).unwrap();
         for contract in contracts() {
             schema(&contract.reference)
