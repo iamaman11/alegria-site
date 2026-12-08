@@ -153,8 +153,10 @@ BEGIN
             SELECT r.question_key,r.revision,pipeline.research_question_record_v1(r,v_tenant) AS doc
             FROM kb.research_question_revisions_v1 r
             WHERE r.context_key=v_context AND (v_key IS NULL OR r.question_key=v_key)
-              AND (v_after_key IS NULL OR (r.question_key COLLATE "C",r.revision)>
-                  (v_after_key COLLATE "C",v_after_revision))
+              AND (v_after_key IS NULL OR
+                  (v_view='current_open' AND r.question_key COLLATE "C">v_after_key COLLATE "C")
+                  OR (v_view='history' AND (r.question_key COLLATE "C",r.revision)>
+                      (v_after_key COLLATE "C",v_after_revision)))
               AND (v_view='history' OR (r.commit_doc->>'state'='open'
                   AND NOT EXISTS(SELECT 1 FROM kb.research_question_revisions_v1 newer
                       WHERE newer.context_key=r.context_key AND newer.question_key=r.question_key

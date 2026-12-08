@@ -258,3 +258,79 @@ impl Operation for QueryResearchQuestions {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(key: &str, revision: u64) -> RecordedResearchQuestionV1 {
+        RecordedResearchQuestionV1 {
+            commit: ResearchQuestionCommitV1 {
+                scope: KnowledgeScopeV1 {
+                    tenant_id: "tenant".into(),
+                    site_key: "catalog".into(),
+                    topic_key: "furniture".into(),
+                },
+                question_key: key.into(),
+                expected_revision: revision - 1,
+                revision,
+                question: "Which certificate establishes the material origin?".into(),
+                state: ResearchQuestionStateV1::Open,
+                reason: "Find the dated document".into(),
+            },
+            recorded_by: "installed-principal".into(),
+            recorded_at_utc_seconds: 123,
+            dispatch_key: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn question_history_and_current_open_are_distinct() {
+        let first = record("material-origin", 1);
+        let mut second = record("material-origin", 2);
+        second.commit.state = ResearchQuestionStateV1::Resolved;
+        let mut query = ResearchQuestionQueryV1 {
+            scope: first.commit.scope.clone(),
+            question_key: None,
+            view: ResearchQuestionViewV1::History,
+            after: None,
+            limit: 1,
+        };
+        let page = query
+            .page(vec![first.clone(), second.clone()], "tenant")
+            .unwrap();
+        assert_eq!(page.records, vec![first.clone()]);
+        assert_eq!(
+            page.next_after,
+            Some(ResearchQuestionCursorV1::from_record(&first))
+        );
+        query.after = page.next_after;
+        assert_eq!(
+            query.page(vec![first.clone()], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        assert_eq!(
+            query.page(vec![second.clone()], "tenant").unwrap().records,
+            vec![second.clone()]
+        );
+        query.after = None;
+        query.view = ResearchQuestionViewV1::CurrentOpen;
+        assert_eq!(
+            query.page(vec![second], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        let mut foreign = first.clone();
+        foreign.commit.scope.topic_key = "another-topic".into();
+        assert_eq!(
+            query.page(vec![foreign], "tenant"),
+            Err(Failure::ReceiptInvalid)
+        );
+        let mut copy = first.commit.clone();
+        copy.question_key = "copy".into();
+        assert!(
+            ResearchQuestionCommitResultV1::Duplicate { existing: first }
+                .validate_for(&copy, &"b".repeat(64), "tenant")
+                .is_ok()
+        );
+    }
+}
