@@ -234,8 +234,40 @@ impl VerifiedKnowledgeSearchV1 {
         &self,
         mut hits: Vec<VerifiedKnowledgeSearchHitV1>,
     ) -> Result<VerifiedKnowledgeSearchPageV1, Failure> {
+        self.validate(&self.scope.tenant_id)?;
         let limit = usize::from(self.limit);
         if hits.len() > limit + 1
+            || hits.iter().any(|hit| {
+                !key_valid(&hit.claim_key)
+                    || hit.verified_revision == 0
+                    || self
+                        .after_claim_key
+                        .as_ref()
+                        .is_some_and(|key| key >= &hit.claim_key)
+                    || self
+                        .schema_key
+                        .as_ref()
+                        .is_some_and(|key| key != &hit.schema_key)
+                    || self
+                        .subject
+                        .as_ref()
+                        .is_some_and(|subject| subject != &hit.subject)
+                    || self
+                        .predicate_key
+                        .as_ref()
+                        .is_some_and(|key| key != &hit.predicate_key)
+                    || !matches!(
+                        (self.selection, hit.use_state),
+                        (
+                            VerifiedKnowledgeSearchSelectionV1::Current,
+                            VerifiedKnowledgeUseV1::CurrentEligible
+                                | VerifiedKnowledgeUseV1::CurrentHeld
+                        ) | (
+                            VerifiedKnowledgeSearchSelectionV1::AsOf { .. },
+                            VerifiedKnowledgeUseV1::Historical
+                        )
+                    )
+            })
             || hits
                 .windows(2)
                 .any(|pair| pair[0].claim_key >= pair[1].claim_key)
@@ -293,5 +325,66 @@ impl Operation for SearchVerifiedKnowledge {
             ("output", "knowledge.verified_search_page"),
             Some("postgres.knowledge.verified.search"),
         )
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn hit(key: &str) -> VerifiedKnowledgeSearchHitV1 {
+        VerifiedKnowledgeSearchHitV1 {
+            claim_key: key.into(),
+            verified_revision: 1,
+            schema_key: "furniture".into(),
+            subject: EntityRefV1 {
+                entity_key: "table-a".into(),
+                entity_type: "table".into(),
+            },
+            predicate_key: "material".into(),
+            value: KnowledgeValueV1::Text {
+                value: "oak".into(),
+            },
+            applicability: FactApplicabilityV1::Global,
+            validity: ClaimValidityV1::Timeless,
+            use_state: VerifiedKnowledgeUseV1::CurrentEligible,
+        }
+    }
+
+    #[test]
+    fn search_page_has_exact_cursor_and_rejects_foreign_or_revoked_hits() {
+        let first = hit("a");
+        let second = hit("b");
+        let mut query = VerifiedKnowledgeSearchV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            schema_key: Some(first.schema_key.clone()),
+            subject: Some(first.subject.clone()),
+            predicate_key: Some(first.predicate_key.clone()),
+            selection: VerifiedKnowledgeSearchSelectionV1::Current,
+            after_claim_key: None,
+            limit: 1,
+        };
+        let page = query.page(vec![first.clone(), second.clone()]).unwrap();
+        assert_eq!(page.hits, vec![first.clone()]);
+        assert_eq!(page.next_after_claim_key.as_deref(), Some("a"));
+        assert_eq!(
+            query.page(vec![second.clone(), first.clone()]),
+            Err(Failure::ReceiptInvalid)
+        );
+        let mut revoked = second.clone();
+        revoked.use_state = VerifiedKnowledgeUseV1::Revoked;
+        assert_eq!(query.page(vec![revoked]), Err(Failure::ReceiptInvalid));
+        let mut foreign = second.clone();
+        foreign.subject.entity_key = "table-b".into();
+        assert_eq!(query.page(vec![foreign]), Err(Failure::ReceiptInvalid));
+        query.after_claim_key = page.next_after_claim_key;
+        assert_eq!(query.page(vec![first]), Err(Failure::ReceiptInvalid));
+        let page = query.page(vec![second.clone()]).unwrap();
+        assert_eq!(page.hits, vec![second]);
+        assert_eq!(page.next_after_claim_key, None);
     }
 }
