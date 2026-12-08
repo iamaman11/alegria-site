@@ -363,14 +363,14 @@ pub(crate) fn compile_inline_pure_recipe_inner(
     };
     // SingleV1 has already checked its one-node shape above; all layouts
     // use exactly the same native plan/route/payload preflight.
-    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected).map_err(
-        |error| match error {
+    preflight_unadmitted_site_architect_v2_start(&run, installed, &expected).map_err(|error| {
+        match error {
             crate::SiteArchitectStartPreflightError::InvalidRun(crate::GenericDagError::Run(
                 crate::JsonBudgetError::ResourceBudgetExceeded { .. },
             )) => InlinePureRecipeError::InvalidLiteral,
             _ => InlinePureRecipeError::ContractMismatch,
-        },
-    )?;
+        }
+    })?;
     Ok((run, expected))
 }
 
@@ -645,10 +645,9 @@ mod tests {
         )
         .into_bytes();
         assert!(payload.len() < INLINE_RECIPE_MAX_LITERAL_BYTES);
-        recipe.steps[0].inputs.insert(
-            "input".into(),
-            InlinePureSource::Literal { payload },
-        );
+        recipe.steps[0]
+            .inputs
+            .insert("input".into(), InlinePureSource::Literal { payload });
         assert_eq!(
             compile_inline_pure_recipe(&installed, "tenant", run_id, &recipe).unwrap_err(),
             InlinePureRecipeError::InvalidLiteral

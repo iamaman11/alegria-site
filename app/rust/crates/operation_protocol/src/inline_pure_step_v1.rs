@@ -287,7 +287,10 @@ mod tests {
         let (compiled, _) =
             compile_inline_pure_step_v1(&installed, "pilot", run, &operation, valid.as_bytes())
                 .unwrap();
-        assert_eq!(compiled.admitted[&"source".into()].payload, valid.as_bytes());
+        assert_eq!(
+            compiled.admitted[&"source".into()].payload,
+            valid.as_bytes()
+        );
         let (effectful, _) = catalog(true);
         assert_eq!(
             compile_inline_pure_step_v1(&effectful, "pilot", run, &operation, b"{}").unwrap_err(),
