@@ -775,7 +775,7 @@ impl FactAuthorityClassV1 {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FactSourcePolicyV1 {
     pub authority_class: FactAuthorityClassV1,
