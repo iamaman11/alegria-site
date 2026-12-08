@@ -3,10 +3,7 @@
 
 use serde::Deserialize;
 use sqlx::{types::Json, PgPool};
-use truth_domain::authored_source::{
-    AuthoredSourceImportV1, AuthoredSourceReadResultV1, AuthoredSourceReadV1,
-    AuthoredSourceReceiptV1,
-};
+use truth_domain::authored_source::{AuthoredSourceImportV1, AuthoredSourceReceiptV1};
 use truth_domain::knowledge_candidate_store::{
     assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1,
     CandidateExpertDecisionV1, ExpertDecisionPageV1, ExpertDecisionQueryV1,
@@ -32,6 +29,10 @@ use truth_domain::knowledge_schema_store::{
 use truth_domain::research_questions::{
     RecordedResearchQuestionV1, ResearchQuestionCommitResultV1, ResearchQuestionCommitV1,
     ResearchQuestionPageV1, ResearchQuestionQueryV1,
+};
+use truth_domain::source_catalog::{
+    SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1, SourceProvenanceV1,
+    SourceSnapshotRefV1, SourceSnapshotSummaryV1,
 };
 use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
@@ -239,14 +240,146 @@ pub async fn import_authored_source(
     Ok(receipt)
 }
 
-pub async fn read_authored_source(
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum CatalogRow {
+    Authored {
+        material: AuthoredSourceImportV1,
+        recorded_at_utc_seconds: u64,
+    },
+    Captured {
+        source_key: String,
+        snapshot_ref: String,
+        requested_url: String,
+        redirect_chain: Vec<String>,
+        content_type: String,
+        content_hash: String,
+        observed_at_utc_seconds: u64,
+        recorded_at_utc_seconds: u64,
+        section_ids: Vec<i64>,
+    },
+}
+
+impl CatalogRow {
+    fn summary(
+        &self,
+        scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
+        tenant: &str,
+    ) -> Result<SourceSnapshotSummaryV1, Failure> {
+        let summary = match self {
+            Self::Authored {
+                material,
+                recorded_at_utc_seconds,
+            } => {
+                if material.validate(tenant).is_err() || &material.scope != scope {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                let summary = material.summary();
+                SourceSnapshotSummaryV1 {
+                    reference: SourceSnapshotRefV1 {
+                        source_key: format!("authored:{}", summary.source_key),
+                        snapshot_ref: summary.snapshot_key,
+                    },
+                    provenance: SourceProvenanceV1::Authored {
+                        origin: summary.origin,
+                        origin_reference: summary.origin_reference,
+                        permission: summary.permission,
+                    },
+                    observed_at_utc_seconds: summary.observed_at_utc_seconds,
+                    recorded_at_utc_seconds: *recorded_at_utc_seconds,
+                    published_at_utc_seconds: None,
+                    content_hash: summary.content_hash,
+                    section_count: summary.section_count,
+                    first_section: material.section(0).map(|section| section.source),
+                }
+            }
+            Self::Captured {
+                source_key,
+                snapshot_ref,
+                requested_url,
+                redirect_chain,
+                content_type,
+                content_hash,
+                observed_at_utc_seconds,
+                recorded_at_utc_seconds,
+                section_ids,
+            } => {
+                let reference = SourceSnapshotRefV1 {
+                    source_key: source_key.clone(),
+                    snapshot_ref: snapshot_ref.clone(),
+                };
+                if !source_key.starts_with("https://")
+                    || redirect_chain.first() != Some(requested_url)
+                    || redirect_chain.last() != Some(source_key)
+                    || section_ids.iter().any(|id| *id <= 0)
+                    || section_ids.iter().collect::<std::collections::BTreeSet<_>>().len()
+                        != section_ids.len()
+                {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                SourceSnapshotSummaryV1 {
+                    first_section: section_ids.first().map(|id| reference.fragment(id.to_string())),
+                    reference,
+                    provenance: SourceProvenanceV1::Captured {
+                        requested_url: requested_url.clone(),
+                        final_url: source_key.clone(),
+                        redirect_chain: redirect_chain.clone(),
+                        content_type: content_type.clone(),
+                    },
+                    observed_at_utc_seconds: *observed_at_utc_seconds,
+                    recorded_at_utc_seconds: *recorded_at_utc_seconds,
+                    published_at_utc_seconds: None,
+                    content_hash: content_hash.clone(),
+                    section_count: section_ids.len(),
+                }
+            }
+        };
+        if !summary.reference.valid()
+            || summary.observed_at_utc_seconds == 0
+            || summary.recorded_at_utc_seconds == 0
+            || summary.content_hash.len() != 64
+            || !summary.content_hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(summary)
+    }
+
+    fn next_section(
+        &self,
+        identity: &truth_domain::operations::FactSourceV1,
+    ) -> Option<truth_domain::operations::FactSourceV1> {
+        match self {
+            Self::Authored { material, .. } => identity.section_id.parse::<usize>().ok()
+                .and_then(|order| order.checked_add(1))
+                .and_then(|order| material.section(order))
+                .map(|section| section.source),
+            Self::Captured { section_ids, .. } => section_ids.iter()
+                .position(|id| id.to_string() == identity.section_id)
+                .and_then(|position| section_ids.get(position + 1))
+                .map(|id| truth_domain::operations::FactSourceV1 {
+                    section_id: id.to_string(),
+                    ..identity.clone()
+                }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogReadState {
+    rows: Vec<CatalogRow>,
+    material: Option<FragmentMaterial>,
+}
+
+pub async fn read_source_catalog(
     pool: &PgPool,
-    request: &AuthoredSourceReadV1,
+    request: &SourceCatalogReadV1,
     run: KnowledgeSchemaRun<'_>,
-) -> Result<AuthoredSourceReadResultV1, Failure> {
+) -> Result<SourceCatalogReadResultV1, Failure> {
     request.validate(run.tenant_id)?;
-    let stored: Json<Vec<AuthoredSourceImportV1>> =
-        sqlx::query_scalar("SELECT pipeline.read_authored_source_v1($1,$2,$3,$4,$5)")
+    let Json(state): Json<CatalogReadState> =
+        sqlx::query_scalar("SELECT pipeline.read_source_catalog_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
@@ -255,7 +388,51 @@ pub async fn read_authored_source(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    request.read_result(stored.0, run.tenant_id)
+    match &request.selection {
+        SourceCatalogSelectionV1::ListSnapshots { .. } => {
+            if state.material.is_some() {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let summaries = state.rows.iter()
+                .map(|row| row.summary(&request.scope, run.tenant_id))
+                .collect::<Result<Vec<_>, _>>()?;
+            request.page(summaries)
+        }
+        SourceCatalogSelectionV1::ExactSection { reference } => {
+            if state.rows.is_empty() && state.material.is_none() {
+                return Ok(SourceCatalogReadResultV1::SnapshotNotFound);
+            }
+            if state.rows.len() != 1 {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let row = &state.rows[0];
+            let source = row.summary(&request.scope, run.tenant_id)?;
+            if source.reference.source_key != reference.source_key
+                || source.reference.snapshot_ref != reference.snapshot_ref
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let material = state.material.ok_or(Failure::ReceiptInvalid)?;
+            let section = resolve_section(
+                &request.scope,
+                reference,
+                material.authored.as_ref(),
+                material.captured.as_ref(),
+                material.captured_hash.as_deref(),
+                material.observed_at_utc_seconds,
+                run.tenant_id,
+            )?;
+            Ok(match section {
+                Some(section) => SourceCatalogReadResultV1::Found {
+                    source,
+                    section_content_hash: blake3::hash(section.text.as_bytes()).to_hex().to_string(),
+                    section,
+                    next_section: row.next_section(reference),
+                },
+                None => SourceCatalogReadResultV1::SectionNotFound { source },
+            })
+        }
+    }
 }
 
 pub async fn commit_source_policy(

@@ -674,7 +674,7 @@
       "id": "KN-SRC-06",
       "decision": "KEEP",
       "operations": [
-        "evidence.authored_source.read@1"
+        "evidence.sources.read@1"
       ]
     },
     {
@@ -780,7 +780,7 @@
     "evidence.source_versions.compare@1": "app/rust/crates/acquisition/src/source_version_comparison.rs",
     "acquisition.text.section@1": "app/rust/crates/acquisition/src/operations.rs",
     "evidence.authored_source.import@1": "app/rust/crates/truth_domain/src/authored_source.rs",
-    "evidence.authored_source.read@1": "app/rust/crates/truth_domain/src/authored_source.rs",
+    "evidence.sources.read@1": "app/rust/crates/truth_domain/src/source_catalog.rs",
     "evidence.source_policy.commit@1": "app/rust/crates/truth_domain/src/source_policy.rs",
     "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs",
     "knowledge.candidate.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",

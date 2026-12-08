@@ -14,7 +14,7 @@ use postgres_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
         query_expert_decisions, query_research_questions, read, read_admissibility,
-        read_authored_source, read_candidate, read_dictionary, read_source_fragment_decision,
+        read_source_catalog, read_candidate, read_dictionary, read_source_fragment_decision,
         read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
         record_source_fragment_decision, search_verified_knowledge, KnowledgeSchemaRun,
     },
@@ -27,9 +27,7 @@ use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
 };
-use truth_domain::authored_source::{
-    AuthoredSourceReceiptV1, ImportAuthoredSource, ReadAuthoredSource,
-};
+use truth_domain::authored_source::{AuthoredSourceReceiptV1, ImportAuthoredSource};
 use truth_domain::knowledge_candidate_store::{
     AssessKnowledgeAdmissibility, CommitKnowledgeCandidate, CommitVerifiedKnowledge,
     QueryExpertDecisions, ReadKnowledgeCandidate, RecordCandidateExpertDecision,
@@ -40,6 +38,7 @@ use truth_domain::knowledge_schema_store::{
     ReadKnowledgeSchema,
 };
 use truth_domain::research_questions::{CommitResearchQuestion, QueryResearchQuestions};
+use truth_domain::source_catalog::ReadSourceCatalog;
 use truth_domain::source_fragment_decisions::{
     ReadSourceFragmentDecision, RecordSourceFragmentDecision,
 };
@@ -107,8 +106,8 @@ knowledge_operations! {
         "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)";
     ImportSource: ImportAuthoredSource, Writer,
         "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text)";
-    ReadSource: ReadAuthoredSource, Reader,
-        "pipeline.read_authored_source_v1(uuid,text,bytea,bytea,text)";
+    ReadSource: ReadSourceCatalog, Reader,
+        "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
         "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
     ReadPolicy: ReadSourcePolicy, Reader,
@@ -406,7 +405,7 @@ impl KnowledgeSchemaOwner {
                 Ok(result)
             }
             Request::ReadSource(input) => {
-                let output = read_authored_source(pool, &input, run)
+                let output = read_source_catalog(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)
