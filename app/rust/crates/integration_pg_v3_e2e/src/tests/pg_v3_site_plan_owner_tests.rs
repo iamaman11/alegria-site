@@ -2324,7 +2324,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                     _=>panic!("unknown candidate read case"),
                 }
-            } else if case!="import" {
+            } else if contract.reference==ImportAuthoredSource::contract().reference {
+                let result:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.source,if case=="import" {material.summary()} else {supplemental.summary()});
+            } else {
                 let result:KnowledgeCandidateCommitResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 match case {
@@ -2379,7 +2383,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_VERIFIED_KNOWLEDGE_READ=PASS current historical pinned_evidence held_after_policy_change revoked as_of_absence_and_record");
         eprintln!("CI_VERIFIED_KNOWLEDGE=PASS direct_confirm policy_revision_hold competing_claim_hold replacement revoke_after_withdrawal no_approval_no_grant");
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
-        eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution");
+        eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution supplementary_evidence_missing_and_forged_rollback");
         eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;

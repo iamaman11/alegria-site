@@ -526,18 +526,17 @@ pub async fn record_candidate_expert_decision(
 ) -> Result<RecordedCandidateExpertDecisionV1, Failure> {
     request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let stored: Json<ExpertWriteState> = sqlx::query_scalar(
-        "SELECT pipeline.record_candidate_expert_decision_v1($1,$2,$3,$4,$5,$6)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(dispatch_key)
-    .bind(run.instance)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let stored: Json<ExpertWriteState> =
+        sqlx::query_scalar("SELECT pipeline.record_candidate_expert_decision_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
     stored.0.record.validate_for(request, dispatch_key)?;
     check_expert_materials(Some(&stored.0.record), &stored.0.materials, run.tenant_id)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;

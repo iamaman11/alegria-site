@@ -287,13 +287,17 @@ impl CandidateExpertDecisionV1 {
                 .map(|item| item.evidence.quote.len())
                 .sum::<usize>()
                 > MAX_EXPERT_EVIDENCE_QUOTE_BYTES
-            || self.additional_evidence.iter().enumerate().any(|(index, item)| {
-                self.additional_evidence[..index].iter().any(|previous| {
-                    previous.evidence.source == item.evidence.source
-                        && previous.evidence.byte_start == item.evidence.byte_start
-                        && previous.evidence.byte_end == item.evidence.byte_end
+            || self
+                .additional_evidence
+                .iter()
+                .enumerate()
+                .any(|(index, item)| {
+                    self.additional_evidence[..index].iter().any(|previous| {
+                        previous.evidence.source == item.evidence.source
+                            && previous.evidence.byte_start == item.evidence.byte_start
+                            && previous.evidence.byte_end == item.evidence.byte_end
+                    })
                 })
-            })
             || self.reason.trim().is_empty()
             || self.reason.len() > 4096
             || self.reason.trim() != self.reason
@@ -511,6 +515,35 @@ mod expert_query_tests {
             recorded_at_utc_seconds: 123,
             dispatch_key: "a".repeat(64),
         }
+    }
+
+    #[test]
+    fn supplementary_evidence_requires_distinct_exact_spans() {
+        let mut decision = record(1).decision;
+        let evidence = ClaimEvidenceV1 {
+            source: crate::operations::FactSourceV1 {
+                source_key: "authored:certificate".into(),
+                snapshot_ref: "v1".into(),
+                section_id: "0".into(),
+            },
+            section_content_hash: "a".repeat(64),
+            quote: "oak".into(),
+            byte_start: 0,
+            byte_end: 3,
+        };
+        let item = ExpertEvidenceV1 {
+            evidence,
+            relation: ExpertEvidenceRelationV1::Context,
+        };
+        decision.additional_evidence.push(item.clone());
+        assert!(decision.validate("tenant").is_ok());
+        decision.additional_evidence.push(item.clone());
+        assert_eq!(decision.validate("tenant"), Err(Failure::InvalidInput));
+        decision.additional_evidence = vec![item; MAX_EXPERT_EVIDENCE + 1];
+        assert_eq!(decision.validate("tenant"), Err(Failure::InvalidInput));
+        decision.additional_evidence.truncate(1);
+        decision.additional_evidence[0].evidence.byte_end = 2;
+        assert_eq!(decision.validate("tenant"), Err(Failure::InvalidInput));
     }
 
     #[test]
