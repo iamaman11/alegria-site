@@ -105,7 +105,7 @@ knowledge_operations! {
     ReadEntities: ReadEntityDictionary, Reader,
         "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)";
     ImportSource: ImportAuthoredSource, Writer,
-        "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text)";
+        "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)";
     ReadSource: ReadSourceCatalog, Reader,
         "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
