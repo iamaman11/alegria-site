@@ -6,8 +6,7 @@ use knowledge_vector_core::embedding_storage::{
 };
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
-    decode_embedding_request, encode_embedding_receipt,
-    encode_embedding_result, EmbeddingReceiptV1,
+    decode_embedding_request, encode_embedding_receipt, encode_embedding_result, EmbeddingReceiptV1,
 };
 use truth_domain::vector_embedding_contract::{
     embedding_result_sha256, ComputeEmbeddings, EmbeddingRequestV1,

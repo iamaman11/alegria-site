@@ -146,7 +146,10 @@ impl Operation for ComputeEmbeddings {
 
 /// Immutable paid-result address. The original dispatch key, never the
 /// current reuse run or a caller-provided label, determines each point.
-pub fn embedding_result_point_id(origin: &str, ordinal: usize) -> Result<String, EmbeddingFailureV1> {
+pub fn embedding_result_point_id(
+    origin: &str,
+    ordinal: usize,
+) -> Result<String, EmbeddingFailureV1> {
     if !valid_digest(origin) || ordinal >= MAX_EMBEDDING_ITEMS {
         return Err(EmbeddingFailureV1::ReceiptInvalid);
     }

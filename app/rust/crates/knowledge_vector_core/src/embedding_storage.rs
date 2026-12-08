@@ -44,7 +44,10 @@ fn descriptors(
                     ("site_key".into(), request.scope.site_key.clone()),
                     ("topic_key".into(), request.scope.topic_key.clone()),
                     ("model".into(), request.profile.model.id().into()),
-                    ("dimension".into(), request.profile.dimension.size().to_string()),
+                    (
+                        "dimension".into(),
+                        request.profile.dimension.size().to_string(),
+                    ),
                     ("mode".into(), mode.into()),
                     ("text_hash".into(), identity.text_hash),
                 ]),
@@ -107,13 +110,17 @@ pub async fn persist_embedding_result(
     let stored = read_embedding_result(client, request, origin, tenant).await?;
     ensure!(
         &stored == result
-            && stored.items.iter().zip(&result.items).all(|(stored, sent)| {
-                stored
-                    .vector
-                    .iter()
-                    .zip(&sent.vector)
-                    .all(|(a, b)| a.to_bits() == b.to_bits())
-            }),
+            && stored
+                .items
+                .iter()
+                .zip(&result.items)
+                .all(|(stored, sent)| {
+                    stored
+                        .vector
+                        .iter()
+                        .zip(&sent.vector)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                }),
         "paid embedding exact Qdrant readback mismatch"
     );
     Ok(stored)
