@@ -2,8 +2,8 @@
 //! Only the owner may supply independently confirmed references. A plan
 //! identifies candidates, not authority to trust bytes or send to Voyage.
 use truth_domain::vector_embedding_contract::{
-    EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingReferenceV1,
-    EmbeddingRequestV1,
+    EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingReferenceV1,
+    EmbeddingRequestV1, EmbeddingSetV1,
 };
 
 /// Address into an existing immutable result. The owner must resolve and
@@ -65,19 +65,16 @@ pub fn plan_reuse(
         for reference in &candidates {
             // A whole contextual unit must exist in the same prior result.
             // Matching ordered contiguous identities prevents mixing documents.
-            if let Some(first) = reference
-                .items
-                .windows(count)
-                .position(|window| {
-                    wanted
-                        .iter()
-                        .zip(window)
-                        .all(|(left, right)| equivalent_input(left, right))
-                })
-            {
+            let first = reference.items.windows(count).position(|window| {
+                wanted
+                    .iter()
+                    .zip(window)
+                    .all(|(left, right)| equivalent_input(left, right))
+            });
+            if let Some(first) = first {
                 for (index, slot) in slots[start..offset].iter_mut().enumerate() {
                     *slot = Some(ReusedPoint {
-                        reference: (*reference).clone(),
+                        reference: (**reference).clone(),
                         ordinal: first + index,
                     });
                 }
@@ -118,14 +115,75 @@ pub fn plan_reuse(
     })
 }
 
+/// Assemble the logical result from independently resolved immutable results
+/// and the metered response for the missing subset. No storage or paid effect.
+/// The caller must attest the receipts before invoking this function.
+pub fn assemble_reuse(
+    request: &EmbeddingRequestV1,
+    resolved: &[(EmbeddingReferenceV1, EmbeddingSetV1)],
+    fresh: Option<&EmbeddingSetV1>,
+    tenant: &str,
+) -> Result<EmbeddingSetV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    let references: Vec<_> = resolved
+        .iter()
+        .map(|(reference, _)| reference.clone())
+        .collect();
+    let plan = plan_reuse(request, &references, tenant)?;
+    match (&plan.missing_request, fresh) {
+        (None, None) => {}
+        (Some(missing), Some(fresh)) => fresh.validate_for(missing, tenant)?,
+        _ => return Err(Failure::ReceiptInvalid),
+    }
+    let mut fresh_items = fresh.into_iter().flat_map(|set| set.items.iter());
+    let mut items = Vec::with_capacity(plan.slots.len());
+    for (identity, slot) in request.identities(tenant)?.into_iter().zip(plan.slots) {
+        let vector = match slot {
+            Some(point) => {
+                let (reference, result) = resolved
+                    .iter()
+                    .find(|(reference, _)| reference == &point.reference)
+                    .ok_or(Failure::ReceiptInvalid)?;
+                reference.verify(result, tenant)?;
+                let item = result
+                    .items
+                    .get(point.ordinal)
+                    .ok_or(Failure::ReceiptInvalid)?;
+                if !equivalent_input(&identity, &item.identity) {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                item.vector.clone()
+            }
+            None => fresh_items
+                .next()
+                .ok_or(Failure::ReceiptInvalid)?
+                .vector
+                .clone(),
+        };
+        // Always bind the NEW item key and evidence lineage, even when the
+        // computational input and previously paid coordinates are identical.
+        items.push(EmbeddedItemV1 { identity, vector });
+    }
+    if fresh_items.next().is_some() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let result = EmbeddingSetV1 {
+        scope: request.scope.clone(),
+        profile: request.profile,
+        items,
+    };
+    result.validate_for(request, tenant)?;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use truth_domain::knowledge_model::KnowledgeScopeV1;
     use truth_domain::operations::FactSourceV1;
     use truth_domain::vector_embedding_contract::{
-        EmbeddedItemV1, EmbeddingDimensionV1, EmbeddingDocumentV1, EmbeddingModeV1, EmbeddingModelV1,
-        EmbeddingProfileV1, EmbeddingSetV1, EmbeddingTextV1,
+        EmbeddingDimensionV1, EmbeddingDocumentV1, EmbeddingModeV1, EmbeddingModelV1,
+        EmbeddingProfileV1, EmbeddingTextV1,
     };
 
     fn item(key: &str, text: &str) -> EmbeddingTextV1 {
@@ -171,7 +229,7 @@ mod tests {
                 .collect(),
         };
         EmbeddingReferenceV1::from_result(
-            &serde_json::to_vec(request).unwrap(),
+            b"fixture request",
             &result,
             origin,
             "tenant",
@@ -241,6 +299,56 @@ mod tests {
                 documents: vec![changed]
             }
         );
+    }
+
+    #[test]
+    fn assembly_keeps_new_lineage_and_rejects_missing_or_tampered_results() {
+        let old = request(EmbeddingCorpusV1::Text {
+            items: vec![item("old-key", "Oak")],
+        });
+        let saved = reference(&old, &"a".repeat(64));
+        let stored = EmbeddingSetV1 {
+            scope: old.scope.clone(),
+            profile: old.profile,
+            items: vec![EmbeddedItemV1 {
+                identity: old.identities("tenant").unwrap().remove(0),
+                vector: vec![0.0625; 256],
+            }],
+        };
+        let mut oak = item("new-key", "Oak");
+        oak.source = Some(FactSourceV1 {
+            source_key: "https://example.test/manual".into(),
+            snapshot_ref: "rev-2".into(),
+            section_id: "1".into(),
+        });
+        let new = request(EmbeddingCorpusV1::Text {
+            items: vec![item("new", "Pine"), oak],
+        });
+        let plan = plan_reuse(&new, std::slice::from_ref(&saved), "tenant").unwrap();
+        let missing = plan.missing_request.unwrap();
+        let mut vector = vec![0.0; 256];
+        vector[0] = 1.0;
+        let fresh = EmbeddingSetV1 {
+            scope: missing.scope.clone(),
+            profile: missing.profile,
+            items: vec![EmbeddedItemV1 {
+                identity: missing.identities("tenant").unwrap().remove(0),
+                vector,
+            }],
+        };
+        let resolved = vec![(saved, stored)];
+        let result = assemble_reuse(&new, &resolved, Some(&fresh), "tenant").unwrap();
+        assert_eq!(result.items[0].vector, fresh.items[0].vector);
+        assert_eq!(result.items[1].vector, resolved[0].1.items[0].vector);
+        assert_eq!(result.items[1].identity.key, "new-key");
+        assert_eq!(
+            result.items[1].identity.source.as_ref().unwrap().snapshot_ref,
+            "rev-2"
+        );
+        assert!(assemble_reuse(&new, &resolved, None, "tenant").is_err());
+        let mut damaged = resolved;
+        damaged[0].1.items[0].vector[0] = 0.125;
+        assert!(assemble_reuse(&new, &damaged, Some(&fresh), "tenant").is_err());
     }
 
     #[test]
