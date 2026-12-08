@@ -2,7 +2,8 @@
 use super::*;
 use knowledge_vector_core::embedding::{execute_admitted_embedding, EmbeddingBudget};
 use knowledge_vector_core::embedding_storage::{
-    connect_qdrant, persist_embedding_result, read_embedding_result,
+    check_embedding_storage, connect_qdrant, persist_embedding_result, prepare_embedding_storage,
+    read_embedding_result,
 };
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
@@ -121,6 +122,9 @@ impl VectorActivities {
         let qdrant = connect_qdrant(&self.provider.qdrant_url)
             .await
             .map_err(|_| terminal("knowledge.embeddings.qdrant_unavailable"))?;
+        check_embedding_storage(&qdrant, &request)
+            .await
+            .map_err(|_| terminal("knowledge.embeddings.storage_profile_unavailable"))?;
         let instance = checked.instance.as_str();
         if let Some(evidence) = proof
             .verified_produced_input(invocation, &input_port)
@@ -196,6 +200,9 @@ impl VectorActivities {
             ("started", Some(nonce), None, None, None, None) if !nonce.is_nil() => {
                 let key = key.ok_or_else(unknown)?;
                 let budget = budget.as_ref().ok_or_else(unknown)?;
+                prepare_embedding_storage(&qdrant, &request)
+                    .await
+                    .map_err(|_| terminal("knowledge.embeddings.storage_preparation_unconfirmed"))?;
                 let metered = execute_admitted_embedding(&request, tenant, key, budget)
                     .await
                     .map_err(|_| unknown())?;

@@ -426,7 +426,8 @@ async fn knowledge_a13_canonical_vector_retrieval_uses_real_qdrant_and_hitl_gate
 async fn knowledge_a13_source_vector_exact_grpc_readback() {
     use vector_qdrant::{
         connect_qdrant, ensure_default_dense_collection, ensure_dense_collection,
-        read_exact_dense_vectors, upsert_embedding_points, verify_dense_embedding_points,
+        read_exact_dense_vectors, upsert_embedding_points, verify_dense_collection,
+        verify_dense_embedding_points,
         DenseEmbeddingPoint, Distance,
     };
     let qdrant = QdrantHarness::start().await.unwrap();
@@ -458,6 +459,9 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     // that can authorize another paid request.
     let paid="paid_vectors_exact_readback";
     ensure_dense_collection(&client, paid, 2, Distance::Dot).await.unwrap();
+    assert!(verify_dense_collection(&client,paid,2,Distance::Dot).await.is_ok());
+    assert!(verify_dense_collection(&client,paid,3,Distance::Dot).await.is_err());
+    assert!(verify_dense_collection(&client,paid,2,Distance::Cosine).await.is_err());
     let descriptors:Vec<_>=expected.iter().map(|point|
         (point.point_id.clone(),point.payload.clone())).collect();
     assert!(read_exact_dense_vectors(&client,paid,&descriptors).await.is_err());

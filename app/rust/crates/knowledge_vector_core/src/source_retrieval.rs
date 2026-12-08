@@ -83,10 +83,11 @@ pub async fn index_source_vectors(
 ) -> Result<SourceVectorIndexReceiptV1> {
     let points = source_projection_points(request, embeddings, sections, tenant)?;
     let collection = truth_domain::vector_sources::source_vector_collection(embeddings.profile);
-    vector_qdrant::ensure_default_dense_collection(
+    vector_qdrant::ensure_checked_dense_collection(
         client,
         &collection,
         embeddings.profile.dimension.size() as u64,
+        vector_qdrant::Distance::Cosine,
     )
     .await?;
     if !vector_qdrant::verify_dense_embedding_points(client, &collection, &points).await? {
@@ -192,6 +193,13 @@ pub async fn search_source_vectors(
     tenant: &str,
 ) -> Result<SourceVectorMatchesV1> {
     query.validate(tenant)?;
+    vector_qdrant::verify_dense_collection(
+        client,
+        collection,
+        query.query.profile.dimension.size() as u64,
+        vector_qdrant::Distance::Cosine,
+    )
+    .await?;
     let filter = Filter::must(
         partition(&query.query.scope, query.query.profile)
             .into_iter()

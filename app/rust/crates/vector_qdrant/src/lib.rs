@@ -160,6 +160,53 @@ pub async fn ensure_dense_collection(
     Ok(())
 }
 
+/// Validate the installed collection's actual single dense f32 vector
+/// configuration. An existing name alone is not model compatibility.
+pub async fn verify_dense_collection(
+    client: &Qdrant,
+    collection_name: &str,
+    vector_size: u64,
+    distance: Distance,
+) -> Result<()> {
+    use qdrant_client::qdrant::{vectors_config::Config, Datatype};
+    let config = client
+        .collection_info(collection_name)
+        .await?
+        .result
+        .and_then(|info| info.config)
+        .context("missing Qdrant collection configuration")?;
+    let Some(Config::Params(params)) = config
+        .params
+        .and_then(|params| params.vectors_config)
+        .and_then(|vectors| vectors.config)
+    else {
+        bail!("Qdrant collection must have one unnamed dense vector");
+    };
+    if params.size != vector_size
+        || params.distance != distance as i32
+        || !matches!(
+            params.datatype.map(Datatype::try_from),
+            None | Some(Ok(Datatype::Default | Datatype::Float32))
+        )
+        || params.multivector_config.is_some()
+    {
+        bail!("Qdrant collection vector profile mismatch: {collection_name}");
+    }
+    Ok(())
+}
+
+/// Prepare the collection for an admitted effect, then verify the actual
+/// server configuration. No implicit dimension conversion or model fallback.
+pub async fn ensure_checked_dense_collection(
+    client: &Qdrant,
+    collection_name: &str,
+    vector_size: u64,
+    distance: Distance,
+) -> Result<()> {
+    ensure_dense_collection(client, collection_name, vector_size, distance).await?;
+    verify_dense_collection(client, collection_name, vector_size, distance).await
+}
+
 pub async fn ensure_default_dense_collection(
     client: &AlegriaQdrantClient,
     collection_name: &str,

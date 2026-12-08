@@ -382,6 +382,14 @@ impl EmbeddingSetV1 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sha256_receipt_is_standard_lowercase_hex() {
+        assert_eq!(
+            embedding_result_sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
     fn text(key: &str, value: &str) -> EmbeddingTextV1 {
         EmbeddingTextV1 {
             key: key.into(),

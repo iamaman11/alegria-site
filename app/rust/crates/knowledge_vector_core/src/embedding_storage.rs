@@ -56,12 +56,51 @@ fn descriptors(
         .collect()
 }
 
+/// Read-only check before opening a paid reservation. A missing collection
+/// can be created only after the installed policy admits the operation.
+pub async fn check_embedding_storage(
+    client: &Qdrant,
+    request: &EmbeddingRequestV1,
+) -> Result<()> {
+    let name = collection(request);
+    if client.collection_exists(&name).await? {
+        vector_qdrant::verify_dense_collection(
+            client,
+            &name,
+            request.profile.dimension.size() as u64,
+            Distance::Dot,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn prepare_embedding_storage(
+    client: &Qdrant,
+    request: &EmbeddingRequestV1,
+) -> Result<()> {
+    vector_qdrant::ensure_checked_dense_collection(
+        client,
+        &collection(request),
+        request.profile.dimension.size() as u64,
+        Distance::Dot,
+    )
+    .await
+}
+
 pub async fn read_embedding_result(
     client: &Qdrant,
     request: &EmbeddingRequestV1,
     origin: &str,
     tenant: &str,
 ) -> Result<EmbeddingSetV1> {
+    vector_qdrant::verify_dense_collection(
+        client,
+        &collection(request),
+        request.profile.dimension.size() as u64,
+        Distance::Dot,
+    )
+    .await?;
     let expected = descriptors(request, origin, tenant)?;
     let vectors =
         vector_qdrant::read_exact_dense_vectors(client, &collection(request), &expected).await?;
@@ -90,7 +129,7 @@ pub async fn persist_embedding_result(
 ) -> Result<EmbeddingSetV1> {
     result.validate_for(request, tenant)?;
     let collection = collection(request);
-    vector_qdrant::ensure_dense_collection(
+    vector_qdrant::verify_dense_collection(
         client,
         &collection,
         request.profile.dimension.size() as u64,
