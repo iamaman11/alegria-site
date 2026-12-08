@@ -12,7 +12,8 @@ CREATE TABLE kb.verified_knowledge_revisions_v1 (
     candidate_revision BIGINT,
     decision_revision BIGINT,
     source_kind TEXT,
-    source_key TEXT,
+    source_key TEXT CHECK(octet_length(source_key) BETWEEN 1 AND 4096),
+    source_key_hash BYTEA GENERATED ALWAYS AS (public.digest(source_key,'sha256')) STORED,
     source_policy_revision BIGINT,
     recorded_by TEXT NOT NULL CHECK(octet_length(recorded_by) BETWEEN 1 AND 256),
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
@@ -24,8 +25,8 @@ CREATE TABLE kb.verified_knowledge_revisions_v1 (
     UNIQUE(run_id,instance),
     FOREIGN KEY(context_key,claim_key,candidate_revision,decision_revision)
         REFERENCES kb.candidate_expert_decisions_v1(context_key,claim_key,candidate_revision,decision_revision),
-    FOREIGN KEY(context_key,source_kind,source_key,source_policy_revision)
-        REFERENCES kb.source_policy_revisions_v1(context_key,source_kind,source_key,revision),
+    FOREIGN KEY(context_key,source_kind,source_key_hash,source_policy_revision)
+        REFERENCES kb.source_policy_revisions_v1(context_key,source_kind,source_key_hash,revision),
     CHECK((candidate_revision IS NULL AND decision_revision IS NULL AND source_kind IS NULL
            AND source_key IS NULL AND source_policy_revision IS NULL AND basis_doc IS NULL
            AND commit_doc#>>'{change,kind}'='revoke')
@@ -127,7 +128,8 @@ BEGIN
                 v_source_kind:='authored';v_source_key:=substring(v_source_key FROM 10);
             ELSE v_source_kind:='captured'; END IF;
             IF v_source_key IS NOT NULL THEN
-                PERFORM pg_advisory_xact_lock(hashtextextended('source-policy|'||v_context||'|'||v_source_kind||'|'||v_source_key,0));
+                PERFORM pg_advisory_xact_lock(hashtextextended('source-policy|'||v_context||'|'||v_source_kind||'|'||
+                    encode(public.digest(v_source_key,'sha256'),'hex'),0));
             END IF;
             v_admission:=pipeline.resolve_knowledge_admissibility_v1(v_context,v_tenant,v_claim);
             IF v_previous.candidate_revision IS NOT NULL AND v_current_candidate IS NOT NULL THEN

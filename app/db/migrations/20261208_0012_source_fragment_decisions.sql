@@ -63,7 +63,8 @@ BEGIN
        OR jsonb_typeof(v_req#>'{evidence,source}') IS DISTINCT FROM 'object'
        OR EXISTS(SELECT 1 FROM unnest(ARRAY['source_key','snapshot_ref','section_id']) AS keys(key)
             WHERE jsonb_typeof((v_req#>'{evidence,source}')->key) IS DISTINCT FROM 'string'
-               OR octet_length((v_req#>'{evidence,source}')->>key) NOT BETWEEN 1 AND 512)
+               OR octet_length((v_req#>'{evidence,source}')->>key) NOT BETWEEN 1 AND
+                   CASE WHEN key='source_key' THEN 4096 ELSE 512 END)
        OR EXISTS(SELECT 1 FROM unnest(ARRAY['expected_revision','revision']) AS keys(key)
             WHERE jsonb_typeof(v_req->key) IS DISTINCT FROM 'number'
                OR coalesce(v_req->>key,'') !~ '^[0-9]+$')

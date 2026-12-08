@@ -6,12 +6,15 @@ SET LOCAL lock_timeout='5s';
 CREATE TABLE kb.source_policy_revisions_v1 (
     context_key TEXT NOT NULL REFERENCES pipeline.tenant_context_ownership(context_key),
     source_kind TEXT NOT NULL CHECK(source_kind IN ('authored','captured')),
-    source_key TEXT NOT NULL CHECK(octet_length(source_key) BETWEEN 1 AND 512),
+    source_key TEXT NOT NULL CHECK(octet_length(source_key) BETWEEN 1 AND 4096),
+    -- Long URLs remain exact subject identities; only the internal index
+    -- key is fixed-width. Never substitute this digest for the URL in DTOs.
+    source_key_hash BYTEA GENERATED ALWAYS AS (public.digest(source_key,'sha256')) STORED,
     revision BIGINT NOT NULL CHECK(revision>0),
     policy_doc JSONB NOT NULL CHECK(jsonb_typeof(policy_doc)='object'),
     recorded_by TEXT NOT NULL CHECK(octet_length(recorded_by) BETWEEN 1 AND 256),
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY(context_key,source_kind,source_key,revision),
+    PRIMARY KEY(context_key,source_kind,source_key_hash,revision),
     CHECK(octet_length(policy_doc::text)<=32768)
 );
 CREATE TABLE pipeline.source_policy_receipts_v1 (
@@ -21,11 +24,12 @@ CREATE TABLE pipeline.source_policy_receipts_v1 (
     input_sha256 TEXT NOT NULL CHECK(input_sha256 ~ '^[0-9a-f]{64}$'),
     context_key TEXT NOT NULL,
     source_kind TEXT NOT NULL,
-    source_key TEXT NOT NULL,
+    source_key TEXT NOT NULL CHECK(octet_length(source_key) BETWEEN 1 AND 4096),
+    source_key_hash BYTEA GENERATED ALWAYS AS (public.digest(source_key,'sha256')) STORED,
     revision BIGINT NOT NULL,
     PRIMARY KEY(run_id,instance),
-    FOREIGN KEY(context_key,source_kind,source_key,revision)
-        REFERENCES kb.source_policy_revisions_v1(context_key,source_kind,source_key,revision)
+    FOREIGN KEY(context_key,source_kind,source_key_hash,revision)
+        REFERENCES kb.source_policy_revisions_v1(context_key,source_kind,source_key_hash,revision)
 );
 ALTER TABLE kb.source_policy_revisions_v1 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pipeline.source_policy_receipts_v1 ENABLE ROW LEVEL SECURITY;
@@ -67,7 +71,7 @@ BEGIN
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(v_kind,'') NOT IN ('authored','captured')
        OR (v_kind='authored' AND coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$')
-       OR (v_kind='captured' AND (coalesce(v_key,'') NOT LIKE 'https://%' OR octet_length(v_key)>512))
+       OR (v_kind='captured' AND (coalesce(v_key,'') NOT LIKE 'https://%' OR octet_length(v_key)>4096))
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
        OR coalesce(v_status,'') NOT IN ('enabled','withdrawn')
        OR coalesce(v_policy#>>'{authority,authority_class}','') NOT IN
@@ -98,7 +102,12 @@ BEGIN
     SELECT policy_principal_id INTO v_principal FROM pipeline.operation_dag_business_runs_v1
         WHERE run_id=p_run AND tenant_id=v_tenant AND context_key=v_context;
     IF v_principal IS NULL THEN RAISE EXCEPTION 'Source policy principal unavailable' USING ERRCODE='AV001'; END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('source-policy|'||v_context||'|'||v_kind||'|'||v_key,0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('source-policy|'||v_context||'|'||v_kind||'|'||
+        encode(public.digest(v_key,'sha256'),'hex'),0));
+    IF EXISTS(SELECT 1 FROM kb.source_policy_revisions_v1
+        WHERE context_key=v_context AND source_kind=v_kind
+          AND source_key_hash=public.digest(v_key,'sha256') AND source_key<>v_key)
+    THEN RAISE EXCEPTION 'Source policy identity collision' USING ERRCODE='AV003'; END IF;
     v_sha:=encode(public.digest(p_input,'sha256'),'hex');
     SELECT * INTO v_old FROM pipeline.source_policy_receipts_v1 WHERE run_id=p_run AND instance=p_instance;
     IF FOUND THEN
@@ -121,17 +130,20 @@ BEGIN
             THEN RAISE EXCEPTION 'Captured policy source missing' USING ERRCODE='P0002'; END IF;
         END IF;
         SELECT coalesce(max(revision),0) INTO v_current FROM kb.source_policy_revisions_v1
-            WHERE context_key=v_context AND source_kind=v_kind AND source_key=v_key;
+            WHERE context_key=v_context AND source_kind=v_kind
+          AND source_key_hash=public.digest(v_key,'sha256') AND source_key=v_key;
         IF v_current<>v_expected THEN RAISE EXCEPTION 'Source policy revision conflict' USING ERRCODE='AV005'; END IF;
         INSERT INTO kb.source_policy_revisions_v1(context_key,source_kind,source_key,revision,policy_doc,recorded_by)
             VALUES(v_context,v_kind,v_key,v_revision,v_policy,v_principal);
         INSERT INTO pipeline.source_policy_receipts_v1
+            (run_id,instance,dispatch_key,input_sha256,context_key,source_kind,source_key,revision)
             VALUES(p_run,p_instance,p_dispatch,v_sha,v_context,v_kind,v_key,v_revision);
     END IF;
     SELECT jsonb_build_object('policy',policy_doc,'recorded_by',recorded_by,
         'recorded_at_utc_seconds',floor(extract(epoch FROM recorded_at))::bigint) INTO v_result
         FROM kb.source_policy_revisions_v1
-        WHERE context_key=v_context AND source_kind=v_kind AND source_key=v_key AND revision=v_revision
+        WHERE context_key=v_context AND source_kind=v_kind
+          AND source_key_hash=public.digest(v_key,'sha256') AND source_key=v_key AND revision=v_revision
           AND policy_doc=v_policy AND recorded_by=v_principal;
     IF v_result IS NULL THEN RAISE EXCEPTION 'Source policy receipt invalid' USING ERRCODE='AV003'; END IF;
     RETURN v_result;
@@ -155,7 +167,7 @@ BEGIN
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(v_kind,'') NOT IN ('authored','captured')
        OR (v_kind='authored' AND coalesce(v_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$')
-       OR (v_kind='captured' AND (coalesce(v_key,'') NOT LIKE 'https://%' OR octet_length(v_key)>512))
+       OR (v_kind='captured' AND (coalesce(v_key,'') NOT LIKE 'https://%' OR octet_length(v_key)>4096))
        OR coalesce(v_version,'') NOT IN ('current','exact')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Source policy read scope denied' USING ERRCODE='AV001'; END IF;
@@ -172,7 +184,8 @@ BEGIN
     SELECT jsonb_build_object('policy',policy_doc,'recorded_by',recorded_by,
         'recorded_at_utc_seconds',floor(extract(epoch FROM recorded_at))::bigint) INTO v_result
         FROM kb.source_policy_revisions_v1
-        WHERE context_key=v_context AND source_kind=v_kind AND source_key=v_key
+        WHERE context_key=v_context AND source_kind=v_kind
+          AND source_key_hash=public.digest(v_key,'sha256') AND source_key=v_key
           AND (v_revision IS NULL OR revision=v_revision)
         ORDER BY revision DESC LIMIT 1;
     RETURN v_result;
@@ -189,6 +202,8 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
             'recorded_at_utc_seconds',floor(extract(epoch FROM p.recorded_at))::bigint) AS record
         FROM kb.source_policy_revisions_v1 p
         WHERE p.context_key=v_context AND p.source_kind=item.doc->>'kind'
+          AND p.source_key_hash=public.digest(CASE WHEN item.doc->>'kind'='authored' THEN
+              item.doc#>>'{summary,source_key}' ELSE item.doc->>'source_key' END,'sha256')
           AND p.source_key=CASE WHEN item.doc->>'kind'='authored' THEN
               item.doc#>>'{summary,source_key}'
               ELSE item.doc->>'source_key' END

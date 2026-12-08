@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::authored_source::{AuthoredSourceOriginV1, DeclaredMaterialPermissionV1};
 use crate::knowledge_model::{EvidenceSectionV1, KnowledgeScopeV1};
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
-use crate::operations::FactSourceV1;
+use crate::operations::{
+    source_identity_component_valid, source_key_valid, FactSourceV1, MAX_SOURCE_FRAGMENT_KEY_BYTES,
+};
 use crate::source_policy::{PolicySourceV1, RecordedSourcePolicyV1, SourcePolicyStatusV1};
 
 fn bounded(value: &str, max: usize) -> bool {
@@ -27,7 +29,8 @@ pub struct SourceSnapshotRefV1 {
 
 impl SourceSnapshotRefV1 {
     pub fn valid(&self) -> bool {
-        bounded(&self.source_key, 4096) && bounded(&self.snapshot_ref, 512)
+        source_key_valid(&self.source_key)
+            && source_identity_component_valid(&self.snapshot_ref, MAX_SOURCE_FRAGMENT_KEY_BYTES)
     }
 
     pub fn fragment(&self, section_id: String) -> FactSourceV1 {
@@ -206,7 +209,7 @@ pub struct SourceObservationCursorV1 {
 impl SourceObservationCursorV1 {
     fn valid(&self) -> bool {
         (1..=i64::MAX as u64).contains(&self.observed_at_utc_seconds)
-            && bounded(&self.snapshot_ref, 512)
+            && source_identity_component_valid(&self.snapshot_ref, MAX_SOURCE_FRAGMENT_KEY_BYTES)
     }
 }
 
@@ -267,7 +270,7 @@ impl SourceCatalogReadV1 {
             } => {
                 (1..=16).contains(limit)
                     && filter.as_ref().is_none_or(SourceCatalogFilterV1::valid)
-                    && source_key.as_ref().is_none_or(|key| bounded(key, 4096))
+                    && source_key.as_deref().is_none_or(source_key_valid)
                     && after.as_ref().is_none_or(|cursor| {
                         cursor.valid()
                             && source_key
@@ -275,17 +278,13 @@ impl SourceCatalogReadV1 {
                                 .is_none_or(|key| key == &cursor.source_key)
                     })
             }
-            SourceCatalogSelectionV1::ExactSection { reference } => {
-                bounded(&reference.source_key, 4096)
-                    && bounded(&reference.snapshot_ref, 512)
-                    && bounded(&reference.section_id, 512)
-            }
+            SourceCatalogSelectionV1::ExactSection { reference } => reference.reference_valid(),
             SourceCatalogSelectionV1::ListObservations {
                 source_key,
                 after,
                 limit,
             } => {
-                bounded(source_key, 4096)
+                source_key_valid(source_key)
                     && (1..=16).contains(limit)
                     && after.as_ref().is_none_or(SourceObservationCursorV1::valid)
             }

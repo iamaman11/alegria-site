@@ -526,14 +526,7 @@ pub(crate) fn applicability_issue(
 }
 
 fn source_identity_valid(source: &FactSourceV1) -> bool {
-    [&source.source_key, &source.snapshot_ref, &source.section_id]
-        .into_iter()
-        .all(|value| {
-            !value.is_empty()
-                && value.len() <= 512
-                && value.trim() == value
-                && !value.chars().any(char::is_control)
-        })
+    source.reference_valid()
 }
 
 impl ClaimEvidenceV1 {

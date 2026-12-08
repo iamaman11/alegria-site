@@ -423,6 +423,28 @@ pub struct FactSourceV1 {
     pub section_id: String,
 }
 
+pub const MAX_SOURCE_KEY_BYTES: usize = 4096;
+pub const MAX_SOURCE_FRAGMENT_KEY_BYTES: usize = 512;
+
+pub(crate) fn source_key_valid(value: &str) -> bool {
+    source_identity_component_valid(value, MAX_SOURCE_KEY_BYTES)
+}
+
+pub(crate) fn source_identity_component_valid(value: &str, limit: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= limit
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+impl FactSourceV1 {
+    pub fn reference_valid(&self) -> bool {
+        source_key_valid(&self.source_key)
+            && source_identity_component_valid(&self.snapshot_ref, MAX_SOURCE_FRAGMENT_KEY_BYTES)
+            && source_identity_component_valid(&self.section_id, MAX_SOURCE_FRAGMENT_KEY_BYTES)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractedFactV1 {

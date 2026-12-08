@@ -10,7 +10,7 @@ use crate::knowledge_model::{key_valid, KnowledgeScopeV1};
 use crate::knowledge_schema_store::{
     KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaVersionV1,
 };
-use crate::operations::FactSourcePolicyV1;
+use crate::operations::{source_key_valid, FactSourcePolicyV1};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -30,7 +30,7 @@ impl PolicySourceV1 {
     fn valid(&self) -> bool {
         match self {
             Self::Authored { key } => key_valid(key),
-            Self::Captured { key } => bounded(key, 512) && key.starts_with("https://"),
+            Self::Captured { key } => source_key_valid(key) && key.starts_with("https://"),
         }
     }
 }
@@ -225,6 +225,37 @@ mod tests {
                 reason: "Customer input is not product certification".into(),
             },
         }
+    }
+
+    #[test]
+    fn captured_source_references_share_the_catalog_boundary() {
+        use crate::operations::{FactSourceV1, MAX_SOURCE_KEY_BYTES};
+        use crate::source_catalog::SourceSnapshotRefV1;
+
+        let mut request = request();
+        let prefix = "https://example.test/";
+        let key = format!("{prefix}{}", "x".repeat(MAX_SOURCE_KEY_BYTES - prefix.len()));
+        let snapshot = SourceSnapshotRefV1 {
+            source_key: key.clone(),
+            snapshot_ref: "snapshot".into(),
+        };
+        let mut reference: FactSourceV1 = snapshot.fragment("0".into());
+        assert!(snapshot.valid());
+        assert!(reference.reference_valid());
+        request.policy.source = PolicySourceV1::Captured { key: key.clone() };
+        assert_eq!(request.validate("tenant"), Ok(()));
+        let read = SourcePolicyReadV1 {
+            scope: request.policy.scope.clone(),
+            source: request.policy.source.clone(),
+            version: KnowledgeSchemaVersionV1::Current,
+        };
+        assert_eq!(read.validate("tenant"), Ok(()));
+
+        let oversized = format!("{key}x");
+        reference.source_key = oversized.clone();
+        assert!(!reference.reference_valid());
+        request.policy.source = PolicySourceV1::Captured { key: oversized };
+        assert_eq!(request.validate("tenant"), Err(Failure::InvalidInput));
     }
 
     #[test]

@@ -2107,6 +2107,39 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     (SELECT count(*) FROM pipeline.source_policy_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,(2,2));
+        // A SQL-only storage boundary probe; no fabricated capture is
+        // admitted through the owner. Roll back this fixture before the
+        // next subject scenario. A noncompressible URL exercises the index.
+        {
+            let prefix="https://example.test/";
+            let mut url=prefix.to_owned();
+            while url.len()<4096 {
+                url.push_str(&Uuid::new_v4().simple().to_string());
+            }
+            url.truncate(4096);
+            let mut policy=first.policy.clone();
+            policy.source=PolicySourceV1::Captured {key:url.clone()};
+            policy.validate(tenant).unwrap();
+            let mut tx=pg.pool.begin().await.unwrap();
+            let stored:(String,i32)=sqlx::query_as(
+                "INSERT INTO kb.source_policy_revisions_v1
+                    (context_key,source_kind,source_key,revision,policy_doc,recorded_by)
+                 VALUES($1,'captured',$2,1,$3,'ci-native-principal')
+                 RETURNING source_key,octet_length(source_key_hash)")
+                .bind(topic.context_key()).bind(&url).bind(sqlx::types::Json(&policy))
+                .fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(stored,(url.clone(),32));
+            let result:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+                "SELECT pipeline.source_catalog_with_policies_v1($1,$2)")
+                .bind(topic.context_key()).bind(sqlx::types::Json(serde_json::json!([
+                    {"kind":"captured","source_key":url},
+                    {"kind":"captured","source_key":"https://example.test/other"}
+                ]))).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(result.0[0]["policy"]["policy"],serde_json::to_value(&policy).unwrap());
+            assert!(result.0[1]["policy"].is_null());
+            tx.rollback().await.unwrap();
+            eprintln!("CI_LONG_SOURCE_POLICY_INDEX=PASS exact_4096_bytes compact_index exact_lookup no_fabricated_capture");
+        }
         eprintln!("CI_SOURCE_POLICY=PASS versioned_actor withdraw historical_read missing_source conflict no_approval_no_grant");
     }
     // Generic candidate persistence against the stored schema, dictionary and

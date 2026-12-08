@@ -65,7 +65,8 @@ BEGIN
             AND d.decision_revision=k.decision_revision
         LEFT JOIN pipeline.operation_dag_business_runs_v1 db_run ON db_run.run_id=d.run_id
         LEFT JOIN kb.source_policy_revisions_v1 p ON p.context_key=k.context_key
-            AND p.source_kind=k.source_kind AND p.source_key=k.source_key AND p.revision=k.source_policy_revision;
+            AND p.source_kind=k.source_kind AND p.source_key_hash=k.source_key_hash
+            AND p.source_key=k.source_key AND p.revision=k.source_policy_revision;
     RETURN v_result;
 END;
 $$;

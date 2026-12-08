@@ -50,6 +50,9 @@ BEGIN
             WHERE p.context_key=v_context
               AND p.source_kind=CASE WHEN c.candidate_doc#>>'{claim,evidence,source,source_key}' LIKE 'authored:%'
                                   THEN 'authored' ELSE 'captured' END
+              AND p.source_key_hash=public.digest(CASE WHEN c.candidate_doc#>>'{claim,evidence,source,source_key}' LIKE 'authored:%'
+                  THEN substring(c.candidate_doc#>>'{claim,evidence,source,source_key}' FROM 10)
+                  ELSE c.candidate_doc#>>'{claim,evidence,source,source_key}' END,'sha256')
               AND p.source_key=CASE WHEN c.candidate_doc#>>'{claim,evidence,source,source_key}' LIKE 'authored:%'
                   THEN substring(c.candidate_doc#>>'{claim,evidence,source,source_key}' FROM 10)
                   ELSE c.candidate_doc#>>'{claim,evidence,source,source_key}' END
