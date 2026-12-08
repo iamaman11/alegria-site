@@ -7,7 +7,8 @@ use anyhow::{ensure, Result};
 use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, EmbeddedItemV1, EmbeddingIdentityV1, EmbeddingModeV1,
-    EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
+    EmbeddingPointAddressV1, EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingRequestV1,
+    EmbeddingSetV1,
 };
 use truth_domain::vector_sources::{source_point_id, source_vector_collection};
 use vector_qdrant::{DenseEmbeddingPoint, Distance, Qdrant};
@@ -22,12 +23,15 @@ fn descriptors_for_identities(
     scope: &KnowledgeScopeV1,
     profile: EmbeddingProfileV1,
     items: &[EmbeddingIdentityV1],
-    origin: &str,
+    addresses: &[EmbeddingPointAddressV1],
 ) -> Result<Vec<(String, BTreeMap<String, String>)>> {
+    ensure!(items.len() == addresses.len(), "embedding address count mismatch");
     items
         .iter()
-        .enumerate()
-        .map(|(ordinal, identity)| {
+        .zip(addresses)
+        .map(|(identity, address)| {
+            let origin = address.origin.as_str();
+            let ordinal = address.ordinal;
             let mode = match profile.mode {
                 EmbeddingModeV1::Query => "query",
                 EmbeddingModeV1::Document => "document",
@@ -78,12 +82,14 @@ fn descriptors(
     origin: &str,
     tenant: &str,
 ) -> Result<Vec<(String, BTreeMap<String, String>)>> {
-    descriptors_for_identities(
-        &request.scope,
-        request.profile,
-        &request.identities(tenant)?,
-        origin,
-    )
+    let identities = request.identities(tenant)?;
+    let addresses: Vec<_> = (0..identities.len())
+        .map(|ordinal| EmbeddingPointAddressV1 {
+            origin: origin.into(),
+            ordinal,
+        })
+        .collect();
+    descriptors_for_identities(&request.scope, request.profile, &identities, &addresses)
 }
 
 pub(super) fn reference_descriptors(
@@ -95,7 +101,7 @@ pub(super) fn reference_descriptors(
         &reference.scope,
         reference.profile,
         &reference.items,
-        &reference.origin,
+        &reference.points,
     )
 }
 
@@ -115,8 +121,26 @@ pub async fn read_embedding_reference(
     )
     .await?;
     let expected = reference_descriptors(reference, tenant)?;
+    // Qdrant gets each physical point only once, even when several logical
+    // input slots intentionally refer to the same vector.
+    let mut unique = BTreeMap::new();
+    for (id, payload) in &expected {
+        if let Some(prior) = unique.insert(id.clone(), payload.clone()) {
+            ensure!(prior == *payload, "conflicting physical embedding identity");
+        }
+    }
+    let unique: Vec<_> = unique.into_iter().collect();
     let vectors =
-        vector_qdrant::read_indexable_dense_vectors(client, &name, &expected, false).await?;
+        vector_qdrant::read_indexable_dense_vectors(client, &name, &unique, false).await?;
+    let vectors: BTreeMap<_, _> = unique
+        .into_iter()
+        .map(|(id, _)| id)
+        .zip(vectors)
+        .collect();
+    let vectors = expected
+        .iter()
+        .map(|(id, _)| vectors[id].clone())
+        .collect::<Vec<_>>();
     let result = EmbeddingSetV1 {
         scope: reference.scope.clone(),
         profile: reference.profile,
@@ -238,6 +262,60 @@ pub async fn persist_embedding_result(
                         .all(|(a, b)| a.to_bits() == b.to_bits())
                 }),
         "paid embedding exact Qdrant readback mismatch"
+    );
+    Ok(stored)
+}
+
+/// Store only newly addressed points. Reused physical points are read, never
+/// upserted. A different source revision may require its own searchable point;
+/// its coordinates are copied from the verified result, not recomputed.
+pub async fn persist_addressed_embedding_result(
+    client: &Qdrant,
+    request: &EmbeddingRequestV1,
+    result: &EmbeddingSetV1,
+    reference: &EmbeddingReferenceV1,
+    tenant: &str,
+) -> Result<EmbeddingSetV1> {
+    result.validate_for(request, tenant)?;
+    reference.verify(result, tenant)?;
+    validate_unit_embeddings(result)?;
+    let collection = collection(request);
+    vector_qdrant::verify_dense_collection(
+        client,
+        &collection,
+        request.profile.dimension.size() as u64,
+        Distance::Dot,
+    )
+    .await?;
+    let points = reference_descriptors(reference, tenant)?
+        .into_iter()
+        .zip(&result.items)
+        .zip(&reference.points)
+        .enumerate()
+        .filter_map(|(ordinal, (((point_id, payload), item), address))| {
+            (address.origin == reference.origin && address.ordinal == ordinal).then(|| {
+                DenseEmbeddingPoint {
+                    point_id,
+                    payload,
+                    vector: item.vector.clone(),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    if !points.is_empty() {
+        vector_qdrant::upsert_embedding_points(client, &collection, points).await?;
+    }
+    let stored = read_embedding_reference(client, reference, tenant).await?;
+    ensure!(
+        &stored == result
+            && stored.items.iter().zip(&result.items).all(|(stored, sent)| {
+                stored
+                    .vector
+                    .iter()
+                    .zip(&sent.vector)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            }),
+        "addressed embedding exact Qdrant readback mismatch"
     );
     Ok(stored)
 }

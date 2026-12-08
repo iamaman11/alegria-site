@@ -4,7 +4,8 @@
 use anyhow::Result as AnyResult;
 use truth_domain::vector_embedding_contract::{
     EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingFailureV1, EmbeddingIdentityV1,
-    EmbeddingReferenceV1, EmbeddingRequestV1, EmbeddingSetV1,
+    EmbeddingModeV1, EmbeddingPointAddressV1, EmbeddingReferenceV1, EmbeddingRequestV1,
+    EmbeddingSetV1,
 };
 
 /// Address into an existing immutable result. The owner must resolve and
@@ -142,6 +143,56 @@ pub async fn resolve_reuse(
     Ok((plan, resolved))
 }
 
+/// Choose the existing physical address when the searchable source identity
+/// is unchanged. For new source lineage, use a distinct point so a search
+/// can retrieve the correct saved section, without re-paying the provider.
+pub fn result_addresses(
+    request: &EmbeddingRequestV1,
+    plan: &ReusePlan,
+    origin: &str,
+    tenant: &str,
+) -> Result<Vec<EmbeddingPointAddressV1>, EmbeddingFailureV1> {
+    let identities = request.identities(tenant)?;
+    if identities.len() != plan.slots.len() {
+        return Err(EmbeddingFailureV1::ReceiptInvalid);
+    }
+    identities
+        .iter()
+        .zip(&plan.slots)
+        .enumerate()
+        .map(|(ordinal, (identity, slot))| {
+            if let Some(point) = slot {
+                let prior = point
+                    .reference
+                    .items
+                    .get(point.ordinal)
+                    .ok_or(EmbeddingFailureV1::ReceiptInvalid)?;
+                if point.reference.scope != request.scope
+                    || point.reference.profile != request.profile
+                    || !equivalent_input(identity, prior)
+                {
+                    return Err(EmbeddingFailureV1::ReceiptInvalid);
+                }
+                let same_projection = request.profile.mode != EmbeddingModeV1::Document
+                    || (identity.source == prior.source
+                        && (identity.source.is_none() || identity.context == prior.context));
+                if same_projection {
+                    return point
+                        .reference
+                        .points
+                        .get(point.ordinal)
+                        .cloned()
+                        .ok_or(EmbeddingFailureV1::ReceiptInvalid);
+                }
+            }
+            Ok(EmbeddingPointAddressV1 {
+                origin: origin.into(),
+                ordinal,
+            })
+        })
+        .collect()
+}
+
 /// Assemble the logical result from independently resolved immutable results
 /// and the metered response for the missing subset. No storage or paid effect.
 /// The caller must attest the receipts before invoking this function.
@@ -209,8 +260,8 @@ mod tests {
     use truth_domain::knowledge_model::KnowledgeScopeV1;
     use truth_domain::operations::FactSourceV1;
     use truth_domain::vector_embedding_contract::{
-        EmbeddingDimensionV1, EmbeddingDocumentV1, EmbeddingModeV1, EmbeddingModelV1,
-        EmbeddingProfileV1, EmbeddingTextV1,
+        EmbeddingDimensionV1, EmbeddingDocumentV1, EmbeddingModelV1, EmbeddingProfileV1,
+        EmbeddingTextV1,
     };
 
     fn item(key: &str, text: &str) -> EmbeddingTextV1 {

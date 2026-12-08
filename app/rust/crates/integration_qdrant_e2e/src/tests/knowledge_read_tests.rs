@@ -498,6 +498,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     // Synthetic unit vectors isolate storage and provenance from paid HTTP.
     use knowledge_vector_core::embedding_storage::{
         prepare_embedding_storage,persist_embedding_result,read_embedding_reference,
+        persist_addressed_embedding_result,
     };
     use knowledge_vector_core::source_retrieval::{index_source_vectors,search_source_vectors};
     use truth_domain::knowledge_model::KnowledgeScopeV1;
@@ -540,7 +541,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     // Real Qdrant readback participates in the same reuse algorithm used for
     // paid inputs. The logical result keeps NEW source lineage; no second
     // vector is persisted and no Voyage transport is involved in this proof.
-    use knowledge_vector_core::embedding_reuse::{assemble_reuse,resolve_reuse};
+    use knowledge_vector_core::embedding_reuse::{assemble_reuse,resolve_reuse,result_addresses};
     let mut next_request=request.clone();
     let EmbeddingCorpusV1::Text {items}=&mut next_request.corpus else {unreachable!()};
     let mut next_source=source.clone();
@@ -555,7 +556,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(reused.len(),1);
     assert_eq!(plan.slots[0].as_ref().unwrap().ordinal,0);
     assert!(plan.slots[1].is_none());
-    let missing=plan.missing_request.unwrap();
+    let missing=plan.missing_request.clone().unwrap();
     let mut fresh_vector=vec![0.0;256];fresh_vector[1]=1.0;
     let fresh=EmbeddingSetV1 {
         scope:missing.scope.clone(),profile:missing.profile,
@@ -568,6 +569,27 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(mixed.items[0].identity.key,"current-fragment");
     assert_eq!(mixed.items[0].vector,set.items[0].vector);
     assert_eq!(mixed.items[1].vector,fresh.items[0].vector);
+    let mixed_origin="f".repeat(64);
+    let points=result_addresses(&next_request,&plan,&mixed_origin,"tenant").unwrap();
+    // A changed source section needs its own searchable projection.
+    assert_eq!(points[0].origin,mixed_origin);
+    let mixed_reference=EmbeddingReferenceV1::from_addressed_result(
+        &serde_json::to_vec(&next_request).unwrap(),&mixed,&mixed_origin,points,"tenant").unwrap();
+    assert_eq!(persist_addressed_embedding_result(&client,&next_request,&mixed,&mixed_reference,"tenant")
+        .await.unwrap(),mixed);
+    // Reordering/renaming an unchanged source does not write another point.
+    let mut renamed=request.clone();
+    let EmbeddingCorpusV1::Text {items}=&mut renamed.corpus else {unreachable!()};
+    items[0].key="renamed-only".into();
+    let (plan,reused)=resolve_reuse(&client,&renamed,candidates,"tenant").await.unwrap();
+    let renamed_result=assemble_reuse(&renamed,&reused,None,"tenant").unwrap();
+    let renamed_origin="9".repeat(64);
+    let points=result_addresses(&renamed,&plan,&renamed_origin,"tenant").unwrap();
+    assert_eq!(points,reference.points);
+    let renamed_ref=EmbeddingReferenceV1::from_addressed_result(
+        &serde_json::to_vec(&renamed).unwrap(),&renamed_result,&renamed_origin,points,"tenant").unwrap();
+    assert_eq!(persist_addressed_embedding_result(&client,&renamed,&renamed_result,&renamed_ref,"tenant")
+        .await.unwrap(),renamed_result);
     assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
     let mut only_saved=next_request.clone();
     let EmbeddingCorpusV1::Text {items}=&mut only_saved.corpus else {unreachable!()};

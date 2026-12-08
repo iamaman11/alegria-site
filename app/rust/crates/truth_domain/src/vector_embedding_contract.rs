@@ -306,6 +306,14 @@ pub struct EmbeddingSetV1 {
     pub items: Vec<EmbeddedItemV1>,
 }
 
+/// Exact physical point address in the selected model/dimension collection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingPointAddressV1 {
+    pub origin: String,
+    pub ordinal: usize,
+}
+
 /// A bounded immutable result locator, not a second store of vector arrays.
 /// The owner must independently check the confirmed ledger and exact Qdrant
 /// bytes before treating a supplied reference as an actual result.
@@ -318,6 +326,7 @@ pub struct EmbeddingReferenceV1 {
     pub request_sha256: String,
     pub result_sha256: String,
     pub items: Vec<EmbeddingIdentityV1>,
+    pub points: Vec<EmbeddingPointAddressV1>,
 }
 
 fn validate_identities(
@@ -373,6 +382,10 @@ impl EmbeddingReferenceV1 {
         if !valid_digest(&self.origin)
             || !valid_digest(&self.request_sha256)
             || !valid_digest(&self.result_sha256)
+            || self.points.len() != self.items.len()
+            || self.points.iter().any(|point| {
+                !valid_digest(&point.origin) || point.ordinal >= MAX_EMBEDDING_ITEMS
+            })
         {
             return Err(EmbeddingFailureV1::ReceiptInvalid);
         }
@@ -400,6 +413,22 @@ impl EmbeddingReferenceV1 {
         origin: &str,
         tenant: &str,
     ) -> Result<Self, EmbeddingFailureV1> {
+        let points = (0..result.items.len())
+            .map(|ordinal| EmbeddingPointAddressV1 {
+                origin: origin.into(),
+                ordinal,
+            })
+            .collect();
+        Self::from_addressed_result(request_bytes, result, origin, points, tenant)
+    }
+
+    pub fn from_addressed_result(
+        request_bytes: &[u8],
+        result: &EmbeddingSetV1,
+        origin: &str,
+        points: Vec<EmbeddingPointAddressV1>,
+        tenant: &str,
+    ) -> Result<Self, EmbeddingFailureV1> {
         let bytes = result.canonical_bytes(tenant)?;
         let reference = Self {
             scope: result.scope.clone(),
@@ -412,6 +441,7 @@ impl EmbeddingReferenceV1 {
                 .iter()
                 .map(|item| item.identity.clone())
                 .collect(),
+            points,
         };
         reference.validate(tenant)?;
         Ok(reference)

@@ -341,7 +341,8 @@ BEGIN
           IS DISTINCT FROM a.context_key
        OR v_ref#>>'{profile,model}' IS DISTINCT FROM a.model
        OR jsonb_typeof(v_ref->'items') IS DISTINCT FROM 'array'
-       OR (v_ref - ARRAY['scope','profile','origin','request_sha256','result_sha256','items']::text[]) <> '{}'::jsonb
+       OR jsonb_typeof(v_ref->'points') IS DISTINCT FROM 'array'
+       OR (v_ref - ARRAY['scope','profile','origin','request_sha256','result_sha256','items','points']::text[]) <> '{}'::jsonb
        OR jsonb_typeof(v_ref->'scope') IS DISTINCT FROM 'object'
        OR jsonb_typeof(v_ref->'profile') IS DISTINCT FROM 'object'
        OR ((v_ref->'scope') - ARRAY['tenant_id','site_key','topic_key']::text[]) <> '{}'::jsonb
@@ -350,6 +351,21 @@ BEGIN
        OR coalesce(v_ref#>>'{profile,mode}','') NOT IN ('query','document','peer')
     THEN RAISE EXCEPTION 'Embedding receipt manifest identity denied' USING ERRCODE='AV001'; END IF;
     IF jsonb_array_length(v_ref->'items') NOT BETWEEN 1 AND 16
+       OR jsonb_array_length(v_ref->'points')<>jsonb_array_length(v_ref->'items')
+       OR EXISTS(SELECT 1 FROM jsonb_array_elements(v_ref->'points') WITH ORDINALITY p(value,ordinality)
+           WHERE jsonb_typeof(p.value) IS DISTINCT FROM 'object'
+              OR (p.value - ARRAY['origin','ordinal']::text[]) <> '{}'::jsonb
+              OR coalesce(p.value->>'origin','') !~ '^[0-9a-f]{64}$'
+              OR coalesce(p.value->>'ordinal','') !~ '^([0-9]|1[0-5])$'
+              OR (p.value->>'origin'=a.dispatch_key
+                  AND p.value->>'ordinal'<>(p.ordinality-1)::text)
+              OR (p.value->>'origin'<>a.dispatch_key AND NOT EXISTS(
+                  SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 old
+                  WHERE old.dispatch_key=p.value->>'origin'
+                    AND old.tenant_id=a.tenant_id AND old.context_key=a.context_key
+                    AND old.model=a.model AND old.confirmed_at IS NOT NULL
+                    AND old.reference_manifest->'profile'=v_ref->'profile'
+                    AND old.reference_manifest->'points' @> jsonb_build_array(p.value))))
        OR EXISTS(SELECT 1 FROM jsonb_array_elements(v_ref->'items') i WHERE
            jsonb_typeof(i) IS DISTINCT FROM 'object'
            OR (i - ARRAY['key','text_hash','source','context']::text[]) <> '{}'::jsonb
