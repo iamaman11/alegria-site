@@ -138,9 +138,7 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
 }
 
 /// Decode only at the existing owner wire boundary, rejecting duplicate fields.
-pub fn decode_embedding_set(
-    bytes: &[u8],
-) -> Result<EmbeddingSetV1, EmbeddingFailureV1> {
+pub fn decode_embedding_set(bytes: &[u8]) -> Result<EmbeddingSetV1, EmbeddingFailureV1> {
     use crate::vector_embedding_contract::EmbeddingFailureV1 as Failure;
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(Failure::InvalidCorpus);
@@ -148,9 +146,7 @@ pub fn decode_embedding_set(
     decode_unique_input(bytes).map_err(|_| Failure::InvalidCorpus)
 }
 
-pub fn decode_similarity_policy(
-    bytes: &[u8],
-) -> Result<SimilarityPolicyV1, EmbeddingFailureV1> {
+pub fn decode_similarity_policy(bytes: &[u8]) -> Result<SimilarityPolicyV1, EmbeddingFailureV1> {
     use crate::vector_embedding_contract::EmbeddingFailureV1 as Failure;
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(Failure::InvalidCorpus);
@@ -258,7 +254,9 @@ pub fn validate_embedding_request(
     request: &operation_protocol::OwnerValidationRequestV1,
 ) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
     use EmbeddingFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
     let contract = ComputeEmbeddings::contract();
     if request.operation != contract.reference
         || request.owner != contract.owner

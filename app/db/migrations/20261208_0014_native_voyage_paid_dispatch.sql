@@ -1,0 +1,189 @@
+-- Paid semantic effects use the existing installed execution policy.
+-- One reservation per exact DAG node, not one user-issued grant per call.
+-- No deployment roles, tariffs, credentials or automatic sends here.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+
+ALTER TABLE pipeline.site_architect_execution_policies_v1
+    ADD COLUMN max_voyage_run_cost_micros BIGINT NOT NULL DEFAULT 0
+        CHECK (max_voyage_run_cost_micros BETWEEN 0 AND 100000000);
+
+-- Installation-owned provider tariff, never a caller command parameter.
+CREATE TABLE pipeline.site_architect_voyage_tariffs_v1 (
+    model TEXT PRIMARY KEY CHECK(model IN
+        ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4')),
+    token_limit BIGINT NOT NULL CHECK(token_limit BETWEEN 1 AND 10000000),
+    rate_micros_per_million BIGINT NOT NULL
+        CHECK(rate_micros_per_million BETWEEN 1 AND 1000000000),
+    enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+REVOKE ALL ON pipeline.site_architect_voyage_tariffs_v1 FROM PUBLIC;
+
+-- A durable paid attempt is also its reservation. An uncertain attempt
+-- continues to consume its full reservation; it is never sent again.
+CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
+    run_id UUID NOT NULL REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
+    instance TEXT NOT NULL CHECK(octet_length(instance) BETWEEN 1 AND 128),
+    tenant_id TEXT NOT NULL,
+    context_key TEXT NOT NULL,
+    parent_run TEXT NOT NULL,
+    child_run TEXT NOT NULL,
+    dispatch_key TEXT NOT NULL UNIQUE CHECK(dispatch_key ~ '^[0-9a-f]{64}$'),
+    parent_sha TEXT NOT NULL CHECK(parent_sha ~ '^[0-9a-f]{64}$'),
+    input_bytes BYTEA NOT NULL CHECK(octet_length(input_bytes) BETWEEN 1 AND 524288),
+    operation_id TEXT NOT NULL CHECK(operation_id='knowledge.embeddings.compute'),
+    model TEXT NOT NULL REFERENCES pipeline.site_architect_voyage_tariffs_v1(model),
+    token_limit BIGINT NOT NULL CHECK(token_limit>0),
+    rate_micros_per_million BIGINT NOT NULL CHECK(rate_micros_per_million>0),
+    reserved_cost BIGINT NOT NULL CHECK(reserved_cost>0),
+    nonce UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    started_by NAME NOT NULL DEFAULT session_user,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    result_bytes BYTEA CHECK(octet_length(result_bytes) BETWEEN 1 AND 524288),
+    result_sha TEXT GENERATED ALWAYS AS
+        (encode(public.digest(result_bytes,'sha256'),'hex')) STORED,
+    used_tokens BIGINT,
+    actual_cost BIGINT,
+    confirmed_at TIMESTAMPTZ,
+    PRIMARY KEY(run_id,instance),
+    CHECK(reserved_cost=ceil(token_limit::numeric*rate_micros_per_million/1000000)),
+    CHECK((result_bytes IS NULL AND used_tokens IS NULL AND actual_cost IS NULL
+           AND confirmed_at IS NULL)
+       OR (result_bytes IS NOT NULL AND used_tokens BETWEEN 1 AND token_limit
+           AND actual_cost=ceil(used_tokens::numeric*rate_micros_per_million/1000000)
+           AND actual_cost BETWEEN 1 AND reserved_cost AND confirmed_at IS NOT NULL
+           AND used_tokens IS NOT NULL AND actual_cost IS NOT NULL))
+);
+REVOKE ALL ON pipeline.knowledge_vector_paid_dispatches_v2 FROM PUBLIC;
+
+CREATE FUNCTION pipeline.begin_knowledge_embedding_v2(
+    p_run UUID,p_instance TEXT,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,
+    p_parent BYTEA,p_input BYTEA,p_model TEXT,p_token_limit BIGINT,p_rate BIGINT)
+RETURNS TABLE(state TEXT,send_permit UUID,result BYTEA,result_hash TEXT,
+    tokens BIGINT,cost BIGINT,reservation BIGINT)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
+    a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
+    t pipeline.site_architect_voyage_tariffs_v1%ROWTYPE;
+    v_scope JSONB;v_sha TEXT;v_budget BIGINT;v_reserved BIGINT;v_total NUMERIC;
+    v_nonce UUID;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
+       OR p_run IS NULL OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(p_parent_run),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(p_child_run),0) NOT BETWEEN 1 AND 128
+       OR coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
+       OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
+       OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','SELECT')
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','INSERT')
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','UPDATE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','DELETE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','TRUNCATE')
+    THEN RAISE EXCEPTION 'Embedding owner identity denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
+    SELECT * INTO STRICT b FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=p_run;
+    v_sha:=encode(public.digest(p_parent,'sha256'),'hex');
+    IF b.tenant_id IS DISTINCT FROM v_tenant OR b.policy_start_sha256 IS DISTINCT FROM v_sha
+       OR b.issued_by=session_user
+    THEN RAISE EXCEPTION 'Embedding authorized parent denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO a FROM pipeline.knowledge_vector_paid_dispatches_v2
+        WHERE run_id=p_run AND instance=p_instance;
+    IF FOUND THEN
+        IF a.started_by<>session_user OR a.parent_run<>p_parent_run OR a.child_run<>p_child_run
+           OR a.dispatch_key<>p_dispatch OR a.parent_sha<>v_sha OR a.input_bytes<>p_input
+           OR a.model IS DISTINCT FROM p_model OR a.token_limit IS DISTINCT FROM p_token_limit
+           OR a.rate_micros_per_million IS DISTINCT FROM p_rate
+        THEN RAISE EXCEPTION 'Embedding attempt identity conflict' USING ERRCODE='AV001'; END IF;
+        IF a.result_bytes IS NULL THEN
+            RETURN QUERY SELECT 'uncertain'::text,NULL::uuid,NULL::bytea,NULL::text,
+                NULL::bigint,NULL::bigint,a.reserved_cost;
+        ELSE
+            RETURN QUERY SELECT 'confirmed'::text,NULL::uuid,a.result_bytes,a.result_sha,
+                a.used_tokens,a.actual_cost,a.reserved_cost;
+        END IF;
+        RETURN;
+    END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,b.context_key,
+        'knowledge.embeddings.compute','knowledge_vector','knowledge.embeddings.compute',
+        'knowledge.embedding_request');
+    v_scope:=convert_from(p_input,'UTF8')::jsonb;
+    IF v_scope#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR v_scope#>>'{profile,model}' IS DISTINCT FROM p_model
+    THEN RAISE EXCEPTION 'Embedding scope or model denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO t FROM pipeline.site_architect_voyage_tariffs_v1
+        WHERE model=p_model AND enabled FOR SHARE;
+    IF NOT FOUND OR t.token_limit IS DISTINCT FROM p_token_limit
+       OR t.rate_micros_per_million IS DISTINCT FROM p_rate
+    THEN RAISE EXCEPTION 'Embedding installed tariff mismatch' USING ERRCODE='AV001'; END IF;
+    SELECT max_voyage_run_cost_micros INTO STRICT v_budget
+        FROM pipeline.site_architect_execution_policies_v1
+        WHERE start_role=b.issued_by AND context_key=b.context_key AND tenant_id=v_tenant
+          AND revision=b.policy_revision AND enabled FOR SHARE;
+    v_reserved:=ceil(t.token_limit::numeric*t.rate_micros_per_million/1000000)::bigint;
+    SELECT coalesce(sum(coalesce(actual_cost,reserved_cost)),0) INTO v_total
+        FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=p_run;
+    IF v_reserved<=0 OR v_total+v_reserved>v_budget
+    THEN RAISE EXCEPTION 'Embedding run monetary budget exceeded' USING ERRCODE='AV001'; END IF;
+    INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
+        run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
+        input_bytes,operation_id,model,token_limit,rate_micros_per_million,reserved_cost)
+    VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
+        p_input,'knowledge.embeddings.compute',p_model,p_token_limit,p_rate,v_reserved)
+    RETURNING nonce INTO v_nonce;
+    RETURN QUERY SELECT 'started'::text,v_nonce,NULL::bytea,NULL::text,
+        NULL::bigint,NULL::bigint,v_reserved;
+END;
+$$;
+
+CREATE FUNCTION pipeline.confirm_knowledge_embedding_v2(
+    p_run UUID,p_instance TEXT,p_nonce UUID,p_dispatch TEXT,p_result BYTEA,
+    p_tokens BIGINT,p_cost BIGINT)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
+    v_result JSONB;v_input JSONB;v_sha TEXT;
+BEGIN
+    IF NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR current_setting('transaction_isolation')<>'read committed'
+       OR p_nonce IS NULL OR p_dispatch IS NULL OR p_tokens IS NULL OR p_cost IS NULL
+       OR coalesce(octet_length(p_result),0) NOT BETWEEN 1 AND 524288
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','INSERT')
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','UPDATE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','DELETE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','TRUNCATE')
+    THEN RAISE EXCEPTION 'Embedding receipt identity denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
+    SELECT * INTO STRICT a FROM pipeline.knowledge_vector_paid_dispatches_v2
+        WHERE run_id=p_run AND instance=p_instance;
+    IF a.started_by<>session_user OR a.tenant_id IS DISTINCT FROM pipeline.current_session_tenant_v1()
+       OR a.nonce<>p_nonce OR a.dispatch_key<>p_dispatch OR p_tokens NOT BETWEEN 1 AND a.token_limit
+       OR p_cost<>ceil(p_tokens::numeric*a.rate_micros_per_million/1000000)
+       OR p_cost NOT BETWEEN 1 AND a.reserved_cost
+    THEN RAISE EXCEPTION 'Embedding send permit or usage denied' USING ERRCODE='AV001'; END IF;
+    v_result:=convert_from(p_result,'UTF8')::jsonb;
+    v_input:=convert_from(a.input_bytes,'UTF8')::jsonb;
+    IF v_result->'scope' IS DISTINCT FROM v_input->'scope'
+       OR v_result->'profile' IS DISTINCT FROM v_input->'profile'
+       OR jsonb_typeof(v_result->'items') IS DISTINCT FROM 'array'
+       OR jsonb_array_length(v_result->'items') NOT BETWEEN 1 AND 16
+    THEN RAISE EXCEPTION 'Embedding result profile denied' USING ERRCODE='AV001'; END IF;
+    IF a.result_bytes IS NOT NULL THEN
+        IF a.result_bytes<>p_result OR a.used_tokens<>p_tokens OR a.actual_cost<>p_cost
+        THEN RAISE EXCEPTION 'Embedding immutable receipt conflict' USING ERRCODE='AV001'; END IF;
+        RETURN a.result_sha;
+    END IF;
+    UPDATE pipeline.knowledge_vector_paid_dispatches_v2
+        SET result_bytes=p_result,used_tokens=p_tokens,actual_cost=p_cost,
+            confirmed_at=clock_timestamp()
+        WHERE run_id=p_run AND instance=p_instance RETURNING result_sha INTO v_sha;
+    RETURN v_sha;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.begin_knowledge_embedding_v2(
+    UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,TEXT,BIGINT,BIGINT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_embedding_v2(
+    UUID,TEXT,UUID,TEXT,BYTEA,BIGINT,BIGINT) FROM PUBLIC;
+
+COMMIT;
