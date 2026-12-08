@@ -8,9 +8,9 @@ use truth_domain::authored_source::{
     AuthoredSourceReceiptV1,
 };
 use truth_domain::knowledge_candidate_store::{
-    assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1, CandidateExpertDecisionV1,
-    ExpertDecisionPageV1, ExpertDecisionQueryV1, KnowledgeAdmissibilityReportV1,
-    KnowledgeAdmissibilityRequestV1,
+    assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1,
+    CandidateExpertDecisionV1, ExpertDecisionPageV1, ExpertDecisionQueryV1,
+    KnowledgeAdmissibilityReportV1, KnowledgeAdmissibilityRequestV1,
     KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
     KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedCandidateExpertDecisionV1,
     RecordedKnowledgeCandidateV1, VerifiedKnowledgeBasisRefV1, VerifiedKnowledgeChangeV1,
@@ -591,7 +591,8 @@ pub async fn commit_verified_knowledge(
             return Err(Failure::ReceiptInvalid);
         };
         let mut findings = Vec::new();
-        if report.policy.as_ref().map(|record| record.policy.revision) != Some(source_policy_revision)
+        if report.policy.as_ref().map(|record| record.policy.revision)
+            != Some(source_policy_revision)
         {
             findings.push(VerifiedKnowledgeFindingV1::SourcePolicyChanged);
         }
