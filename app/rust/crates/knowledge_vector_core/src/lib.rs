@@ -12,6 +12,7 @@ use voyage_api::single_request::SingleRequestVoyage;
 
 pub mod budget;
 pub mod embedding;
+pub mod embedding_storage;
 pub mod source_retrieval;
 
 pub struct SearchConfig<'a> {

@@ -155,6 +155,13 @@ The existing Knowledge Vector owner receives the prepared
 `knowledge.embedding_request@1` from PostgreSQL, computes or reuses
 the exact admitted request, and produces `knowledge.embedding_set@1`.
 The source index uses both Produced edges and the confirmed SQL receipt.
+PostgreSQL stores only SHA-256 request/result digests, original dispatch identity,
+state and usage; never embedding coordinates or duplicate request text. The
+existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
+Qdrant Dot collection, reads them back before confirming SQL, and resolves reuse
+from the original dispatch without a new provider call. The cosine source index
+is a derived searchable projection in the same Qdrant instance, not a second
+vector database. Missing or altered paid points deny reuse, not another charge.
 No new service or per-request manual grant is needed for these routes.
 
 For the existing vector login, apply canonical migrations and grant EXECUTE
@@ -162,7 +169,7 @@ on the following function-only capabilities in addition to the still
 present legacy candidate-search functions:
 
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)`
-- `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,bytea,bigint,bigint)`
+- `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint)`
 - `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text)`
 - `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea,bytea)`
 

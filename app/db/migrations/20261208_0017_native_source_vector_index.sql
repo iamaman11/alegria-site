@@ -50,7 +50,8 @@ BEGIN
            WHERE a.run_id=p_run AND a.instance=v_compute_id AND a.tenant_id=v_tenant
              AND a.context_key=p_context AND a.parent_run=p_parent_run
              AND a.parent_sha=encode(public.digest(p_parent,'sha256'),'hex')
-             AND a.input_bytes=p_request AND a.result_bytes=p_embeddings
+             AND a.input_sha=encode(public.digest(p_request,'sha256'),'hex')
+             AND a.result_sha=encode(public.digest(p_embeddings,'sha256'),'hex')
              AND a.confirmed_at IS NOT NULL)
     THEN RAISE EXCEPTION 'Source index exact paid receipt denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_policy_start_v1(

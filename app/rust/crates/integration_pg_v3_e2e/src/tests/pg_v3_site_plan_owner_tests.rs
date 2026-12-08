@@ -544,7 +544,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean),
-             pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,bytea,bigint,bigint),
+             pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint),
              pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text),
              pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea,bytea) TO {vector_owner};"
     ))).execute(&pg.pool).await.unwrap();
@@ -1096,13 +1096,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         scope:observation_scope.clone(),kind,page:ObservationPageV1 {after:None,limit:10},
     };
     let schema_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:"furniture-shop".into(),topic_key:"warranty".into()};
-    // Real SQL ledger fixture. The vectors and token usage are synthetic;
+    // Real SQL ledger fixture. Only a synthetic result digest and usage are supplied;
     // no Voyage key, provider HTTP call or live acceptance is involved.
     {
         use truth_domain::vector_embedding_contract::{
             ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
             EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
-            EmbeddingSetV1,EmbeddedItemV1,
         };
         use operation_protocol::compile_unadmitted_inline_step_v1;
         let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
@@ -1121,7 +1120,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .execute(&pg.pool).await.unwrap();
         for signature in [
             "pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)",
-            "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,bytea,bigint,bigint)",
+            "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint)",
         ] {
             for (pool,expected) in [(&vector_owner_pg,true),(&schema_reader_pg,false),
                 (&policy_start_pg,false)] {
@@ -1146,13 +1145,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let input_a=serde_json::to_vec(&request_a).unwrap();
         let input_b=serde_json::to_vec(&request_b).unwrap();
         let input_c=serde_json::to_vec(&request_c).unwrap();
-        let mut vector=vec![0.0;256];vector[0]=1.0;
-        let result=EmbeddingSetV1 {scope:request_a.scope.clone(),profile:request_a.profile,
-            items:vec![EmbeddedItemV1 {
-                identity:request_a.identities(tenant).unwrap().remove(0),vector,
-            }]};
-        result.validate_for(&request_a,tenant).unwrap();
-        let result_bytes=serde_json::to_vec(&result).unwrap();
+        let result_hash="a".repeat(64);
         let mut origin=None;
         let mut send_count=0;
         for (case,input,can_send,expected) in [
@@ -1180,7 +1173,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
                 .bind(&parent).bind(bad).bind("voyage-4").bind(true)
                 .execute(&vector_owner_pg).await.is_err());
-            let begin=|| sqlx::query_as::<_,(String,Option<Uuid>,Option<Vec<u8>>,Option<String>,
+            let begin=|| sqlx::query_as::<_,(String,Option<Uuid>,Option<String>,Option<String>,
                 Option<i64>,Option<i64>,i64,i64,i64,Option<String>)>(
                 "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
                 .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
@@ -1196,20 +1189,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let confirm=|cost:i64| sqlx::query_scalar::<_,String>(
                         "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7)")
                         .bind(run).bind(instance).bind(nonce).bind(&dispatch)
-                        .bind(&result_bytes).bind(10_i64).bind(cost);
+                        .bind(&result_hash).bind(10_i64).bind(cost);
                     assert!(confirm(11).fetch_one(&vector_owner_pg).await.is_err());
                     let hash=confirm(10).fetch_one(&vector_owner_pg).await.unwrap();
                     assert_eq!(confirm(10).fetch_one(&vector_owner_pg).await.unwrap(),hash);
                     let confirmed=begin().fetch_one(&vector_owner_pg).await.unwrap();
                     assert_eq!(confirmed.0,"confirmed");
-                    assert_eq!(confirmed.2.as_ref(),Some(&result_bytes));
+                    assert_eq!(confirmed.2.as_ref(),Some(&dispatch));
                     assert_eq!(confirmed.3.as_ref(),Some(&hash));
                     assert_eq!(confirmed.5,Some(10));
                     origin=Some(dispatch.clone());
                 }
                 "reuse"=>{
                     assert!(row.1.is_none());
-                    assert_eq!(row.2.as_ref(),Some(&result_bytes));
+                    assert_eq!(row.2,origin);
+                    assert_eq!(row.3.as_ref(),Some(&result_hash));
                     assert_eq!(row.4,Some(10));
                     assert_eq!(row.5,Some(0));
                     assert_eq!(row.6,0);
@@ -1235,6 +1229,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             FROM pipeline.knowledge_vector_paid_dispatches_v2")
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(3,1,1,110));
+        let payload_columns:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.columns
+            WHERE table_schema='pipeline' AND table_name='knowledge_vector_paid_dispatches_v2'
+              AND (data_type IN ('bytea','json','jsonb','ARRAY') OR column_name IN ('input_bytes','result_bytes'))")
+            .fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(payload_columns,0);
         eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse uncertain_blocks_resend no_provider");
     }
     let schema_v1=KnowledgeSchemaV1 {

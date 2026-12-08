@@ -1,12 +1,17 @@
 //! Installed-policy execution of independent paid embeddings.
 use super::*;
 use knowledge_vector_core::embedding::{execute_admitted_embedding, EmbeddingBudget};
+use knowledge_vector_core::embedding_storage::{
+    connect_qdrant, persist_embedding_result, read_embedding_result,
+};
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
-    decode_embedding_request, decode_embedding_set, encode_embedding_receipt,
+    decode_embedding_request, encode_embedding_receipt,
     encode_embedding_result, EmbeddingReceiptV1,
 };
-use truth_domain::vector_embedding_contract::{ComputeEmbeddings, EmbeddingRequestV1};
+use truth_domain::vector_embedding_contract::{
+    embedding_result_sha256, ComputeEmbeddings, EmbeddingRequestV1,
+};
 use truth_domain::vector_sources::PrepareSourceEmbeddings;
 
 pub(super) fn contract() -> OperationContract {
@@ -21,7 +26,7 @@ pub(super) fn is_embedding(operation: &OperationRef) -> bool {
 struct Reservation {
     state: String,
     send_permit: Option<Uuid>,
-    result: Option<Vec<u8>>,
+    result_origin: Option<String>,
     result_hash: Option<String>,
     tokens: Option<i64>,
     cost: Option<i64>,
@@ -114,6 +119,9 @@ impl VectorActivities {
         // A confirmed exact reuse needs no provider credential. SQL never
         // reserves a new send when the transport is not configured.
         let key = self.provider.api_key.as_deref();
+        let qdrant = connect_qdrant(&self.provider.qdrant_url)
+            .await
+            .map_err(|_| terminal("knowledge.embeddings.qdrant_unavailable"))?;
         let instance = checked.instance.as_str();
         if let Some(evidence) = proof
             .verified_produced_input(invocation, &input_port)
@@ -181,7 +189,7 @@ impl VectorActivities {
         let (bytes, hash, tokens, cost) = match (
             reservation.state.as_str(),
             reservation.send_permit,
-            reservation.result,
+            reservation.result_origin,
             reservation.result_hash,
             reservation.tokens,
             reservation.cost,
@@ -192,9 +200,18 @@ impl VectorActivities {
                 let metered = execute_admitted_embedding(&request, tenant, key, budget)
                     .await
                     .map_err(|_| unknown())?;
-                let bytes = encode_embedding_result(&request, &metered.embeddings, tenant)
-                    .map_err(|_| unknown())?;
-                let hash = self.result_sha(&bytes).await?;
+                let stored = persist_embedding_result(
+                    &qdrant,
+                    &request,
+                    &metered.embeddings,
+                    &checked.execution_key,
+                    tenant,
+                )
+                .await
+                .map_err(|_| unknown())?;
+                let bytes =
+                    encode_embedding_result(&request, &stored, tenant).map_err(|_| unknown())?;
+                let hash = embedding_result_sha256(&bytes);
                 let mut tx = self.pool.begin().await.map_err(read_error)?;
                 let saved: String = sqlx::query_scalar(
                     "SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7)",
@@ -203,7 +220,7 @@ impl VectorActivities {
                 .bind(instance)
                 .bind(nonce)
                 .bind(&checked.execution_key)
-                .bind(&bytes)
+                .bind(&hash)
                 .bind(i64::try_from(metered.total_tokens).map_err(|_| unknown())?)
                 .bind(i64::try_from(metered.cost_usd_micros).map_err(|_| unknown())?)
                 .fetch_one(&mut *tx)
@@ -215,13 +232,17 @@ impl VectorActivities {
                 tx.commit().await.map_err(read_error)?;
                 (bytes, hash, metered.total_tokens, metered.cost_usd_micros)
             }
-            ("confirmed" | "reused", None, Some(bytes), Some(hash), Some(tokens), Some(cost)) => {
-                let result = decode_embedding_set(&bytes).map_err(|_| unknown())?;
-                if encode_embedding_result(&request, &result, tenant).map_err(|_| unknown())?
-                    != bytes
-                    || self.result_sha(&bytes).await? != hash
-                {
+            ("confirmed" | "reused", None, Some(address), Some(hash), Some(tokens), Some(cost)) => {
+                if address != origin.as_deref().unwrap_or(&checked.execution_key) {
                     return Err(unknown());
+                }
+                let result = read_embedding_result(&qdrant, &request, &address, tenant)
+                    .await
+                    .map_err(|_| terminal("knowledge.embeddings.stored_result_unavailable"))?;
+                let bytes =
+                    encode_embedding_result(&request, &result, tenant).map_err(|_| unknown())?;
+                if embedding_result_sha256(&bytes) != hash {
+                    return Err(terminal("knowledge.embeddings.stored_result_mismatch"));
                 }
                 (
                     bytes,

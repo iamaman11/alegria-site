@@ -425,8 +425,9 @@ async fn knowledge_a13_canonical_vector_retrieval_uses_real_qdrant_and_hitl_gate
 #[serial]
 async fn knowledge_a13_source_vector_exact_grpc_readback() {
     use vector_qdrant::{
-        connect_qdrant, ensure_default_dense_collection, upsert_embedding_points,
-        verify_dense_embedding_points, DenseEmbeddingPoint,
+        connect_qdrant, ensure_default_dense_collection, ensure_dense_collection,
+        read_exact_dense_vectors, upsert_embedding_points, verify_dense_embedding_points,
+        DenseEmbeddingPoint, Distance,
     };
     let qdrant = QdrantHarness::start().await.unwrap();
     let client = connect_qdrant(&qdrant.qdrant_url).await.unwrap();
@@ -452,4 +453,20 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(!verify_dense_embedding_points(&client, collection, &wrong).await.unwrap());
     upsert_embedding_points(&client, collection, expected.clone()).await.unwrap();
     assert!(verify_dense_embedding_points(&client, collection, &expected).await.unwrap());
+    // The paid artifact uses Dot to retain exact coordinates, not a cosine
+    // transform. A missing/foreign point is a typed read error, never a miss
+    // that can authorize another paid request.
+    let paid="paid_vectors_exact_readback";
+    ensure_dense_collection(&client, paid, 2, Distance::Dot).await.unwrap();
+    let descriptors:Vec<_>=expected.iter().map(|point|
+        (point.point_id.clone(),point.payload.clone())).collect();
+    assert!(read_exact_dense_vectors(&client,paid,&descriptors).await.is_err());
+    upsert_embedding_points(&client,paid,expected.clone()).await.unwrap();
+    assert_eq!(read_exact_dense_vectors(&client,paid,&descriptors).await.unwrap(),
+        vec![vec![3.0,4.0]]);
+    let mut wrong=descriptors.clone();
+    wrong[0].1.insert("snapshot_ref".into(),"foreign".into());
+    assert!(read_exact_dense_vectors(&client,paid,&wrong).await.is_err());
+    vector_qdrant::delete_point_ids(&client,paid,vec![expected[0].point_id.clone()]).await.unwrap();
+    assert!(read_exact_dense_vectors(&client,paid,&descriptors).await.is_err());
 }

@@ -144,6 +144,26 @@ impl Operation for ComputeEmbeddings {
     }
 }
 
+/// Immutable paid-result address. The original dispatch key, never the
+/// current reuse run or a caller-provided label, determines each point.
+pub fn embedding_result_point_id(origin: &str, ordinal: usize) -> Result<String, EmbeddingFailureV1> {
+    if !valid_digest(origin) || ordinal >= MAX_EMBEDDING_ITEMS {
+        return Err(EmbeddingFailureV1::ReceiptInvalid);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"alegria:embedding-result:v1:");
+    hasher.update(origin.as_bytes());
+    hasher.update(&(ordinal as u64).to_le_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    Ok(uuid::Uuid::from_bytes(bytes).to_string())
+}
+
+pub fn embedding_result_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.trim() == key && !key.chars().any(char::is_control)
 }

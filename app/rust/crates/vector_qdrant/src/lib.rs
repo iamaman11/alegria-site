@@ -403,6 +403,53 @@ pub async fn verify_dense_embedding_points(
     Ok(unmatched.is_empty())
 }
 
+/// Read exact unnormalized vectors in the caller's identity order. The
+/// expected descriptors contain only point IDs and immutable string payloads.
+/// Used for paid artifacts stored in a Dot collection (no cosine transform).
+pub async fn read_exact_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+) -> Result<Vec<Vec<f32>>> {
+    use qdrant_client::qdrant::vector_output::Vector;
+    if expected.is_empty() {
+        bail!("empty vector artifact");
+    }
+    let ids: Vec<qdrant_client::qdrant::PointId> =
+        expected.iter().map(|(id, _)| id.clone().into()).collect();
+    let response = client
+        .get_points(
+            GetPointsBuilder::new(collection, ids)
+                .with_payload(true)
+                .with_vectors(true),
+        )
+        .await?;
+    if response.result.len() != expected.len() {
+        bail!("vector artifact point count mismatch");
+    }
+    let mut ordered = vec![None; expected.len()];
+    for actual in response.result {
+        let index = expected
+            .iter()
+            .position(|(id, _)| actual.id == Some(id.clone().into()))
+            .context("foreign vector artifact point")?;
+        let payload: Payload = actual.payload.into();
+        let actual_payload: Value = payload.into();
+        if ordered[index].is_some() || actual_payload != serde_json::to_value(&expected[index].1)? {
+            bail!("vector artifact identity mismatch");
+        }
+        let Some(Vector::Dense(vector)) = actual.vectors.and_then(|v| v.get_vector()) else {
+            bail!("missing dense artifact vector");
+        };
+        validate_dense_vector(&vector.data)?;
+        ordered[index] = Some(vector.data);
+    }
+    ordered
+        .into_iter()
+        .map(|vector| vector.context("missing vector artifact point"))
+        .collect()
+}
+
 #[cfg(test)]
 mod dense_readback_tests {
     use super::normalized_dense_matches;
