@@ -280,8 +280,8 @@ pub fn validate_embedding_request(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
-pub fn source_vector_index_owner_schema(
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+pub fn source_vector_index_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+{
     let contract = IndexSourceVectors::contract();
     let request = PortId::from("request");
     let embeddings = PortId::from("embeddings");
@@ -320,7 +320,9 @@ pub fn validate_source_index_request(
     request: &operation_protocol::OwnerValidationRequestV1,
 ) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
     use EmbeddingFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
     let contract = IndexSourceVectors::contract();
     if request.operation != contract.reference
         || request.owner != contract.owner
@@ -552,6 +554,7 @@ pub struct EmbeddingReceiptV1<'a> {
     pub used_tokens: u64,
     pub reserved_cost_usd_micros: u64,
     pub calculated_cost_usd_micros: u64,
+    pub reused_from_dispatch_key: Option<&'a str>,
 }
 
 pub fn encode_embedding_receipt(

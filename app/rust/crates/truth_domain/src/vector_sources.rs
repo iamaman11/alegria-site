@@ -285,7 +285,10 @@ impl SourceVectorIndexV1 {
             .map(|item| {
                 Ok(EvidenceSectionV1 {
                     scope: self.request.scope.clone(),
-                    source: item.source.clone().ok_or(EmbeddingFailureV1::InvalidCorpus)?,
+                    source: item
+                        .source
+                        .clone()
+                        .ok_or(EmbeddingFailureV1::InvalidCorpus)?,
                     text: item.text.clone(),
                 })
             })

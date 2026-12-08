@@ -28,6 +28,7 @@ struct Reservation {
     reservation: i64,
     token_ceiling: i64,
     token_rate: i64,
+    reused_from: Option<String>,
 }
 
 impl Reservation {
@@ -110,12 +111,9 @@ impl VectorActivities {
         let tenant = &checked.scope.tenant_id;
         let request = decode_embedding_request(source, tenant).map_err(|_| denied())?;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
-        // Never reserve before checking that the transport is configured.
-        let key = self
-            .provider
-            .api_key
-            .as_deref()
-            .ok_or_else(|| terminal("knowledge.embeddings.transport_unavailable"))?;
+        // A confirmed exact reuse needs no provider credential. SQL never
+        // reserves a new send when the transport is not configured.
+        let key = self.provider.api_key.as_deref();
         let instance = checked.instance.as_str();
         if let Some(evidence) = proof
             .verified_produced_input(invocation, &input_port)
@@ -147,7 +145,7 @@ impl VectorActivities {
         }
         let mut tx = self.pool.begin().await.map_err(read_error)?;
         let reservation: Reservation = sqlx::query_as(
-            "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)",
+            "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
         .bind(run)
         .bind(instance)
@@ -157,10 +155,28 @@ impl VectorActivities {
         .bind(proof.parent_start_bytes())
         .bind(source)
         .bind(request.profile.model.id())
+        .bind(key.is_some())
         .fetch_one(&mut *tx)
         .await
         .map_err(read_error)?;
-        let budget = reservation.budget(&request).map_err(|_| denied())?;
+        let reused = reservation.state == "reused";
+        let origin = reservation.reused_from.clone();
+        let budget = match reservation.state.as_str() {
+            "prior_unconfirmed" => {
+                return Err(terminal("knowledge.embeddings.prior_request_unconfirmed"));
+            }
+            "transport_unavailable" => {
+                return Err(terminal("knowledge.embeddings.transport_unavailable"));
+            }
+            "reused" if origin.is_some() && reservation.reservation == 0 => None,
+            "started" | "confirmed" | "uncertain" if origin.is_none() => {
+                Some(reservation.budget(&request).map_err(|_| denied())?)
+            }
+            _ => return Err(unknown()),
+        };
+        let token_ceiling = u64::try_from(reservation.token_ceiling).map_err(|_| unknown())?;
+        let token_rate = u64::try_from(reservation.token_rate).map_err(|_| unknown())?;
+        let reserved_cost = u64::try_from(reservation.reservation).map_err(|_| unknown())?;
         tx.commit().await.map_err(read_error)?;
         let (bytes, hash, tokens, cost) = match (
             reservation.state.as_str(),
@@ -171,7 +187,9 @@ impl VectorActivities {
             reservation.cost,
         ) {
             ("started", Some(nonce), None, None, None, None) if !nonce.is_nil() => {
-                let metered = execute_admitted_embedding(&request, tenant, key, &budget)
+                let key = key.ok_or_else(unknown)?;
+                let budget = budget.as_ref().ok_or_else(unknown)?;
+                let metered = execute_admitted_embedding(&request, tenant, key, budget)
                     .await
                     .map_err(|_| unknown())?;
                 let bytes = encode_embedding_result(&request, &metered.embeddings, tenant)
@@ -197,7 +215,7 @@ impl VectorActivities {
                 tx.commit().await.map_err(read_error)?;
                 (bytes, hash, metered.total_tokens, metered.cost_usd_micros)
             }
-            ("confirmed", None, Some(bytes), Some(hash), Some(tokens), Some(cost)) => {
+            ("confirmed" | "reused", None, Some(bytes), Some(hash), Some(tokens), Some(cost)) => {
                 let result = decode_embedding_set(&bytes).map_err(|_| unknown())?;
                 if encode_embedding_result(&request, &result, tenant).map_err(|_| unknown())?
                     != bytes
@@ -215,11 +233,14 @@ impl VectorActivities {
             _ => return Err(unknown()),
         };
         if tokens == 0
-            || tokens > budget.tariff.max_tokens_per_request
-            || u128::from(cost)
-                != (u128::from(tokens) * u128::from(budget.tariff.usd_micros_per_million_tokens))
-                    .div_ceil(1_000_000)
-            || cost > budget.max_cost_usd_micros
+            || tokens > token_ceiling
+            || if reused {
+                cost != 0 || reserved_cost != 0
+            } else {
+                u128::from(cost)
+                    != (u128::from(tokens) * u128::from(token_rate)).div_ceil(1_000_000)
+                    || cost > reserved_cost
+            }
         {
             return Err(unknown());
         }
@@ -230,7 +251,8 @@ impl VectorActivities {
             result_content_hash: &owner_content_hash(&bytes),
             model: request.profile.model.id(),
             used_tokens: tokens,
-            reserved_cost_usd_micros: budget.max_cost_usd_micros,
+            reserved_cost_usd_micros: reserved_cost,
+            reused_from_dispatch_key: origin.as_deref(),
             calculated_cost_usd_micros: cost,
         })
         .map_err(|_| unknown())?;

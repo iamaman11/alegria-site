@@ -35,7 +35,8 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     model TEXT NOT NULL REFERENCES pipeline.site_architect_voyage_tariffs_v1(model),
     token_limit BIGINT NOT NULL CHECK(token_limit>0),
     rate_micros_per_million BIGINT NOT NULL CHECK(rate_micros_per_million>0),
-    reserved_cost BIGINT NOT NULL CHECK(reserved_cost>0),
+    reserved_cost BIGINT NOT NULL CHECK(reserved_cost>=0),
+    reused_from_dispatch_key TEXT REFERENCES pipeline.knowledge_vector_paid_dispatches_v2(dispatch_key),
     nonce UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     started_by NAME NOT NULL DEFAULT session_user,
     started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
@@ -46,21 +47,35 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     actual_cost BIGINT,
     confirmed_at TIMESTAMPTZ,
     PRIMARY KEY(run_id,instance),
-    CHECK(reserved_cost=ceil(token_limit::numeric*rate_micros_per_million/1000000)),
+    CHECK((reused_from_dispatch_key IS NULL AND reserved_cost>0
+           AND reserved_cost=ceil(token_limit::numeric*rate_micros_per_million/1000000))
+       OR (reused_from_dispatch_key IS NOT NULL AND reused_from_dispatch_key<>dispatch_key
+           AND reserved_cost=0 AND result_bytes IS NOT NULL AND actual_cost=0)),
+
     CHECK((result_bytes IS NULL AND used_tokens IS NULL AND actual_cost IS NULL
            AND confirmed_at IS NULL)
        OR (result_bytes IS NOT NULL AND used_tokens BETWEEN 1 AND token_limit
-           AND actual_cost=ceil(used_tokens::numeric*rate_micros_per_million/1000000)
-           AND actual_cost BETWEEN 1 AND reserved_cost AND confirmed_at IS NOT NULL
+           AND ((reused_from_dispatch_key IS NULL
+                 AND actual_cost=ceil(used_tokens::numeric*rate_micros_per_million/1000000)
+                 AND actual_cost BETWEEN 1 AND reserved_cost)
+                OR (reused_from_dispatch_key IS NOT NULL AND actual_cost=0))
+           AND confirmed_at IS NOT NULL
            AND used_tokens IS NOT NULL AND actual_cost IS NOT NULL))
 );
 REVOKE ALL ON pipeline.knowledge_vector_paid_dispatches_v2 FROM PUBLIC;
 
+-- Digest is only an index/lock accelerator; full bytes must still match.
+CREATE INDEX knowledge_vector_paid_exact_request_v2
+    ON pipeline.knowledge_vector_paid_dispatches_v2
+    (tenant_id,context_key,model,(public.digest(input_bytes,'sha256')))
+    WHERE reused_from_dispatch_key IS NULL;
+
 CREATE FUNCTION pipeline.begin_knowledge_embedding_v2(
     p_run UUID,p_instance TEXT,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,
-    p_parent BYTEA,p_input BYTEA,p_model TEXT)
+    p_parent BYTEA,p_input BYTEA,p_model TEXT,p_can_send BOOLEAN)
 RETURNS TABLE(state TEXT,send_permit UUID,result BYTEA,result_hash TEXT,
-    tokens BIGINT,cost BIGINT,reservation BIGINT,token_ceiling BIGINT,token_rate BIGINT)
+    tokens BIGINT,cost BIGINT,reservation BIGINT,token_ceiling BIGINT,token_rate BIGINT,
+    reused_from TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
     a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
@@ -70,7 +85,8 @@ DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
 BEGIN
     IF NOT pipeline.knowledge_vector_worker_identity_v1()
        OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
-       OR p_run IS NULL OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
+       OR p_run IS NULL OR p_can_send IS NULL
+       OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
        OR coalesce(octet_length(p_parent_run),0) NOT BETWEEN 1 AND 128
        OR coalesce(octet_length(p_child_run),0) NOT BETWEEN 1 AND 128
        OR coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
@@ -97,10 +113,12 @@ BEGIN
         THEN RAISE EXCEPTION 'Embedding attempt identity conflict' USING ERRCODE='AV001'; END IF;
         IF a.result_bytes IS NULL THEN
             RETURN QUERY SELECT 'uncertain'::text,NULL::uuid,NULL::bytea,NULL::text,
-                NULL::bigint,NULL::bigint,a.reserved_cost,a.token_limit,a.rate_micros_per_million;
+                NULL::bigint,NULL::bigint,a.reserved_cost,a.token_limit,a.rate_micros_per_million,NULL::text;
         ELSE
-            RETURN QUERY SELECT 'confirmed'::text,NULL::uuid,a.result_bytes,a.result_sha,
-                a.used_tokens,a.actual_cost,a.reserved_cost,a.token_limit,a.rate_micros_per_million;
+            RETURN QUERY SELECT CASE WHEN a.reused_from_dispatch_key IS NULL
+                    THEN 'confirmed'::text ELSE 'reused'::text END,
+                NULL::uuid,a.result_bytes,a.result_sha,a.used_tokens,a.actual_cost,
+                a.reserved_cost,a.token_limit,a.rate_micros_per_million,a.reused_from_dispatch_key;
         END IF;
         RETURN;
     END IF;
@@ -118,6 +136,44 @@ BEGIN
         WHERE model=p_model AND enabled FOR SHARE;
     IF NOT FOUND
     THEN RAISE EXCEPTION 'Embedding installed tariff mismatch' USING ERRCODE='AV001'; END IF;
+    -- Serialize exact requests across runs. A prior uncertain send is not
+    -- permission to issue another paid request under a new business run.
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        'voyage-embedding|'||jsonb_build_array(v_tenant,b.context_key,p_model,
+            encode(public.digest(p_input,'sha256'),'hex'))::text,0));
+    SELECT * INTO a FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+        WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key AND x.model=p_model
+          AND x.reused_from_dispatch_key IS NULL
+          AND public.digest(x.input_bytes,'sha256')=public.digest(p_input,'sha256')
+          AND x.input_bytes=p_input AND x.confirmed_at IS NOT NULL
+        ORDER BY x.confirmed_at,x.dispatch_key LIMIT 1;
+    IF FOUND THEN
+        INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
+            run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
+            input_bytes,operation_id,model,token_limit,rate_micros_per_million,reserved_cost,
+            reused_from_dispatch_key,result_bytes,used_tokens,actual_cost,confirmed_at)
+        VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
+            p_input,'knowledge.embeddings.compute',p_model,a.token_limit,a.rate_micros_per_million,0,
+            a.dispatch_key,a.result_bytes,a.used_tokens,0,clock_timestamp());
+        RETURN QUERY SELECT 'reused'::text,NULL::uuid,a.result_bytes,a.result_sha,
+            a.used_tokens,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,a.dispatch_key;
+        RETURN;
+    END IF;
+    IF EXISTS(SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+        WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key AND x.model=p_model
+          AND x.reused_from_dispatch_key IS NULL
+          AND public.digest(x.input_bytes,'sha256')=public.digest(p_input,'sha256')
+          AND x.input_bytes=p_input AND x.confirmed_at IS NULL)
+    THEN
+        RETURN QUERY SELECT 'prior_unconfirmed'::text,NULL::uuid,NULL::bytea,NULL::text,
+            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text;
+        RETURN;
+    END IF;
+    IF NOT p_can_send THEN
+        RETURN QUERY SELECT 'transport_unavailable'::text,NULL::uuid,NULL::bytea,NULL::text,
+            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text;
+        RETURN;
+    END IF;
     SELECT max_voyage_run_cost_micros INTO STRICT v_budget
         FROM pipeline.site_architect_execution_policies_v1
         WHERE start_role=b.issued_by AND context_key=b.context_key AND tenant_id=v_tenant
@@ -134,7 +190,7 @@ BEGIN
         p_input,'knowledge.embeddings.compute',p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
     RETURNING nonce INTO v_nonce;
     RETURN QUERY SELECT 'started'::text,v_nonce,NULL::bytea,NULL::text,
-        NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million;
+        NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million,NULL::text;
 END;
 $$;
 
@@ -157,7 +213,8 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
     SELECT * INTO STRICT a FROM pipeline.knowledge_vector_paid_dispatches_v2
         WHERE run_id=p_run AND instance=p_instance;
-    IF a.started_by<>session_user OR a.tenant_id IS DISTINCT FROM pipeline.current_session_tenant_v1()
+    IF a.reused_from_dispatch_key IS NOT NULL OR a.started_by<>session_user
+       OR a.tenant_id IS DISTINCT FROM pipeline.current_session_tenant_v1()
        OR a.nonce<>p_nonce OR a.dispatch_key<>p_dispatch OR p_tokens NOT BETWEEN 1 AND a.token_limit
        OR p_cost<>ceil(p_tokens::numeric*a.rate_micros_per_million/1000000)
        OR p_cost NOT BETWEEN 1 AND a.reserved_cost
@@ -182,7 +239,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.begin_knowledge_embedding_v2(
-    UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+    UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,TEXT,BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_embedding_v2(
     UUID,TEXT,UUID,TEXT,BYTEA,BIGINT,BIGINT) FROM PUBLIC;
 

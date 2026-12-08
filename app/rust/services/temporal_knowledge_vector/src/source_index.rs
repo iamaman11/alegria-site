@@ -8,7 +8,9 @@ use truth_domain::operation_owner_schema_json::{
     decode_embedding_request, decode_embedding_set, encode_source_index_receipt,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
-use truth_domain::vector_sources::{IndexSourceVectors, PrepareSourceEmbeddings, SourceVectorIndexV1};
+use truth_domain::vector_sources::{
+    IndexSourceVectors, PrepareSourceEmbeddings, SourceVectorIndexV1,
+};
 
 pub(super) fn contract() -> OperationContract {
     IndexSourceVectors::contract()
@@ -86,14 +88,18 @@ impl VectorActivities {
         .await
         .map_err(|_| terminal("knowledge.source_vectors.index_history_unverified"))?;
         proof
-            .verify_link(&embedding_port, &PortId::from("input"), &request_port, &output)
+            .verify_link(
+                &embedding_port,
+                &PortId::from("input"),
+                &request_port,
+                &output,
+            )
             .map_err(|_| denied())?;
         let tenant = &checked.scope.tenant_id;
         let input = SourceVectorIndexV1 {
             request: decode_embedding_request(&request.artifact.payload, tenant)
                 .map_err(|_| denied())?,
-            embeddings: decode_embedding_set(&embeddings.artifact.payload)
-                .map_err(|_| denied())?,
+            embeddings: decode_embedding_set(&embeddings.artifact.payload).map_err(|_| denied())?,
         };
         let sections = input.sections(tenant).map_err(|_| denied())?;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
@@ -101,19 +107,17 @@ impl VectorActivities {
             "topic|{}|{}",
             input.request.scope.site_key, input.request.scope.topic_key
         );
-        sqlx::query(
-            "SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6,$7)",
-        )
-        .bind(run)
-        .bind(&invocation.parent.run_id)
-        .bind(proof.parent_start_bytes())
-        .bind(checked.instance.as_str())
-        .bind(&context)
-        .bind(&request.artifact.payload)
-        .bind(&embeddings.artifact.payload)
-        .execute(&self.pool)
-        .await
-        .map_err(read_error)?;
+        sqlx::query("SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6,$7)")
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(checked.instance.as_str())
+            .bind(&context)
+            .bind(&request.artifact.payload)
+            .bind(&embeddings.artifact.payload)
+            .execute(&self.pool)
+            .await
+            .map_err(read_error)?;
         let qdrant = connect_qdrant(&self.provider.qdrant_url)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.index_transport_unavailable"))?;

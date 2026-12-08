@@ -704,7 +704,10 @@ async fn run_worker() -> Result<()> {
             )
             .fetch_one(&pool)
             .await?;
-            ensure!(can_record && !effect_can_record, "separate History principal required");
+            ensure!(
+                can_record && !effect_can_record,
+                "separate History principal required"
+            );
             Some(writer)
         }
         Ok(_) | Err(std::env::VarError::NotPresent) => None,
