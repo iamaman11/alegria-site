@@ -112,7 +112,10 @@ fn assess_set(input: &KnowledgeClaimSetV1) -> ClaimSetAssessmentV1 {
     assess_claims(&input.schema, &input.claims)
 }
 
-fn assess_claims(schema: &KnowledgeSchemaV1, claims: &[ClaimWithEvidenceV1]) -> ClaimSetAssessmentV1 {
+fn assess_claims(
+    schema: &KnowledgeSchemaV1,
+    claims: &[ClaimWithEvidenceV1],
+) -> ClaimSetAssessmentV1 {
     let mut batch_issues = Vec::new();
     if claims.is_empty() {
         batch_issues.push(ClaimSetIssueV1::Empty);
@@ -455,7 +458,8 @@ impl PureTruthOperation for AssessKnowledgeCoverage {
                 {
                     continue;
                 }
-                let applicability = applicability_match(&claim.applicability, &requirement.applicability);
+                let applicability =
+                    applicability_match(&claim.applicability, &requirement.applicability);
                 let validity = validity_match(&claim.validity, input.as_of);
                 if applicability == CoverageMatch::No || validity == CoverageMatch::No {
                     continue;
@@ -481,9 +485,15 @@ impl PureTruthOperation for AssessKnowledgeCoverage {
             } else {
                 match (&requirement.expectation, matching.is_empty()) {
                     (CoverageExpectationV1::Required, true) => CoverageStatusV1::Missing,
-                    (CoverageExpectationV1::Required, false) => CoverageStatusV1::CoveredBySuppliedClaims,
-                    (CoverageExpectationV1::NotApplicable { .. }, true) => CoverageStatusV1::DeclaredNotApplicable,
-                    (CoverageExpectationV1::NotApplicable { .. }, false) => CoverageStatusV1::NeedsReview,
+                    (CoverageExpectationV1::Required, false) => {
+                        CoverageStatusV1::CoveredBySuppliedClaims
+                    }
+                    (CoverageExpectationV1::NotApplicable { .. }, true) => {
+                        CoverageStatusV1::DeclaredNotApplicable
+                    }
+                    (CoverageExpectationV1::NotApplicable { .. }, false) => {
+                        CoverageStatusV1::NeedsReview
+                    }
                 }
             };
             let mut matching_claim_keys = matching
@@ -499,9 +509,11 @@ impl PureTruthOperation for AssessKnowledgeCoverage {
                 uncertain_claim_keys: uncertain,
             });
         }
-        report
-            .findings
-            .sort_by(|a, b| a.requirement.requirement_key.cmp(&b.requirement.requirement_key));
+        report.findings.sort_by(|a, b| {
+            a.requirement
+                .requirement_key
+                .cmp(&b.requirement.requirement_key)
+        });
         report
     }
 }
@@ -621,19 +633,27 @@ mod tests {
         input.claims.reverse();
         assert_eq!(report, AssessKnowledgeCoverage::evaluate(&input));
         input.claims.pop();
-        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
-            CoverageStatusV1::CoveredBySuppliedClaims);
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::CoveredBySuppliedClaims
+        );
         input.requirements[0].expectation = CoverageExpectationV1::NotApplicable {
             reason: "Width is outside this review".into(),
         };
-        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
-            CoverageStatusV1::NeedsReview);
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::NeedsReview
+        );
         input.claims.clear();
-        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
-            CoverageStatusV1::DeclaredNotApplicable);
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::DeclaredNotApplicable
+        );
         input.requirements[0].expectation = CoverageExpectationV1::Required;
-        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
-            CoverageStatusV1::Missing);
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::Missing
+        );
     }
 
     #[test]
@@ -677,16 +697,24 @@ mod tests {
         let mut input = coverage_sample();
         input.claims.truncate(1);
         input.claims[0].claim.validity = ClaimValidityV1::Unknown;
-        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
-            CoverageStatusV1::NeedsReview);
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::NeedsReview
+        );
         input.claims[0].claim.validity = ClaimValidityV1::Interval {
             interval: crate::knowledge_model::CalendarIntervalV1 {
-                start: CalendarDateV1 { year: 2026, month: 1, day: 1 },
+                start: CalendarDateV1 {
+                    year: 2026,
+                    month: 1,
+                    day: 1,
+                },
                 end_exclusive: input.as_of,
             },
         };
-        assert_eq!(AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
-            CoverageStatusV1::Missing);
+        assert_eq!(
+            AssessKnowledgeCoverage::evaluate(&input).findings[0].status,
+            CoverageStatusV1::Missing
+        );
         input.claims[0].claim.evidence.quote = "forged".into();
         let invalid = AssessKnowledgeCoverage::evaluate(&input);
         assert!(!invalid.evaluation_complete);
@@ -694,7 +722,8 @@ mod tests {
         assert!(invalid.issues.contains(&CoverageIssueV1::InvalidClaimSet));
         input.claims.clear();
         input.requirements.push(input.requirements[0].clone());
-        assert!(AssessKnowledgeCoverage::evaluate(&input).issues
+        assert!(AssessKnowledgeCoverage::evaluate(&input)
+            .issues
             .contains(&CoverageIssueV1::DuplicateRequirementIdentity));
     }
 
