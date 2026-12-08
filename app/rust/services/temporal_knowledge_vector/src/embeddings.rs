@@ -1,9 +1,12 @@
 //! Installed-policy execution of independent paid embeddings.
 use super::*;
 use knowledge_vector_core::embedding::{execute_admitted_embedding, EmbeddingBudget};
+use knowledge_vector_core::embedding_reuse::{
+    assemble_reuse, plan_reuse, resolve_reuse, result_addresses,
+};
 use knowledge_vector_core::embedding_storage::{
-    check_embedding_storage, connect_qdrant, persist_embedding_result, prepare_embedding_storage,
-    read_embedding_result,
+    check_embedding_storage, connect_qdrant, persist_addressed_embedding_result,
+    prepare_embedding_storage, read_embedding_reference,
 };
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
@@ -11,7 +14,7 @@ use truth_domain::operation_owner_schema_json::{
     EmbeddingReceiptV1,
 };
 use truth_domain::vector_embedding_contract::{
-    ComputeEmbeddings, EmbeddingReferenceV1, EmbeddingRequestV1,
+    embedding_result_sha256, ComputeEmbeddings, EmbeddingReferenceV1, EmbeddingRequestV1,
 };
 use truth_domain::vector_sources::PrepareSourceEmbeddings;
 
@@ -35,6 +38,7 @@ struct Reservation {
     token_ceiling: i64,
     token_rate: i64,
     reused_from: Option<String>,
+    result_manifest: Option<sqlx::types::Json<EmbeddingReferenceV1>>,
 }
 
 impl Reservation {
@@ -156,8 +160,23 @@ impl VectorActivities {
             }
         }
         let mut tx = self.pool.begin().await.map_err(read_error)?;
+        let identities = request.identities(tenant).map_err(|_| denied())?;
+        let candidates: Vec<sqlx::types::Json<EmbeddingReferenceV1>> = sqlx::query_scalar(
+            "SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(run)
+        .bind(&invocation.parent.run_id)
+        .bind(proof.parent_start_bytes())
+        .bind(instance)
+        .bind(source)
+        .bind(sqlx::types::Json(&identities))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(read_error)?;
+        let candidates: Vec<_> = candidates.into_iter().map(|value| value.0).collect();
+        let plan = plan_reuse(&request, &candidates, tenant).map_err(|_| denied())?;
         let reservation: Reservation = sqlx::query_as(
-            "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(run)
         .bind(instance)
@@ -168,6 +187,7 @@ impl VectorActivities {
         .bind(source)
         .bind(request.profile.model.id())
         .bind(key.is_some())
+        .bind(plan.missing_request.as_ref().map(sqlx::types::Json))
         .fetch_one(&mut *tx)
         .await
         .map_err(read_error)?;
@@ -182,18 +202,36 @@ impl VectorActivities {
             }
             "reused" if origin.is_some() && reservation.reservation == 0 => None,
             "started" | "confirmed" | "uncertain" if origin.is_none() => {
-                Some(reservation.budget(&request).map_err(|_| denied())?)
+                if reservation.reservation == 0 {
+                    None
+                } else {
+                    Some(reservation.budget(&request).map_err(|_| denied())?)
+                }
             }
             _ => return Err(unknown()),
         };
         let token_ceiling = u64::try_from(reservation.token_ceiling).map_err(|_| unknown())?;
         let token_rate = u64::try_from(reservation.token_rate).map_err(|_| unknown())?;
         let reserved_cost = u64::try_from(reservation.reservation).map_err(|_| unknown())?;
-        if reservation.state == "started" {
+        // Freeze verified reusable points under the same admission transaction.
+        // A failed readback rolls back the reservation before any provider send.
+        let resolved = if reservation.state == "started" {
+            if plan.missing_request.is_some() != budget.is_some() {
+                return Err(unknown());
+            }
             prepare_embedding_storage(&qdrant, &request)
                 .await
                 .map_err(|_| terminal("knowledge.embeddings.storage_preparation_unconfirmed"))?;
-        }
+            let (checked_plan, resolved) = resolve_reuse(&qdrant, &request, &candidates, tenant)
+                .await
+                .map_err(|_| terminal("knowledge.embeddings.stored_result_unavailable"))?;
+            if checked_plan != plan {
+                return Err(unknown());
+            }
+            resolved
+        } else {
+            Vec::new()
+        };
         tx.commit().await.map_err(read_error)?;
         let (reference, tokens, cost) = match (
             reservation.state.as_str(),
@@ -204,27 +242,42 @@ impl VectorActivities {
             reservation.cost,
         ) {
             ("started", Some(nonce), None, None, None, None) if !nonce.is_nil() => {
-                let key = key.ok_or_else(unknown)?;
-                let budget = budget.as_ref().ok_or_else(unknown)?;
-                let metered = execute_admitted_embedding(&request, tenant, key, budget)
+                let metered = match &plan.missing_request {
+                    Some(missing) => Some(
+                        execute_admitted_embedding(
+                            missing,
+                            tenant,
+                            key.ok_or_else(unknown)?,
+                            budget.as_ref().ok_or_else(unknown)?,
+                        )
+                        .await
+                        .map_err(|_| unknown())?,
+                    ),
+                    None => None,
+                };
+                let (tokens, cost) = metered
+                    .as_ref()
+                    .map_or((0, 0), |value| (value.total_tokens, value.cost_usd_micros));
+                let result = assemble_reuse(
+                    &request,
+                    &resolved,
+                    metered.as_ref().map(|value| &value.embeddings),
+                    tenant,
+                )
+                .map_err(|_| unknown())?;
+                let points = result_addresses(&request, &plan, &checked.execution_key, tenant)
+                    .map_err(|_| unknown())?;
+                let reference = EmbeddingReferenceV1::from_addressed_result(
+                    source,
+                    &result,
+                    &checked.execution_key,
+                    points,
+                    tenant,
+                )
+                .map_err(|_| unknown())?;
+                persist_addressed_embedding_result(&qdrant, &request, &result, &reference, tenant)
                     .await
                     .map_err(|_| unknown())?;
-                let stored = persist_embedding_result(
-                    &qdrant,
-                    &request,
-                    &metered.embeddings,
-                    &checked.execution_key,
-                    tenant,
-                )
-                .await
-                .map_err(|_| unknown())?;
-                let reference = EmbeddingReferenceV1::from_result(
-                    source,
-                    &stored,
-                    &checked.execution_key,
-                    tenant,
-                )
-                .map_err(|_| unknown())?;
                 let hash = &reference.result_sha256;
                 let mut tx = self.pool.begin().await.map_err(read_error)?;
                 let saved: String = sqlx::query_scalar(
@@ -235,8 +288,8 @@ impl VectorActivities {
                 .bind(nonce)
                 .bind(&checked.execution_key)
                 .bind(hash)
-                .bind(i64::try_from(metered.total_tokens).map_err(|_| unknown())?)
-                .bind(i64::try_from(metered.cost_usd_micros).map_err(|_| unknown())?)
+                .bind(i64::try_from(tokens).map_err(|_| unknown())?)
+                .bind(i64::try_from(cost).map_err(|_| unknown())?)
                 .bind(encode_embedding_reference(&reference, tenant).map_err(|_| unknown())?)
                 .fetch_one(&mut *tx)
                 .await
@@ -245,19 +298,21 @@ impl VectorActivities {
                     return Err(unknown());
                 }
                 tx.commit().await.map_err(read_error)?;
-                (reference, metered.total_tokens, metered.cost_usd_micros)
+                (reference, tokens, cost)
             }
             ("confirmed" | "reused", None, Some(address), Some(hash), Some(tokens), Some(cost)) => {
                 if address != origin.as_deref().unwrap_or(&checked.execution_key) {
                     return Err(unknown());
                 }
-                let result = read_embedding_result(&qdrant, &request, &address, tenant)
+                let reference = reservation.result_manifest.ok_or_else(unknown)?.0;
+                let result = read_embedding_reference(&qdrant, &reference, tenant)
                     .await
                     .map_err(|_| terminal("knowledge.embeddings.stored_result_unavailable"))?;
-                let reference =
-                    EmbeddingReferenceV1::from_result(source, &result, &address, tenant)
-                        .map_err(|_| unknown())?;
-                if reference.result_sha256 != hash {
+                result.validate_for(&request, tenant).map_err(|_| unknown())?;
+                if reference.origin != address
+                    || reference.request_sha256 != embedding_result_sha256(source)
+                    || reference.result_sha256 != hash
+                {
                     return Err(terminal("knowledge.embeddings.stored_result_mismatch"));
                 }
                 (
@@ -268,12 +323,13 @@ impl VectorActivities {
             }
             _ => return Err(unknown()),
         };
-        if tokens == 0
-            || tokens > token_ceiling
-            || if reused {
-                cost != 0 || reserved_cost != 0
+        if tokens > token_ceiling
+            || if reserved_cost == 0 {
+                tokens != 0 || cost != 0
             } else {
-                u128::from(cost)
+                reused
+                    || tokens == 0
+                    || u128::from(cost)
                     != (u128::from(tokens) * u128::from(token_rate)).div_ceil(1_000_000)
                     || cost > reserved_cost
             }

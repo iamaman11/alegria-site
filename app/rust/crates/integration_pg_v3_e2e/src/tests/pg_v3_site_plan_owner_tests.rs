@@ -543,7 +543,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
-         GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean),
+         GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb),
              pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea),
              pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb),
              pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea),
@@ -1122,7 +1122,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             (model,token_limit,rate_micros_per_million) VALUES('voyage-4',100,1000000)")
             .execute(&pg.pool).await.unwrap();
         for signature in [
-            "pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)",
+            "pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)",
             "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)",
             "pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)",
         ] {
@@ -1200,9 +1200,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
             // Only the admitted bytes may open a reservation.
             let bad=if input==&input_a {&input_b} else {&input_a};
-            assert!(sqlx::query("SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            assert!(sqlx::query("SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
                 .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
                 .bind(&parent).bind(bad).bind("voyage-4").bind(true)
+                .bind(sqlx::types::Json(serde_json::from_slice::<serde_json::Value>(bad).unwrap()))
                 .execute(&vector_owner_pg).await.is_err());
             let request:EmbeddingRequestV1=serde_json::from_slice(input).unwrap();
             let identities=serde_json::to_value(request.identities(tenant).unwrap()).unwrap();
@@ -1220,9 +1221,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             }
             let begin=|| sqlx::query_as::<_,(String,Option<Uuid>,Option<String>,Option<String>,
                 Option<i64>,Option<i64>,i64,i64,i64,Option<String>)>(
-                "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                "SELECT * FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
                 .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
-                .bind(&parent).bind(input).bind("voyage-4").bind(can_send);
+                .bind(&parent).bind(input).bind("voyage-4").bind(can_send)
+                .bind(sqlx::types::Json(&request));
             let row=begin().fetch_one(&vector_owner_pg).await.unwrap();
             assert_eq!(row.0,expected,"{case}");
             match case {
@@ -1256,7 +1258,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(row.1.is_none());
                     assert_eq!(row.2,origin);
                     assert_eq!(row.3.as_ref(),Some(&result_hash));
-                    assert_eq!(row.4,Some(10));
+                    assert_eq!(row.4,Some(0));
                     assert_eq!(row.5,Some(0));
                     assert_eq!(row.6,0);
                     assert_eq!(row.9,origin);
@@ -1329,7 +1331,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(counts,(3,1,1,110));
         let payload_columns:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.columns
             WHERE table_schema='pipeline' AND table_name='knowledge_vector_paid_dispatches_v2'
-              AND column_name NOT IN ('reference_manifest','input_units')
+              AND column_name NOT IN ('reference_manifest','input_units','paid_units')
               AND (data_type IN ('bytea','json','jsonb','ARRAY') OR column_name IN ('input_bytes','result_bytes'))")
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(payload_columns,0);

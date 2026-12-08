@@ -32,6 +32,7 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     parent_sha TEXT NOT NULL CHECK(parent_sha ~ '^[0-9a-f]{64}$'),
     input_sha TEXT NOT NULL CHECK(input_sha ~ '^[0-9a-f]{64}$'),
     input_units TEXT[] NOT NULL CHECK(cardinality(input_units) BETWEEN 1 AND 16),
+    paid_units TEXT[] NOT NULL CHECK(cardinality(paid_units)<=16 AND paid_units <@ input_units),
     operation_id TEXT NOT NULL CHECK(operation_id='knowledge.embeddings.compute'),
     source_prepared BOOLEAN NOT NULL,
     model TEXT NOT NULL REFERENCES pipeline.site_architect_voyage_tariffs_v1(model),
@@ -50,18 +51,19 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     PRIMARY KEY(run_id,instance),
     CHECK((reference_manifest IS NOT NULL) =
         (confirmed_at IS NOT NULL AND reused_from_dispatch_key IS NULL)),
-    CHECK((reused_from_dispatch_key IS NULL AND reserved_cost>0
+    CHECK((reused_from_dispatch_key IS NULL AND cardinality(paid_units)>0
            AND reserved_cost=ceil(token_limit::numeric*rate_micros_per_million/1000000))
-       OR (reused_from_dispatch_key IS NOT NULL AND reused_from_dispatch_key<>dispatch_key
-           AND reserved_cost=0 AND result_sha IS NOT NULL AND actual_cost=0)),
+       OR (cardinality(paid_units)=0 AND reserved_cost=0
+           AND (reused_from_dispatch_key IS NULL OR
+                (reused_from_dispatch_key<>dispatch_key AND result_sha IS NOT NULL AND actual_cost=0)))),
 
     CHECK((result_sha IS NULL AND used_tokens IS NULL AND actual_cost IS NULL
            AND confirmed_at IS NULL)
-       OR (result_sha IS NOT NULL AND used_tokens BETWEEN 1 AND token_limit
-           AND ((reused_from_dispatch_key IS NULL
+       OR (result_sha IS NOT NULL AND used_tokens BETWEEN 0 AND token_limit
+           AND ((cardinality(paid_units)>0 AND used_tokens>0
                  AND actual_cost=ceil(used_tokens::numeric*rate_micros_per_million/1000000)
                  AND actual_cost BETWEEN 1 AND reserved_cost)
-                OR (reused_from_dispatch_key IS NOT NULL AND actual_cost=0))
+                OR (cardinality(paid_units)=0 AND used_tokens=0 AND actual_cost=0))
            AND confirmed_at IS NOT NULL
            AND used_tokens IS NOT NULL AND actual_cost IS NOT NULL))
 );
@@ -78,7 +80,7 @@ CREATE INDEX knowledge_vector_paid_exact_request_v2
 -- Unconfirmed overlapping work is never sent again, even if the request
 -- grouping or item labels changed. Only digests are retained.
 CREATE INDEX knowledge_vector_pending_units_v1
-    ON pipeline.knowledge_vector_paid_dispatches_v2 USING GIN (input_units)
+    ON pipeline.knowledge_vector_paid_dispatches_v2 USING GIN (paid_units)
     WHERE confirmed_at IS NULL;
 
 -- Discover previously paid input units only inside an admitted request.
@@ -182,17 +184,17 @@ REVOKE ALL ON FUNCTION pipeline.find_knowledge_embedding_reuse_v1(
 
 CREATE FUNCTION pipeline.begin_knowledge_embedding_v2(
     p_run UUID,p_instance TEXT,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,
-    p_parent BYTEA,p_input BYTEA,p_model TEXT,p_can_send BOOLEAN)
+    p_parent BYTEA,p_input BYTEA,p_model TEXT,p_can_send BOOLEAN,p_missing JSONB)
 RETURNS TABLE(state TEXT,send_permit UUID,result_origin TEXT,result_hash TEXT,
     tokens BIGINT,cost BIGINT,reservation BIGINT,token_ceiling BIGINT,token_rate BIGINT,
-    reused_from TEXT)
+    reused_from TEXT,result_manifest JSONB)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
     a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
     t pipeline.site_architect_voyage_tariffs_v1%ROWTYPE;
     v_scope JSONB;v_sha TEXT;v_input_sha TEXT;v_budget BIGINT;v_reserved BIGINT;v_total NUMERIC;
     v_nonce UUID;v_source_prepared BOOLEAN;v_parent JSONB;
-    v_units TEXT[];v_unit TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_units TEXT[];v_paid_units TEXT[];v_unit TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF NOT pipeline.knowledge_vector_worker_identity_v1()
        OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
@@ -225,12 +227,14 @@ BEGIN
         THEN RAISE EXCEPTION 'Embedding attempt identity conflict' USING ERRCODE='AV001'; END IF;
         IF a.result_sha IS NULL THEN
             RETURN QUERY SELECT 'uncertain'::text,NULL::uuid,NULL::text,NULL::text,
-                NULL::bigint,NULL::bigint,a.reserved_cost,a.token_limit,a.rate_micros_per_million,NULL::text;
+                NULL::bigint,NULL::bigint,a.reserved_cost,a.token_limit,a.rate_micros_per_million,NULL::text,NULL::jsonb;
         ELSE
             RETURN QUERY SELECT CASE WHEN a.reused_from_dispatch_key IS NULL
                     THEN 'confirmed'::text ELSE 'reused'::text END,
                 NULL::uuid,coalesce(a.reused_from_dispatch_key,a.dispatch_key),a.result_sha,a.used_tokens,a.actual_cost,
-                a.reserved_cost,a.token_limit,a.rate_micros_per_million,a.reused_from_dispatch_key;
+                a.reserved_cost,a.token_limit,a.rate_micros_per_million,a.reused_from_dispatch_key,
+                (SELECT x.reference_manifest FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+                    WHERE x.dispatch_key=coalesce(a.reused_from_dispatch_key,a.dispatch_key));
         END IF;
         RETURN;
     END IF;
@@ -279,46 +283,66 @@ BEGIN
     IF FOUND THEN
         INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
             run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
-            input_sha,input_units,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost,
+            input_sha,input_units,paid_units,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost,
             reused_from_dispatch_key,result_sha,used_tokens,actual_cost,confirmed_at)
         VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-            v_input_sha,v_units,'knowledge.embeddings.compute',v_source_prepared,p_model,a.token_limit,a.rate_micros_per_million,0,
-            a.dispatch_key,a.result_sha,a.used_tokens,0,clock_timestamp());
+            v_input_sha,v_units,ARRAY[]::text[],'knowledge.embeddings.compute',v_source_prepared,p_model,a.token_limit,a.rate_micros_per_million,0,
+            a.dispatch_key,a.result_sha,0,0,clock_timestamp());
         RETURN QUERY SELECT 'reused'::text,NULL::uuid,coalesce(a.reused_from_dispatch_key,a.dispatch_key),a.result_sha,
-            a.used_tokens,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,a.dispatch_key;
+            0::bigint,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,a.dispatch_key,a.reference_manifest;
         RETURN;
     END IF;
     IF EXISTS(SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 x
         WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key AND x.model=p_model
           AND x.reused_from_dispatch_key IS NULL
-          AND x.input_units && v_units AND x.confirmed_at IS NULL)
+          AND x.paid_units && v_units AND x.confirmed_at IS NULL)
     THEN
         RETURN QUERY SELECT 'prior_unconfirmed'::text,NULL::uuid,NULL::text,NULL::text,
-            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text;
+            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text,NULL::jsonb;
         RETURN;
     END IF;
-    IF NOT p_can_send THEN
+    IF p_missing IS NOT NULL AND NOT p_can_send THEN
         RETURN QUERY SELECT 'transport_unavailable'::text,NULL::uuid,NULL::text,NULL::text,
-            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text;
+            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,NULL::text,NULL::jsonb;
         RETURN;
     END IF;
+    -- Only unknown units can be charged, and all omitted units must be
+    -- independently confirmed in the same scope and profile.
+    v_paid_units:=ARRAY[]::text[];
+    IF p_missing IS NOT NULL THEN
+        IF p_missing->'scope' IS DISTINCT FROM v_scope->'scope'
+           OR p_missing->'profile' IS DISTINCT FROM v_scope->'profile'
+           OR p_missing#>>'{corpus,kind}' IS DISTINCT FROM v_scope#>>'{corpus,kind}'
+        THEN RAISE EXCEPTION 'Embedding paid subset scope denied' USING ERRCODE='AV001'; END IF;
+        v_paid_units:=pipeline.knowledge_embedding_input_units_v1(p_missing);
+        IF NOT (v_paid_units <@ v_units)
+        THEN RAISE EXCEPTION 'Embedding paid subset not admitted' USING ERRCODE='AV001'; END IF;
+    END IF;
+    IF EXISTS(
+        SELECT 1 FROM unnest(v_units) unit_hash
+        WHERE (unit_hash=ANY(v_paid_units)) = (EXISTS(
+            SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+            WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key AND x.model=p_model
+              AND x.reference_manifest IS NOT NULL AND x.input_units @> ARRAY[unit_hash]::text[])))
+    THEN RAISE EXCEPTION 'Embedding paid subset differs from confirmed units' USING ERRCODE='AV001'; END IF;
     SELECT max_voyage_run_cost_micros INTO STRICT v_budget
         FROM pipeline.site_architect_execution_policies_v1
         WHERE start_role=b.issued_by AND context_key=b.context_key AND tenant_id=v_tenant
           AND revision=b.policy_revision AND enabled FOR SHARE;
-    v_reserved:=ceil(t.token_limit::numeric*t.rate_micros_per_million/1000000)::bigint;
+    v_reserved:=CASE WHEN cardinality(v_paid_units)=0 THEN 0 ELSE
+        ceil(t.token_limit::numeric*t.rate_micros_per_million/1000000)::bigint END;
     SELECT coalesce(sum(coalesce(actual_cost,reserved_cost)),0) INTO v_total
         FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=p_run;
-    IF v_reserved<=0 OR v_total+v_reserved>v_budget
+    IF v_reserved<0 OR v_total+v_reserved>v_budget
     THEN RAISE EXCEPTION 'Embedding run monetary budget exceeded' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
         run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
-        input_sha,input_units,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost)
+        input_sha,input_units,paid_units,operation_id,source_prepared,model,token_limit,rate_micros_per_million,reserved_cost)
     VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
-        v_input_sha,v_units,'knowledge.embeddings.compute',v_source_prepared,p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
+        v_input_sha,v_units,v_paid_units,'knowledge.embeddings.compute',v_source_prepared,p_model,t.token_limit,t.rate_micros_per_million,v_reserved)
     RETURNING nonce INTO v_nonce;
     RETURN QUERY SELECT 'started'::text,v_nonce,NULL::text,NULL::text,
-        NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million,NULL::text;
+        NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million,NULL::text,NULL::jsonb;
 END;
 $$;
 
@@ -344,9 +368,10 @@ BEGIN
         WHERE run_id=p_run AND instance=p_instance;
     IF a.reused_from_dispatch_key IS NOT NULL OR a.started_by<>session_user
        OR a.tenant_id IS DISTINCT FROM pipeline.current_session_tenant_v1()
-       OR a.nonce<>p_nonce OR a.dispatch_key<>p_dispatch OR p_tokens NOT BETWEEN 1 AND a.token_limit
+       OR a.nonce<>p_nonce OR a.dispatch_key<>p_dispatch OR p_tokens NOT BETWEEN 0 AND a.token_limit
+       OR (p_tokens=0) IS DISTINCT FROM (cardinality(a.paid_units)=0)
        OR p_cost<>ceil(p_tokens::numeric*a.rate_micros_per_million/1000000)
-       OR p_cost NOT BETWEEN 1 AND a.reserved_cost
+       OR p_cost NOT BETWEEN 0 AND a.reserved_cost
     THEN RAISE EXCEPTION 'Embedding send permit or usage denied' USING ERRCODE='AV001'; END IF;
     -- Confirmation uses the same lock order, so a discovery snapshot cannot
     -- race a transition from pending to confirmed.
@@ -422,7 +447,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.begin_knowledge_embedding_v2(
-    UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,TEXT,BOOLEAN) FROM PUBLIC;
+    UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,TEXT,BOOLEAN,JSONB) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_embedding_v2(
     UUID,TEXT,UUID,TEXT,TEXT,BIGINT,BIGINT,BYTEA) FROM PUBLIC;
 

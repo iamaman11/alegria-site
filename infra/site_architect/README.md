@@ -218,7 +218,13 @@ The owner must verify the exact Qdrant result before any reuse. The same
 ledger records ordered-input-unit digests (one text or whole contextual
 document). An unresolved overlapping paid attempt blocks another send even
 when the item keys or batch arrangement differ. Unit-level admission locks
-are acquired in stable order; unrelated requests remain independent. The
+are acquired in stable order; unrelated requests remain independent. Discovery
+and reservation share one transaction. Only the missing provider-input subset
+is admitted for a new paid request; completely reused results require no
+provider credential or cost reservation. Each result references immutable
+physical Qdrant point addresses. Unchanged searchable identities share their
+prior points; a changed source section has its own search projection, using
+already verified coordinates without a second provider call. The
 existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
 Qdrant Dot collection, reads them back before confirming SQL, and resolves reuse
 from the original dispatch without a new provider call. Source indexing only
@@ -230,7 +236,7 @@ For the existing vector login, apply canonical migrations and grant EXECUTE
 on the following function-only capabilities in addition to the still
 present legacy candidate-search functions:
 
-- `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean)`
+- `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)`
 - `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)`
 - `pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)`
 - `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea)`
