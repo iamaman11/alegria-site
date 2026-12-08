@@ -29,6 +29,10 @@ use crate::operations::{
 
 use crate::review_write_contract::TruthReviewWriteFailureV1;
 use crate::vector_candidates_contract::{CandidateMatchesV1, CandidateQueryV1};
+use crate::vector_embedding_contract::{
+    ComputeEmbeddings, EmbeddingFailureV1, EmbeddingRequestV1, EmbeddingSetV1,
+};
+use crate::vector_similarity::SimilarityPolicyV1;
 use crate::verified_support_contract::KnowledgeFailureV1;
 
 fn descriptor<T: JsonSchema>(
@@ -133,10 +137,30 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
     .seal(&contract)
 }
 
+/// Decode only at the existing owner wire boundary, rejecting duplicate fields.
+pub fn decode_embedding_set(
+    bytes: &[u8],
+) -> Result<EmbeddingSetV1, EmbeddingFailureV1> {
+    use crate::vector_embedding_contract::EmbeddingFailureV1 as Failure;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidCorpus);
+    }
+    decode_unique_input(bytes).map_err(|_| Failure::InvalidCorpus)
+}
+
+pub fn decode_similarity_policy(
+    bytes: &[u8],
+) -> Result<SimilarityPolicyV1, EmbeddingFailureV1> {
+    use crate::vector_embedding_contract::EmbeddingFailureV1 as Failure;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidCorpus);
+    }
+    decode_unique_input(bytes).map_err(|_| Failure::InvalidCorpus)
+}
+
 /// Two independent peer-analysis ports, derived from the native DTOs.
 pub fn peer_similarity_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    use crate::vector_embedding_contract::{EmbeddingFailureV1, EmbeddingSetV1};
-    use crate::vector_similarity::{AnalyzePeerSimilarity, SimilarityPolicyV1, SimilarityReportV1};
+    use crate::vector_similarity::{AnalyzePeerSimilarity, SimilarityReportV1};
 
     let contract = AnalyzePeerSimilarity::contract();
     let embeddings = PortId::from("embeddings");
@@ -170,6 +194,89 @@ pub fn peer_similarity_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Ow
         )?,
     }
     .seal(&contract)
+}
+
+/// V06 structural descriptor only. Installing a paid route also requires
+/// the durable owner admission and receipt fence.
+pub fn embedding_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = ComputeEmbeddings::contract();
+    let input = PortId::from("input");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            input.clone(),
+            descriptor::<EmbeddingRequestV1>(&contract.inputs[&input], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<EmbeddingSetV1>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<EmbeddingFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.embedding_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_embedding_request(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<EmbeddingRequestV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    let request: EmbeddingRequestV1 =
+        decode_unique_input(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    request.identities(tenant)?;
+    Ok(request)
+}
+
+pub fn encode_embedding_result(
+    request: &EmbeddingRequestV1,
+    result: &EmbeddingSetV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    result.validate_for(request, tenant)?;
+    let bytes = serde_json::to_vec(result).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+    // The parent transports serialized bytes inside an artifact envelope.
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
+/// ValidateOnly has no credential access, reservation or provider send.
+pub fn validate_embedding_request(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    let contract = ComputeEmbeddings::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+        || request.external_inputs.len() != 1
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    let input = request
+        .external_inputs
+        .get(&PortId::from("input"))
+        .ok_or(Failure::InvalidCorpus)?;
+    decode_embedding_request(&input.payload, &request.scope.tenant_id)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidCorpus)
 }
 
 /// Independent vector owner schema. Both the caller and native owner consume

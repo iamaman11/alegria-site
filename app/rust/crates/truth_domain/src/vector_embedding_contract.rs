@@ -2,6 +2,7 @@
 //! not independent proof of source authenticity. No provider SDK or database.
 use std::collections::{BTreeMap, BTreeSet};
 
+use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +124,25 @@ impl std::fmt::Display for EmbeddingFailureV1 {
 }
 
 impl std::error::Error for EmbeddingFailureV1 {}
+
+/// Independent paid computation, without implicit indexing or reranking.
+pub struct ComputeEmbeddings;
+
+impl Operation for ComputeEmbeddings {
+    type Input = EmbeddingRequestV1;
+    type Output = EmbeddingSetV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.embeddings.compute",
+            "knowledge_vector",
+            &[("input", "knowledge.embedding_request")],
+            ("output", "knowledge.embedding_set"),
+            Some("knowledge.embeddings.compute"),
+        )
+    }
+}
 
 fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.trim() == key && !key.chars().any(char::is_control)
