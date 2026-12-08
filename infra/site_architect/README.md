@@ -223,6 +223,20 @@ policy freshness of the selected snapshot, not automatically latest revision.
 The Temporal owner attests the exact producer History before paid admission;
 externally authored inputs retain declared-only provenance. No direct owner RPC.
 
+Source vector indexing activates the same addressed Qdrant points only
+after exact readback of the paid vector and the hash-verified text projection
+from the attested PostgreSQL source preparation. The native Qdrant 1.20 BM25
+full-text index and keyword payload indexes are installed once by the index
+effect; search never creates indexes. The original source remains in PostgreSQL.
+The existing source search policy selects semantic or hybrid explicitly.
+Hybrid uses the original query text (hash-matched to the query vector receipt)
+and native RRF with the same scope filter on both prefetch branches and grouped
+source identity. Results distinguish dot-product scores from RRF; no score is
+a probability or truth assessment. Lexical-only native adapter exists, but an
+independent credential-free lexical user contract is still to be completed.
+Freshness/latest-revision reconciliation and cross-tenant corpus-statistics
+isolation are not established by this index/filter alone.
+
 The explicit `knowledge.embeddings.read` operation materializes a bounded
 coordinate set for pure mathematics; it never invokes Voyage.
 PostgreSQL stores SHA-256 request/result digests, original dispatch identity,

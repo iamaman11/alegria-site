@@ -83,14 +83,15 @@ impl VectorActivities {
         let tenant = &checked.scope.tenant_id;
         let reference =
             decode_embedding_reference(&query.artifact.payload, tenant).map_err(|_| denied())?;
-        let limit = decode_source_search_policy(&policy.artifact.payload)
-            .map_err(|_| denied())?
-            .limit;
+        let policy = decode_source_search_policy(&policy.artifact.payload).map_err(|_| denied())?;
         if reference.profile.mode != truth_domain::vector_embedding_contract::EmbeddingModeV1::Query
             || reference.items.len() != 1
         {
             return Err(denied());
         }
+        policy
+            .validate_query(&reference.items[0])
+            .map_err(|_| denied())?;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
         let context = format!(
             "topic|{}|{}",
@@ -116,7 +117,7 @@ impl VectorActivities {
         )
         .await
         .map_err(|_| terminal("knowledge.source_vectors.reference_unavailable"))?;
-        let request = SourceVectorSearchV1 { query, limit };
+        let request = SourceVectorSearchV1 { query, policy };
         let matches = search_source_vectors(&qdrant, &collection, &request, tenant)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.retrieval_failed"))?;

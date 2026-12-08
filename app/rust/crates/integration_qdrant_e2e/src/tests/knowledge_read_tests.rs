@@ -508,7 +508,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
         EmbeddingDimensionV1,EmbeddingCorpusV1,EmbeddingTextV1,EmbeddingSetV1,
         EmbeddedItemV1,EmbeddingReferenceV1,embedding_result_point_id,
     };
-    use truth_domain::vector_sources::{source_vector_collection,SourceVectorSearchV1};
+    use truth_domain::vector_sources::{source_vector_collection,SourceVectorSearchV1,SourceVectorSearchPolicyV1,SourceVectorSearchModeV1,SourceVectorScoreKindV1};
     let scope=KnowledgeScopeV1 {
         tenant_id:"tenant".into(),site_key:"catalog".into(),topic_key:"furniture".into(),
     };
@@ -616,7 +616,8 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
         &serde_json::to_vec(&query_request).unwrap(),&query,&query_origin,"tenant").unwrap();
     persist_embedding_result(&client,&query_request,&query,&query_origin,"tenant").await.unwrap();
     let search=SourceVectorSearchV1 {
-        query:read_embedding_reference(&client,&query_reference,"tenant").await.unwrap(),limit:10,
+        query:read_embedding_reference(&client,&query_reference,"tenant").await.unwrap(),
+        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic},
     };
     let collection=source_vector_collection(request.profile);
     assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
@@ -631,6 +632,15 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.hits.len(),1);
     assert_eq!(found.hits[0].identity.source.as_ref(),Some(&source));
     assert_eq!(found.hits[0].score,1.0);
+    assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
+    let mut hybrid=search.clone();
+    hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
+    let hybrid_found=search_source_vectors(&client,&collection,&hybrid,"tenant").await.unwrap();
+    assert_eq!(hybrid_found.score_kind,SourceVectorScoreKindV1::ReciprocalRankFusion);
+    assert_eq!(hybrid_found.hits.len(),1);
+    assert_eq!(hybrid_found.hits[0].identity.source.as_ref(),Some(&source));
+    hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"different query".into(),prefetch:20};
+    assert!(search_source_vectors(&client,&collection,&hybrid,"tenant").await.is_err());
     let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);
     vector_qdrant::source_text_search::store_source_texts(&client,&collection,&tampered).await.unwrap();
     assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());

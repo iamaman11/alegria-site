@@ -472,7 +472,7 @@ pub fn validate_source_search_request(
         .external_inputs
         .get(&PortId::from("policy"))
         .ok_or(Failure::InvalidCorpus)?;
-    decode_source_search_policy(&policy.payload)?;
+    let policy = decode_source_search_policy(&policy.payload)?;
     if let Some(input) = request.external_inputs.get(&query) {
         let reference = decode_embedding_reference(&input.payload, &request.scope.tenant_id)?;
         if reference.profile.mode != crate::vector_embedding_contract::EmbeddingModeV1::Query
@@ -480,6 +480,7 @@ pub fn validate_source_search_request(
         {
             return Err(Failure::InvalidProfile);
         }
+        policy.validate_query(&reference.items[0])?;
     }
     operation_protocol::OwnerValidationResultV1::accepted(request)
         .map_err(|_| Failure::InvalidCorpus)

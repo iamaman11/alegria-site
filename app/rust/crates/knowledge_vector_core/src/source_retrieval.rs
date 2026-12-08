@@ -11,7 +11,7 @@ use truth_domain::vector_embedding_contract::{
 };
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, SourceVectorHitV1, SourceVectorIndexReceiptV1,
-    SourceVectorMatchesV1, SourceVectorSearchV1,
+    SourceVectorMatchesV1, SourceVectorScoreKindV1, SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, Filter, Qdrant};
@@ -56,7 +56,7 @@ pub async fn index_source_vectors(
     let vectors =
         vector_qdrant::read_source_indexable_dense_vectors(client, &collection, &unique, true)
             .await?;
-    let by_id: BTreeMap<_, _> = ids.iter().zip(vectors).collect();
+    let by_id: BTreeMap<_, _> = ids.iter().cloned().zip(vectors).collect();
     let vectors: Vec<_> = expected.iter().map(|(id, _)| &by_id[id]).collect();
     ensure!(
         vectors
@@ -82,7 +82,10 @@ fn parse_hit(
         expected
             .iter()
             .all(|(key, value)| payload.get(key) == Some(value))
-            && (-1.0001..=1.0001).contains(&score),
+            && match query.policy.score_kind() {
+                SourceVectorScoreKindV1::DenseDot => (-1.0001..=1.0001).contains(&score),
+                SourceVectorScoreKindV1::ReciprocalRankFusion => score.is_finite() && score >= 0.0,
+            },
         "source search returned a foreign partition or invalid score"
     );
     let field = |key: &str| -> Result<String> {
@@ -152,7 +155,10 @@ fn parse_hit(
             source: Some(source.clone()),
             context,
         },
-        score: score.clamp(-1.0, 1.0),
+        score: match query.policy.score_kind() {
+            SourceVectorScoreKindV1::DenseDot => score.clamp(-1.0, 1.0),
+            SourceVectorScoreKindV1::ReciprocalRankFusion => score,
+        },
         read: exact_source_read(&query.query.scope, source),
     })
 }
@@ -186,20 +192,34 @@ pub async fn search_source_vectors(
         .sum::<f64>()
         .sqrt();
     ensure!(norm.is_finite() && norm > 0.0, "invalid source query norm");
-    let points = vector_qdrant::search_dense_grouped(
-        client,
-        collection,
-        vector
-            .iter()
-            .map(|&v| (f64::from(v) / norm) as f32)
-            .collect(),
-        u64::from(query.limit),
-        "item_key",
-        filter,
-    )
-    .await?;
+    let vector = vector
+        .iter()
+        .map(|&v| (f64::from(v) / norm) as f32)
+        .collect();
+    let limit = u64::from(query.policy.limit);
+    let points = match &query.policy.mode {
+        SourceVectorSearchModeV1::Semantic => {
+            vector_qdrant::search_dense_grouped(client, collection, vector, limit, "item_key", filter)
+                .await?
+        }
+        SourceVectorSearchModeV1::Hybrid { text, prefetch } => {
+            use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};
+            search_source_text_grouped(
+                client,
+                collection,
+                SourceTextQuery::Hybrid {
+                    text: text.clone(),
+                    vector,
+                    prefetch: u64::from(*prefetch),
+                },
+                limit,
+                filter,
+            )
+            .await?
+        }
+    };
     ensure!(
-        points.len() <= usize::from(query.limit),
+        points.len() <= usize::from(query.policy.limit),
         "source hit limit exceeded"
     );
     let mut hits = Vec::new();
@@ -231,6 +251,7 @@ pub async fn search_source_vectors(
         query: query.query.items[0].identity.clone(),
         profile: query.query.profile,
         scope: query.query.scope.clone(),
+        score_kind: query.policy.score_kind(),
         hits,
     })
 }

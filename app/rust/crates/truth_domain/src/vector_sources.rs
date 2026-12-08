@@ -169,18 +169,59 @@ impl Operation for PrepareSourceEmbeddings {
     }
 }
 
+/// Explicit ranking algorithm. Native RRF is not a cosine similarity score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceVectorSearchModeV1 {
+    Semantic,
+    Hybrid { text: String, prefetch: u16 },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceVectorScoreKindV1 {
+    DenseDot,
+    ReciprocalRankFusion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceVectorSearchPolicyV1 {
     pub limit: u16,
+    pub mode: SourceVectorSearchModeV1,
 }
 
 impl SourceVectorSearchPolicyV1 {
-    pub fn validate(self) -> Result<(), EmbeddingFailureV1> {
+    pub fn validate(&self) -> Result<(), EmbeddingFailureV1> {
         if !(1..=MAX_SOURCE_HITS).contains(&self.limit) {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
+        if let SourceVectorSearchModeV1::Hybrid { text, prefetch } = &self.mode {
+            if text.trim().is_empty()
+                || text.len() > 16 * 1024
+                || !(self.limit..=256).contains(prefetch)
+            {
+                return Err(EmbeddingFailureV1::InvalidCorpus);
+            }
+        }
         Ok(())
+    }
+
+    pub fn validate_query(&self, identity: &EmbeddingIdentityV1) -> Result<(), EmbeddingFailureV1> {
+        self.validate()?;
+        if let SourceVectorSearchModeV1::Hybrid { text, .. } = &self.mode {
+            if blake3::hash(text.as_bytes()).to_hex().as_str() != identity.text_hash {
+                return Err(EmbeddingFailureV1::ReceiptInvalid);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn score_kind(&self) -> SourceVectorScoreKindV1 {
+        match self.mode {
+            SourceVectorSearchModeV1::Semantic => SourceVectorScoreKindV1::DenseDot,
+            SourceVectorSearchModeV1::Hybrid { .. } => SourceVectorScoreKindV1::ReciprocalRankFusion,
+        }
     }
 }
 
@@ -223,14 +264,14 @@ pub fn source_vector_collection(
 #[serde(deny_unknown_fields)]
 pub struct SourceVectorSearchReferenceV1 {
     pub query: EmbeddingReferenceV1,
-    pub limit: u16,
+    pub policy: SourceVectorSearchPolicyV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceVectorSearchV1 {
     pub query: EmbeddingSetV1,
-    pub limit: u16,
+    pub policy: SourceVectorSearchPolicyV1,
 }
 
 impl SourceVectorSearchV1 {
@@ -238,11 +279,10 @@ impl SourceVectorSearchV1 {
         self.query.validate(tenant)?;
         if self.query.profile.mode != EmbeddingModeV1::Query
             || self.query.items.len() != 1
-            || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
         {
             return Err(EmbeddingFailureV1::InvalidProfile);
         }
-        Ok(())
+        self.policy.validate_query(&self.query.items[0].identity)
     }
 }
 
@@ -261,6 +301,7 @@ pub struct SourceVectorMatchesV1 {
     pub query: EmbeddingIdentityV1,
     pub profile: crate::vector_embedding_contract::EmbeddingProfileV1,
     pub scope: KnowledgeScopeV1,
+    pub score_kind: SourceVectorScoreKindV1,
     pub hits: Vec<SourceVectorHitV1>,
 }
 
