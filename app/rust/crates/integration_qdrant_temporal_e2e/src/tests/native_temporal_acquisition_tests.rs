@@ -117,7 +117,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
     use acquisition::operation_owner_schema_json::acquisition_owner_schemas;
     use acquisition::operations::{
         ClassifySourcePage, ClassifySourcePageInput, DomBlockRelevanceInput, EvaluateDomBlocks,
-        DocumentSectionsV1, HtmlSnapshotV1, ParsePdf, PrepareEntitySpanInput, SectionHtml, StrictDomBlockInput,
+        DocumentSectionsV1, HtmlSnapshotV1, ParsePdf, PrepareEntitySpanInput, SectionHtml, SectionText, StrictDomBlockInput, TextSnapshotV1,
     };
     use acquisition::source_relevance::{
         BlockRole, DomBlockRelevanceOutput, PageUtilityClassifierOutput,
@@ -175,6 +175,14 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
         acquisition_native_v2_case(
             CompareSourceVersions::contract(),
             serde_json::to_vec(&source_comparison_sample()).unwrap(),
+            &build_id,
+        ),
+        acquisition_native_v2_case(
+            SectionText::contract(),
+            serde_json::to_vec(&TextSnapshotV1 {
+                text: "  Customer question\r\nExact answer  ".into(),
+            })
+            .unwrap(),
             &build_id,
         ),
     ];
@@ -277,6 +285,10 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
                 declared_digest:DeclaredDigestComparisonV1::Different,
                 section_comparison_complete:true,differences,..
             } if differences.len()==1));
+        } else if index == 5 {
+            let sections: DocumentSectionsV1 = serde_json::from_slice(payload).unwrap();
+            assert_eq!(sections.sections.len(), 1);
+            assert_eq!(sections.sections[0].content_md, "  Customer question\r\nExact answer  ");
         } else {
             let sections: DocumentSectionsV1 = serde_json::from_slice(payload).unwrap();
             if index == 2 {
@@ -357,6 +369,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
         (SectionHtml::contract(), br#"{"url":"https://example.test/fees","html":true}"#.as_slice()),
         (ParsePdf::contract(), b"null".as_slice()),
         (CompareSourceVersions::contract(), br#"{"previous":{},"previous":{}}"#.as_slice()),
+        (SectionText::contract(), br#"{"text":"x","text":"y"}"#.as_slice()),
     ] {
         let (invalid, _) = acquisition_native_v2_case(contract, payload.to_vec(), &build_id);
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);

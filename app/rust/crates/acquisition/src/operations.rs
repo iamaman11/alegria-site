@@ -263,6 +263,85 @@ impl PureAcquisitionOperation for SectionHtml {
     }
 }
 
+/// Supplied plain text, not an independently captured or trusted source.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextSnapshotV1 {
+    pub text: String,
+}
+
+pub struct SectionText;
+
+impl Operation for SectionText {
+    type Input = TextSnapshotV1;
+    type Output = DocumentSectionsV1;
+    type Failure = Infallible;
+
+    fn contract() -> OperationContract {
+        let mut contract = pure_contract(
+            "acquisition.text.section",
+            "evidence.text_snapshot",
+            artifact_v1("acquisition.document_sections"),
+        );
+        contract.inputs = BTreeMap::from([(
+            PortId::from("source"),
+            artifact_v1("evidence.text_snapshot"),
+        )]);
+        contract.outputs = BTreeMap::from([(
+            PortId::from("sections"),
+            artifact_v1("acquisition.document_sections"),
+        )]);
+        contract
+    }
+}
+
+impl PureAcquisitionOperation for SectionText {
+    fn evaluate(input: &Self::Input) -> Self::Output {
+        let sections = source_section_contracts::raw_section_chunks(&input.text)
+            .filter(|chunk| !chunk.is_empty())
+            .enumerate()
+            .map(|(section_order, chunk)| DocumentSectionV1 {
+                heading_path: String::new(),
+                heading_level: 0,
+                section_order,
+                section_type: DocumentSectionTypeV1::Other,
+                content_md: chunk.to_owned(),
+                content_hash: primitives::hash::content_hash_v1(chunk),
+            })
+            .collect();
+        DocumentSectionsV1 { sections }
+    }
+}
+
+#[cfg(test)]
+mod text_section_tests {
+    use super::*;
+
+    #[test]
+    fn text_sections_preserve_every_byte_and_utf8_boundary() {
+        let text = format!("  Вопрос клиента\r\n{}\n\t", "ą🙂".repeat(3000));
+        let result = SectionText::evaluate(&TextSnapshotV1 { text: text.clone() });
+        assert!(result.sections.len() > 1);
+        let mut reconstructed = String::new();
+        for (index, section) in result.sections.iter().enumerate() {
+            assert_eq!(section.section_order, index);
+            assert_eq!(section.section_type, DocumentSectionTypeV1::Other);
+            assert!(section.heading_path.is_empty());
+            assert_eq!(section.heading_level, 0);
+            assert!(section.content_md.len() <= source_section_contracts::MAX_RAW_SECTION_BYTES);
+            assert_eq!(
+                section.content_hash,
+                primitives::hash::content_hash_v1(&section.content_md)
+            );
+            reconstructed.push_str(&section.content_md);
+        }
+        assert_eq!(reconstructed, text);
+        assert!(SectionText::evaluate(&TextSnapshotV1 { text: String::new() })
+            .sections
+            .is_empty());
+    }
+}
+
 pub use crate::pdf_parser::PdfParseFailureV1;
 pub use source_section_contracts::PdfSnapshotV1;
 
@@ -306,6 +385,7 @@ pub fn acquisition_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<EvaluateDomBlocks>()?;
     catalog.register::<PrepareEntitySpanInput>()?;
     catalog.register::<SectionHtml>()?;
+    catalog.register::<SectionText>()?;
     catalog.register::<ParsePdf>()?;
     catalog.register::<crate::source_version_comparison::CompareSourceVersions>()?;
     Ok(catalog)

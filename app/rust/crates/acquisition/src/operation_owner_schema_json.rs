@@ -19,7 +19,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::operations::{
     ClassifySourcePage, EvaluateDomBlocks, ParsePdf, PdfParseFailureV1, PdfSnapshotV1,
     PrepareEntitySpanInput, PrepareEntitySpanInputFailure, PrepareEntitySpanRequest,
-    PureAcquisitionOperation, SectionHtml,
+    PureAcquisitionOperation, SectionHtml, SectionText,
 };
 
 use crate::source_version_comparison::{CompareSourceVersions, SourceVersionComparisonInputV1};
@@ -52,6 +52,9 @@ pub fn validate_acquisition_pure_input(
     }
     if operation == &SectionHtml::contract().reference {
         return decode_input::<SectionHtml>(payload);
+    }
+    if operation == &SectionText::contract().reference {
+        return decode_input::<SectionText>(payload);
     }
     if operation == &ParsePdf::contract().reference {
         // Same strict parser as execution; ValidateOnly cannot approve a
@@ -102,6 +105,9 @@ pub fn execute_acquisition_pure(
     }
     if operation == &SectionHtml::contract().reference {
         return evaluate::<SectionHtml>(payload);
+    }
+    if operation == &SectionText::contract().reference {
+        return evaluate::<SectionText>(payload);
     }
     if operation == &ParsePdf::contract().reference {
         return encode_output(&parse_pdf(payload)?);
@@ -249,6 +255,7 @@ pub fn acquisition_owner_schemas(
         generated_owner_schema::<EvaluateDomBlocks>(infallible())?,
         generated_owner_schema::<PrepareEntitySpanInput>(failure)?,
         generated_owner_schema::<SectionHtml>(infallible())?,
+        generated_owner_schema::<SectionText>(infallible())?,
         generated_owner_schema::<ParsePdf>(pdf_failure)?,
         generated_owner_schema::<CompareSourceVersions>(infallible())?,
     ];
@@ -266,7 +273,7 @@ mod tests {
     #[test]
     fn owner_schemas_are_generated_from_real_input_and_output_dtos() {
         let schemas = acquisition_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 6);
+        assert_eq!(schemas.len(), 7);
         for (operation, pinned) in schemas {
             let contract = if operation == ClassifySourcePage::contract().reference {
                 ClassifySourcePage::contract()
@@ -274,6 +281,8 @@ mod tests {
                 EvaluateDomBlocks::contract()
             } else if operation == PrepareEntitySpanInput::contract().reference {
                 PrepareEntitySpanInput::contract()
+            } else if operation == SectionText::contract().reference {
+                SectionText::contract()
             } else if operation == ParsePdf::contract().reference {
                 ParsePdf::contract()
             } else if operation == CompareSourceVersions::contract().reference {

@@ -746,7 +746,7 @@ mod tests {
     use super::*;
     use acquisition::operations::{
         ClassifySourcePage, DocumentSectionsV1, EvaluateDomBlocks, ParsePdf,
-        PrepareEntitySpanInput, SectionHtml,
+        PrepareEntitySpanInput, SectionHtml, SectionText,
     };
     use acquisition::source_relevance::{DomBlockRelevanceOutput, PageUtilityClassifierOutput};
     use acquisition::source_version_comparison::{
@@ -821,6 +821,10 @@ mod tests {
                 serde_json::to_vec(&acquisition::pdf_parser::pdf_snapshot_v1(
                     include_bytes!("../../../crates/acquisition/tests/fixtures/two_text_pages.pdf").to_vec(),
                 )).unwrap(),
+            ),
+            (
+                SectionText::contract().reference,
+                br#"{"text":"  Customer question\nExact answer  "}"#.to_vec(),
             ),
             (
                 CompareSourceVersions::contract().reference,
@@ -1171,12 +1175,13 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 7);
         for operation in [
             ClassifySourcePage::contract().reference,
             EvaluateDomBlocks::contract().reference,
             PrepareEntitySpanInput::contract().reference,
             SectionHtml::contract().reference,
+            SectionText::contract().reference,
             ParsePdf::contract().reference,
             CompareSourceVersions::contract().reference,
         ] {

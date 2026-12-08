@@ -571,6 +571,13 @@
       "operations": [
         "evidence.source_versions.compare@1"
       ]
+    },
+    {
+      "id": "KN-SRC-04b",
+      "decision": "KEEP",
+      "operations": [
+        "acquisition.text.section@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -658,7 +665,8 @@
     "knowledge.conflicts.classify@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
     "knowledge.entities.commit@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
     "knowledge.entities.read@1": "app/rust/crates/truth_domain/src/knowledge_entities.rs",
-    "evidence.source_versions.compare@1": "app/rust/crates/acquisition/src/source_version_comparison.rs"
+    "evidence.source_versions.compare@1": "app/rust/crates/acquisition/src/source_version_comparison.rs",
+    "acquisition.text.section@1": "app/rust/crates/acquisition/src/operations.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

@@ -1,7 +1,7 @@
 //! Subject-neutral comparison of supplied source snapshots.
 //! No network call, deletion decision, or source trust is inferred.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use operation_protocol::{Operation, OperationContract};
@@ -197,7 +197,6 @@ fn sections(version: &SourceVersionSnapshotV1) -> Option<BTreeMap<usize, Section
     for section in &version.document.sections {
         if section.heading_path.len() > 4096
             || section.heading_level > 6
-            || section.section_order >= MAX_SECTIONS
             || primitives::hash::content_hash_v1(&section.content_md) != section.content_hash
             || result
                 .insert(section.section_order, SectionVersionRefV1::from(section))
@@ -278,14 +277,23 @@ impl PureAcquisitionOperation for CompareSourceVersions {
             && !previous.is_empty()
             && !observed.is_empty();
         let same_digest = input.previous.content_hash == current.content_hash;
-        if input.previous.snapshot_ref == current.snapshot_ref && complete && previous != observed {
-            return invalid(Issue::SnapshotIdentityConflict);
-        }
+        let previous_complete =
+            input.previous.coverage == SectionCoverageV1::Complete && !previous.is_empty();
+        let current_complete =
+            current.coverage == SectionCoverageV1::Complete && !observed.is_empty();
+        let orders: BTreeSet<_> = previous.keys().chain(observed.keys()).copied().collect();
         let mut differences = Vec::new();
-        for order in 0..MAX_SECTIONS {
+        for order in orders {
             let before = previous.get(&order);
             let after = observed.get(&order);
+            // Missing from a partial observation is unknown, not absent.
+            if (before.is_none() && !previous_complete) || (after.is_none() && !current_complete) {
+                continue;
+            }
             if before != after {
+                if input.previous.snapshot_ref == current.snapshot_ref {
+                    return invalid(Issue::SnapshotIdentityConflict);
+                }
                 differences.push(SectionPositionDifferenceV1 {
                     section_order: order,
                     previous: before.cloned(),
@@ -357,6 +365,34 @@ mod tests {
         assert!(section_comparison_complete);
         assert_eq!(observation_freshness, SuppliedObservationFreshnessV1::Fresh);
         assert_eq!(differences.len(), 1);
+        assert!(differences[0].previous.is_some());
+        assert!(differences[0].current.is_some());
+    }
+
+    #[test]
+    fn partial_comparison_supports_late_sections_without_inventing_removal() {
+        let mut request = input();
+        let SourceComparisonObservationV1::Available { version } = &mut request.current else {
+            unreachable!();
+        };
+        request.previous.coverage = SectionCoverageV1::Partial;
+        version.coverage = SectionCoverageV1::Partial;
+        request.previous.document.sections[0].section_order = 900;
+        version.document.sections[0].section_order = 900;
+        let mut unseen = request.previous.document.sections[0].clone();
+        unseen.section_order = 901;
+        request.previous.document.sections.push(unseen);
+        let SourceVersionComparisonResultV1::Compared {
+            differences,
+            section_comparison_complete,
+            ..
+        } = CompareSourceVersions::evaluate(&request)
+        else {
+            panic!("expected comparison");
+        };
+        assert!(!section_comparison_complete);
+        assert_eq!(differences.len(), 1);
+        assert_eq!(differences[0].section_order, 900);
         assert!(differences[0].previous.is_some());
         assert!(differences[0].current.is_some());
     }
