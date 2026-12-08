@@ -28,7 +28,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     };
     use truth_domain::authored_source::{ImportAuthoredSource,ReadAuthoredSource};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
-    use truth_domain::knowledge_candidate_store::CommitKnowledgeCandidate;
+    use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate};
     use truth_domain::knowledge_entities::{
         AuthoredEntityV1, CommitEntityDictionary, EntityDictionaryCommitRequestV1,
         EntityDictionaryCommitResultV1, EntityDictionaryReadRequestV1, EntityDictionaryReadResultV1,
@@ -90,11 +90,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),9);
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),10);
     for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadAuthoredSource::contract(),
-        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract()] {
+        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
@@ -116,9 +116,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<CommitSourcePolicy>(failure).unwrap()
         } else if contract.reference==ReadSourcePolicy::contract().reference {
             owner_schema::<ReadSourcePolicy>(failure).unwrap()
-        } else {
-            assert_eq!(contract.reference,CommitKnowledgeCandidate::contract().reference);
+        } else if contract.reference==CommitKnowledgeCandidate::contract().reference {
             owner_schema::<CommitKnowledgeCandidate>(failure).unwrap()
+        } else {
+            assert_eq!(contract.reference,ReadKnowledgeCandidate::contract().reference);
+            owner_schema::<ReadKnowledgeCandidate>(failure).unwrap()
         };
         assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
@@ -485,6 +487,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
@@ -500,6 +503,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
+        ("pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)",false),
     ] {
         for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
             let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
@@ -525,7 +529,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.authored_source.read','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit'],524288,5,600)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.authored_source.read','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read'],524288,5,600)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -1816,6 +1820,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         };
         use truth_domain::knowledge_candidate_store::{
             CandidateFindingV1,KnowledgeCandidateCommitV1,KnowledgeCandidateCommitResultV1,
+            KnowledgeCandidateReadV1,KnowledgeCandidateReadResultV1,
         };
         use truth_domain::knowledge_model::{
             ClaimAssessmentStatusV1,ClaimEvidenceV1,ClaimIssueCodeV1,ClaimValidityV1,
@@ -1846,7 +1851,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut bad_dictionary=candidate.clone();bad_dictionary.dictionary_revision=999;
         let mut next=candidate.clone();next.expected_revision=1;next.revision=2;
         next.claim.validity=ClaimValidityV1::Unknown;
+        let candidate_read=|version| serde_json::to_vec(&KnowledgeCandidateReadV1 {
+            scope:schema_scope.clone(),claim_key:candidate.claim.claim_key.clone(),version,
+        }).unwrap();
         for (case,contract,bytes) in [
+            ("missing",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("bad_quote",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_quote).unwrap()),
             ("bad_subject",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&bad_subject).unwrap()),
@@ -1855,6 +1864,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("commit",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&candidate).unwrap()),
             ("next",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&next).unwrap()),
             ("conflict",CommitKnowledgeCandidate::contract(),serde_json::to_vec(&candidate).unwrap()),
+            ("exact",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:1})),
+            ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
+            ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
         ] {
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
@@ -1874,7 +1886,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 continue;
             }
             let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
-            if case!="import" {
+            if contract.reference==ReadKnowledgeCandidate::contract().reference {
+                let result:KnowledgeCandidateReadResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                match case {
+                    "missing"|"missing_revision"=>assert_eq!(result,KnowledgeCandidateReadResultV1::NotFound),
+                    "exact"|"current"=>{
+                        let KnowledgeCandidateReadResultV1::Found {recorded}=result else {panic!("candidate revision missing")};
+                        assert_eq!(recorded.candidate,if case=="exact" {candidate.clone()} else {next.clone()});
+                        assert!(recorded.recorded_at_utc_seconds>0);
+                        let dispatch:String=sqlx::query_scalar(
+                            "SELECT dispatch_key FROM pipeline.knowledge_candidate_receipts_v1
+                             WHERE context_key=$1 AND claim_key=$2 AND revision=$3")
+                            .bind(topic.context_key()).bind(&recorded.candidate.claim.claim_key)
+                            .bind(recorded.candidate.revision as i64).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(recorded.dispatch_key,dispatch);
+                    }
+                    _=>panic!("unknown candidate read case"),
+                }
+            } else if case!="import" {
                 let result:KnowledgeCandidateCommitResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 match case {
@@ -1906,7 +1936,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     (SELECT count(*) FROM pipeline.knowledge_candidate_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,(2,2));
-        eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected no_approval_no_grant");
+        eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }

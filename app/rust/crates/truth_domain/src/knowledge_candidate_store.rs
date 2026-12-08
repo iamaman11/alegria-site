@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::knowledge_entities::{assess_dictionary, EntityDictionaryV1};
 use crate::knowledge_model::{
     assess_claim, key_valid, ClaimAssessmentStatusV1, ClaimAssessmentV1, EvidenceSectionV1,
-    KnowledgeClaimV1, KnowledgeSchemaV1,
+    KnowledgeClaimV1, KnowledgeSchemaV1, KnowledgeScopeV1,
 };
 use crate::knowledge_model::{EntityRefV1, KnowledgeValueV1};
-use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+use crate::knowledge_schema_store::{
+    KnowledgeSchemaFailureV1 as Failure, KnowledgeSchemaVersionV1,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +136,88 @@ impl Operation for CommitKnowledgeCandidate {
             &[("input", "knowledge.candidate_commit")],
             ("output", "knowledge.candidate_commit_result"),
             Some("postgres.knowledge.candidate.commit"),
+        )
+    }
+}
+
+
+// Durable candidate identity is independent of the run that created it.
+// Exact reads restore the same revision even after a later correction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCandidateReadV1 {
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: String,
+    pub version: KnowledgeSchemaVersionV1,
+}
+
+impl KnowledgeCandidateReadV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !key_valid(&self.claim_key)
+            || matches!(self.version, KnowledgeSchemaVersionV1::Exact { revision }
+                if !(1..=i64::MAX as u64).contains(&revision))
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedKnowledgeCandidateV1 {
+    pub candidate: KnowledgeCandidateCommitV1,
+    pub recorded_at_utc_seconds: u64,
+    pub dispatch_key: String,
+}
+
+impl RecordedKnowledgeCandidateV1 {
+    pub fn validate_for(&self, request: &KnowledgeCandidateReadV1) -> Result<(), Failure> {
+        let candidate = &self.candidate;
+        if candidate.validate(&request.scope.tenant_id).is_err()
+            || candidate.claim.scope != request.scope
+            || candidate.claim.claim_key != request.claim_key
+            || matches!(request.version, KnowledgeSchemaVersionV1::Exact { revision }
+                if candidate.revision != revision)
+            || self.recorded_at_utc_seconds == 0
+            || self.dispatch_key.len() != 64
+            || !self
+                .dispatch_key
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeCandidateReadResultV1 {
+    NotFound,
+    Found {
+        recorded: RecordedKnowledgeCandidateV1,
+    },
+}
+
+pub struct ReadKnowledgeCandidate;
+
+impl Operation for ReadKnowledgeCandidate {
+    type Input = KnowledgeCandidateReadV1;
+    type Output = KnowledgeCandidateReadResultV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.candidate.read",
+            "postgres_store",
+            &[("input", "knowledge.candidate_read")],
+            ("output", "knowledge.candidate_read_result"),
+            Some("postgres.knowledge.candidate.read"),
         )
     }
 }

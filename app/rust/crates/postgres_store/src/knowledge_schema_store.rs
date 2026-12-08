@@ -8,7 +8,8 @@ use truth_domain::authored_source::{
     AuthoredSourceReceiptV1,
 };
 use truth_domain::knowledge_candidate_store::{
-    KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReceiptV1,
+    KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
+    KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedKnowledgeCandidateV1,
 };
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
@@ -389,6 +390,29 @@ pub async fn commit_candidate(
     };
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(KnowledgeCandidateCommitResultV1::Committed { receipt })
+}
+
+pub async fn read_candidate(
+    pool: &PgPool,
+    request: &KnowledgeCandidateReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<KnowledgeCandidateReadResultV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let recorded: Option<Json<RecordedKnowledgeCandidateV1>> =
+        sqlx::query_scalar("SELECT pipeline.read_knowledge_candidate_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let Some(Json(recorded)) = recorded else {
+        return Ok(KnowledgeCandidateReadResultV1::NotFound);
+    };
+    recorded.validate_for(request)?;
+    Ok(KnowledgeCandidateReadResultV1::Found { recorded })
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
