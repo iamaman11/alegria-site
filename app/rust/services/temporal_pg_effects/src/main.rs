@@ -525,6 +525,33 @@ async fn attest_pg_owner(
     .await
 }
 
+/// The same technical provenance gate serves all installed-policy PG owners.
+/// External delivery has no extra database call. Subject DTO checks and
+/// effect execution remain in the receiving owner.
+async fn record_pg_produced_inputs(
+    history_pool: &PgPool,
+    invocation: &OwnerInvocationV1,
+    proof: &temporal_owner_history::ObservedProducers,
+) -> Result<(), postgres_store::produced_input::ProducedInputFailure> {
+    use postgres_store::produced_input::{record, ProducedInputFailure};
+    for port in invocation.bound_inputs.keys() {
+        if let Some(evidence) = proof
+            .verified_produced_input(invocation, port)
+            .map_err(|_| ProducedInputFailure::Denied)?
+        {
+            record(
+                history_pool,
+                invocation,
+                proof.parent_start_bytes(),
+                port,
+                evidence,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 // Native-policy Start authorization and retry safety are orthogonal.
 // A marked owner must use its actual contract instead of retrying an
 // ambiguous at-most-once effect. This is intentionally not a new policy.

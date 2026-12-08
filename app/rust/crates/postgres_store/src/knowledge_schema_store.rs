@@ -61,36 +61,6 @@ pub struct KnowledgeSchemaRun<'a> {
     pub tenant_id: &'a str,
 }
 
-/// Record one History-attested Produced input using the separate existing
-/// PG worker login. The subject owner cannot create this observation.
-pub async fn record_produced_input(
-    pool: &PgPool,
-    run: &KnowledgeSchemaRun<'_>,
-    port: &operation_protocol::PortId,
-    schema: &operation_protocol::ArtifactSchema,
-    proof: &operation_protocol::ProducedArtifactEvidenceV1,
-) -> Result<(), Failure> {
-    let recorded: bool = sqlx::query_scalar(
-        "SELECT pipeline.record_site_architect_produced_input_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.instance)
-    .bind(port.as_str())
-    .bind(schema.id.as_str())
-    .bind(i32::try_from(schema.revision).map_err(|_| Failure::InvalidInput)?)
-    .bind(run.input_bytes)
-    .bind(Json(proof))
-    .fetch_one(pool)
-    .await
-    .map_err(db_error)?;
-    if !recorded {
-        return Err(Failure::ReceiptInvalid);
-    }
-    Ok(())
-}
-
 pub async fn commit(
     pool: &PgPool,
     request: &KnowledgeSchemaCommitRequestV1,

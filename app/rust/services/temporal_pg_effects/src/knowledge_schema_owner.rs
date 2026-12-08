@@ -15,8 +15,8 @@ use postgres_store::{
         commit_source_policy, commit_verified_knowledge, import_authored_source,
         query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
         read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_policy,
-        read_verified_knowledge, record_candidate_expert_decision, record_produced_input,
-        record_source_fragment_decision, search_verified_knowledge, KnowledgeSchemaRun,
+        read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
+        search_verified_knowledge, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -361,28 +361,17 @@ impl KnowledgeSchemaOwner {
         }
         .as_ref()
         .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
-        // One common provenance gate for every registered Knowledge action.
-        // External inputs perform no extra SQL call. Produced bytes are
-        // attested against actual History before the subject SQL can use them.
-        let (port, bound) = invocation
-            .bound_inputs
-            .iter()
-            .next()
-            .ok_or_else(|| terminal(Failure::AdmissionDenied))?;
-        if let Some(evidence) = proof
-            .verified_produced_input(invocation, port)
-            .map_err(|_| terminal(Failure::AdmissionDenied))?
-        {
-            record_produced_input(
-                &self.history_writer,
-                &run,
-                port,
-                &bound.artifact.schema,
-                evidence,
-            )
+        super::record_pg_produced_inputs(&self.history_writer, invocation, &proof)
             .await
-            .map_err(activity_failure)?;
-        }
+            .map_err(|failure| {
+                use postgres_store::produced_input::ProducedInputFailure as ProofFailure;
+                activity_failure(match failure {
+                    ProofFailure::Denied => Failure::AdmissionDenied,
+                    ProofFailure::GovernancePending => Failure::GovernancePending,
+                    ProofFailure::EvidenceInvalid => Failure::ReceiptInvalid,
+                    ProofFailure::DatabaseUnavailable => Failure::PersistenceUnavailable,
+                })
+            })?;
         match request {
             Request::Commit(input) => {
                 // Check the exact projected result before a durable mutation.

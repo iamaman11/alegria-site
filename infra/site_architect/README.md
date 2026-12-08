@@ -237,9 +237,12 @@ not the entire run. All three owners share the exact single external DTO
 SQL fence; their domain validators and transactions remain independent. Repeated
 commits and identical read inputs are covered by an actual Temporal DAG fixture.
 The shared private SQL fence now recognizes Produced only with independently
-recorded History evidence. Knowledge's common owner adapter records that
-evidence; other External-only adapters still reject Produced at their owner
-preflight until migrated. There is no fallback to legacy admission. The superseded run-wide SQL interfaces are removed; existing
+recorded History evidence. Knowledge/Sources, Monitoring and Scoped
+Observation all call the same PG technical adapter; it has no subject DTO
+or separate policy. No additional SQL call is made for External delivery.
+Other owners with distinct SQL admission contracts still reject Produced
+where their existing admission requires External. There is no fallback to
+legacy admission. The superseded run-wide SQL interfaces are removed; existing
 receipt rows retain their dispatch keys.
 Other owners retain their existing fences until their sequential cutover. No fallback
 to old approvals is permitted for migrated owners; keep historical audit rows.

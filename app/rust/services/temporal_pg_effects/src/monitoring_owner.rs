@@ -157,8 +157,9 @@ pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
     let contract = contract_for(&request.operation)?;
-    let bytes = request.single_external_payload(&contract, b"{}")?;
-    decode(&request.operation, bytes, &request.scope.tenant_id)?;
+    if let Some(bytes) = request.single_input_payload(&contract, b"{}")? {
+        decode(&request.operation, bytes, &request.scope.tenant_id)?;
+    }
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
@@ -167,9 +168,10 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
-    let bytes = invocation
-        .single_external_payload(&contract, b"{}")
+    let bound = invocation
+        .single_bound_input(&contract, b"{}")
         .map_err(|_| Failure::AdmissionDenied)?;
+    let bytes = bound.artifact.payload.as_slice();
     Ok((
         bytes,
         decode(&checked.operation, bytes, &checked.scope.tenant_id)?,
@@ -177,6 +179,7 @@ pub(crate) fn prepare_invocation(
 }
 
 pub(crate) struct MonitoringOwner {
+    history_writer: PgPool,
     writer: Option<PgPool>,
     reader: Option<PgPool>,
     client: Client,
@@ -233,6 +236,7 @@ impl MonitoringOwner {
             bundle.verify_caller_schema(&contract.reference, &schema(&contract.reference)?)?;
         }
         Ok(Some(Self {
+            history_writer: effect_pool.clone(),
             writer,
             reader,
             client,
@@ -261,20 +265,29 @@ impl MonitoringOwner {
             input_bytes: bytes,
             dispatch_key: &checked.execution_key,
         };
+        let pool = match &request {
+            Request::Persist(_) => &self.writer,
+            Request::Query(_) => &self.reader,
+        }
+        .as_ref()
+        .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+        super::record_pg_produced_inputs(&self.history_writer, invocation, &proof)
+            .await
+            .map_err(|failure| {
+                use postgres_store::produced_input::ProducedInputFailure as ProofFailure;
+                activity_failure(match failure {
+                    ProofFailure::Denied => Failure::AdmissionDenied,
+                    ProofFailure::GovernancePending => Failure::GovernancePending,
+                    ProofFailure::EvidenceInvalid => Failure::EvidenceInvalid,
+                    ProofFailure::DatabaseUnavailable => Failure::DatabaseUnavailable,
+                })
+            })?;
         let payload = match request {
             Request::Persist(input) => {
-                let pool = self
-                    .writer
-                    .as_ref()
-                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = persist(pool, &input, run).await.map_err(activity_failure)?;
                 serde_json::to_vec(&output)
             }
             Request::Query(input) => {
-                let pool = self
-                    .reader
-                    .as_ref()
-                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
                 let output = query(pool, &input, run).await.map_err(activity_failure)?;
                 serde_json::to_vec(&output)
             }
@@ -308,6 +321,40 @@ fn activity_failure(failure: Failure) -> ActivityError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_input_preflight_uses_the_installed_contract() {
+        use operation_protocol::{
+            operation_dag_parent_workflow_id_v2, PlanHash, RunScope, TemporalExecutionIdentityV4,
+            OWNER_VALIDATION_SCHEMA_REVISION_V1,
+        };
+        for contract in contracts() {
+            let scope = RunScope {
+                tenant_id: "tenant".into(),
+                run_id: "fixture-run".into(),
+            };
+            let mut request = OwnerValidationRequestV1 {
+                schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+                parent: TemporalExecutionIdentityV4 {
+                    workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                    run_id: "fixture-parent".into(),
+                },
+                plan_hash: PlanHash("fixture-plan".into()),
+                scope,
+                instance: "consumer".into(),
+                operation: contract.reference.clone(),
+                owner: contract.owner.clone(),
+                contract_hash: contract.fingerprint().unwrap(),
+                command_bytes: b"{}".to_vec(),
+                input_schemas: contract.inputs.clone(),
+                external_inputs: std::collections::BTreeMap::new(),
+                produced_input_ports: contract.inputs.keys().cloned().collect(),
+            };
+            assert!(validate_preflight(&request).is_ok());
+            request.produced_input_ports.clear();
+            assert!(validate_preflight(&request).is_err());
+        }
+    }
 
     #[test]
     fn exact_contract_schemas_and_scoped_decode() {
