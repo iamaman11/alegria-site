@@ -3,8 +3,9 @@
 //! These functions never create a collection or generate provider embeddings.
 use anyhow::{ensure, Context, Result};
 use qdrant_client::qdrant::{
-    CreateFieldIndexCollectionBuilder, FieldType, Filter, Fusion, PrefetchQueryBuilder, Query,
-    QueryPointGroupsBuilder, ScoredPoint, TextIndexParamsBuilder, TokenizerType,
+    CreateFieldIndexCollectionBuilder, FieldType, Filter, Fusion, PayloadSchemaType,
+    PrefetchQueryBuilder, Query, QueryPointGroupsBuilder, ScoredPoint, TextIndexParamsBuilder,
+    TokenizerType,
 };
 use qdrant_client::Qdrant;
 
@@ -13,9 +14,19 @@ const MAX_HITS: u64 = 32;
 const MAX_PREFETCH: u64 = 256;
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 
+pub fn matches_source_text(text: &str, digest: &str) -> bool {
+    !text.trim().is_empty() && blake3::hash(text.as_bytes()).to_hex().as_str() == digest
+}
+
 /// Create the native text index and the exact-filter indexes during an
 /// admitted index effect, never as a side effect of search.
 pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> Result<()> {
+    let schema = client
+        .collection_info(collection)
+        .await?
+        .result
+        .context("missing Qdrant source collection")?
+        .payload_schema;
     for field in [
         "kind",
         "source_indexed",
@@ -30,6 +41,13 @@ pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> R
         "snapshot_ref",
         "section_id",
     ] {
+        if let Some(installed) = schema.get(field) {
+            ensure!(
+                installed.data_type() == PayloadSchemaType::Keyword,
+                "Qdrant source keyword index type mismatch: {field}"
+            );
+            continue;
+        }
         let response = client
             .create_field_index(
                 CreateFieldIndexCollectionBuilder::new(collection, field, FieldType::Keyword)
@@ -37,6 +55,27 @@ pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> R
             )
             .await?;
         super::ensure_completed_grpc_update(response)?;
+    }
+    if let Some(installed) = schema.get(SOURCE_TEXT_FIELD) {
+        use qdrant_client::qdrant::payload_index_params::IndexParams;
+        ensure!(
+            installed.data_type() == PayloadSchemaType::Text,
+            "Qdrant source text index type mismatch"
+        );
+        let Some(IndexParams::TextIndexParams(params)) = installed
+            .params
+            .as_ref()
+            .and_then(|params| params.index_params.as_ref())
+        else {
+            anyhow::bail!("Qdrant source text index parameters missing");
+        };
+        ensure!(
+            params.tokenizer() == TokenizerType::Word
+                && params.lowercase()
+                && params.scoring.is_some(),
+            "Qdrant source BM25 index profile mismatch"
+        );
+        return Ok(());
     }
     let response = client
         .create_field_index(
@@ -51,6 +90,33 @@ pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> R
         )
         .await?;
     super::ensure_completed_grpc_update(response)
+}
+
+/// Attach exact derived text without modifying the physical vector or
+/// its identity. The caller verifies the admitted source and hashes.
+pub async fn store_source_texts(
+    client: &Qdrant,
+    collection: &str,
+    texts: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    use qdrant_client::qdrant::{PointsIdsList, SetPayloadPointsBuilder};
+    use qdrant_client::Payload;
+    ensure!(!texts.is_empty(), "empty source text projection");
+    for (id, text) in texts {
+        ensure!(!text.trim().is_empty(), "empty projected source text");
+        let payload: Payload = serde_json::json!({"source_text": text}).try_into()?;
+        let response = client
+            .set_payload(
+                SetPayloadPointsBuilder::new(collection, payload)
+                    .points_selector(PointsIdsList {
+                        ids: vec![id.clone().into()],
+                    })
+                    .wait(true),
+            )
+            .await?;
+        super::ensure_completed_grpc_update(response)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -143,7 +209,11 @@ pub async fn search_source_text_grouped(
         .into_iter()
         .map(|group| {
             ensure!(group.hits.len() == 1, "invalid source group size");
-            let hit = group.hits.into_iter().next().context("missing source hit")?;
+            let hit = group
+                .hits
+                .into_iter()
+                .next()
+                .context("missing source hit")?;
             ensure!(
                 hit.score.is_finite() && hit.score >= 0.0,
                 "invalid native text search score"

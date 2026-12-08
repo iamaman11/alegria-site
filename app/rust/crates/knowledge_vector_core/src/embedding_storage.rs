@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use anyhow::{ensure, Result};
 use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::vector_embedding_contract::{
-    embedding_result_point_id, EmbeddedItemV1, EmbeddingIdentityV1, EmbeddingModeV1,
+    embedding_result_point_id, EmbeddedItemV1, EmbeddingCorpusV1, EmbeddingIdentityV1,
+    EmbeddingModeV1,
     EmbeddingPointAddressV1, EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingRequestV1,
     EmbeddingSetV1,
 };
@@ -321,6 +322,56 @@ pub async fn persist_addressed_embedding_result(
         "addressed embedding exact Qdrant readback mismatch"
     );
     Ok(stored)
+}
+
+/// Preserve the exact source text on the same addressed Qdrant points.
+/// Only the worker holding an attested PostgreSQL-produced request invokes
+/// this function. Text is a derived search projection, never source truth.
+pub async fn publish_source_texts(
+    client: &Qdrant,
+    request: &EmbeddingRequestV1,
+    reference: &EmbeddingReferenceV1,
+    tenant: &str,
+) -> Result<()> {
+    reference.validate_source(tenant)?;
+    ensure!(
+        request.scope == reference.scope
+            && request.profile == reference.profile
+            && request.identities(tenant)? == reference.items,
+        "source text request identity mismatch"
+    );
+    let collection = source_vector_collection(reference.profile);
+    let expected = reference_descriptors(reference, tenant)?;
+    // Verify the canonical result before any payload mutation.
+    let stored = read_embedding_reference(client, reference, tenant).await?;
+    let texts = match &request.corpus {
+        EmbeddingCorpusV1::Text { items } => items.iter().collect::<Vec<_>>(),
+        EmbeddingCorpusV1::Contextual { documents } => {
+            documents.iter().flat_map(|doc| doc.chunks.iter()).collect()
+        }
+    };
+    ensure!(texts.len() == expected.len(), "source text count mismatch");
+    let mut projection = BTreeMap::new();
+    for ((id, _), item) in expected.iter().zip(texts) {
+        if let Some(prior) = projection.insert(id.clone(), item.text.clone()) {
+            ensure!(prior == item.text, "conflicting physical source text");
+        }
+    }
+    let unique = expected.iter().cloned().collect::<BTreeMap<_, _>>();
+    let unique = unique.into_iter().collect::<Vec<_>>();
+    vector_qdrant::source_text_search::store_source_texts(client, &collection, &projection).await?;
+    let vectors =
+        vector_qdrant::read_source_indexable_dense_vectors(client, &collection, &unique, false)
+            .await?;
+    let vectors: BTreeMap<_, _> = unique.into_iter().map(|(id, _)| id).zip(vectors).collect();
+    ensure!(
+        expected
+            .iter()
+            .zip(&stored.items)
+            .all(|((id, _), item)| vectors[id] == item.vector),
+        "source text publication altered paid vectors"
+    );
+    Ok(())
 }
 
 /// Voyage documents unit length embeddings. Dot and cosine rankings are

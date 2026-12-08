@@ -6,7 +6,7 @@ use knowledge_vector_core::embedding_reuse::{
 };
 use knowledge_vector_core::embedding_storage::{
     check_embedding_storage, connect_qdrant, persist_addressed_embedding_result,
-    prepare_embedding_storage, read_embedding_reference,
+    prepare_embedding_storage, publish_source_texts, read_embedding_reference,
 };
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
@@ -131,7 +131,7 @@ impl VectorActivities {
             .await
             .map_err(|_| terminal("knowledge.embeddings.storage_profile_unavailable"))?;
         let instance = checked.instance.as_str();
-        if let Some(evidence) = proof
+        let source_prepared = if let Some(evidence) = proof
             .verified_produced_input(invocation, &input_port)
             .map_err(|_| denied())?
         {
@@ -158,7 +158,10 @@ impl VectorActivities {
             if !saved {
                 return Err(denied());
             }
-        }
+            true
+        } else {
+            false
+        };
         let mut tx = self.pool.begin().await.map_err(read_error)?;
         let identities = request.identities(tenant).map_err(|_| denied())?;
         let candidates: Vec<sqlx::types::Json<EmbeddingReferenceV1>> = sqlx::query_scalar(
@@ -337,6 +340,11 @@ impl VectorActivities {
             }
         {
             return Err(unknown());
+        }
+        if source_prepared {
+            publish_source_texts(&qdrant, &request, &reference, tenant)
+                .await
+                .map_err(|_| terminal("knowledge.embeddings.source_text_projection_unconfirmed"))?;
         }
         let bytes = encode_embedding_reference(&reference, tenant).map_err(|_| unknown())?;
         let receipt = encode_embedding_receipt(&EmbeddingReceiptV1 {

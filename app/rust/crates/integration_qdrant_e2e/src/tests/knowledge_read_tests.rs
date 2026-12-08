@@ -498,7 +498,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     // Synthetic unit vectors isolate storage and provenance from paid HTTP.
     use knowledge_vector_core::embedding_storage::{
         prepare_embedding_storage,persist_embedding_result,read_embedding_reference,
-        persist_addressed_embedding_result,
+        persist_addressed_embedding_result,publish_source_texts,
     };
     use knowledge_vector_core::source_retrieval::{index_source_vectors,search_source_vectors};
     use truth_domain::knowledge_model::KnowledgeScopeV1;
@@ -620,6 +620,9 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     };
     let collection=source_vector_collection(request.profile);
     assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
+    assert!(index_source_vectors(&client,&reference,"tenant").await.is_err());
+    publish_source_texts(&client,&request,&reference,"tenant").await.unwrap();
+    assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
     let receipt=index_source_vectors(&client,&reference,"tenant").await.unwrap();
     assert_eq!(receipt.point_ids,vec![embedding_result_point_id(&origin,0).unwrap()]);
     assert_eq!(index_source_vectors(&client,&reference,"tenant").await.unwrap(),receipt);
@@ -628,6 +631,13 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.hits.len(),1);
     assert_eq!(found.hits[0].identity.source.as_ref(),Some(&source));
     assert_eq!(found.hits[0].score,1.0);
+    let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);
+    vector_qdrant::source_text_search::store_source_texts(&client,&collection,&tampered).await.unwrap();
+    assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());
+    assert!(search_source_vectors(&client,&collection,&search,"tenant").await.is_err());
+    let correct=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"Solid oak table".to_string())]);
+    vector_qdrant::source_text_search::store_source_texts(&client,&collection,&correct).await.unwrap();
+    assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
     let mut changed=reference.clone();changed.result_sha256="c".repeat(64);
     assert!(read_embedding_reference(&client,&changed,"tenant").await.is_err());
     changed=reference.clone();changed.items[0].text_hash="d".repeat(64);

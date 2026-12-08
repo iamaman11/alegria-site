@@ -459,18 +459,28 @@ pub async fn read_exact_dense_vectors(
     collection: &str,
     expected: &[(String, BTreeMap<String, String>)],
 ) -> Result<Vec<Vec<f32>>> {
-    read_dense_vectors(client, collection, expected, false, false).await
+    read_dense_vectors(client, collection, expected, false, false, false).await
 }
 
-/// Permit exactly one separately authorized mutable field, and no other
-/// metadata drift. The paid vector identity remains immutable.
+/// Permit the index activation marker and hash-checked source text only.
+/// The paid vector identity remains immutable.
 pub async fn read_indexable_dense_vectors(
     client: &Qdrant,
     collection: &str,
     expected: &[(String, BTreeMap<String, String>)],
     require_indexed: bool,
 ) -> Result<Vec<Vec<f32>>> {
-    read_dense_vectors(client, collection, expected, true, require_indexed).await
+    read_dense_vectors(client, collection, expected, true, require_indexed, false).await
+}
+
+/// The source index requires its exact lexical projection to exist.
+pub async fn read_source_indexable_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+    require_indexed: bool,
+) -> Result<Vec<Vec<f32>>> {
+    read_dense_vectors(client, collection, expected, true, require_indexed, true).await
 }
 
 async fn read_dense_vectors(
@@ -479,6 +489,7 @@ async fn read_dense_vectors(
     expected: &[(String, BTreeMap<String, String>)],
     allow_indexed: bool,
     require_indexed: bool,
+    require_source_text: bool,
 ) -> Result<Vec<Vec<f32>>> {
     use qdrant_client::qdrant::vector_output::Vector;
     if expected.is_empty() {
@@ -515,7 +526,22 @@ async fn read_dense_vectors(
         {
             bail!("invalid vector source index marker");
         }
+        let text = actual_payload
+            .as_object_mut()
+            .context("invalid vector artifact payload")?
+            .remove(source_text_search::SOURCE_TEXT_FIELD);
+        if let Some(text) = &text {
+            let text = text.as_str().context("invalid source text projection")?;
+            if !allow_indexed
+                || !expected[index].1.contains_key("item_key")
+                || expected[index].1.get("text_hash").map(String::as_str)
+                    != Some(blake3::hash(text.as_bytes()).to_hex().as_str())
+            {
+                bail!("source text projection hash mismatch");
+            }
+        }
         if (require_indexed && marker.is_none())
+            || (require_source_text && text.is_none())
             || ordered[index].is_some()
             || actual_payload != serde_json::to_value(&expected[index].1)?
         {

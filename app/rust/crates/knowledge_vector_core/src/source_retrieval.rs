@@ -42,15 +42,27 @@ pub async fn index_source_vectors(
     let collection = truth_domain::vector_sources::source_vector_collection(reference.profile);
     let expected = reference_descriptors(reference, tenant)?;
     let stored = read_embedding_reference(client, reference, tenant).await?;
-    let ids: Vec<_> = expected.iter().map(|(id, _)| id.clone()).collect();
+    let unique: Vec<_> = expected
+        .iter()
+        .cloned()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .collect();
+    let ids: Vec<_> = unique.iter().map(|(id, _)| id.clone()).collect();
+    vector_qdrant::read_source_indexable_dense_vectors(client, &collection, &unique, false)
+        .await?;
+    vector_qdrant::source_text_search::prepare_source_text_indexes(client, &collection).await?;
     vector_qdrant::mark_source_points_indexed(client, &collection, &ids).await?;
     let vectors =
-        vector_qdrant::read_indexable_dense_vectors(client, &collection, &expected, true).await?;
+        vector_qdrant::read_source_indexable_dense_vectors(client, &collection, &unique, true)
+            .await?;
+    let by_id: BTreeMap<_, _> = ids.iter().zip(vectors).collect();
+    let vectors: Vec<_> = expected.iter().map(|(id, _)| &by_id[id]).collect();
     ensure!(
         vectors
             .iter()
             .zip(&stored.items)
-            .all(|(vector, item)| vector == &item.vector),
+            .all(|(vector, item)| *vector == &item.vector),
         "source index altered paid vectors"
     );
     Ok(SourceVectorIndexReceiptV1 {
@@ -91,6 +103,11 @@ fn parse_hit(
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
     let text_hash = field("text_hash")?;
+    let text = field(vector_qdrant::source_text_search::SOURCE_TEXT_FIELD)?;
+    ensure!(
+        vector_qdrant::source_text_search::matches_source_text(&text, &text_hash),
+        "source search text hash mismatch"
+    );
     let key = field("item_key")?;
     ensure!(
         source.reference_valid()
