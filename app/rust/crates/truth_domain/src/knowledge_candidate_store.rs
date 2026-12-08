@@ -140,7 +140,6 @@ impl Operation for CommitKnowledgeCandidate {
     }
 }
 
-
 // Durable candidate identity is independent of the run that created it.
 // Exact reads restore the same revision even after a later correction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

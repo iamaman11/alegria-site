@@ -28,6 +28,7 @@ CREATE TABLE pipeline.knowledge_candidate_receipts_v1 (
     claim_key TEXT NOT NULL,
     revision BIGINT NOT NULL,
     PRIMARY KEY(run_id,instance),
+    UNIQUE(context_key,claim_key,revision),
     FOREIGN KEY(context_key,claim_key,revision)
         REFERENCES kb.knowledge_candidate_revisions_v1(context_key,claim_key,revision)
 );
@@ -159,13 +160,12 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.write_knowledge_candidate_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BOOLEAN) FROM PUBLIC;
--- Read only an exact immutable candidate revision or the current revision.
--- The original dispatch receipt is returned from the durable owner, not the
--- caller. A missing candidate is ordinary typed absence, not verified truth.
+-- Read an exact immutable candidate revision or the current revision.
+-- The original dispatch receipt is returned from the durable owner.
 CREATE FUNCTION pipeline.read_knowledge_candidate_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_context TEXT;v_claim_key TEXT;v_kind TEXT;v_revision BIGINT;
     v_result JSONB;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
@@ -175,15 +175,15 @@ BEGIN
     v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
     v_claim_key:=v_req->>'claim_key';v_kind:=v_req#>>'{version,kind}';
     IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
-       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}
-       OR coalesce(v_claim_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_claim_key,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership
                      WHERE context_key=v_context AND tenant_id=v_tenant)
        OR coalesce(v_kind,'') NOT IN ('current','exact')
     THEN RAISE EXCEPTION 'Candidate read scope or identity denied' USING ERRCODE='AV001'; END IF;
     IF v_kind='exact' THEN
         IF jsonb_typeof(v_req#>'{version,revision}') IS DISTINCT FROM 'number'
-           OR coalesce(v_req#>>'{version,revision}','') !~ '^[0-9]+
+           OR coalesce(v_req#>>'{version,revision}','') !~ '^[0-9]+$'
            OR (v_req#>>'{version,revision}')::numeric NOT BETWEEN 1 AND 9223372036854775807
         THEN RAISE EXCEPTION 'Candidate read revision denied' USING ERRCODE='AV001'; END IF;
         v_revision:=(v_req#>>'{version,revision}')::bigint;
@@ -193,18 +193,19 @@ BEGIN
         'postgres_store','postgres.knowledge.candidate.read','knowledge.candidate_read');
     SELECT jsonb_build_object('candidate',c.candidate_doc,
         'recorded_at_utc_seconds',floor(extract(epoch FROM c.recorded_at))::bigint,
-        'dispatch_key',r.dispatch_key)
+        'dispatch_key',CASE WHEN b.tenant_id=v_tenant AND b.context_key=v_context THEN r.dispatch_key END)
         INTO v_result
         FROM kb.knowledge_candidate_revisions_v1 c
-        JOIN pipeline.knowledge_candidate_receipts_v1 r
+        LEFT JOIN pipeline.knowledge_candidate_receipts_v1 r
           USING(context_key,claim_key,revision)
-        JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+        LEFT JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
         WHERE c.context_key=v_context AND c.claim_key=v_claim_key
-          AND b.tenant_id=v_tenant AND b.context_key=v_context
           AND (v_revision IS NULL OR c.revision=v_revision)
         ORDER BY c.revision DESC LIMIT 1;
+    IF v_result IS NOT NULL AND v_result->>'dispatch_key' IS NULL
+    THEN RAISE EXCEPTION 'Candidate receipt missing or foreign' USING ERRCODE='AV003'; END IF;
     RETURN v_result;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.read_knowledge_candidate_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
 COMMIT;
