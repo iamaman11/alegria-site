@@ -514,7 +514,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
@@ -540,7 +540,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
         ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
-        ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)",true),
         ("pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)",false),
@@ -1839,6 +1839,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,(2,4));
+        let compact:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+            "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,NULL,NULL,NULL,16)")
+            .bind(topic.context_key()).bind(tenant).bind(&cursor.source_key)
+            .fetch_one(&pg.pool).await.unwrap();
+        let rows=compact.0.as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        for row in rows {
+            assert!(row.get("material").is_none());
+            assert!(row["summary"].get("text").is_none());
+            let summary:truth_domain::authored_source::AuthoredSourceSummaryV1=serde_json::from_value(row["summary"].clone()).unwrap();
+            assert!(summary==material.summary() || summary==second.summary());
+        }
         eprintln!("CI_AUTHORED_SOURCE=PASS import automatic_identity repeated_observation changed_snapshot exact_section keyset_pages missing no_approval_no_grant");
     }
     // Versioned source policy does not mutate prior decisions or source content.

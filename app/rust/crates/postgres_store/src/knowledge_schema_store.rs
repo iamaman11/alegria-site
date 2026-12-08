@@ -3,7 +3,9 @@
 
 use serde::Deserialize;
 use sqlx::{types::Json, PgPool};
-use truth_domain::authored_source::{AuthoredSourceImportV1, AuthoredSourceReceiptV1};
+use truth_domain::authored_source::{
+    AuthoredSourceImportV1, AuthoredSourceReceiptV1, AuthoredSourceSummaryV1,
+};
 use truth_domain::knowledge_candidate_store::{
     assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1,
     CandidateExpertDecisionV1, ExpertDecisionPageV1, ExpertDecisionQueryV1,
@@ -218,22 +220,25 @@ pub async fn import_authored_source(
 ) -> Result<AuthoredSourceReceiptV1, Failure> {
     request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let stored: Json<AuthoredSourceImportV1> =
-        sqlx::query_scalar("SELECT pipeline.import_authored_source_v1($1,$2,$3,$4,$5,$6)")
+    let summary = request.summary();
+    let stored: Json<AuthoredSourceSummaryV1> =
+        sqlx::query_scalar("SELECT pipeline.import_authored_source_v1($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
             .bind(run.input_bytes)
             .bind(dispatch_key)
             .bind(run.instance)
+            .bind(&summary.content_hash)
+            .bind(i32::try_from(summary.section_count).map_err(|_| Failure::InvalidInput)?)
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
-    if stored.0 != *request {
+    if stored.0 != summary {
         return Err(Failure::ReceiptInvalid);
     }
     let receipt = AuthoredSourceReceiptV1 {
-        source: stored.0.summary(),
+        source: stored.0,
         dispatch_key: dispatch_key.into(),
     };
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
@@ -244,7 +249,7 @@ pub async fn import_authored_source(
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum CatalogRow {
     Authored {
-        material: AuthoredSourceImportV1,
+        summary: AuthoredSourceSummaryV1,
         policy: Option<RecordedSourcePolicyV1>,
         latest_observed_at_utc_seconds: u64,
         observation_count: u64,
@@ -273,19 +278,19 @@ impl CatalogRow {
     ) -> Result<SourceSnapshotSummaryV1, Failure> {
         let summary = match self {
             Self::Authored {
-                material,
+                summary,
                 policy,
                 latest_observed_at_utc_seconds,
                 observation_count,
                 recorded_at_utc_seconds,
             } => {
-                if material.validate(tenant).is_err() || &material.scope != scope {
+                summary.validate(tenant)?;
+                if &summary.scope != scope {
                     return Err(Failure::ReceiptInvalid);
                 }
-                let summary = material.summary();
                 let reference = SourceSnapshotRefV1 {
                     source_key: format!("authored:{}", summary.source_key),
-                    snapshot_ref: summary.snapshot_key,
+                    snapshot_ref: summary.snapshot_key.clone(),
                 };
                 SourceSnapshotSummaryV1 {
                     assessment: SourcePolicyAssessmentV1::assess(
@@ -295,10 +300,11 @@ impl CatalogRow {
                         assessed_at,
                         policy.clone(),
                     )?,
+                    first_section: Some(reference.fragment("0".into())),
                     reference,
                     provenance: SourceProvenanceV1::Authored {
                         origin: summary.origin,
-                        origin_reference: summary.origin_reference,
+                        origin_reference: summary.origin_reference.clone(),
                         permission: summary.permission,
                     },
                     observed_at_utc_seconds: summary.observed_at_utc_seconds,
@@ -306,9 +312,8 @@ impl CatalogRow {
                     observation_count: *observation_count,
                     recorded_at_utc_seconds: *recorded_at_utc_seconds,
                     published_at_utc_seconds: None,
-                    content_hash: summary.content_hash,
+                    content_hash: summary.content_hash.clone(),
                     section_count: summary.section_count,
-                    first_section: material.section(0).map(|section| section.source),
                 }
             }
             Self::Captured {
@@ -388,13 +393,16 @@ impl CatalogRow {
         identity: &truth_domain::operations::FactSourceV1,
     ) -> Option<truth_domain::operations::FactSourceV1> {
         match self {
-            Self::Authored { material, .. } => identity
+            Self::Authored { summary, .. } => identity
                 .section_id
                 .parse::<usize>()
                 .ok()
                 .and_then(|order| order.checked_add(1))
-                .and_then(|order| material.section(order))
-                .map(|section| section.source),
+                .filter(|next| *next < summary.section_count)
+                .map(|next| truth_domain::operations::FactSourceV1 {
+                    section_id: next.to_string(),
+                    ..identity.clone()
+                }),
             Self::Captured { section_ids, .. } => section_ids
                 .iter()
                 .position(|id| id.to_string() == identity.section_id)
@@ -471,6 +479,12 @@ pub async fn read_source_catalog(
                 return Err(Failure::ReceiptInvalid);
             }
             let material = state.material.ok_or(Failure::ReceiptInvalid)?;
+            if let CatalogRow::Authored { summary, .. } = row {
+                let authored = material.authored.as_ref().ok_or(Failure::ReceiptInvalid)?;
+                if authored.summary() != *summary {
+                    return Err(Failure::ReceiptInvalid);
+                }
+            }
             let section = resolve_section(
                 &request.scope,
                 reference,

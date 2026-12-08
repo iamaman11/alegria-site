@@ -190,8 +190,7 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
         FROM kb.source_policy_revisions_v1 p
         WHERE p.context_key=v_context AND p.source_kind=item.doc->>'kind'
           AND p.source_key=CASE WHEN item.doc->>'kind'='authored' THEN
-              encode(public.digest(convert_to((item.doc#>>'{material,origin}')||':'||
-                  (item.doc#>>'{material,origin_reference}'),'UTF8'),'sha256'),'hex')
+              item.doc#>>'{summary,source_key}'
               ELSE item.doc->>'source_key' END
         ORDER BY p.revision DESC LIMIT 1
     ) policy ON true

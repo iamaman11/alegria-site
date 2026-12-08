@@ -7,6 +7,7 @@ CREATE TABLE kb.authored_source_snapshots_v1 (
     source_key TEXT NOT NULL CHECK(source_key COLLATE "C" ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
     snapshot_key TEXT NOT NULL CHECK(snapshot_key COLLATE "C" ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
     material JSONB NOT NULL CHECK(jsonb_typeof(material)='object'),
+    summary JSONB NOT NULL CHECK(jsonb_typeof(summary)='object' AND octet_length(summary::text)<=8192),
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY(context_key,source_key,snapshot_key),
     CHECK(octet_length(material::text)<=524288)
@@ -25,6 +26,8 @@ CREATE TABLE pipeline.authored_source_receipts_v1 (
     FOREIGN KEY(context_key,source_key,snapshot_key)
         REFERENCES kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key)
 );
+CREATE INDEX authored_source_observation_lookup_v1
+    ON pipeline.authored_source_receipts_v1(context_key,source_key,snapshot_key,observed_at_utc_seconds);
 ALTER TABLE kb.authored_source_snapshots_v1 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pipeline.authored_source_receipts_v1 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON kb.authored_source_snapshots_v1,pipeline.authored_source_receipts_v1 FROM PUBLIC;
@@ -46,15 +49,19 @@ CREATE TRIGGER authored_receipt_no_truncate BEFORE TRUNCATE
     ON pipeline.authored_source_receipts_v1 FOR EACH STATEMENT EXECUTE FUNCTION kb.guard_authored_source_immutable_v1();
 
 CREATE FUNCTION pipeline.import_authored_source_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT,
+    p_content_hash TEXT,p_section_count INTEGER)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_material JSONB;v_sha TEXT;
+    v_summary JSONB;v_stored_summary JSONB;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_old pipeline.authored_source_receipts_v1%ROWTYPE;
 BEGIN
     IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
        OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
+       OR p_content_hash IS NULL OR p_content_hash COLLATE "C" !~ '^[0-9a-f]{64}$'
+       OR p_section_count IS NULL OR p_section_count NOT BETWEEN 1 AND 65
     THEN RAISE EXCEPTION 'Authored source input denied' USING ERRCODE='AV001'; END IF;
     v_req:=convert_from(p_input,'UTF8')::jsonb;
     v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
@@ -78,6 +85,8 @@ BEGIN
         'postgres_store','postgres.evidence.authored_source.import','evidence.authored_source_import');
     v_source:=encode(public.digest(convert_to((v_req->>'origin')||':'||(v_req->>'origin_reference'),'UTF8'),'sha256'),'hex');
     v_snapshot:=encode(public.digest(convert_to((v_req->>'permission')||':'||(v_req->>'text'),'UTF8'),'sha256'),'hex');
+    v_summary:=(v_req-'text')||jsonb_build_object('source_key',v_source,'snapshot_key',v_snapshot,
+        'content_hash',p_content_hash,'section_count',p_section_count);
     PERFORM pg_advisory_xact_lock(hashtextextended('authored-source|'||v_context||'|'||v_source||'|'||v_snapshot,0));
     v_sha:=encode(public.digest(p_input,'sha256'),'hex');
     SELECT * INTO v_old FROM pipeline.authored_source_receipts_v1 WHERE run_id=p_run AND instance=p_instance;
@@ -85,16 +94,18 @@ BEGIN
         OR v_old.context_key IS DISTINCT FROM v_context OR v_old.source_key IS DISTINCT FROM v_source
         OR v_old.snapshot_key IS DISTINCT FROM v_snapshot)
     THEN RAISE EXCEPTION 'Authored source receipt conflict' USING ERRCODE='AV005'; END IF;
-    SELECT material INTO v_material FROM kb.authored_source_snapshots_v1
+    SELECT material,summary INTO v_material,v_stored_summary FROM kb.authored_source_snapshots_v1
         WHERE context_key=v_context AND source_key=v_source AND snapshot_key=v_snapshot;
     IF FOUND THEN
         IF (v_material-'observed_at_utc_seconds') IS DISTINCT FROM (v_req-'observed_at_utc_seconds')
         THEN RAISE EXCEPTION 'Authored source snapshot conflict' USING ERRCODE='AV005'; END IF;
+        IF (v_stored_summary-'observed_at_utc_seconds') IS DISTINCT FROM (v_summary-'observed_at_utc_seconds')
+        THEN RAISE EXCEPTION 'Authored source summary conflict' USING ERRCODE='AV003'; END IF;
     ELSE
         IF v_old.run_id IS NOT NULL
         THEN RAISE EXCEPTION 'Authored source receipt invalid' USING ERRCODE='AV003'; END IF;
-        INSERT INTO kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key,material)
-            VALUES(v_context,v_source,v_snapshot,v_req);
+        INSERT INTO kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key,material,summary)
+            VALUES(v_context,v_source,v_snapshot,v_req,v_summary);
     END IF;
     IF v_old.run_id IS NULL THEN
         INSERT INTO pipeline.authored_source_receipts_v1
@@ -102,10 +113,10 @@ BEGIN
             VALUES(p_run,p_instance,p_dispatch,v_sha,v_context,v_source,v_snapshot,
                 (v_req->>'observed_at_utc_seconds')::bigint);
     END IF;
-    RETURN v_req;
+    RETURN v_summary;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.import_authored_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.import_authored_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,TEXT,INTEGER) FROM PUBLIC;
 
 -- Shared source resolution, independent of any claim or schema.
 CREATE FUNCTION pipeline.resolve_knowledge_source_section_v1(
@@ -160,7 +171,7 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
         SELECT all_sources.source_key,all_sources.snapshot_ref,all_sources.doc
         FROM (
             SELECT 'authored:'||a.source_key AS source_key,a.snapshot_key AS snapshot_ref,
-                jsonb_build_object('kind','authored','material',a.material,
+                jsonb_build_object('kind','authored','summary',a.summary,
                     'latest_observed_at_utc_seconds',observations.latest_observed,
                     'observation_count',observations.observation_count,
                     'recorded_at_utc_seconds',floor(extract(epoch FROM a.recorded_at))::bigint) AS doc
@@ -173,15 +184,15 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
                 WHERE r.context_key=a.context_key AND r.source_key=a.source_key
                     AND r.snapshot_key=a.snapshot_key AND b.context_key=v_context AND b.tenant_id=v_tenant
             ) observations ON observations.observation_count>0
-            WHERE a.context_key=v_context AND a.material#>>'{scope,tenant_id}'=v_tenant
-              AND (v_filter->>'origin' IS NULL OR a.material->>'origin'=v_filter->>'origin')
+            WHERE a.context_key=v_context AND a.summary#>>'{scope,tenant_id}'=v_tenant
+              AND (v_filter->>'origin' IS NULL OR a.summary->>'origin'=v_filter->>'origin')
               AND (v_filter->>'observed_from_utc_seconds' IS NULL OR
-                  (a.material->>'observed_at_utc_seconds')::numeric >= (v_filter->>'observed_from_utc_seconds')::numeric)
+                  (a.summary->>'observed_at_utc_seconds')::numeric >= (v_filter->>'observed_from_utc_seconds')::numeric)
               AND (v_filter->>'observed_to_utc_seconds' IS NULL OR
-                  (a.material->>'observed_at_utc_seconds')::numeric <= (v_filter->>'observed_to_utc_seconds')::numeric)
+                  (a.summary->>'observed_at_utc_seconds')::numeric <= (v_filter->>'observed_to_utc_seconds')::numeric)
               AND (v_filter->>'query' IS NULL OR
                   strpos(lower(a.material->>'text'),lower(v_filter->>'query'))>0 OR
-                  strpos(lower(a.material->>'origin_reference'),lower(v_filter->>'query'))>0)
+                  strpos(lower(a.summary->>'origin_reference'),lower(v_filter->>'query'))>0)
             UNION ALL
             SELECT p.final_url,format('pg-page:%s:%s',p.id,p.content_hash),
                 jsonb_build_object('kind','captured','source_key',p.final_url,
@@ -243,7 +254,7 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
             JOIN kb.authored_source_snapshots_v1 a ON a.context_key=r.context_key
                 AND a.source_key=r.source_key AND a.snapshot_key=r.snapshot_key
             WHERE r.context_key=v_context AND b.context_key=v_context AND b.tenant_id=v_tenant
-              AND a.material#>>'{scope,tenant_id}'=v_tenant AND 'authored:'||r.source_key=v_source
+              AND a.summary#>>'{scope,tenant_id}'=v_tenant AND 'authored:'||r.source_key=v_source
             GROUP BY r.snapshot_key,r.observed_at_utc_seconds
             UNION ALL
             SELECT format('pg-page:%s:%s',p.id,p.content_hash),

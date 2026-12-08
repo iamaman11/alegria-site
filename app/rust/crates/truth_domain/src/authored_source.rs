@@ -145,6 +145,29 @@ pub struct AuthoredSourceSummaryV1 {
     pub section_count: usize,
 }
 
+impl AuthoredSourceSummaryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        fn hash_valid(value: &str) -> bool {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+
+        if !self.scope.valid_for(tenant)
+            || !bounded_reference(&self.origin_reference)
+            || self.source_key != self.origin.source_key(&self.origin_reference)
+            || !hash_valid(&self.snapshot_key)
+            || !hash_valid(&self.content_hash)
+            || !(1..=65).contains(&self.section_count)
+            || !(1..=i64::MAX as u64).contains(&self.observed_at_utc_seconds)
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthoredSourceReceiptV1 {
@@ -195,6 +218,11 @@ mod tests {
         assert_eq!(material.validate("tenant"), Ok(()));
         assert_eq!(material.validate("foreign"), Err(Failure::AdmissionDenied));
         let summary = material.summary();
+        assert_eq!(summary.validate("tenant"), Ok(()));
+        assert_eq!(summary.validate("foreign"), Err(Failure::ReceiptInvalid));
+        let mut forged = summary.clone();
+        forged.source_key = "a".repeat(64);
+        assert_eq!(forged.validate("tenant"), Err(Failure::ReceiptInvalid));
         assert!(summary.section_count > 1);
         let mut reconstructed = String::new();
         for order in 0..summary.section_count {
