@@ -640,3 +640,56 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     eprintln!("CI_EMBEDDING_REUSE_QDRANT=PASS partial_readback new_lineage zero_missing tamper_denied missing_denied");
     eprintln!("CI_EMBEDDING_REFERENCE_QDRANT=PASS exact_storage reference_read index_in_place query source_lineage tamper_denied missing_denied");
 }
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+async fn knowledge_native_bm25_and_rrf_grouped_scope() {
+    use vector_qdrant::source_text_search::{
+        prepare_source_text_indexes, search_source_text_grouped, SourceTextQuery,
+    };
+    use vector_qdrant::{
+        connect_qdrant, ensure_dense_collection, search_dense_grouped, upsert_embedding_points,
+        DenseEmbeddingPoint, Distance, Filter, Condition,
+    };
+    let server=QdrantHarness::start().await.unwrap();
+    let client=connect_qdrant(&server.qdrant_url).await.unwrap();
+    let collection="native_source_bm25";
+    ensure_dense_collection(&client,collection,2,Distance::Dot).await.unwrap();
+    prepare_source_text_indexes(&client,collection).await.unwrap();
+    let point=|key:&str,text:&str,tenant:&str,indexed:&str,vector:Vec<f32>| DenseEmbeddingPoint {
+        point_id:Uuid::new_v4().to_string(),vector,
+        payload:std::collections::BTreeMap::from([
+            ("item_key".into(),key.into()),("source_text".into(),text.into()),
+            ("tenant_id".into(),tenant.into()),("source_indexed".into(),indexed.into()),
+        ]),
+    };
+    let lexical=point("lexical","oak warranty oak","tenant","true",vec![0.0,1.0]);
+    let semantic=point("semantic","furniture support","tenant","true",vec![1.0,0.0]);
+    let both=point("both","oak warranty","tenant","true",vec![0.8,0.6]);
+    let duplicate=point("both","oak warranty","tenant","true",vec![0.8,0.6]);
+    let foreign=point("foreign","oak warranty oak","foreign","true",vec![1.0,0.0]);
+    let inactive=point("inactive","oak warranty oak","tenant","false",vec![1.0,0.0]);
+    upsert_embedding_points(&client,collection,vec![lexical,semantic,both,duplicate,foreign,inactive])
+        .await.unwrap();
+    let filter=Filter::must([
+        Condition::matches("tenant_id","tenant".to_string()),
+        Condition::matches("source_indexed","true".to_string()),
+    ]);
+    let keys=|points:Vec<vector_qdrant::ScoredPoint>|points.iter().map(|point|
+        vector_qdrant::scored_point_payload_map(point)["item_key"].clone()).collect::<std::collections::BTreeSet<_>>();
+    let dense=search_dense_grouped(&client,collection,vec![1.0,0.0],1,"item_key",filter.clone())
+        .await.unwrap();
+    assert_eq!(keys(dense),std::collections::BTreeSet::from(["semantic".to_string()]));
+    let text=search_source_text_grouped(&client,collection,SourceTextQuery::Lexical {text:"oak warranty".into()},10,filter.clone()).await.unwrap();
+    assert_eq!(text.len(),2);
+    assert_eq!(keys(text),std::collections::BTreeSet::from(["both".to_string(),"lexical".to_string()]));
+    let fused=search_source_text_grouped(&client,collection,SourceTextQuery::Hybrid {
+        text:"oak warranty".into(),vector:vec![1.0,0.0],prefetch:10,
+    },10,filter.clone()).await.unwrap();
+    assert_eq!(fused.len(),3);
+    assert_eq!(keys(fused),std::collections::BTreeSet::from(["both".to_string(),"lexical".to_string(),"semantic".to_string()]));
+    let no_match=search_source_text_grouped(&client,collection,SourceTextQuery::Lexical {text:"unmatched-term-xyz".into()},10,filter).await.unwrap();
+    assert!(no_match.is_empty());
+    eprintln!("CI_QDRANT_NATIVE_BM25_RRF=PASS lexical dense hybrid grouping tenant_filter indexed_filter");
+}

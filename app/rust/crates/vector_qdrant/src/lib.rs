@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::env;
 
 pub mod projection_commands;
+pub mod source_text_search;
 
 pub type AlegriaQdrantClient = Qdrant;
 

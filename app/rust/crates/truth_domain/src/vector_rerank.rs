@@ -251,11 +251,7 @@ impl PrepareSourceRerankV1 {
             || self.sections.len() > MAX_RERANK_DOCUMENTS
             || self.sections.iter().any(|source| {
                 !source.reference_valid()
-                    || !seen.insert((
-                        &source.source_key,
-                        &source.snapshot_ref,
-                        &source.section_id,
-                    ))
+                    || !seen.insert((&source.source_key, &source.snapshot_ref, &source.section_id))
             })
         {
             return Err(Failure::InvalidInput);
