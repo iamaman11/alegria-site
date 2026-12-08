@@ -336,9 +336,11 @@ mod text_section_tests {
             reconstructed.push_str(&section.content_md);
         }
         assert_eq!(reconstructed, text);
-        assert!(SectionText::evaluate(&TextSnapshotV1 { text: String::new() })
-            .sections
-            .is_empty());
+        assert!(SectionText::evaluate(&TextSnapshotV1 {
+            text: String::new()
+        })
+        .sections
+        .is_empty());
     }
 }
 
