@@ -726,6 +726,21 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(rows[0]["recorded_at_utc_seconds"].as_u64().is_some());
         assert_eq!(catalog("foreign-context",&tenant).fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
         assert!(catalog(&context,&tenant).fetch_one(&reader_pool).await.is_err());
+        let search=|context:&str,tenant:&str,filter:serde_json::Value| {
+            sqlx::query_scalar::<_,sqlx::types::Json<serde_json::Value>>(
+                "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,$4,NULL,NULL,2,$5)")
+                .bind(context.to_owned()).bind(tenant.to_owned())
+                .bind(fixture_final_url).bind(identity["snapshot_ref"].as_str().unwrap().to_owned())
+                .bind(sqlx::types::Json(filter))
+        };
+        let found=search(&context,&tenant,serde_json::json!({"origin":"captured","query":quote}))
+            .fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(found,rows);
+        let empty=search(&context,&tenant,serde_json::json!({"origin":"customer_question","query":quote}))
+            .fetch_one(&pg.pool).await.unwrap().0;
+        assert_eq!(empty,serde_json::json!([]));
+        assert_eq!(search("foreign-context",&tenant,serde_json::json!({"query":quote}))
+            .fetch_one(&pg.pool).await.unwrap().0,serde_json::json!([]));
         let mut wrong_snapshot=identity.clone();
         wrong_snapshot["snapshot_ref"]="pg-page:1:forged".into();
         assert!(resolve(&context,&tenant,wrong_snapshot).fetch_one(&pg.pool).await.unwrap().0["captured"].is_null());

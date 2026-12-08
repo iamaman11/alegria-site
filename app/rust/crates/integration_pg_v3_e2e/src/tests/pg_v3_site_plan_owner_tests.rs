@@ -1694,7 +1694,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             DeclaredMaterialPermissionV1,
         };
         use truth_domain::source_catalog::{SourceCatalogReadV1,SourceCatalogReadResultV1,
-            SourceCatalogSelectionV1,SourceSnapshotRefV1,SourceProvenanceV1};
+            SourceCatalogSelectionV1,SourceSnapshotRefV1,SourceProvenanceV1,SourceCatalogFilterV1,SourceCatalogOriginV1};
         let material=AuthoredSourceImportV1 {
             scope:schema_scope.clone(),source_key:"customer-interviews".into(),
             snapshot_key:"first".into(),origin:AuthoredSourceOriginV1::CustomerQuestion,
@@ -1710,7 +1710,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         };
         let list=|after| SourceCatalogReadV1 {
             scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {
-                source_key:Some(cursor.source_key.clone()),after,limit:1,
+                source_key:Some(cursor.source_key.clone()),filter:None,after,limit:1,
+            },
+        };
+        let search=|origin,query:&str,from,to| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {
+                source_key:None,after:None,limit:1,filter:Some(SourceCatalogFilterV1 {
+                    query:Some(query.into()),origin:Some(origin),
+                    observed_from_utc_seconds:from,observed_to_utc_seconds:to,
+                }),
             },
         };
         let mut second=material.clone();second.snapshot_key="second".into();second.text="Second question".into();
@@ -1722,6 +1730,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("second",ImportAuthoredSource::contract(),serde_json::to_vec(&second).unwrap()),
             ("page1",ReadSourceCatalog::contract(),serde_json::to_vec(&list(None)).unwrap()),
             ("page2",ReadSourceCatalog::contract(),serde_json::to_vec(&list(Some(cursor.clone()))).unwrap()),
+            ("search",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"EXACT QUESTION",Some(123),Some(123))).unwrap()),
+            ("search_origin_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::Captured,"Exact question",None,None)).unwrap()),
+            ("search_date_miss",ReadSourceCatalog::contract(),serde_json::to_vec(&search(SourceCatalogOriginV1::CustomerQuestion,"Exact question",Some(124),None)).unwrap()),
             ("conflict",ImportAuthoredSource::contract(),serde_json::to_vec(&conflict).unwrap()),
             ("exact",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("missing_section",ReadSourceCatalog::contract(),serde_json::to_vec(&read(9)).unwrap()),
@@ -1771,6 +1782,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                     ("page2",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
                         assert_eq!(sources.len(),1);check_summary(&sources[0],&second);assert!(next_after.is_none());
+                    }
+                    ("search",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
+                        assert_eq!(sources.len(),1);check_summary(&sources[0],&material);assert!(next_after.is_none());
+                    }
+                    ("search_origin_miss"|"search_date_miss",SourceCatalogReadResultV1::Listed {sources,next_after})=>{
+                        assert!(sources.is_empty());assert!(next_after.is_none());
                     }
                     ("exact",SourceCatalogReadResultV1::Found {source,section,section_content_hash,next_section})=>{
                         check_summary(&source,&material);assert_eq!(section,material.section(0).unwrap());

@@ -439,7 +439,9 @@ pub async fn read_source_catalog(
             Ok(match section {
                 Some(section) => SourceCatalogReadResultV1::Found {
                     source,
-                    section_content_hash: blake3::hash(section.text.as_bytes()).to_hex().to_string(),
+                    section_content_hash: blake3::hash(section.text.as_bytes())
+                        .to_hex()
+                        .to_string(),
                     section,
                     next_section: row.next_section(reference),
                 },

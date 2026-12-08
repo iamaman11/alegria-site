@@ -69,11 +69,66 @@ pub struct SourceSnapshotSummaryV1 {
     pub first_section: Option<FactSourceV1>,
 }
 
+/// Filter by declared origin, observation time and literal text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCatalogOriginV1 {
+    Captured,
+    AuthorStatement,
+    CustomerQuestion,
+    SuppliedDocument,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceCatalogFilterV1 {
+    pub query: Option<String>,
+    pub origin: Option<SourceCatalogOriginV1>,
+    pub observed_from_utc_seconds: Option<u64>,
+    pub observed_to_utc_seconds: Option<u64>,
+}
+
+impl SourceCatalogFilterV1 {
+    fn valid(&self) -> bool {
+        self.query.as_ref().is_none_or(|query| bounded(query, 256))
+            && [
+                self.observed_from_utc_seconds,
+                self.observed_to_utc_seconds,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|time| time > 0 && time <= i64::MAX as u64)
+            && self
+                .observed_from_utc_seconds
+                .zip(self.observed_to_utc_seconds)
+                .is_none_or(|(from, to)| from <= to)
+    }
+
+    fn matches_metadata(&self, source: &SourceSnapshotSummaryV1) -> bool {
+        let origin = match &source.provenance {
+            SourceProvenanceV1::Captured { .. } => SourceCatalogOriginV1::Captured,
+            SourceProvenanceV1::Authored { origin, .. } => match origin {
+                AuthoredSourceOriginV1::AuthorStatement => SourceCatalogOriginV1::AuthorStatement,
+                AuthoredSourceOriginV1::CustomerQuestion => SourceCatalogOriginV1::CustomerQuestion,
+                AuthoredSourceOriginV1::SuppliedDocument => SourceCatalogOriginV1::SuppliedDocument,
+            },
+        };
+        self.origin.is_none_or(|expected| expected == origin)
+            && self
+                .observed_from_utc_seconds
+                .is_none_or(|from| source.observed_at_utc_seconds >= from)
+            && self
+                .observed_to_utc_seconds
+                .is_none_or(|to| source.observed_at_utc_seconds <= to)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceCatalogSelectionV1 {
     ListSnapshots {
         source_key: Option<String>,
+        filter: Option<SourceCatalogFilterV1>,
         after: Option<SourceSnapshotRefV1>,
         limit: u16,
     },
@@ -97,10 +152,12 @@ impl SourceCatalogReadV1 {
         let valid = match &self.selection {
             SourceCatalogSelectionV1::ListSnapshots {
                 source_key,
+                filter,
                 after,
                 limit,
             } => {
                 (1..=16).contains(limit)
+                    && filter.as_ref().is_none_or(SourceCatalogFilterV1::valid)
                     && source_key.as_ref().is_none_or(|key| bounded(key, 4096))
                     && after.as_ref().is_none_or(|cursor| {
                         cursor.valid()
@@ -127,6 +184,7 @@ impl SourceCatalogReadV1 {
     ) -> Result<SourceCatalogReadResultV1, Failure> {
         let SourceCatalogSelectionV1::ListSnapshots {
             source_key,
+            filter,
             after,
             limit,
         } = &self.selection
@@ -140,6 +198,9 @@ impl SourceCatalogReadV1 {
         let mut previous = after.as_ref();
         for source in &sources {
             if !source.reference.valid()
+                || filter
+                    .as_ref()
+                    .is_some_and(|filter| !filter.matches_metadata(source))
                 || source_key
                     .as_ref()
                     .is_some_and(|key| key != &source.reference.source_key)
@@ -247,6 +308,27 @@ mod tests {
     }
 
     #[test]
+    fn filter_validates_bounds_and_rejects_mismatched_metadata() {
+        let first = summary("authored:a");
+        let mut filter = SourceCatalogFilterV1 {
+            query: Some("wood".into()),
+            origin: Some(SourceCatalogOriginV1::CustomerQuestion),
+            observed_from_utc_seconds: Some(123),
+            observed_to_utc_seconds: Some(123),
+        };
+        assert!(filter.valid());
+        assert!(filter.matches_metadata(&first));
+        filter.observed_from_utc_seconds = Some(124);
+        assert!(!filter.valid());
+        assert!(!filter.matches_metadata(&first));
+        filter.observed_from_utc_seconds = None;
+        filter.origin = Some(SourceCatalogOriginV1::Captured);
+        assert!(!filter.matches_metadata(&first));
+        filter.query = Some(" ".into());
+        assert!(!filter.valid());
+    }
+
+    #[test]
     fn catalog_pages_preserve_exact_snapshot_identity() {
         let first = summary("authored:a");
         let second = summary("authored:b");
@@ -258,6 +340,7 @@ mod tests {
             },
             selection: SourceCatalogSelectionV1::ListSnapshots {
                 source_key: None,
+                filter: None,
                 after: None,
                 limit: 1,
             },
