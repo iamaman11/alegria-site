@@ -1127,6 +1127,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)",
             "pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)",
             "pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)",
+            "pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)",
+            "pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)",
         ] {
             for (pool,expected) in [(&vector_owner_pg,true),(&schema_reader_pg,false),
                 (&policy_start_pg,false)] {
@@ -1404,6 +1406,104 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(manifests.len(),3);
         assert!(manifests.contains(&serde_json::to_value(&reference).unwrap()));
         eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse zero_call_rename mixed_paid_subset uncertain_blocks_resend overlapping_units_denied no_provider");
+
+        use truth_domain::vector_rerank::{RerankDocuments,RerankRequestV1,RerankDocumentV1,RerankModelV1};
+        let rerank_contract=RerankDocuments::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&rerank_contract).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        vector_routes.register(rerank_contract.clone(),route).unwrap();
+        sqlx::query("INSERT INTO pipeline.site_architect_voyage_tariffs_v1
+            (model,token_limit,rate_micros_per_million) VALUES('rerank-3',100,1000000)")
+            .execute(&pg.pool).await.unwrap();
+        let rank_request=RerankRequestV1 {
+            scope:schema_scope.clone(),model:RerankModelV1::Rerank3,query:"warranty".into(),
+            documents:vec![
+                RerankDocumentV1 {key:"manual".into(),text:"Two years warranty".into(),source:None},
+                RerankDocumentV1 {key:"other".into(),text:"Color oak".into(),source:None},
+            ],
+        };
+        let mut rank_unknown=rank_request.clone();rank_unknown.query="material".into();
+        let input_rank=serde_json::to_vec(&rank_request).unwrap();
+        let input_unknown=serde_json::to_vec(&rank_unknown).unwrap();
+        let ranking=rank_request.rank(&[(0,0.9),(1,0.1)],tenant).unwrap();
+        let result=serde_json::to_vec(&ranking).unwrap();
+        let hash=truth_domain::vector_embedding_contract::embedding_result_sha256(&result);
+        let mut origin=None;
+        for (case,input,can_send,expected) in [
+            ("no_transport",&input_rank,false,"transport_unavailable"),
+            ("first",&input_rank,true,"started"),
+            ("reuse",&input_rank,false,"reused"),
+            ("unknown",&input_unknown,true,"started"),
+            ("unknown_again",&input_unknown,true,"prior_unconfirmed"),
+        ] {
+            let run=Uuid::new_v4();
+            let parent_run=Uuid::new_v4().to_string();
+            let child_run=Uuid::new_v4().to_string();
+            let dispatch=blake3::hash(run.as_bytes()).to_hex().to_string();
+            let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+                &run.to_string(),&rerank_contract.reference,input).unwrap();
+            let instance=plan.plan.nodes[0].instance.as_str();
+            let parent=serde_json::to_vec(&plan).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run).bind(topic.context_key()).bind("ci-native-principal")
+                .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
+            let bad=if input==&input_rank {&input_unknown} else {&input_rank};
+            let begin=|bytes:&Vec<u8>| sqlx::query_as::<_,(String,Option<Uuid>,Option<Vec<u8>>,
+                Option<String>,Option<i64>,Option<i64>,i64,i64,i64,Option<String>)>(
+                "SELECT * FROM pipeline.begin_knowledge_rerank_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+                .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                .bind(&parent).bind(bytes.clone()).bind(can_send);
+            assert!(begin(bad).fetch_one(&vector_owner_pg).await.is_err());
+            let row=begin(input).fetch_one(&vector_owner_pg).await.unwrap();
+            assert_eq!(row.0,expected,"rerank {case}");
+            match case {
+                "first"=>{
+                    let nonce=row.1.unwrap();
+                    assert_eq!(row.6,100);
+                    assert_eq!(begin(input).fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                    let confirm=|bytes:Vec<u8>,cost:i64| sqlx::query_scalar::<_,String>(
+                        "SELECT pipeline.confirm_knowledge_rerank_v1($1,$2,$3,$4,$5,$6,$7)")
+                        .bind(run).bind(instance).bind(nonce).bind(&dispatch).bind(bytes)
+                        .bind(7_i64).bind(cost);
+                    assert!(confirm(result.clone(),8).fetch_one(&vector_owner_pg).await.is_err());
+                    let mut with_text=serde_json::to_value(&ranking).unwrap();
+                    with_text["ranked"][0]["text"]=serde_json::json!("must not persist input text");
+                    assert!(confirm(serde_json::to_vec(&with_text).unwrap(),7)
+                        .fetch_one(&vector_owner_pg).await.is_err());
+                    assert_eq!(confirm(result.clone(),7).fetch_one(&vector_owner_pg).await.unwrap(),hash);
+                    assert_eq!(confirm(result.clone(),7).fetch_one(&vector_owner_pg).await.unwrap(),hash);
+                    let replay=begin(input).fetch_one(&vector_owner_pg).await.unwrap();
+                    assert_eq!(replay.0,"confirmed");
+                    assert_eq!(replay.2.as_ref(),Some(&result));
+                    assert_eq!(replay.3.as_ref(),Some(&hash));
+                    assert_eq!(replay.4,Some(7));
+                    origin=Some(dispatch.clone());
+                }
+                "reuse"=>{
+                    assert!(row.1.is_none());
+                    assert_eq!(row.2.as_ref(),Some(&result));
+                    assert_eq!(row.3.as_ref(),Some(&hash));
+                    assert_eq!(row.4,Some(0));
+                    assert_eq!(row.5,Some(0));
+                    assert_eq!(row.6,0);
+                    assert_eq!(row.9,origin);
+                }
+                "unknown"=>{
+                    assert!(row.1.is_some());
+                    assert_eq!(begin(input).fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                }
+                _=>assert!(row.1.is_none() && row.2.is_none()),
+            }
+        }
+        let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT count(*),
+            count(*) FILTER(WHERE reused_from_dispatch_key IS NOT NULL),
+            count(*) FILTER(WHERE confirmed_at IS NULL),
+            coalesce(sum(coalesce(actual_cost,reserved_cost)),0)::bigint
+            FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE operation_id='knowledge.rerank'")
+            .fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(3,1,1,107));
+        eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
     }
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,
