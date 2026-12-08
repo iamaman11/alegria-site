@@ -107,26 +107,55 @@ CREATE FUNCTION pipeline.read_authored_source_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_material JSONB;
+DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_rows JSONB;
+    v_selection JSONB;v_kind TEXT;v_after_source TEXT;v_after_snapshot TEXT;v_limit INTEGER;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 524288
     THEN RAISE EXCEPTION 'Authored source read input denied' USING ERRCODE='AV001'; END IF;
     v_req:=convert_from(p_input,'UTF8')::jsonb;
     v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
-    v_source:=v_req->>'source_key';v_snapshot:=v_req->>'snapshot_key';
+    v_selection:=v_req->'selection';v_kind:=v_selection->>'kind';
+    v_source:=v_selection->>'source_key';v_snapshot:=v_selection->>'snapshot_key';
     IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_source,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_snapshot,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_kind,'') NOT IN ('exact_section','list_snapshots')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Authored source read scope denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,'evidence.authored_source.read',
         'postgres_store','postgres.evidence.authored_source.read','evidence.authored_source_read');
-    SELECT material INTO v_material FROM kb.authored_source_snapshots_v1
-        WHERE context_key=v_context AND source_key=v_source AND snapshot_key=v_snapshot;
-    RETURN v_material;
+    IF v_kind='exact_section' THEN
+        IF coalesce(v_source,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+           OR coalesce(v_snapshot,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+        THEN RAISE EXCEPTION 'Authored source exact identity denied' USING ERRCODE='AV001'; END IF;
+        SELECT jsonb_agg(material) INTO v_rows FROM kb.authored_source_snapshots_v1
+            WHERE context_key=v_context AND source_key=v_source AND snapshot_key=v_snapshot;
+    ELSE
+        v_after_source:=v_selection#>>'{after,source_key}';
+        v_after_snapshot:=v_selection#>>'{after,snapshot_key}';
+        IF (v_source IS NOT NULL AND v_source COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$')
+           OR (v_after_source IS NULL)<>(v_after_snapshot IS NULL)
+           OR (v_after_source IS NOT NULL AND (
+                v_after_source COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+                OR v_after_snapshot COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+                OR (v_source IS NOT NULL AND v_source<>v_after_source)))
+           OR jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
+           OR coalesce(v_selection->>'limit','') !~ '^[0-9]+$'
+           OR (v_selection->>'limit')::numeric NOT BETWEEN 1 AND 16
+        THEN RAISE EXCEPTION 'Authored source page denied' USING ERRCODE='AV001'; END IF;
+        v_limit:=(v_selection->>'limit')::integer;
+        SELECT jsonb_agg(q.material ORDER BY q.source_key COLLATE "C",q.snapshot_key COLLATE "C")
+        INTO v_rows FROM (
+            SELECT source_key,snapshot_key,material FROM kb.authored_source_snapshots_v1
+            WHERE context_key=v_context AND (v_source IS NULL OR source_key=v_source)
+              AND (v_after_source IS NULL OR
+                  (source_key COLLATE "C",snapshot_key COLLATE "C")>
+                  (v_after_source COLLATE "C",v_after_snapshot COLLATE "C"))
+            ORDER BY source_key COLLATE "C",snapshot_key COLLATE "C" LIMIT v_limit+1
+        ) q;
+    END IF;
+    RETURN coalesce(v_rows,'[]'::jsonb);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_authored_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

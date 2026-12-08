@@ -48,7 +48,12 @@ pub(crate) fn supports(operation: &OperationRef) -> bool {
     operation.revision == 1
         && matches!(
             operation.id.as_str(),
-            COMMIT_ID | READ_ID | ENTITY_COMMIT_ID | ENTITY_READ_ID | SOURCE_IMPORT_ID | SOURCE_READ_ID
+            COMMIT_ID
+                | READ_ID
+                | ENTITY_COMMIT_ID
+                | ENTITY_READ_ID
+                | SOURCE_IMPORT_ID
+                | SOURCE_READ_ID
         )
 }
 
@@ -193,8 +198,7 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
         request.validate(tenant)?;
         Ok(Request::ImportSource(request))
     } else {
-        let request =
-            AuthoredSourceReadV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        let request = AuthoredSourceReadV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::ReadSource(request))
     }

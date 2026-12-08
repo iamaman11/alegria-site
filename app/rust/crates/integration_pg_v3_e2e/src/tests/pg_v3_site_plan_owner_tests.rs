@@ -1586,9 +1586,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::authored_source::{
-            AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReadV1,
-            AuthoredSourceReadResultV1,AuthoredSourceReceiptV1,DeclaredMaterialPermissionV1,
-            ImportAuthoredSource,ReadAuthoredSource,
+            AuthoredSourceCursorV1,AuthoredSourceImportV1,AuthoredSourceOriginV1,
+            AuthoredSourceReadV1,AuthoredSourceReadResultV1,AuthoredSourceReceiptV1,
+            AuthoredSourceSelectionV1,DeclaredMaterialPermissionV1,ImportAuthoredSource,ReadAuthoredSource,
         };
         let material=AuthoredSourceImportV1 {
             scope:schema_scope.clone(),source_key:"customer-interviews".into(),
@@ -1598,14 +1598,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             observed_at_utc_seconds:123,text:"  Exact question\r\nСколько стоит стол?  ".into(),
         };
         let read=|section_order| AuthoredSourceReadV1 {
-            scope:material.scope.clone(),source_key:material.source_key.clone(),
-            snapshot_key:material.snapshot_key.clone(),section_order,
+            scope:material.scope.clone(),selection:AuthoredSourceSelectionV1::ExactSection {
+                source_key:material.source_key.clone(),snapshot_key:material.snapshot_key.clone(),section_order,
+            },
         };
+        let cursor=AuthoredSourceCursorV1 {source_key:material.source_key.clone(),snapshot_key:material.snapshot_key.clone()};
+        let list=|after| AuthoredSourceReadV1 {
+            scope:material.scope.clone(),selection:AuthoredSourceSelectionV1::ListSnapshots {
+                source_key:Some(material.source_key.clone()),after,limit:1,
+            },
+        };
+        let mut second=material.clone();second.snapshot_key="second".into();second.text="Second question".into();
         let mut conflict=material.clone();conflict.text="replacement denied".into();
         for (case,contract,bytes) in [
             ("missing",ReadAuthoredSource::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
+            ("second",ImportAuthoredSource::contract(),serde_json::to_vec(&second).unwrap()),
+            ("page1",ReadAuthoredSource::contract(),serde_json::to_vec(&list(None)).unwrap()),
+            ("page2",ReadAuthoredSource::contract(),serde_json::to_vec(&list(Some(cursor.clone()))).unwrap()),
             ("conflict",ImportAuthoredSource::contract(),serde_json::to_vec(&conflict).unwrap()),
             ("exact",ReadAuthoredSource::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("missing_section",ReadAuthoredSource::contract(),serde_json::to_vec(&read(9)).unwrap()),
@@ -1631,11 +1642,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let output=&receipt.artifacts[&"result".into()].payload;
             if contract.reference==ImportAuthoredSource::contract().reference {
                 let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
-                assert_eq!(result.source,material.summary());
+                assert_eq!(result.source,if case=="second" {second.summary()} else {material.summary()});
             } else {
                 let result:AuthoredSourceReadResultV1=serde_json::from_slice(output).unwrap();
                 let expected=match case {
                     "missing"=>AuthoredSourceReadResultV1::SnapshotNotFound,
+                    "page1"=>AuthoredSourceReadResultV1::Listed {sources:vec![material.summary()],next_after:Some(cursor.clone())},
+                    "page2"=>AuthoredSourceReadResultV1::Listed {sources:vec![second.summary()],next_after:None},
                     "exact"=>AuthoredSourceReadResultV1::Found {source:material.summary(),section:material.section(0).unwrap()},
                     "missing_section"=>AuthoredSourceReadResultV1::SectionNotFound {source:material.summary()},
                     _=>panic!("unknown read case"),
@@ -1653,8 +1666,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(1,2));
-        eprintln!("CI_AUTHORED_SOURCE=PASS import repeated_snapshot conflict exact_section missing no_approval_no_grant");
+        assert_eq!(count,(2,3));
+        eprintln!("CI_AUTHORED_SOURCE=PASS import repeated_snapshot conflict exact_section keyset_pages missing no_approval_no_grant");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }

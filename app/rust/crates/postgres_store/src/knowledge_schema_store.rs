@@ -4,7 +4,8 @@
 use serde::Deserialize;
 use sqlx::{types::Json, PgPool};
 use truth_domain::authored_source::{
-    AuthoredSourceImportV1, AuthoredSourceReadResultV1, AuthoredSourceReadV1, AuthoredSourceReceiptV1,
+    AuthoredSourceImportV1, AuthoredSourceReadResultV1, AuthoredSourceReadV1,
+    AuthoredSourceReceiptV1,
 };
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
@@ -214,7 +215,7 @@ pub async fn read_authored_source(
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<AuthoredSourceReadResultV1, Failure> {
     request.validate(run.tenant_id)?;
-    let stored: Option<Json<AuthoredSourceImportV1>> =
+    let stored: Json<Vec<AuthoredSourceImportV1>> =
         sqlx::query_scalar("SELECT pipeline.read_authored_source_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
@@ -224,17 +225,7 @@ pub async fn read_authored_source(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    let Some(Json(material)) = stored else {
-        return Ok(AuthoredSourceReadResultV1::SnapshotNotFound);
-    };
-    if !request.matches(&material) || material.validate(run.tenant_id).is_err() {
-        return Err(Failure::ReceiptInvalid);
-    }
-    let source = material.summary();
-    Ok(match material.section(request.section_order) {
-        Some(section) => AuthoredSourceReadResultV1::Found { source, section },
-        None => AuthoredSourceReadResultV1::SectionNotFound { source },
-    })
+    request.read_result(stored.0, run.tenant_id)
 }
 
 fn db_error(error: sqlx::Error) -> Failure {
