@@ -527,6 +527,47 @@ mod tests {
     }
 
     #[test]
+    fn reference_binds_exact_result_without_carrying_coordinates() {
+        let request = request();
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let set = EmbeddingSetV1 {
+            scope: request.scope.clone(),
+            profile: request.profile,
+            items: request
+                .identities("tenant")
+                .unwrap()
+                .into_iter()
+                .map(|identity| EmbeddedItemV1 {
+                    identity,
+                    vector: vec![0.0625; 256],
+                })
+                .collect(),
+        };
+        let reference =
+            EmbeddingReferenceV1::from_result(&bytes, &set, &"a".repeat(64), "tenant")
+                .unwrap();
+        assert_eq!(reference.verify(&set, "tenant"), Ok(()));
+        assert_eq!(reference.request_sha256, embedding_result_sha256(&bytes));
+        let encoded = serde_json::to_string(&reference).unwrap();
+        assert!(!encoded.contains("\"vector\""));
+        assert!(!encoded.contains("Table"));
+        assert!(reference.validate("other").is_err());
+        let mut changed = set.clone();
+        changed.items[0].vector[0] = 0.125;
+        assert!(reference.verify(&changed, "tenant").is_err());
+        let mut changed = reference.clone();
+        changed.items[0].text_hash = "b".repeat(64);
+        assert!(changed.verify(&set, "tenant").is_err());
+        changed = reference.clone();
+        changed.items.swap(0, 1);
+        assert!(changed.validate("tenant").is_err());
+        changed = reference.clone();
+        changed.origin = "invalid".into();
+        assert!(changed.validate("tenant").is_err());
+        assert!(reference.validate_source("tenant").is_err());
+    }
+
+    #[test]
     fn exact_context_and_vector_identity() {
         let mut request = request();
         let identities = request.identities("tenant").unwrap();

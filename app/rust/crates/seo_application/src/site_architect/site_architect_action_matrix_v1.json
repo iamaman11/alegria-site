@@ -702,7 +702,13 @@
       "id": "KN-VEC-02",
       "decision": "KEEP",
       "operations": [
-        "knowledge.embeddings.compute@1",
+        "knowledge.embeddings.compute@1"
+      ]
+    },
+    {
+      "id": "KN-VEC-06",
+      "decision": "KEEP",
+      "operations": [
         "knowledge.embeddings.read@1"
       ]
     },

@@ -1103,6 +1103,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         use truth_domain::vector_embedding_contract::{
             ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
             EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
+            EmbeddedItemV1,EmbeddingSetV1,EmbeddingReferenceV1,ReadEmbeddingResult,
         };
         use operation_protocol::compile_unadmitted_inline_step_v1;
         let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
@@ -1146,7 +1147,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let input_a=serde_json::to_vec(&request_a).unwrap();
         let input_b=serde_json::to_vec(&request_b).unwrap();
         let input_c=serde_json::to_vec(&request_c).unwrap();
-        let result_hash="a".repeat(64);
+        let mut vector=vec![0.0;256];vector[0]=1.0;
+        let result=EmbeddingSetV1 {
+            scope:request_a.scope.clone(),profile:request_a.profile,
+            items:vec![EmbeddedItemV1 {identity:request_a.identities(tenant).unwrap().remove(0),vector}],
+        };
+        let result_hash=truth_domain::vector_embedding_contract::embedding_result_sha256(
+            &result.canonical_bytes(tenant).unwrap());
         let mut origin=None;
         let mut send_count=0;
         for (case,input,can_send,expected) in [
@@ -1221,6 +1228,50 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(row.6,0);
                 }
             }
+        }
+        // A later independent run admits only an exact reference backed by
+        // the confirmed receipt. No coordinates or source text enter this SQL path.
+        let reference=EmbeddingReferenceV1::from_result(
+            &input_a,&result,origin.as_ref().unwrap(),tenant).unwrap();
+        let read=ReadEmbeddingResult::contract();
+        let index=truth_domain::vector_sources::IndexSourceVectors::contract();
+        for contract in [&read,&index] {
+            let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+                e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
+            let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+            vector_routes.register(contract.clone(),route).unwrap();
+        }
+        let mut wrong_hash=reference.clone();wrong_hash.result_sha256="b".repeat(64);
+        let mut wrong_origin=reference.clone();wrong_origin.origin="c".repeat(64);
+        let mut wrong_input=reference.clone();wrong_input.request_sha256="d".repeat(64);
+        let mut wrong_scope=reference.clone();wrong_scope.scope.topic_key="other".into();
+        for (case,reference,contract,allowed) in [
+            ("read",reference.clone(),&read,true),
+            ("wrong_hash",wrong_hash,&read,false),
+            ("wrong_origin",wrong_origin,&read,false),
+            ("wrong_input",wrong_input,&read,false),
+            ("wrong_scope",wrong_scope,&read,false),
+            ("unprepared_source",reference.clone(),&index,false),
+        ] {
+            let payload=serde_json::to_vec(&reference).unwrap();
+            let run=Uuid::new_v4();
+            let parent_run=Uuid::new_v4().to_string();
+            let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+                &run.to_string(),&contract.reference,&payload).unwrap();
+            let instance=plan.plan.nodes[0].instance.as_str();
+            let parent=serde_json::to_vec(&plan).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run).bind(topic.context_key()).bind("ci-native-principal")
+                .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
+            let sql=if contract.reference==read.reference {
+                "SELECT pipeline.authorize_embedding_read_v1($1,$2,$3,$4,$5,$6)"
+            } else {
+                "SELECT pipeline.authorize_source_vector_index_v1($1,$2,$3,$4,$5,$6)"
+            };
+            let admitted=sqlx::query(sql).bind(run).bind(&parent_run)
+                .bind(&parent).bind(instance).bind(topic.context_key()).bind(&payload)
+                .execute(&vector_owner_pg).await;
+            assert_eq!(admitted.is_ok(),allowed,"reference admission {case}: {admitted:?}");
         }
         assert_eq!(send_count,2);
         let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT count(*),
