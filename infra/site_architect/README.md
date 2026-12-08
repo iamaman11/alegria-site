@@ -232,8 +232,10 @@ The existing source search policy selects semantic or hybrid explicitly.
 Hybrid uses the original query text (hash-matched to the query vector receipt)
 and native RRF with the same scope filter on both prefetch branches and grouped
 source identity. Results distinguish dot-product scores from RRF; no score is
-a probability or truth assessment. Lexical-only native adapter exists, but an
-independent credential-free lexical user contract is still to be completed.
+a probability or truth assessment. The independent `knowledge.source_text.search` contract uses the same native
+BM25 corpus without a query vector, provider credential or paid budget. The
+explicit document profile selects the installed corpus; this does not yet
+index unembedded source documents.
 Freshness/latest-revision reconciliation and cross-tenant corpus-statistics
 isolation are not established by this index/filter alone.
 
@@ -303,6 +305,7 @@ present legacy candidate-search functions:
 - `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)`
 - `pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)`
 - `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea)`
 - `pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea)`
 

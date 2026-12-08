@@ -633,6 +633,19 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.hits[0].identity.source.as_ref(),Some(&source));
     assert_eq!(found.hits[0].score,1.0);
     assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
+    let mut lexical=truth_domain::vector_sources::SourceTextSearchV1 {
+        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,
+    };
+    let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
+    assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);
+    assert_eq!(lexical_found.query_hash,lexical.query_hash());
+    assert_eq!(lexical_found.hits.len(),1);
+    assert_eq!(lexical_found.hits[0].identity.source.as_ref(),Some(&source));
+    assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"foreign").await.is_err());
+    lexical.text="absentterm".into();
+    assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap().hits.is_empty());
+    lexical.profile.mode=EmbeddingModeV1::Query;
+    assert!(lexical.validate("tenant").is_err());
     let mut hybrid=search.clone();
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
     let hybrid_found=search_source_vectors(&client,&collection,&hybrid,"tenant").await.unwrap();

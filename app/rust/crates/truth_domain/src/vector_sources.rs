@@ -182,6 +182,7 @@ pub enum SourceVectorSearchModeV1 {
 pub enum SourceVectorScoreKindV1 {
     DenseDot,
     ReciprocalRankFusion,
+    LexicalBm25,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -224,6 +225,70 @@ impl SourceVectorSearchPolicyV1 {
                 SourceVectorScoreKindV1::ReciprocalRankFusion
             }
         }
+    }
+}
+
+/// Lexical retrieval of an installed source projection. No query embedding,
+/// model inference, provider credential or paid-call budget is required.
+/// The document profile selects the existing corpus, not an inference model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceTextSearchV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub text: String,
+    pub limit: u16,
+}
+
+impl SourceTextSearchV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        if !self.scope.valid_for(tenant) {
+            return Err(EmbeddingFailureV1::InvalidScope);
+        }
+        if self.profile.mode != EmbeddingModeV1::Document {
+            return Err(EmbeddingFailureV1::InvalidProfile);
+        }
+        if self.text.trim().is_empty()
+            || self.text.len() > 16 * 1024
+            || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+        {
+            return Err(EmbeddingFailureV1::InvalidCorpus);
+        }
+        Ok(())
+    }
+
+    pub fn query_hash(&self) -> String {
+        blake3::hash(self.text.as_bytes()).to_hex().to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceTextMatchesV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub query_hash: String,
+    pub score_kind: SourceVectorScoreKindV1,
+    pub hits: Vec<SourceVectorHitV1>,
+}
+
+pub struct SearchSourceText;
+
+impl Operation for SearchSourceText {
+    type Input = SourceTextSearchV1;
+    type Output = SourceTextMatchesV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.source_text.search",
+            "knowledge_vector",
+            &[("input", "knowledge.source_text_search")],
+            ("output", "knowledge.source_text_matches"),
+            Some("qdrant.knowledge.source_text.search"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
     }
 }
 

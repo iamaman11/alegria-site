@@ -11,7 +11,8 @@ use truth_domain::vector_embedding_contract::{
 };
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, SourceVectorHitV1, SourceVectorIndexReceiptV1,
-    SourceVectorMatchesV1, SourceVectorScoreKindV1, SourceVectorSearchModeV1, SourceVectorSearchV1,
+    SourceTextMatchesV1, SourceTextSearchV1, SourceVectorMatchesV1, SourceVectorScoreKindV1,
+    SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, Filter, Qdrant};
@@ -72,18 +73,22 @@ pub async fn index_source_vectors(
 }
 
 fn parse_hit(
-    query: &SourceVectorSearchV1,
+    scope: &KnowledgeScopeV1,
+    profile: EmbeddingProfileV1,
+    score_kind: SourceVectorScoreKindV1,
     payload: &BTreeMap<String, String>,
     score: f32,
 ) -> Result<SourceVectorHitV1> {
-    let expected = partition(&query.query.scope, query.query.profile);
+    let expected = partition(scope, profile);
     ensure!(
         expected
             .iter()
             .all(|(key, value)| payload.get(key) == Some(value))
-            && match query.policy.score_kind() {
+            && match score_kind {
                 SourceVectorScoreKindV1::DenseDot => (-1.0001..=1.0001).contains(&score),
-                SourceVectorScoreKindV1::ReciprocalRankFusion => score.is_finite() && score >= 0.0,
+                SourceVectorScoreKindV1::ReciprocalRankFusion | SourceVectorScoreKindV1::LexicalBm25 => {
+                    score.is_finite() && score >= 0.0
+                }
             },
         "source search returned a foreign partition or invalid score"
     );
@@ -120,7 +125,7 @@ fn parse_hit(
             && !key.chars().any(char::is_control),
         "invalid source vector identity"
     );
-    let context = if query.query.profile.model.id() == "voyage-context-4" {
+    let context = if profile.model.id() == "voyage-context-4" {
         let document_key = field("document_key")?;
         let document_hash = field("document_hash")?;
         let chunk_order: usize = field("chunk_order")?.parse()?;
@@ -154,11 +159,13 @@ fn parse_hit(
             source: Some(source.clone()),
             context,
         },
-        score: match query.policy.score_kind() {
+        score: match score_kind {
             SourceVectorScoreKindV1::DenseDot => score.clamp(-1.0, 1.0),
-            SourceVectorScoreKindV1::ReciprocalRankFusion => score,
+            SourceVectorScoreKindV1::ReciprocalRankFusion | SourceVectorScoreKindV1::LexicalBm25 => {
+                score
+            }
         },
-        read: exact_source_read(&query.query.scope, source),
+        read: exact_source_read(scope, source),
     })
 }
 
@@ -219,18 +226,89 @@ pub async fn search_source_vectors(
             .await?
         }
     };
+    let hits = collect_source_hits(
+        &query.query.scope,
+        query.query.profile,
+        query.policy.score_kind(),
+        query.policy.limit,
+        points,
+    )?;
+    Ok(SourceVectorMatchesV1 {
+        query: query.query.items[0].identity.clone(),
+        profile: query.query.profile,
+        scope: query.query.scope.clone(),
+        score_kind: query.policy.score_kind(),
+        hits,
+    })
+}
+
+/// Search the indexed corpus with native BM25, without reading any query
+/// vector or contacting the embedding/ranking provider.
+pub async fn search_source_text(
+    client: &Qdrant,
+    request: &SourceTextSearchV1,
+    tenant: &str,
+) -> Result<SourceTextMatchesV1> {
+    use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};
+    request.validate(tenant)?;
+    let collection = truth_domain::vector_sources::source_vector_collection(request.profile);
+    vector_qdrant::verify_dense_collection(
+        client,
+        &collection,
+        request.profile.dimension.size() as u64,
+        vector_qdrant::Distance::Dot,
+    )
+    .await?;
+    let filter = Filter::must(
+        partition(&request.scope, request.profile)
+            .into_iter()
+            .map(|(key, value)| Condition::matches(key, value))
+            .collect::<Vec<_>>(),
+    );
+    let points = search_source_text_grouped(
+        client,
+        &collection,
+        SourceTextQuery::Lexical {
+            text: request.text.clone(),
+        },
+        u64::from(request.limit),
+        filter,
+    )
+    .await?;
+    let hits = collect_source_hits(
+        &request.scope,
+        request.profile,
+        SourceVectorScoreKindV1::LexicalBm25,
+        request.limit,
+        points,
+    )?;
+    Ok(SourceTextMatchesV1 {
+        scope: request.scope.clone(),
+        profile: request.profile,
+        query_hash: request.query_hash(),
+        score_kind: SourceVectorScoreKindV1::LexicalBm25,
+        hits,
+    })
+}
+
+fn collect_source_hits(
+    scope: &KnowledgeScopeV1,
+    mut profile: EmbeddingProfileV1,
+    score_kind: SourceVectorScoreKindV1,
+    limit: u16,
+    points: Vec<vector_qdrant::ScoredPoint>,
+) -> Result<Vec<SourceVectorHitV1>> {
     ensure!(
-        points.len() <= usize::from(query.policy.limit),
+        points.len() <= usize::from(limit),
         "source hit limit exceeded"
     );
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut profile = query.query.profile;
     profile.mode = EmbeddingModeV1::Document;
     for point in points {
         let payload = vector_qdrant::scored_point_payload_map(&point);
-        let hit = parse_hit(query, &payload, point.score)?;
-        let key = source_point_id(&query.query.scope, profile, &hit.identity)?;
+        let hit = parse_hit(scope, profile, score_kind, &payload, point.score)?;
+        let key = source_point_id(scope, profile, &hit.identity)?;
         let origin = payload.get("origin").context("missing paid dispatch")?;
         let ordinal: usize = payload
             .get("ordinal")
@@ -248,11 +326,5 @@ pub async fn search_source_vectors(
             .total_cmp(&a.score)
             .then_with(|| a.identity.key.cmp(&b.identity.key))
     });
-    Ok(SourceVectorMatchesV1 {
-        query: query.query.items[0].identity.clone(),
-        profile: query.query.profile,
-        scope: query.query.scope.clone(),
-        score_kind: query.policy.score_kind(),
-        hits,
-    })
+    Ok(hits)
 }

@@ -43,4 +43,34 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_source_vector_search_v1(
     UUID,TEXT,BYTEA,TEXT,TEXT,BYTEA) FROM PUBLIC;
+-- Independent lexical query against the installed derived corpus. It has
+-- no embedding receipt, no Voyage tariff and no paid-dispatch reservation.
+CREATE FUNCTION pipeline.authorize_source_text_search_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 131072
+    THEN RAISE EXCEPTION 'Source text search identity denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR v_req#>>'{profile,mode}' IS DISTINCT FROM 'document'
+       OR coalesce(v_req#>>'{profile,model}','') NOT IN
+           ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4','voyage-code-4')
+       OR coalesce(v_req#>>'{profile,dimension}','') NOT IN ('256','512','1024','2048')
+       OR coalesce(octet_length(v_req->>'text'),0) NOT BETWEEN 1 AND 16384
+       OR coalesce(v_req->>'limit','') !~ '^([1-9]|[12][0-9]|3[012])$'
+    THEN RAISE EXCEPTION 'Source text search profile denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
+        'knowledge.source_text.search','knowledge_vector',
+        'qdrant.knowledge.source_text.search','knowledge.source_text_search');
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_source_text_search_v1(
+    UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
 COMMIT;
