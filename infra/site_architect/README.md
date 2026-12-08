@@ -349,6 +349,14 @@ pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action
 pwsh -NoProfile -File infra/local/windows_site_architect_direct_pure.ps1 -Action Run -CommandJson $step
 ```
 
+A native single-operation Execute uses the declared port set, not a
+hardcoded input/output convention. For one input, `input` is the ordinary
+owner DTO; for multiple inputs, it is an object keyed by the exact installed
+input port names, each containing its own DTO object. Extra, missing or
+non-object port values are rejected before Start. Multi-output operations
+return all declared outputs in their normal DAG receipt. No caller-supplied
+route, provider or additional operation is necessary.
+
 The same installed orchestrator also accepts a bounded, typed DAG recipe.
 The native GetOperation response derives `structural_port_compatibility` from
 the installed route contracts: exact schema ID and revision matches for

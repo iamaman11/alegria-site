@@ -269,6 +269,58 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     .await
     .unwrap();
 
+    // Exercise the real public single-operation authoring path for the
+    // existing two-input Truth contract, not a handcrafted one-node plan.
+    // The local native command is the same application compiler as MCP Execute.
+    {
+        use std::{io::Write, process::Stdio};
+        let original = &cases[5].0;
+        let operation = AdjudicateFactsV1::contract().reference;
+        let mut input = serde_json::Map::new();
+        for (port, binding) in &original.plan.nodes[0].inputs {
+            let operation_protocol::ArtifactBinding::External { artifact } = binding else {
+                panic!("expected external input");
+            };
+            input.insert(
+                port.as_str().to_owned(),
+                serde_json::from_slice(&original.admitted[artifact].payload).unwrap(),
+            );
+        }
+        let command = serde_json::json!({"operation":operation,"input":input});
+        let run_id = Uuid::new_v4().to_string();
+        let mut process = Command::new(&parent_bin)
+            .arg("--start-pure-one")
+            .env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE", "true")
+            .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID", "ci-native-truth-owner")
+            .env("SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID", &run_id)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+            .env("TEMPORAL_URL", &temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env_remove("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE")
+            .env_remove("DATABASE_URL")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        process.stdin.take().unwrap().write_all(&serde_json::to_vec(&command).unwrap()).unwrap();
+        let output = process.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let accepted: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(accepted["status"], "accepted");
+        assert_eq!(accepted["request_id"], run_id);
+        assert_eq!(accepted["step_count"], 1);
+        let parent = client.get_workflow_handle::<UntypedWorkflow>(
+            operation_dag_parent_workflow_id_v2(&run_id));
+        let completed = timeout(Duration::from_secs(90),
+            parent.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order, vec!["one_step".into()]);
+        let result = &receipt.owner_results[&"one_step".into()];
+        let assessment: AdjudicateFactsOutputV1 =
+            serde_json::from_slice(&result.outputs[&"output".into()].payload).unwrap();
+        assert_eq!(assessment.status, FactAdjudicationStatusV1::ConditionalSupport);
+        eprintln!("CI_TRUTH_NATIVE_MULTI_PORT_SINGLE=PASS actual_native_command one_parent one_child typed_result");
+    }
+
     for (index, (run, _)) in cases.iter().enumerate() {
         let parent_id = operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
         let parent = client
