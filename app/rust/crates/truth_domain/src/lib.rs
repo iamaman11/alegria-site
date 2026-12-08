@@ -13,6 +13,7 @@ pub mod knowledge_entities;
 pub mod knowledge_model;
 pub mod knowledge_operations;
 pub mod knowledge_schema_store;
+pub mod research_questions;
 pub mod observation_contract;
 pub mod operation_owner_schema_json;
 pub mod operations;
