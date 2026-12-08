@@ -234,7 +234,10 @@ mod tests {
 
         let mut request = request();
         let prefix = "https://example.test/";
-        let key = format!("{prefix}{}", "x".repeat(MAX_SOURCE_KEY_BYTES - prefix.len()));
+        let key = format!(
+            "{prefix}{}",
+            "x".repeat(MAX_SOURCE_KEY_BYTES - prefix.len())
+        );
         let snapshot = SourceSnapshotRefV1 {
             source_key: key.clone(),
             snapshot_ref: "snapshot".into(),
