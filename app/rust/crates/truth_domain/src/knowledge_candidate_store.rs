@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::knowledge_entities::{assess_dictionary, EntityDictionaryV1};
 use crate::knowledge_model::{
-    assess_claim, key_valid, ClaimAssessmentStatusV1, ClaimAssessmentV1, EvidenceSectionV1,
-    KnowledgeClaimV1, KnowledgeSchemaV1, KnowledgeScopeV1,
+    assess_claim, compare_assessed_claims, key_valid, ClaimAssessmentStatusV1, ClaimAssessmentV1,
+    ClaimComparisonV1, EvidenceSectionV1, KnowledgeClaimV1, KnowledgeSchemaV1, KnowledgeScopeV1,
 };
 use crate::knowledge_model::{EntityRefV1, KnowledgeValueV1};
 use crate::knowledge_schema_store::{
@@ -756,6 +756,233 @@ impl Operation for AssessKnowledgeAdmissibility {
             &[("input", "knowledge.admissibility_request")],
             ("output", "knowledge.admissibility_report"),
             Some("postgres.knowledge.admissibility.assess"),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerifiedKnowledgeChangeV1 {
+    Confirm {
+        candidate_revision: u64,
+        decision_revision: u64,
+        source_policy_revision: u64,
+    },
+    Revoke,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeCommitV1 {
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: String,
+    pub expected_revision: u64,
+    pub revision: u64,
+    pub change: VerifiedKnowledgeChangeV1,
+    pub reason: String,
+}
+
+impl VerifiedKnowledgeCommitV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        let valid_revision = |value| (1..=i64::MAX as u64).contains(&value);
+        if !key_valid(&self.claim_key)
+            || !valid_revision(self.revision)
+            || self.expected_revision.checked_add(1) != Some(self.revision)
+            || self.reason.trim().is_empty()
+            || self.reason.len() > 4096
+            || self.reason.trim() != self.reason
+            || self.reason.chars().any(char::is_control)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        match self.change {
+            VerifiedKnowledgeChangeV1::Confirm {
+                candidate_revision,
+                decision_revision,
+                source_policy_revision,
+            } if valid_revision(candidate_revision)
+                && valid_revision(decision_revision)
+                && valid_revision(source_policy_revision) =>
+            {
+                Ok(())
+            }
+            VerifiedKnowledgeChangeV1::Revoke if self.expected_revision > 0 => Ok(()),
+            _ => Err(Failure::InvalidInput),
+        }
+    }
+
+    pub fn admission_request(&self) -> Option<KnowledgeAdmissibilityRequestV1> {
+        match self.change {
+            VerifiedKnowledgeChangeV1::Confirm {
+                candidate_revision,
+                decision_revision,
+                ..
+            } => Some(KnowledgeAdmissibilityRequestV1 {
+                scope: self.scope.clone(),
+                claim_key: self.claim_key.clone(),
+                candidate_revision,
+                decision_revision,
+            }),
+            VerifiedKnowledgeChangeV1::Revoke => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeBasisRefV1 {
+    pub schema_key: String,
+    pub schema_revision: u64,
+    pub dictionary_revision: u64,
+    pub source: PolicySourceV1,
+    pub source_policy_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedKnowledgeReceiptV1 {
+    pub commit: VerifiedKnowledgeCommitV1,
+    pub basis: Option<VerifiedKnowledgeBasisRefV1>,
+    pub recorded_by: String,
+    pub recorded_at_utc_seconds: u64,
+    pub dispatch_key: String,
+}
+
+impl VerifiedKnowledgeReceiptV1 {
+    pub fn validate_for(
+        &self,
+        request: &VerifiedKnowledgeCommitV1,
+        dispatch_key: &str,
+    ) -> Result<(), Failure> {
+        let basis_valid = match (&request.change, &self.basis) {
+            (
+                VerifiedKnowledgeChangeV1::Confirm {
+                    source_policy_revision,
+                    ..
+                },
+                Some(basis),
+            ) => {
+                key_valid(&basis.schema_key)
+                    && basis.schema_revision > 0
+                    && basis.dictionary_revision > 0
+                    && basis.source_policy_revision == *source_policy_revision
+            }
+            (VerifiedKnowledgeChangeV1::Revoke, None) => true,
+            _ => false,
+        };
+        if &self.commit != request
+            || !basis_valid
+            || self.recorded_by.trim().is_empty()
+            || self.recorded_by.len() > 256
+            || self.recorded_at_utc_seconds == 0
+            || self.dispatch_key != dispatch_key
+            || self.dispatch_key.len() != 64
+            || !self
+                .dispatch_key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerifiedKnowledgeFindingV1 {
+    SourcePolicyChanged,
+    CompetingKnowledge {
+        claim_key: String,
+        candidate_revision: u64,
+        comparison: ClaimComparisonV1,
+    },
+    TooManyCompetingClaims,
+}
+
+pub const MAX_VERIFIED_COMPETITORS: usize = 64;
+
+/// Competing committed claims are resolved by the durable owner, not caller
+/// inputs. Different schema revisions require explicit reconciliation.
+pub fn assess_verified_competitors(
+    schema: &KnowledgeSchemaV1,
+    candidate: &KnowledgeCandidateCommitV1,
+    competitors: &[KnowledgeCandidateCommitV1],
+    tenant: &str,
+) -> Result<Vec<VerifiedKnowledgeFindingV1>, Failure> {
+    if competitors.len() > MAX_VERIFIED_COMPETITORS {
+        return Ok(vec![
+            VerifiedKnowledgeFindingV1::TooManyCompetingClaims,
+        ]);
+    }
+    let mut findings = Vec::new();
+    for other in competitors {
+        if other.validate(tenant).is_err()
+            || other.claim.scope != candidate.claim.scope
+            || other.claim.claim_key == candidate.claim.claim_key
+            || other.claim.subject != candidate.claim.subject
+            || other.claim.predicate_key != candidate.claim.predicate_key
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let comparison = if other.claim.schema_key != candidate.claim.schema_key
+            || other.claim.schema_revision != candidate.claim.schema_revision
+        {
+            ClaimComparisonV1::NeedsReview
+        } else {
+            compare_assessed_claims(
+                schema,
+                &candidate.claim,
+                ClaimAssessmentStatusV1::StructurallyValid,
+                &other.claim,
+                ClaimAssessmentStatusV1::StructurallyValid,
+            )
+        };
+        if matches!(
+            comparison,
+            ClaimComparisonV1::SingleValueConflict
+                | ClaimComparisonV1::NeedsReview
+                | ClaimComparisonV1::InvalidInput
+        ) {
+            findings.push(VerifiedKnowledgeFindingV1::CompetingKnowledge {
+                claim_key: other.claim.claim_key.clone(),
+                candidate_revision: other.revision,
+                comparison,
+            });
+        }
+    }
+    Ok(findings)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerifiedKnowledgeCommitResultV1 {
+    Committed {
+        receipt: VerifiedKnowledgeReceiptV1,
+    },
+    Held {
+        report: KnowledgeAdmissibilityReportV1,
+        findings: Vec<VerifiedKnowledgeFindingV1>,
+    },
+}
+
+pub struct CommitVerifiedKnowledge;
+
+impl Operation for CommitVerifiedKnowledge {
+    type Input = VerifiedKnowledgeCommitV1;
+    type Output = VerifiedKnowledgeCommitResultV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.verified.commit",
+            "postgres_store",
+            &[("input", "knowledge.verified_commit")],
+            ("output", "knowledge.verified_commit_result"),
+            Some("postgres.knowledge.verified.commit"),
         )
     }
 }

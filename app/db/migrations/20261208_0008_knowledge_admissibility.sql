@@ -2,33 +2,12 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
-CREATE FUNCTION pipeline.read_knowledge_admissibility_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
-RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;v_claim TEXT;v_result JSONB;
-    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+-- Private shared reader, also used by the locked verified writer.
+CREATE FUNCTION pipeline.resolve_knowledge_admissibility_v1(
+    v_context TEXT,v_tenant TEXT,v_claim TEXT)
+RETURNS JSONB LANGUAGE plpgsql STABLE STRICT SET search_path=pg_catalog AS $$
+DECLARE v_result JSONB;
 BEGIN
-    IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 32768
-    THEN RAISE EXCEPTION 'Admissibility input denied' USING ERRCODE='AV001'; END IF;
-    v_req:=convert_from(p_input,'UTF8')::jsonb;
-    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
-    v_claim:=v_req->>'claim_key';
-    IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
-       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_claim,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
-       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
-       OR EXISTS(SELECT 1 FROM unnest(ARRAY['candidate_revision','decision_revision']) AS keys(key)
-           WHERE jsonb_typeof(v_req->key) IS DISTINCT FROM 'number'
-              OR coalesce(v_req->>key,'') !~ '^[0-9]+$')
-    THEN RAISE EXCEPTION 'Admissibility scope denied' USING ERRCODE='AV001'; END IF;
-    IF (v_req->>'candidate_revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
-       OR (v_req->>'decision_revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
-    THEN RAISE EXCEPTION 'Admissibility revision denied' USING ERRCODE='AV001'; END IF;
-    PERFORM pipeline.require_site_architect_single_external_v1(
-        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,'knowledge.admissibility.assess',
-        'postgres_store','postgres.knowledge.admissibility.assess','knowledge.admissibility_request');
-
     -- All the current versions and material are read from one statement
     -- snapshot. A future verified commit must repeat the check under locks.
     WITH c AS (
@@ -55,7 +34,7 @@ BEGIN
         'policy',CASE WHEN p.revision IS NULL THEN NULL ELSE jsonb_build_object(
             'policy',p.policy_doc,'recorded_by',p.recorded_by,
             'recorded_at_utc_seconds',floor(extract(epoch FROM p.recorded_at))::bigint) END,
-        'evaluated_at_utc_seconds',floor(extract(epoch FROM statement_timestamp()))::bigint)
+        'evaluated_at_utc_seconds',floor(extract(epoch FROM transaction_timestamp()))::bigint)
         INTO v_result
         FROM (SELECT 1) anchor
         LEFT JOIN c ON true
@@ -76,6 +55,38 @@ BEGIN
             ORDER BY p.revision DESC LIMIT 1
         ) p ON true;
     RETURN v_result;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.resolve_knowledge_admissibility_v1(TEXT,TEXT,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.read_knowledge_admissibility_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_claim TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 32768
+    THEN RAISE EXCEPTION 'Admissibility input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    v_claim:=v_req->>'claim_key';
+    IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_claim,'') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
+       OR EXISTS(SELECT 1 FROM unnest(ARRAY['candidate_revision','decision_revision']) AS keys(key)
+           WHERE jsonb_typeof(v_req->key) IS DISTINCT FROM 'number'
+              OR coalesce(v_req->>key,'') !~ '^[0-9]+$')
+    THEN RAISE EXCEPTION 'Admissibility scope denied' USING ERRCODE='AV001'; END IF;
+    IF (v_req->>'candidate_revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
+       OR (v_req->>'decision_revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
+    THEN RAISE EXCEPTION 'Admissibility revision denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,'knowledge.admissibility.assess',
+        'postgres_store','postgres.knowledge.admissibility.assess','knowledge.admissibility_request');
+
+    RETURN pipeline.resolve_knowledge_admissibility_v1(v_context,v_tenant,v_claim);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_knowledge_admissibility_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

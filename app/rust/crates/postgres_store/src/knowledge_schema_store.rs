@@ -495,18 +495,26 @@ pub async fn read_admissibility(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
+    evaluate_admissibility_state(request, state, run.tenant_id)
+}
+
+fn evaluate_admissibility_state(
+    request: &KnowledgeAdmissibilityRequestV1,
+    state: AdmissibilityReadState,
+    tenant: &str,
+) -> Result<KnowledgeAdmissibilityReportV1, Failure> {
     if !state.candidate_receipt_valid {
         return Err(Failure::ReceiptInvalid);
     }
     let (assessment, observed_at) = match (&state.candidate, &state.basis) {
         (Some(candidate), Some(basis)) => {
-            let section = basis.section(candidate, run.tenant_id)?;
+            let section = basis.section(candidate, tenant)?;
             (
                 Some(candidate.assess(
                     basis.schema.as_ref(),
                     basis.dictionary.as_ref(),
                     section.as_ref(),
-                    run.tenant_id,
+                    tenant,
                 )),
                 basis.observed_at_utc_seconds,
             )
@@ -526,7 +534,7 @@ pub async fn read_admissibility(
             observed_at_utc_seconds: observed_at,
             evaluated_at_utc_seconds: state.evaluated_at_utc_seconds,
         },
-        run.tenant_id,
+        tenant,
     )
 }
 
