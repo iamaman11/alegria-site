@@ -58,10 +58,7 @@ fn descriptors(
 
 /// Read-only check before opening a paid reservation. A missing collection
 /// can be created only after the installed policy admits the operation.
-pub async fn check_embedding_storage(
-    client: &Qdrant,
-    request: &EmbeddingRequestV1,
-) -> Result<()> {
+pub async fn check_embedding_storage(client: &Qdrant, request: &EmbeddingRequestV1) -> Result<()> {
     let name = collection(request);
     if client.collection_exists(&name).await? {
         vector_qdrant::verify_dense_collection(

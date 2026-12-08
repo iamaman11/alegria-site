@@ -202,7 +202,9 @@ impl VectorActivities {
                 let budget = budget.as_ref().ok_or_else(unknown)?;
                 prepare_embedding_storage(&qdrant, &request)
                     .await
-                    .map_err(|_| terminal("knowledge.embeddings.storage_preparation_unconfirmed"))?;
+                    .map_err(|_| {
+                        terminal("knowledge.embeddings.storage_preparation_unconfirmed")
+                    })?;
                 let metered = execute_admitted_embedding(&request, tenant, key, budget)
                     .await
                     .map_err(|_| unknown())?;
