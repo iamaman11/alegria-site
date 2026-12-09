@@ -345,6 +345,7 @@ struct HistoryGraph {
     nodes: BTreeMap<GraphNodeIdV1, GraphNodeV1>,
     edges: BTreeSet<GraphEdgeV1>,
     last: BTreeMap<String, (u64, GraphNodeIdV1)>,
+    editorial_references: BTreeMap<String, GraphNodeIdV1>,
     bytes: usize,
 }
 
@@ -355,6 +356,7 @@ impl HistoryGraph {
             nodes: BTreeMap::new(),
             edges: BTreeSet::new(),
             last: BTreeMap::new(),
+            editorial_references: BTreeMap::new(),
             bytes: 0,
         }
     }
@@ -586,6 +588,17 @@ impl HistoryGraph {
             "verified_knowledge",
             digest(receipt)?,
         )?;
+        if !revoked
+            && self
+                .editorial_references
+                .insert(
+                    EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&receipt.dispatch_key),
+                    current.clone(),
+                )
+                .is_some()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
         if let Some((_, id)) = previous {
             self.relate(
                 &current,
@@ -965,23 +978,13 @@ fn finish_topic_graph(
 /// knowledge receipts of this topic. A locator alone cannot establish
 /// that the independent editorial admission verified the same evidence.
 fn resolve_editorial_knowledge_references(builder: &mut HistoryGraph) -> Result<(), Failure> {
-    let mut knowledge = BTreeMap::new();
-    for node in builder.nodes.values() {
-        if node.id.kind == GraphNodeKindV1::Knowledge {
-            let reference = EditorialKnowledgeReferenceV1::support_ref_for_hash(
-                &node.origin.content_hash,
-            );
-            if knowledge.insert(reference, node.id.clone()).is_some() {
-                return Err(Failure::ReceiptInvalid);
-            }
-        }
-    }
     let references: Vec<_> = builder
         .nodes
         .keys()
         .filter(|id| id.kind == GraphNodeKindV1::EditorialSupportReference)
         .filter_map(|id| {
-            knowledge
+            builder
+                .editorial_references
                 .get(&id.key)
                 .map(|target| (id.clone(), target.clone()))
         })
@@ -1617,12 +1620,20 @@ mod inventory_tests {
                 "b".repeat(64),
             )
             .unwrap();
+        let original_ref = EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&"c".repeat(64));
+        builder
+            .editorial_references
+            .insert(original_ref.clone(), original.clone());
+        builder.editorial_references.insert(
+            EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&"d".repeat(64)),
+            replacement.clone(),
+        );
         let mut page = page("source");
         let revision = page.current_revision.as_mut().unwrap();
         revision.truth_snapshot_ref = Some("snapshot".into());
         revision.support_refs = vec![
-            EditorialKnowledgeReferenceV1::support_ref_for_hash(&"a".repeat(64)),
-            EditorialKnowledgeReferenceV1::support_ref_for_hash(&"f".repeat(64)),
+            original_ref,
+            EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&"f".repeat(64)),
             "claim".into(),
         ];
         let graph = finish_topic_graph(builder, &scope, vec![page]).unwrap();

@@ -4152,7 +4152,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     if status==VerifiedKnowledgeUseV1::CurrentEligible {
                         let reference=record.editorial_reference.as_ref().unwrap();
                         let hash=operation_protocol::owner_content_hash(&serde_json::to_vec(&record.receipt).unwrap());
-                        assert_eq!(reference.support_ref,format!("verified-knowledge-v1:{hash}"));
+                        assert_eq!(reference.support_ref,format!("verified-knowledge-v1:{}",record.receipt.dispatch_key));
                         assert_eq!(reference.receipt_hash,hash);
                         assert_eq!(reference.scope,record.receipt.commit.scope);
                         assert_eq!(reference.claim_key,record.receipt.commit.claim_key);
@@ -4160,6 +4160,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         let claim=&record.evidence.as_ref().unwrap().candidate.claim;
                         assert_eq!(reference.source,claim.evidence.source);
                         assert_eq!(reference.section_content_hash,claim.evidence.section_content_hash);
+                        // Authored material is not a public HTTPS citation.
+                        let public_support:serde_json::Value=sqlx::query_scalar(
+                            "SELECT pipeline.editorial_topic_support_rows_v1($1,$2)")
+                            .bind(tenant).bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(public_support,serde_json::json!([]));
                         let mut held=record.clone();
                         held.use_state=VerifiedKnowledgeUseV1::CurrentHeld;
                         assert!(held.current_editorial_reference().unwrap().is_none());
