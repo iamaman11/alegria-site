@@ -627,7 +627,10 @@ fn resolve_source_assessments(
             if row.catalog.assessed_at_utc_seconds != state.assessed_at_utc_seconds {
                 return Err(Failure::ReceiptInvalid);
             }
-            Ok((resolve_catalog_read(request, row.catalog, tenant)?, row.newest))
+            Ok((
+                resolve_catalog_read(request, row.catalog, tenant)?,
+                row.newest,
+            ))
         })
         .collect()
 }

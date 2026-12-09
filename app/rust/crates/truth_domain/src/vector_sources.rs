@@ -23,6 +23,17 @@ use crate::vector_embedding_contract::{
 };
 
 pub const MAX_SOURCE_HITS: u16 = 32;
+/// Bound per search, not a limit on the indexed corpus.
+pub const MAX_SOURCE_EXCLUSIONS: usize = 128;
+
+fn valid_source_exclusions(keys: &[String]) -> bool {
+    let mut seen = BTreeSet::new();
+    keys.len() <= MAX_SOURCE_EXCLUSIONS
+        && keys.iter().all(|key| {
+            uuid::Uuid::parse_str(key).is_ok_and(|id| id.to_string() == *key)
+                && seen.insert(key)
+        })
+}
 
 /// Ordered contiguous sections of one immutable source snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -193,11 +204,14 @@ pub struct SourceVectorSearchPolicyV1 {
     pub limit: u16,
     pub mode: SourceVectorSearchModeV1,
     pub freshness: SourceSearchFreshnessV1,
+    /// Logical hit keys to omit, including all their physical copies.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl SourceVectorSearchPolicyV1 {
     pub fn validate(&self) -> Result<(), EmbeddingFailureV1> {
-        if !(1..=MAX_SOURCE_HITS).contains(&self.limit) {
+        if !(1..=MAX_SOURCE_HITS).contains(&self.limit) || !valid_source_exclusions(&self.exclude) {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
         if let SourceVectorSearchModeV1::Hybrid { text, prefetch } = &self.mode {
@@ -245,6 +259,9 @@ pub struct SourceTextSearchV1 {
     pub text: String,
     pub limit: u16,
     pub freshness: SourceSearchFreshnessV1,
+    /// Logical hit keys to omit, including all their physical copies.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl SourceTextSearchV1 {
@@ -258,6 +275,7 @@ impl SourceTextSearchV1 {
         if self.text.trim().is_empty()
             || self.text.len() > 16 * 1024
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+            || !valid_source_exclusions(&self.exclude)
         {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
@@ -318,6 +336,9 @@ pub struct SourceDiscoveryV1 {
     pub pairs: Vec<DiscoveryPairV1>,
     pub limit: u16,
     pub freshness: SourceSearchFreshnessV1,
+    /// Logical hit keys to omit, including all their physical copies.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl SourceDiscoveryV1 {
@@ -342,6 +363,7 @@ impl SourceDiscoveryV1 {
             || self.pairs.is_empty()
             || self.pairs.len() > MAX_DISCOVERY_PAIRS
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+            || !valid_source_exclusions(&self.exclude)
         {
             return Err(Failure::InvalidCorpus);
         }
@@ -383,10 +405,12 @@ impl SourceDiscoveryV1 {
         Ok(())
     }
 
-    /// The complete discovery request identity includes the examples, not
-    /// merely the target text. It is not a content or relevance assessment.
+    /// Discovery query identity includes the examples but not the continuation
+    /// exclusions. Exact dispatched input is separately attested by History.
     pub fn query_hash(&self) -> Result<String, EmbeddingFailureV1> {
-        let bytes = serde_json::to_vec(self).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+        let mut query = self.clone();
+        query.exclude.clear();
+        let bytes = serde_json::to_vec(&query).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
         Ok(blake3::hash(&bytes).to_hex().to_string())
     }
 }
@@ -491,6 +515,8 @@ pub struct SourceSearchCandidatesV1 {
     pub score_kind: SourceVectorScoreKindV1,
     pub freshness: SourceSearchFreshnessV1,
     pub limit: u16,
+    /// Exclusions applied to this bounded request, not a coverage claim.
+    pub exclude: Vec<String>,
     /// Ranked candidates, not authoritative evidence or a complete corpus.
     pub hits: Vec<SourceVectorHitV1>,
 }
@@ -519,6 +545,7 @@ impl SourceSearchCandidatesV1 {
             || self.profile.mode != EmbeddingModeV1::Document
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
             || self.hits.len() > usize::from(self.limit)
+            || !valid_source_exclusions(&self.exclude)
             || !digest(&self.query_hash)
             || match (&self.query, self.score_kind) {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
@@ -547,6 +574,7 @@ impl SourceSearchCandidatesV1 {
                 || source_point_id(&self.scope, self.profile, &hit.identity)
                     .map_err(|_| Failure::InvalidInput)?
                     != hit.identity.key
+                || self.exclude.contains(&hit.identity.key)
                 || !keys.insert(&hit.identity.key)
                 || !hit.score.is_finite()
                 || match self.score_kind {
@@ -605,9 +633,40 @@ pub struct ReviewedSourceSearchV1 {
     pub candidate_limit: u16,
     pub candidate_count: usize,
     pub accepted_count: usize,
+    pub continuation: SourceSearchContinuationV1,
     /// Original candidate ordering retained. Excluded entries are diagnostic
     /// locators, not evidence. Review never claims index coverage or refill.
     pub assessments: Vec<SourceSearchAssessmentV1>,
+}
+
+/// A new bounded search may omit all previously examined hits, including
+/// rejected ones. It is not a snapshot cursor or a global rank guarantee.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceSearchContinuationV1 {
+    Retry { exclude: Vec<String> },
+    NoNewCandidates,
+    ExclusionBudgetReached,
+}
+
+impl SourceSearchCandidatesV1 {
+    fn continuation(&self) -> SourceSearchContinuationV1 {
+        if self.hits.is_empty() {
+            return SourceSearchContinuationV1::NoNewCandidates;
+        }
+        let exclude: BTreeSet<_> = self
+            .exclude
+            .iter()
+            .cloned()
+            .chain(self.hits.iter().map(|hit| hit.identity.key.clone()))
+            .collect();
+        if exclude.len() > MAX_SOURCE_EXCLUSIONS {
+            return SourceSearchContinuationV1::ExclusionBudgetReached;
+        }
+        SourceSearchContinuationV1::Retry {
+            exclude: exclude.into_iter().collect(),
+        }
+    }
 }
 
 /// Common source revision eligibility for search and paid rerank preparation.
@@ -648,7 +707,7 @@ pub(crate) fn assess_source_revision(
     if observed == 0 || latest.observed_at_utc_seconds < observed {
         return Err(Failure::ReceiptInvalid);
     }
-    Ok(if source.assessment.freshness == SourceFreshnessV1::Withdrawn {
+    let exclusion = if source.assessment.freshness == SourceFreshnessV1::Withdrawn {
         Some(Exclusion::Withdrawn)
     } else if observed > assessed_at
         || source.assessment.freshness == SourceFreshnessV1::ObservationInFuture
@@ -662,9 +721,10 @@ pub(crate) fn assess_source_revision(
         Some(Exclusion::FutureObservation)
     } else if observed < latest.observed_at_utc_seconds {
         Some(Exclusion::Superseded)
-    } else if newest.get(1).is_some_and(|other| {
-        other.observed_at_utc_seconds == latest.observed_at_utc_seconds
-    }) {
+    } else if newest
+        .get(1)
+        .is_some_and(|other| other.observed_at_utc_seconds == latest.observed_at_utc_seconds)
+    {
         Some(Exclusion::AmbiguousLatest)
     } else if latest.reference.snapshot_ref != reference.snapshot_ref {
         return Err(Failure::ReceiptInvalid);
@@ -675,7 +735,8 @@ pub(crate) fn assess_source_revision(
             SourceFreshnessV1::PolicyUnknown => Some(Exclusion::PolicyUnknown),
             _ => return Err(Failure::ReceiptInvalid),
         }
-    })
+    };
+    Ok(exclusion)
 }
 
 impl SourceSearchCandidatesV1 {
@@ -762,6 +823,7 @@ impl SourceSearchCandidatesV1 {
                 .iter()
                 .filter(|item| item.exclusion.is_none())
                 .count(),
+            continuation: self.continuation(),
             assessments,
         })
     }
@@ -999,6 +1061,7 @@ mod tests {
             score_kind: SourceVectorScoreKindV1::DenseDot,
             freshness: SourceSearchFreshnessV1::CurrentLatest,
             limit: 1,
+            exclude: Vec::new(),
             hits: vec![SourceVectorHitV1 {
                 identity,
                 score: 0.5,
@@ -1006,6 +1069,30 @@ mod tests {
             }],
         };
         assert!(candidates.validate("tenant").is_ok());
+        let SourceSearchContinuationV1::Retry { exclude } = candidates.continuation() else {
+            panic!("expected continuation");
+        };
+        assert_eq!(exclude, vec![candidates.hits[0].identity.key.clone()]);
+        let mut repeated = candidates.clone();
+        repeated.exclude = exclude;
+        assert!(repeated.validate("tenant").is_err());
+        repeated.hits.clear();
+        assert!(repeated.validate("tenant").is_ok());
+        assert_eq!(
+            repeated.continuation(),
+            SourceSearchContinuationV1::NoNewCandidates
+        );
+        let mut bounded = candidates.clone();
+        bounded.exclude = (0..MAX_SOURCE_EXCLUSIONS)
+            .map(|index| uuid::Uuid::from_u128(index as u128).to_string())
+            .collect();
+        assert!(bounded.validate("tenant").is_ok());
+        assert_eq!(
+            bounded.continuation(),
+            SourceSearchContinuationV1::ExclusionBudgetReached
+        );
+        bounded.exclude.push(uuid::Uuid::from_u128(1000).to_string());
+        assert!(bounded.validate("tenant").is_err());
         let mut bad = candidates.clone();
         bad.query.as_mut().unwrap().context = None;
         assert!(bad.validate("tenant").is_err());

@@ -617,7 +617,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     persist_embedding_result(&client,&query_request,&query,&query_origin,"tenant").await.unwrap();
     let search=SourceVectorSearchV1 {
         query:read_embedding_reference(&client,&query_reference,"tenant").await.unwrap(),
-        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest},
+        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![]},
     };
     let collection=source_vector_collection(request.profile);
     assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
@@ -635,7 +635,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
     found.validate("tenant").unwrap();
     let mut lexical=truth_domain::vector_sources::SourceTextSearchV1 {
-        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,
+        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
     };
     let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
     assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);
@@ -682,12 +682,31 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     persist_embedding_result(&client,&other_request,&other_set,&other_origin,"tenant").await.unwrap();
     publish_source_texts(&client,&other_request,&other_ref,"tenant").await.unwrap();
     let other_index=index_source_vectors(&client,&other_ref,"tenant").await.unwrap();
+    // Continue a bounded search after reviewing the first hit. Exclusion is
+    // inside native retrieval, never an after-the-fact truncation.
+    let mut next=search.clone();next.policy.limit=1;
+    let first=search_source_vectors(&client,&collection,&next,"tenant").await.unwrap();
+    assert_eq!(first.hits[0].identity.source.as_ref(),Some(&source));
+    next.policy.exclude=vec![first.hits[0].identity.key.clone()];
+    let second=search_source_vectors(&client,&collection,&next,"tenant").await.unwrap();
+    assert_eq!(second.hits[0].identity.source.as_ref(),Some(&candidate_source));
+    next.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
+    let second=search_source_vectors(&client,&collection,&next,"tenant").await.unwrap();
+    assert_eq!(second.hits.len(),1);
+    assert!(!next.policy.exclude.contains(&second.hits[0].identity.key));
+    let lexical_next=truth_domain::vector_sources::SourceTextSearchV1 {
+        scope:scope.clone(),profile:request.profile,text:"table".into(),limit:10,
+        freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:next.policy.exclude.clone(),
+    };
+    let second=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical_next,"tenant").await.unwrap();
+    assert_eq!(second.hits.len(),1);
+    assert_eq!(second.hits[0].identity.source.as_ref(),Some(&candidate_source));
     let discovery=SourceDiscoveryV1 {
         target:query_reference.clone(),examples:vec![reference.clone(),other_ref],
         pairs:vec![DiscoveryPairV1 {
             positive:DiscoveryExampleV1 {reference_index:0,key:"fragment".into()},
             negative:DiscoveryExampleV1 {reference_index:1,key:"negative".into()},
-        }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,
+        }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
     };
     let discovered=knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.unwrap();
     assert_eq!(discovered.score_kind,SourceVectorScoreKindV1::Discovery);
@@ -695,6 +714,11 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(discovered.hits.len(),1);
     assert_eq!(discovered.hits[0].identity.source.as_ref(),Some(&candidate_source));
     discovered.validate("tenant").unwrap();
+    let mut next=discovery.clone();next.exclude=vec![discovered.hits[0].identity.key.clone()];
+    let exhausted=knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&next,"tenant").await.unwrap();
+    assert!(exhausted.hits.is_empty());
+    assert_eq!(exhausted.query_hash,discovered.query_hash);
+    eprintln!("CI_SOURCE_SEARCH_CONTINUATION=PASS dense hybrid lexical discovery native_exclusions");
     let mut changed=discovery.clone();
     changed.pairs[0].negative=changed.pairs[0].positive.clone();
     assert!(changed.validate("tenant").is_err());

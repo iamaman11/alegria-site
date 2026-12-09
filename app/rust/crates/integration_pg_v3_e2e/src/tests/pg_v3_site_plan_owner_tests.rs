@@ -1533,7 +1533,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             scope:schema_scope.clone(),profile:EmbeddingProfileV1 {
                 model:EmbeddingModelV1::Voyage4,dimension:EmbeddingDimensionV1::D256,
                 mode:EmbeddingModeV1::Document,
-            },text:"warranty".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,
+            },text:"warranty".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
         };
         let input=serde_json::to_vec(&lexical).unwrap();
         let run=Uuid::new_v4();
@@ -1582,7 +1582,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             pairs:vec![DiscoveryPairV1 {
                 positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
                 negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
-            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,
+            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
         };
         let input=serde_json::to_vec(&discovery).unwrap();
         let run=Uuid::new_v4();let parent_run=Uuid::new_v4().to_string();
@@ -2350,7 +2350,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             query:None,query_hash:blake3::hash(b"warranty").to_hex().to_string(),
             profile:preparation.profile,scope:material.scope.clone(),
             score_kind:SourceVectorScoreKindV1::LexicalBm25,
-            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,
+            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,exclude:vec![],
             hits:vec![hit(exact.source.clone(),&exact.text,5.0),
                 hit(other.source.clone(),&other.text,4.0),
                 hit(exact.source.clone(),"tampered",3.0),
@@ -2417,6 +2417,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(reviewed.candidate_count,0);
                     assert_eq!(reviewed.accepted_count,0);
                     assert!(reviewed.assessments.is_empty());
+                    assert_eq!(reviewed.continuation,truth_domain::vector_sources::SourceSearchContinuationV1::NoNewCandidates);
                 } else {
                     use SourceSearchExclusionV1 as E;
                     assert_eq!(reviewed.candidate_count,5);
@@ -2429,6 +2430,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     };
                     assert_eq!(exclusions,expected);
                     assert_eq!(reviewed.accepted_count,if case=="review_historical" {2} else {0});
+                    let truth_domain::vector_sources::SourceSearchContinuationV1::Retry {exclude}=reviewed.continuation else {panic!("expected continuation")};
+                    let mut expected=current_review.hits.iter().map(|h|h.identity.key.clone()).collect::<Vec<_>>();
+                    expected.sort();assert_eq!(exclude,expected);
                 }
                 eprintln!("CI_SOURCE_SEARCH_REVIEW=PASS {case} exact_section newest_observation policy no_silent_refill");
             } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
@@ -2690,7 +2694,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let current_review=SourceSearchCandidatesV1 {
             scope:schema_scope.clone(),profile,query:None,query_hash:blake3::hash(b"warranty").to_hex().to_string(),
             score_kind:SourceVectorScoreKindV1::LexicalBm25,
-            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,
+            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,exclude:vec![],
             hits:vec![SourceVectorHitV1 {identity,score:1.0,read:exact_source_read(&schema_scope,section.source)}],
         };
         let mut historical_review=current_review.clone();historical_review.freshness=SourceSearchFreshnessV1::IncludeHistorical;

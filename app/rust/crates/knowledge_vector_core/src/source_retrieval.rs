@@ -171,6 +171,14 @@ fn parse_hit(
     })
 }
 
+fn exclude_hits(filter: &mut Filter, keys: &[String]) {
+    filter.must_not.extend(
+        keys.iter()
+            .cloned()
+            .map(|key| Condition::matches("item_key", key)),
+    );
+}
+
 /// The installed owner supplies the collection. Caller controls only its
 /// typed query and bounded hit count, never an arbitrary Qdrant filter.
 pub async fn search_source_vectors(
@@ -187,12 +195,13 @@ pub async fn search_source_vectors(
         vector_qdrant::Distance::Dot,
     )
     .await?;
-    let filter = Filter::must(
+    let mut filter = Filter::must(
         partition(&query.query.scope, query.query.profile)
             .into_iter()
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
+    exclude_hits(&mut filter, &query.policy.exclude);
     let vector = &query.query.items[0].vector;
     let norm = vector
         .iter()
@@ -235,7 +244,7 @@ pub async fn search_source_vectors(
         query.policy.limit,
         points,
     )?;
-    Ok(SourceSearchCandidatesV1 {
+    let result = SourceSearchCandidatesV1 {
         query: Some(query.query.items[0].identity.clone()),
         query_hash: query.query.items[0].identity.text_hash.clone(),
         profile: EmbeddingProfileV1 {
@@ -246,8 +255,11 @@ pub async fn search_source_vectors(
         score_kind: query.policy.score_kind(),
         freshness: query.policy.freshness,
         limit: query.policy.limit,
+        exclude: query.policy.exclude.clone(),
         hits,
-    })
+    };
+    result.validate(tenant)?;
+    Ok(result)
 }
 
 /// Search the indexed corpus with native BM25, without reading any query
@@ -267,12 +279,13 @@ pub async fn search_source_text(
         vector_qdrant::Distance::Dot,
     )
     .await?;
-    let filter = Filter::must(
+    let mut filter = Filter::must(
         partition(&request.scope, request.profile)
             .into_iter()
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
+    exclude_hits(&mut filter, &request.exclude);
     let points = search_source_text_grouped(
         client,
         &collection,
@@ -290,7 +303,7 @@ pub async fn search_source_text(
         request.limit,
         points,
     )?;
-    Ok(SourceSearchCandidatesV1 {
+    let result = SourceSearchCandidatesV1 {
         scope: request.scope.clone(),
         profile: request.profile,
         query: None,
@@ -298,8 +311,11 @@ pub async fn search_source_text(
         score_kind: SourceVectorScoreKindV1::LexicalBm25,
         freshness: request.freshness,
         limit: request.limit,
+        exclude: request.exclude.clone(),
         hits,
-    })
+    };
+    result.validate(tenant)?;
+    Ok(result)
 }
 
 /// Resolve only confirmed example references. Exclude all example identities
@@ -332,7 +348,7 @@ pub async fn discover_source_vectors(
         Ok(item.vector.clone())
     };
     let mut pairs = Vec::with_capacity(request.pairs.len());
-    let mut excluded = BTreeSet::new();
+    let mut excluded: BTreeSet<_> = request.exclude.iter().cloned().collect();
     for pair in &request.pairs {
         pairs.push((vector(&pair.positive)?, vector(&pair.negative)?));
         for example in [&pair.positive, &pair.negative] {
@@ -383,6 +399,7 @@ pub async fn discover_source_vectors(
         score_kind: SourceVectorScoreKindV1::Discovery,
         freshness: request.freshness,
         limit: request.limit,
+        exclude: request.exclude.clone(),
         hits,
     };
     result.validate(tenant)?;
