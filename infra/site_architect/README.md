@@ -1,7 +1,7 @@
 # siteArchitect native owner images — GitHub-only release
 
 The canonical source is `iamaman11/alegria-site`. Windows is an **installer**,
-not a Docker or Rust build host. These fourteen native images are independent
+not a Docker or Rust build host. These fifteen native images are independent
 release images, not an alias for the existing Temporal Worker:
 
 | Owner | Immutable release image |
@@ -17,6 +17,7 @@ release images, not an alias for the existing Temporal Worker:
 | DataForSEO | `alegria-site-architect-dataforseo:<full-source-SHA>` |
 | Web | `alegria-site-architect-web:<full-source-SHA>` |
 | Knowledge Vector | `alegria-site-architect-knowledge-vector:<full-source-SHA>` |
+| Graph / Neo4j | `alegria-site-architect-graph:<full-source-SHA>` |
 | Editorial provider | `alegria-site-architect-editorial-provider:<full-source-SHA>` |
 | Google | `alegria-site-architect-google:<full-source-SHA>` |
 | One-shot access approver | `alegria-site-architect-access-approver:<full-source-SHA>` |
@@ -41,9 +42,9 @@ After the source changes have passed PR CI and merged into `main`:
 
 The installer writes downloads only beneath `B:\Alegria\runtime` in a
 deterministic cache identified by release SHA and GitHub run ID. It checks
-the exact GitHub run and fourteen executable identities, verifies archive checksum
+the exact GitHub run and fifteen executable identities, verifies archive checksum
 and the **exact workflow signer** for three GitHub attestations: the Docker archive,
-the signed schema-v3 manifest binding all fourteen IDs to its digest, and the
+the signed schema-v3 manifest binding all fifteen IDs to its digest, and the
 complete V3 owner catalog (exact versioned product matrix plus internal routes). All three attestations are required
 before any `docker image load`; after import, image IDs, SHA labels,
 entrypoints and the immutable catalog bytes are read back.
@@ -1008,3 +1009,7 @@ The knowledge-history graph producer uses `postgres.graph.knowledge_history.prep
 ChatGPT is the planner and initiator through the single MCP interface. Temporal executes the chosen single operation or typed DAG; no database determines the sequence. `graph.knowledge_history.prepare@1`, `graph.projection.materialize@1` and `graph.neighborhood.read@1` are independently addressable contracts. Materialization accepts a previously receipted whole snapshot or the compatible produced snapshot; neighborhood accepts an already materialized, exact receipted revision or a produced revision and an authored bounded selection. An example combining all three proves typed dataflow, not a mandatory product workflow. Reuse does not require rerunning the producer, but does require scope, receipt, physical revision and applicable freshness checks. Historical identity alone is not evidence that a revision is current. No direct subject-data call between owners, no new orchestration service, no per-step user grant.
 
 The native graph owner currently accepts topic knowledge history only. Before installed acceptance, prove independent and composed execution against real PostgreSQL, Neo4j and Temporal; verify exact History, receipt, repeated materialization, cross-scope and stale/fabricated-artifact rejection. The owner-side ValidateOnly tests prove shape and binding modes, not execution or authority. Release packaging, installed catalog discovery and MCP operation invocation must also be verified. A source build or fixture result is not installed readiness.
+
+### Graph release activation
+
+The existing main-only release packages the independent `graph` image and exports its native V3 contracts into the same signed catalog, with the same exact source SHA. The Windows importer validates all fifteen image identities; it does not start workflows. The release Compose profile `graph` joins only the existing Temporal/PostgreSQL network and an operator-provisioned internal Neo4j network (`SITE_ARCHITECT_GRAPH_DATA_NETWORK`). There is no new egress, orchestrator, public port or database. Keep `graph.env` in the protected operator configuration directory, never in Git: `GRAPH_OWNER_DATABASE_URL` (only graph admission functions), `GRAPH_HISTORY_DATABASE_URL` (separate existing History writer), `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`. Apply canonical migrations and verify separate tenant-bound roles before activation. Exact-version graph capability/schema checks and the signed catalog are required at worker startup. Packaging and Compose resolution do not establish installed operation readiness.

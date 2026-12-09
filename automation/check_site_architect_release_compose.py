@@ -23,6 +23,7 @@ EFFECT = {
     "web": ("web", "web", {"temporal-pg", "web-egress"}),
     "dataforseo": ("dataforseo", "dataforseo", {"temporal-pg", "dataforseo-egress"}),
     "knowledge-vector": ("knowledge-vector", "vector", {"temporal-pg", "vector-data", "vector-egress"}),
+    "graph": ("graph", "graph", {"temporal-pg", "graph-data"}),
     "editorial-provider": ("editorial-provider", "editorial", {"temporal-pg", "editorial-egress"}),
     "google": ("google", "google", {"temporal-pg", "google-egress"}),
     "publishing-admission": (None, "publishing", {"temporal-pg", "publication-egress"}),
@@ -32,7 +33,7 @@ EFFECT = {
 
 def check() -> None:
     with tempfile.TemporaryDirectory() as directory:
-        for name in ("web", "dataforseo", "knowledge-vector", "editorial-provider", "google", "publishing"):
+        for name in ("web", "dataforseo", "knowledge-vector", "graph", "editorial-provider", "google", "publishing"):
             (Path(directory) / f"{name}.env").write_text("", encoding="utf-8")
         env = {
             **os.environ,
@@ -42,6 +43,7 @@ def check() -> None:
             "SITE_ARCHITECT_TEMPORAL_CONTROL_NETWORK": "ci-temporal-control",
             "SITE_ARCHITECT_TEMPORAL_PG_NETWORK": "ci-temporal-pg",
             "SITE_ARCHITECT_VECTOR_DATA_NETWORK": "ci-vector-data",
+            "SITE_ARCHITECT_GRAPH_DATA_NETWORK": "ci-graph-data",
         }
         args = ["docker", "compose", "-f", str(ROOT / "infra/site_architect/compose.release.yml")]
         data = json.loads(subprocess.check_output(
@@ -109,8 +111,8 @@ def check() -> None:
             }
     assert all(volume["external"] for volume in data["volumes"].values())
     assert data["volumes"]["trusted-catalog"]["name"] == f"alegria_site_architect_catalog_release_{SHA}"
-    assert all(data["networks"][name]["external"] for name in ("temporal-control", "temporal-pg", "vector-data"))
-    print("SITE_ARCHITECT_RELEASE_COMPOSE=PASS pure=7 effects=8 external_effects=NOT_EXECUTED")
+    assert all(data["networks"][name]["external"] for name in ("temporal-control", "temporal-pg", "vector-data", "graph-data"))
+    print("SITE_ARCHITECT_RELEASE_COMPOSE=PASS pure=7 effects=9 external_effects=NOT_EXECUTED")
 
 
 if __name__ == "__main__":

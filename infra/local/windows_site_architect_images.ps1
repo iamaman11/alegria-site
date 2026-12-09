@@ -94,6 +94,7 @@ $entrypoints = @{
     'dataforseo' = 'temporal_dataforseo'
     'web' = 'temporal_web_fetch'
     'knowledge-vector' = 'temporal_knowledge_vector'
+    'graph' = 'temporal_graph_owner'
     'editorial-provider' = 'temporal_editorial_provider'
     'google' = 'gsc_sync'
     'access-approver' = 'one_step_access_approver'

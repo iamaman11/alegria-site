@@ -220,16 +220,16 @@ def check() -> None:
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
-    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver)" in site_architect
-    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')" in site_architect
-    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver; do" in site_architect
+    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver)" in site_architect
+    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'graph', 'editorial-provider', 'google', 'access-approver')" in site_architect
+    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver; do" in site_architect
     assert "semantic:temporal_semantic_pure" in site_architect
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
     assert "-p temporal_semantic_pure" in native_dockerfile
     assert "FROM runtime AS semantic" in native_dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
     image_verify = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
-    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')" in image_verify
+    assert "@('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'graph', 'editorial-provider', 'google', 'access-approver')" in image_verify
     owner_compose = (ROOT / "infra/site_architect/compose.pure-owners-pilot.yml").read_text(encoding="utf-8")
     assert "  semantic:\n" in owner_compose
     assert "alegria_site_architect_semantic_pilot_v1" in owner_compose
@@ -272,6 +272,7 @@ def check() -> None:
         ("dataforseo", "temporal_dataforseo"),
         ("web", "temporal_web_fetch"),
         ("knowledge-vector", "temporal_knowledge_vector"),
+        ("graph", "temporal_graph_owner"),
         ("editorial-provider", "temporal_editorial_provider"),
         ("google", "gsc_sync"),
         ("access-approver", "one_step_access_approver"),
