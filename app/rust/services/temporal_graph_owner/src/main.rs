@@ -574,6 +574,156 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, RunScope,
+        OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    };
+    use projection_contracts::graph::{
+        GraphDirectionV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
+        GraphRelationV1, SiteGraphScopeV1,
+    };
+
+    fn request(
+        contract: &OperationContract,
+        external: Vec<(&str, Vec<u8>)>,
+    ) -> OwnerValidationRequestV1 {
+        let scope = RunScope {
+            tenant_id: "tenant".into(),
+            run_id: "00000000-0000-4000-8000-000000000001".into(),
+        };
+        let external_inputs: BTreeMap<_, _> = external
+            .into_iter()
+            .map(|(name, payload)| {
+                let port = PortId::from(name);
+                let artifact = AdmittedArtifactV1 {
+                    schema: contract.inputs[&port].clone(),
+                    scope: scope.clone(),
+                    provenance: "validation-test".into(),
+                    payload,
+                };
+                (port, artifact)
+            })
+            .collect();
+        let produced_input_ports = contract
+            .inputs
+            .keys()
+            .filter(|port| !external_inputs.contains_key(*port))
+            .cloned()
+            .collect();
+        OwnerValidationRequestV1 {
+            schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                run_id: "validation-test".into(),
+            },
+            scope,
+            plan_hash: "validation-test".into(),
+            instance: "graph-node".into(),
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            contract_hash: contract.fingerprint().unwrap(),
+            command_bytes: b"{}".to_vec(),
+            input_schemas: contract.inputs.clone(),
+            external_inputs,
+            produced_input_ports,
+        }
+    }
+
+    fn snapshot() -> GraphSnapshotV1 {
+        let origin = GraphOriginV1 {
+            owner: "postgres_store".into(),
+            artifact_key: "topic|site|topic".into(),
+            revision: "1".into(),
+            content_hash: "a".repeat(64),
+        };
+        let nodes = vec![GraphNodeV1 {
+            id: GraphNodeIdV1 {
+                kind: GraphNodeKindV1::Knowledge,
+                key: "claim".into(),
+                revision: "1".into(),
+            },
+            origin: origin.clone(),
+        }];
+        let content_hash = GraphSnapshotV1::body_hash(&nodes, &[]).unwrap();
+        GraphSnapshotV1 {
+            projection: GraphRevisionV1 {
+                scope: SiteGraphScopeV1 {
+                    tenant_id: "tenant".into(),
+                    site_key: "site".into(),
+                },
+                corpus: GraphCorpusV1::TopicKnowledgeHistory {
+                    topic_key: "topic".into(),
+                },
+                revision: "1".into(),
+                source: origin,
+                node_count: 1,
+                edge_count: 0,
+                content_hash,
+            },
+            coverage: GraphCoverageV1::WholeRevision,
+            nodes,
+            edges: Vec::new(),
+            snapshot_hash: String::new(),
+        }
+        .seal("tenant")
+        .unwrap()
+    }
+
+    #[test]
+    fn materialize_preflight_accepts_saved_or_produced_snapshot() {
+        let contract = MaterializeGraphProjection::contract();
+        let snapshot = snapshot();
+        let saved = request(
+            &contract,
+            vec![("input", serde_json::to_vec(&snapshot).unwrap())],
+        );
+        assert!(validate_request(&saved).unwrap().accepted);
+        let produced = request(&contract, Vec::new());
+        assert!(validate_request(&produced).unwrap().accepted);
+    }
+
+    #[test]
+    fn neighborhood_preflight_accepts_saved_or_produced_revision() {
+        let contract = ReadGraphNeighborhood::contract();
+        let snapshot = snapshot();
+        let selection = GraphNeighborhoodSelectionV1 {
+            root: snapshot.nodes[0].id.clone(),
+            direction: GraphDirectionV1::Both,
+            relations: [GraphRelationV1::DependsOn].into(),
+            max_hops: 2,
+            max_nodes: 10,
+            max_edges: 10,
+        };
+        let selection_bytes = serde_json::to_vec(&selection).unwrap();
+        let saved = request(
+            &contract,
+            vec![
+                (
+                    "projection",
+                    serde_json::to_vec(&snapshot.projection).unwrap(),
+                ),
+                ("selection", selection_bytes.clone()),
+            ],
+        );
+        assert!(validate_request(&saved).unwrap().accepted);
+        let produced = request(&contract, vec![("selection", selection_bytes.clone())]);
+        assert!(validate_request(&produced).unwrap().accepted);
+
+        let mut foreign = snapshot.projection;
+        foreign.scope.tenant_id = "foreign".into();
+        let rejected = request(
+            &contract,
+            vec![
+                ("projection", serde_json::to_vec(&foreign).unwrap()),
+                ("selection", selection_bytes),
+            ],
+        );
+        assert_eq!(
+            validate_request(&rejected).unwrap_err(),
+            Failure::InvalidScope
+        );
+    }
+
     #[test]
     fn graph_owner_contracts_pin_exact_shared_ports() {
         for contract in contracts() {
