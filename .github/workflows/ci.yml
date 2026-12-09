@@ -635,6 +635,18 @@ jobs:
           path: automation/reports/rust-ci-artifacts/knowledge_vector/
           if-no-files-found: error
 
+      - name: Pack independent graph owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind graph_owner --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/graph_owner
+
+      - name: Publish independently compiled graph E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-graph-owner-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/graph_owner/
+          if-no-files-found: error
+
       - name: Pack independent Web owner for native E2E
         run: |
           python3 automation/rust_ci_artifacts.py pack --kind web_owner --source-sha "$GITHUB_SHA" \
@@ -2403,6 +2415,15 @@ jobs:
           python3 automation/rust_ci_artifacts.py install \
             --kind knowledge_vector --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/knowledge_vector"
+      - uses: actions/download-artifact@v7
+        with:
+          name: rust-e2e-graph-owner-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/graph_owner
+      - name: Authenticate exact independent graph executable
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind graph_owner --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/graph_owner"
       - uses: actions/download-artifact@v7
         with:
           name: rust-e2e-google-owner-${{ github.sha }}

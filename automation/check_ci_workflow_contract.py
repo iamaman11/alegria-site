@@ -756,7 +756,8 @@ def check() -> None:
         (effect_owner_job, (("dataforseo_effects", "dataforseo-effects"),
                            ("editorial_provider", "editorial-provider"),
                            ("google_owner", "google-owner"),
-                           ("knowledge_vector", "knowledge-vector"), ("web_owner", "web-owner"),
+                           ("knowledge_vector", "knowledge-vector"), ("graph_owner", "graph-owner"),
+                           ("web_owner", "web-owner"),
                            ("acquisition_source_issuer", "acquisition-source-issuer"),
                            ("one_step_request_issuer", "one-step-request-issuer"))),
     ):
@@ -883,6 +884,9 @@ def check() -> None:
     assert pg_runner.count('name: rust-e2e-knowledge-vector-${{ github.sha }}') == 1
     assert pg_runner.count('--kind knowledge_vector --source-sha "$GITHUB_SHA"') == 1
     assert '--kind knowledge_vector --source-sha "$GITHUB_SHA"' in effect_owner_job
+    assert pg_runner.count('name: rust-e2e-graph-owner-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind graph_owner --source-sha "$GITHUB_SHA"') == 1
+    assert '--kind graph_owner --source-sha "$GITHUB_SHA"' in effect_owner_job
     assert pg_runner.count('name: rust-e2e-web-owner-${{ github.sha }}') == 1
     assert pg_runner.count('--kind web_owner --source-sha "$GITHUB_SHA"') == 1
     assert '--kind web_owner --source-sha "$GITHUB_SHA"' in effect_owner_job

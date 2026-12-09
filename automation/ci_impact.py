@@ -525,6 +525,7 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
     "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
     "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
+    "INTEGRATION_GRAPH_OWNER_BIN": "temporal_graph_owner",
     "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
     # Publishing runs its own task queue and exports its native catalog
     # from the existing worker binary; the scoped runner must stage it too.

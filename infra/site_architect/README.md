@@ -1093,3 +1093,12 @@ explicitly states `link_absence_verified: false`. Editorial approval and
 planning persistence remain with L03, not the graph owner. Install only
 `pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)` for the
 graph principal and `neo4j.graph.links.discover` in the relevant policy.
+
+The graph executable also exposes explicit operator bootstrap
+`--install-schema` using the existing canonical Neo4j constraint installer
+and exact capability check. Normal worker startup still verifies rather
+than creates constraints. The PG/Temporal CI fixture runs the independently
+built and source-authenticated graph binary against disposable Neo4j,
+without linking a graph driver into the PG harness. The fixture exercises
+saved projection/read/impact and a four-operation composition with actual
+History replay. This is CI acceptance, not proof of installed readiness.

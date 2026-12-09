@@ -178,6 +178,31 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     document["entries"].as_array_mut().unwrap()
         .extend(vector_document["entries"].as_array().unwrap().iter().cloned());
 
+    use projection_contracts::graph::{
+        MaterializeGraphProjection,ReadGraphNeighborhood,AnalyzeGraphImpact,
+        AnalyzeGraphPageRank,AnalyzeGraphCommunities,AnalyzeGraphSimilarity,DiscoverGraphLinkCandidates,
+    };
+    let graph_bin=PathBuf::from(env::var_os("INTEGRATION_GRAPH_OWNER_BIN").unwrap());
+    let graph_export=Command::new(&graph_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(graph_export.status.success(),"native graph catalog export failed");
+    let graph_document:serde_json::Value=serde_json::from_slice(&graph_export.stdout).unwrap();
+    let graph_entries=graph_document["entries"].as_array().unwrap();
+    let graph_contracts=[MaterializeGraphProjection::contract(),ReadGraphNeighborhood::contract(),
+        AnalyzeGraphImpact::contract(),AnalyzeGraphPageRank::contract(),AnalyzeGraphCommunities::contract(),
+        AnalyzeGraphSimilarity::contract(),DiscoverGraphLinkCandidates::contract()];
+    assert_eq!(graph_entries.len(),graph_contracts.len());
+    for contract in graph_contracts {
+        let entry=graph_entries.iter().find(|e|e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        assert_eq!(route.task_queue,"alegria-graph-owner-v1");
+        let schema:operation_protocol::PinnedOwnerOperationSchemaV3=
+            serde_json::from_value(entry["owner_schema"].clone()).unwrap();
+        schema.validate(&contract).unwrap();
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -230,8 +255,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_foreign="plan_schema_foreign";
     let policy_start="plan_policy_start";
     let vector_owner="plan_vector_owner";
+    let graph_owner="plan_graph_owner";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner] {
+        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner,graph_owner] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -657,7 +683,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -4212,6 +4238,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .execute(&pg.pool).await.is_err());
         assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_graph_receipts_v1")
             .fetch_one(&schema_reader_pg).await.is_err());
+        let graph_url=pg.database_url.replacen(
+            "postgres://postgres:postgres_password@",
+            &format!("postgres://{graph_owner}:{password}@"),1);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT EXECUTE ON FUNCTION
+                pipeline.authorize_graph_materialize_v1(uuid,text,bytea,bytea,text),
+                pipeline.authorize_graph_neighborhood_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_impact_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_pagerank_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_communities_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)
+             TO {graph_owner};"
+        ))).execute(&pg.pool).await.unwrap();
+        Box::pin(verify_native_graph_composition(
+            &pg.pool,&policy_start_pg,&client,&temporal,&routes,&graph_bin,&build,
+            &files.catalog,&files.history,&graph_url,&effect_url,tenant,topic.context_key(),
+            &schema_scope,graph_final.as_ref().unwrap(),
+        )).await;
         eprintln!("CI_KNOWLEDGE_GRAPH_RECEIPT=PASS exact_output immutable same_revision no_direct_read");
         eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
         eprintln!("CI_RESEARCH_QUESTIONS=PASS independent_without_candidate duplicate resolve reopen history stale_revision");
@@ -4297,6 +4342,149 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_PRODUCED_SQL_FENCE=PASS fixture_only exact_input edge distinct_login immutable_repeat changed_bytes_denied");
     }
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
+}
+
+// Native mixed-owner test only. The graph executable installs the canonical
+// constraints explicitly and owns all Bolt access; the PG harness does not
+// compile a Neo4j driver or reproduce any schema DDL.
+#[allow(clippy::too_many_arguments)]
+async fn verify_native_graph_composition(
+    pool:&sqlx::PgPool,policy:&sqlx::PgPool,client:&Client,temporal:&TemporalHarness,
+    routes:&operation_protocol::TrustedRouteCatalog,bin:&std::path::Path,build:&str,
+    catalog:&std::path::Path,history_path:&std::path::Path,graph_url:&str,history_url:&str,
+    tenant:&str,context:&str,scope:&truth_domain::knowledge_model::KnowledgeScopeV1,
+    saved:&projection_contracts::graph::GraphSnapshotV1,
+) {
+    use operation_protocol::{
+        compile_unadmitted_inline_recipe,InlinePureRecipe,InlinePureRecipeStep,InlinePureSource,
+        Operation,OperationDagReceiptV1,OperationRef,operation_dag_parent_workflow_id_v2,
+        owner_child_workflow_id_v2,OPERATION_DAG_PARENT_QUEUE_V2,OPERATION_DAG_PARENT_TYPE_V2,
+    };
+    use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1};
+    use projection_contracts::graph::*;
+    use std::collections::{BTreeMap,BTreeSet};
+    use temporalio_common::data_converters::{PayloadConverter,RawValue};
+    use testcontainers::{core::{IntoContainerPort,WaitFor},runners::AsyncRunner,GenericImage,ImageExt};
+
+    let container=GenericImage::new("neo4j","2026.10.2")
+        .with_exposed_port(7687.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Started."))
+        .with_env_var("NEO4J_AUTH","neo4j/neo4j_password")
+        .with_env_var("NEO4J_PLUGINS",r#"["apoc","graph-data-science"]"#)
+        .with_env_var("NEO4J_dbms_security_procedures_unrestricted","apoc.*,gds.*")
+        .start().await.unwrap();
+    let uri=format!("127.0.0.1:{}",container.get_host_port_ipv4(7687.tcp()).await.unwrap());
+    let command=||{
+        let mut cmd=Command::new(bin);
+        cmd.env("NEO4J_URI",&uri).env("NEO4J_USER","neo4j").env("NEO4J_PASSWORD","neo4j_password");
+        cmd
+    };
+    let setup=command().arg("--install-schema").output().unwrap();
+    assert!(setup.status.success(),"native graph schema installation failed: {}",String::from_utf8_lossy(&setup.stderr));
+    assert!(String::from_utf8_lossy(&setup.stdout).contains("GRAPH_SCHEMA_INSTALL=PASS"));
+    let mut worker=ChildGuard {child:command()
+        .env("GRAPH_OWNER_DATABASE_URL",graph_url)
+        .env("GRAPH_HISTORY_DATABASE_URL",history_url)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",catalog)
+        .env("WORKER_BUILD_ID",build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()};
+    let literal=|payload:Vec<u8>| InlinePureSource::Literal {payload};
+    let produced=|step:&str| InlinePureSource::Produced {step:step.into(),port:"output".into()};
+    let step=|id:&str,operation:OperationRef,inputs:BTreeMap<operation_protocol::PortId,InlinePureSource>|
+        InlinePureRecipeStep {id:id.into(),operation,inputs,after:BTreeSet::new()};
+    let changed=saved.nodes.iter().find(|n|n.id.kind==GraphNodeKindV1::SourceRevision).unwrap().id.clone();
+    let selection=GraphImpactSelectionV1 {changed,max_hops:16,max_nodes:100,max_edges:100};
+    let neighborhood=selection.neighborhood();
+    let independent_projection=InlinePureRecipe {steps:vec![
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(saved).unwrap()))])),
+    ]};
+    let independent_read=InlinePureRecipe {steps:vec![
+        step("read",ReadGraphNeighborhood::contract().reference,BTreeMap::from([
+            ("projection".into(),literal(serde_json::to_vec(&saved.projection).unwrap())),
+            ("selection".into(),literal(serde_json::to_vec(&neighborhood).unwrap())),
+        ])),
+    ]};
+    let expected_snapshot=select_neighborhood(saved,&GraphNeighborhoodQueryV1 {
+        projection:saved.projection.clone(),selection:neighborhood.clone(),
+    },tenant).unwrap();
+    let expected=GraphRevisionImpactResultV1::from_snapshot(expected_snapshot.clone(),selection.clone(),tenant).unwrap();
+    assert!(!expected.analysis.confirmed_in_snapshot.is_empty());
+    let independent_impact=InlinePureRecipe {steps:vec![
+        step("impact",AnalyzeGraphImpact::contract().reference,BTreeMap::from([
+            ("snapshot".into(),literal(serde_json::to_vec(&expected_snapshot).unwrap())),
+            ("selection".into(),literal(serde_json::to_vec(&selection).unwrap())),
+        ])),
+    ]};
+    let composed=InlinePureRecipe {steps:vec![
+        step("source",PrepareKnowledgeGraph::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(&PrepareKnowledgeGraphV1 {scope:scope.clone()}).unwrap()))])),
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),produced("source"))])),
+        step("read",ReadGraphNeighborhood::contract().reference,BTreeMap::from([
+            ("projection".into(),produced("project")),
+            ("selection".into(),literal(serde_json::to_vec(&neighborhood).unwrap())),
+        ])),
+        step("impact",AnalyzeGraphImpact::contract().reference,BTreeMap::from([
+            ("snapshot".into(),produced("read")),
+            ("selection".into(),literal(serde_json::to_vec(&selection).unwrap())),
+        ])),
+    ]};
+    for (name,recipe) in [("saved_projection",independent_projection),("saved_read",independent_read),
+        ("saved_impact",independent_impact),("composed",composed)] {
+        let run_id=Uuid::new_v4();
+        let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
+        let start=serde_json::to_vec(&run).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(context).bind("ci-native-principal").bind(&start)
+            .fetch_one(policy).await.unwrap());
+        let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+        let receipt:OperationDagReceiptV1=timeout(Duration::from_secs(120),
+            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap()
+            .to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order.len(),recipe.steps.len());
+        assert_eq!(receipt.owner_results.len(),recipe.steps.len());
+        let attestations:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
+            .bind(run_id).fetch_one(pool).await.unwrap();
+        assert_eq!(attestations,if name=="composed" {3} else {0});
+        if name=="saved_projection" || name=="composed" {
+            let actual:GraphRevisionV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
+            assert_eq!(actual,saved.projection);
+        }
+        if name=="saved_read" || name=="composed" {
+            let actual:GraphSnapshotV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
+            assert_eq!(actual,expected_snapshot);
+        }
+        if name=="saved_impact" || name=="composed" {
+            let actual:GraphRevisionImpactResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:impact:output".into()].payload).unwrap();
+            assert_eq!(actual,expected);
+        }
+        if name=="composed" {
+            for instance in ["project","read","impact"] {
+                let owner=&receipt.owner_results[&instance.into()];
+                let id=owner_child_workflow_id_v2(&owner.dispatch_execution_key);
+                let child=client.get_workflow_handle::<UntypedWorkflow>(id);
+                let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                assert_eq!(scheduled_temporal_activities(&history),
+                    vec!["execute_graph_owner_v1".to_string()]);
+                fs::write(history_path,history).unwrap();
+                let replay=Command::new(bin).arg("--replay-history").arg(history_path).output().unwrap();
+                assert!(replay.status.success(),"graph replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+                assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
+            }
+        }
+        assert!(worker.child.try_wait().unwrap().is_none());
+        eprintln!("CI_NATIVE_GRAPH_OWNER=PASS case={name} exact_history typed_receipt no_direct_data_transfer");
+    }
 }
 
 // DBA-only fixture verifies relational storage, not native schema Start.

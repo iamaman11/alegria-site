@@ -2367,6 +2367,7 @@ dependencies = [
  "operation_protocol",
  "planning_contracts",
  "postgres_store",
+ "projection_contracts",
  "serde_json",
  "serial_test",
  "source_html",

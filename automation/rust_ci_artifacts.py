@@ -49,6 +49,7 @@ KINDS = {
     "editorial_provider": ("temporal_editorial_provider",),
     "google_owner": ("gsc_sync",),
     "knowledge_vector": ("temporal_knowledge_vector",),
+    "graph_owner": ("temporal_graph_owner",),
     "web_owner": ("temporal_web_fetch",),
     # Separate physical producer graphs: pure Temporal Child and SQL issuer.
     # Each executable is independently source- and digest-verified.

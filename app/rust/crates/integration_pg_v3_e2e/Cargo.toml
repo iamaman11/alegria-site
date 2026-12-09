@@ -18,6 +18,7 @@ e2e = [
   "dep:operation_protocol",
   "dep:planning_contracts",
   "dep:postgres_store",
+  "dep:projection_contracts",
   "dep:serde_json",
   "dep:serial_test",
   "dep:sqlx",
@@ -42,6 +43,7 @@ google_contracts = { path = "../google_contracts", optional = true }
 operation_protocol = { path = "../operation_protocol", optional = true }
 planning_contracts = { path = "../planning_contracts", optional = true }
 postgres_store = { path = "../postgres_store", optional = true }
+projection_contracts = { path = "../projection_contracts", optional = true }
 serde_json = { workspace = true, optional = true }
 serial_test = { version = "3.2.0", optional = true }
 sqlx = { workspace = true, optional = true }

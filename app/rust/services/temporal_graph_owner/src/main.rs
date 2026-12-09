@@ -827,6 +827,18 @@ async fn main() -> Result<()> {
             println!("{}", catalog_document(&std::env::var("WORKER_BUILD_ID")?)?);
             return Ok(());
         }
+        if argument == "--install-schema" {
+            ensure!(args.next().is_none(), "unexpected schema installation argument");
+            let graph = Graph::new(
+                &std::env::var("NEO4J_URI")?,
+                &std::env::var("NEO4J_USER")?,
+                &std::env::var("NEO4J_PASSWORD")?,
+            )?;
+            graph_neo4j::capability::verify(&graph, true).await?;
+            graph_neo4j::schema::install_projection_schema(&graph).await?;
+            println!("GRAPH_SCHEMA_INSTALL=PASS");
+            return Ok(());
+        }
         ensure!(
             argument == "--replay-history",
             "unknown graph owner command"
