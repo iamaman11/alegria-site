@@ -59,8 +59,8 @@ fn encode_verified_media(
     inspection: &media_asset_store::MediaInspectionV1,
 ) -> Result<PreparedMaterializedMedia, media_asset_store::PublishingFailureV1> {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use media_asset_store::{MediaFormatV1, MediaInspectionLevelV1};
     use media_asset_store::PublishingFailureV1 as Failure;
+    use media_asset_store::{MediaFormatV1, MediaInspectionLevelV1};
     use voyage_api::multimodal::MAX_IMAGE_PIXELS;
 
     let mime = match inspection.format {
@@ -244,18 +244,18 @@ pub async fn execute_admitted_multimodal(
             && tariff.maximum_cost()? == reservation,
         "multimodal prepared identity or reservation differs"
     );
-    let voyage = voyage_api::single_request::SingleRequestVoyage::new(
-        api_key,
-        &tariff.model,
-        "rerank-3",
-    )?;
+    let voyage =
+        voyage_api::single_request::SingleRequestVoyage::new(api_key, &tariff.model, "rerank-3")?;
     let parts = prepared.parts();
     let inputs: Vec<_> = parts
         .iter()
         .map(|content| MultimodalInput { content })
         .collect();
-    let response = voyage.embed_multimodal(&inputs, prepared.input_type()).await?;
-    let (usage, cost) = tariff.confirm_request_usage(request, tenant, response.usage, reservation)?;
+    let response = voyage
+        .embed_multimodal(&inputs, prepared.input_type())
+        .await?;
+    let (usage, cost) =
+        tariff.confirm_request_usage(request, tenant, response.usage, reservation)?;
     Ok((response.vectors, usage, cost))
 }
 

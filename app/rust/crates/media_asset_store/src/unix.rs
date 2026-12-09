@@ -5,11 +5,11 @@ use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use operation_protocol::owner_content_hash;
 use crate::{
     MediaContentV1, MediaDimensionsV1, MediaFormatV1, MediaInspectionLevelV1, MediaInspectionV1,
     MediaManifestV1, MediaSourceV1, PublishingFailureV1 as Failure,
 };
+use operation_protocol::owner_content_hash;
 
 fn storage_error(_: io::Error) -> Failure {
     Failure::StorageUnavailable

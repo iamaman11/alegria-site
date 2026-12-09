@@ -155,7 +155,9 @@ impl VectorActivities {
             }
             "uncertain" => return Err(unknown()),
             "transport_unavailable" => {
-                return Err(terminal("knowledge.multimodal.compute.transport_unavailable"));
+                return Err(terminal(
+                    "knowledge.multimodal.compute.transport_unavailable",
+                ));
             }
             "started" | "confirmed" | "reused" => (),
             _ => return Err(unknown()),
@@ -189,9 +191,9 @@ impl VectorActivities {
                 .await
                 .map_err(|_| terminal("knowledge.multimodal.compute.media_read_failed"))?
                 .map_err(|_| terminal("knowledge.multimodal.compute.media_preparation_denied"))?;
-                check_storage(&qdrant)
-                    .await
-                    .map_err(|_| terminal("knowledge.multimodal.compute.storage_profile_invalid"))?;
+                check_storage(&qdrant).await.map_err(|_| {
+                    terminal("knowledge.multimodal.compute.storage_profile_invalid")
+                })?;
                 prepare_storage(&qdrant)
                     .await
                     .map_err(|_| terminal("knowledge.multimodal.compute.storage_unavailable"))?;
@@ -237,7 +239,14 @@ impl VectorActivities {
                 tx.commit().await.map_err(read_error)?;
                 (reference, Some(usage), cost)
             }
-            ("confirmed" | "reused", None, Some(manifest), Some(hash), Some(tokens), Some(cost)) => {
+            (
+                "confirmed" | "reused",
+                None,
+                Some(manifest),
+                Some(hash),
+                Some(tokens),
+                Some(cost),
+            ) => {
                 let reference = manifest.0;
                 let tokens = u64::try_from(tokens).map_err(|_| unknown())?;
                 let cost = u64::try_from(cost).map_err(|_| unknown())?;
@@ -261,7 +270,9 @@ impl VectorActivities {
                 // reuse row, and never require media or provider credentials.
                 read_result(&qdrant, &request, &reference, tenant)
                     .await
-                    .map_err(|_| terminal("knowledge.multimodal.compute.stored_result_unavailable"))?;
+                    .map_err(|_| {
+                        terminal("knowledge.multimodal.compute.stored_result_unavailable")
+                    })?;
                 tx.commit().await.map_err(read_error)?;
                 let usage = reused_from.is_none().then_some(reference.usage);
                 (reference, usage, cost)
