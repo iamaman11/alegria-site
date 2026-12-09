@@ -164,6 +164,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
 
+    let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
+    let vector_export=Command::new(&vector_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(vector_export.status.success(),"native vector catalog export");
+    let vector_document:serde_json::Value=serde_json::from_slice(&vector_export.stdout).unwrap();
+    document["entries"].as_array_mut().unwrap()
+        .extend(vector_document["entries"].as_array().unwrap().iter().cloned());
+
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -555,7 +563,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
              pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
-         GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean),
+         GRANT EXECUTE ON FUNCTION
+             pipeline.begin_knowledge_vector_v1(uuid,text,text,text,bytea,bytea,text,text),
+             pipeline.confirm_knowledge_vector_v1(uuid,uuid,text,bytea,bigint[],bigint[],bigint),
+             pipeline.read_knowledge_vector_admission_v1(uuid,text,bytea,bytea),
+             pipeline.read_knowledge_vector_receipt_v1(uuid,text,text,text),
+             pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean),
              pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint),
              pipeline.begin_knowledge_multimodal_v1(uuid,text,text,text,text,bytea,bytea,bytea,jsonb,boolean),
              pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint),
@@ -1133,11 +1146,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             EmbeddedItemV1,EmbeddingSetV1,EmbeddingReferenceV1,ReadEmbeddingResult,
         };
         use operation_protocol::compile_unadmitted_inline_step_v1;
-        let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
-        let exported=Command::new(vector_bin).arg("--export-trusted-catalog-v3")
-            .env("WORKER_BUILD_ID",&build).output().unwrap();
-        assert!(exported.status.success());
-        let exported:serde_json::Value=serde_json::from_slice(&exported.stdout).unwrap();
+        let exported=&vector_document;
         let contract=ComputeEmbeddings::contract();
         let entry=exported["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -1748,11 +1757,193 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert!(search(serde_json::to_vec(&document_manifest).unwrap(),policy_bytes.clone())
             .fetch_all(&vector_owner_pg).await.is_err());
         let found=search(query_bytes,policy_bytes).fetch_all(&vector_owner_pg).await.unwrap();
-        assert_eq!(found,vec![document_manifest]);
+        assert_eq!(found,vec![document_manifest.clone()]);
         let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(paid,0);
         eprintln!("CI_MULTIMODAL_READ_SEARCH_SQL=PASS exact_receipt exact_query_policy confirmed_document_corpus no_paid_dispatch");
+
+        // Independent native Starts: same installed parent and real worker,
+        // real Qdrant gRPC read/search. Seed only deterministic vectors using
+        // the server REST API as an independent test fixture, never a fake
+        // provider response or a Voyage credential. No adapter dependency
+        // is added to the isolated PG/Temporal test compiler.
+        use testcontainers::{core::{IntoContainerPort,WaitFor},runners::AsyncRunner,GenericImage};
+        use operation_protocol::{
+            compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
+        };
+        use truth_domain::vector_multimodal::{
+            MultimodalSetV1,MultimodalMatchesV1,MultimodalSearchInputV1,
+        };
+        let qdrant=GenericImage::new("qdrant/qdrant","v1.20.3")
+            .with_exposed_port(6334.tcp()).with_exposed_port(6333.tcp())
+            .with_wait_for(WaitFor::message_on_stdout("Qdrant HTTP listening on 6333"))
+            .start().await.unwrap();
+        let grpc=qdrant.get_host_port_ipv4(6334.tcp()).await.unwrap();
+        let http=qdrant.get_host_port_ipv4(6333.tcp()).await.unwrap();
+        let collection="knowledge_multimodal_v1_voyage-multimodal-3.5_1024";
+        let put=|suffix:&str,body:serde_json::Value| {
+            let url=format!("http://127.0.0.1:{http}/collections/{collection}{suffix}");
+            let response=Command::new("curl")
+                .args(["--fail-with-body","--silent","--show-error","--max-time","15","-X","PUT",
+                    "-H","Content-Type: application/json","--data-binary"])
+                .arg(serde_json::to_string(&body).unwrap()).arg(url).output().unwrap();
+            assert!(response.status.success(),"Qdrant fixture: {}",String::from_utf8_lossy(&response.stderr));
+            let result:serde_json::Value=serde_json::from_slice(&response.stdout).unwrap();
+            assert_eq!(result["status"],"ok");
+        };
+        put("",serde_json::json!({"vectors":{"size":1024,"distance":"Dot"}}));
+        let doc_ref:MultimodalReferenceV1=serde_json::from_value(document_manifest.clone()).unwrap();
+        let query_ref:MultimodalReferenceV1=serde_json::from_value(query_manifest.clone()).unwrap();
+        let mut unit=vec![0.0_f32;1024];unit[0]=1.0;
+        let points:Vec<_>=[(&doc_ref,"document"),(&query_ref,"query")].into_iter().map(|(reference,mode)| {
+            reference.verify_vectors(&[unit.clone()],tenant).unwrap();
+            serde_json::json!({
+                "id":reference.point_id(0).unwrap(),"vector":unit,
+                "payload":{
+                    "kind":"knowledge.multimodal_embedding.v1",
+                    "tenant_id":reference.scope.tenant_id,"site_key":reference.scope.site_key,
+                    "topic_key":reference.scope.topic_key,"model":"voyage-multimodal-3.5",
+                    "dimension":"1024","mode":mode,"origin":reference.origin,
+                    "ordinal":"0","request_sha256":reference.request_sha256,
+                    "result_sha256":reference.result_sha256,"item_key":reference.items[0].key
+                }
+            })
+        }).collect();
+        put("/points?wait=true",serde_json::json!({"points":points}));
+        let vector_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
+            &format!("postgres://{vector_owner}:{password}@"),1);
+        let mut mm_worker=ChildGuard {child:Command::new(&vector_bin)
+            .env("ALEGRIA_ENABLE_KNOWLEDGE_VECTOR_OWNER_V1","true")
+            .env("KNOWLEDGE_VECTOR_DATABASE_URL",&vector_dsn)
+            .env("KNOWLEDGE_VECTOR_QDRANT_URL",format!("http://127.0.0.1:{grpc}"))
+            .env("KNOWLEDGE_VECTOR_COLLECTION",collection)
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_MODEL","voyage-4")
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_TOKEN_LIMIT","100")
+            .env("KNOWLEDGE_VECTOR_EMBEDDING_RATE","1000000")
+            .env("KNOWLEDGE_VECTOR_RERANK_MODEL","rerank-3")
+            .env("KNOWLEDGE_VECTOR_RERANK_TOKEN_LIMIT","100")
+            .env("KNOWLEDGE_VECTOR_RERANK_RATE","1000000")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+            .env("WORKER_BUILD_ID",&build)
+            .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+            .env_remove("DATABASE_URL").env_remove("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL")
+            .env_remove("KNOWLEDGE_VECTOR_VOYAGE_API_KEY").env_remove("SEO_STATIC_RELEASE_ROOT")
+            .spawn().unwrap()};
+        let mut fresh=mm_query.clone();
+        fresh.items[0].content[0]=MultimodalContentV1::Text {text:"new unpaid query".into()};
+        let literal=|value:Vec<u8>| InlinePureSource::Literal {payload:value};
+        let single=|value:Vec<u8>| BTreeMap::from([("input".into(),literal(value))]);
+        let search_inputs=|reference:&MultimodalReferenceV1| BTreeMap::from([
+            ("query".into(),literal(serde_json::to_vec(reference).unwrap())),
+            ("policy".into(),literal(serde_json::to_vec(&policy).unwrap())),
+        ]);
+        let mut forged_query=query_ref.clone();
+        forged_query.result_sha256="e".repeat(64);
+        for (case,contract,inputs,diagnostic) in [
+            ("compute_reuse",&mm_contract,single(serde_json::to_vec(&mm_request).unwrap()),None),
+            ("compute_missing_key",&mm_contract,single(serde_json::to_vec(&fresh).unwrap()),
+                Some("knowledge.multimodal.compute.transport_unavailable")),
+            ("read",&mm_read,single(serde_json::to_vec(&doc_ref).unwrap()),None),
+            ("read_forged",&mm_read,single(serde_json::to_vec(&forged).unwrap()),
+                Some("knowledge.multimodal.read_receipt_denied")),
+            ("search",&mm_search,search_inputs(&query_ref),None),
+            ("search_forged",&mm_search,search_inputs(&forged_query),
+                Some("knowledge.multimodal.search_receipt_denied")),
+        ] {
+            let run_id=Uuid::new_v4();
+            let recipe=InlinePureRecipe {steps:vec![InlinePureRecipeStep {
+                id:"one".into(),operation:contract.reference.clone(),inputs,after:BTreeSet::new(),
+            }]};
+            let (run,_)=compile_unadmitted_inline_recipe(&vector_routes,tenant,&run_id.to_string(),&recipe).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.expect("native multimodal completion timeout");
+            assert!(mm_worker.child.try_wait().unwrap().is_none(),"multimodal worker exited");
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let parent_bytes=events.iter().find_map(|e|match &e.attributes {
+                Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(&a.input.as_ref().unwrap().payloads[0].data),
+                _=>None,
+            }).unwrap();
+            assert_eq!(parent_bytes,&start);
+            let children=events.iter().filter_map(|e|match &e.attributes {
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),2,"multimodal {case}");
+            let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+            let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+            let execution=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+            assert_eq!(scheduled_temporal_activities(&execution),vec!["search_knowledge_vector_owner_v1".to_string()]);
+            if let Some(expected)=diagnostic {
+                assert!(completed.is_err(),"multimodal {case} unexpectedly succeeded");
+                assert!(std::str::from_utf8(&execution).unwrap().contains(expected),"missing {expected}");
+            } else {
+                let receipt:OperationDagReceiptV1=completed.expect("native multimodal result").to_value(&PayloadConverter::serde_json());
+                gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+                let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
+                assert_eq!(output.schema,contract.outputs[&"output".into()]);
+                match case {
+                    "compute_reuse"=>{
+                        let actual:MultimodalReferenceV1=serde_json::from_slice(&output.payload).unwrap();
+                        assert_eq!(actual,doc_ref);
+                        let billing:serde_json::Value=serde_json::from_slice(
+                            &receipt.owner_results[&"one".into()].receipt_bytes).unwrap();
+                        assert_eq!(billing["calculated_cost_usd_micros"],0);
+                        assert_eq!(billing["reserved_cost_usd_micros"],0);
+                        assert!(billing["new_usage"].is_null());
+                        assert_eq!(billing["reused_from_dispatch_key"],doc_ref.origin);
+                    }
+                    "read"=>{
+                        let actual:MultimodalSetV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate(tenant).unwrap();
+                        assert_eq!(actual.reference,doc_ref);
+                        assert_eq!(actual.vectors,vec![unit.clone()]);
+                    }
+                    "search"=>{
+                        let actual:MultimodalMatchesV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate_for(&MultimodalSearchInputV1 {
+                            query:query_ref.clone(),policy:policy.clone(),
+                        },tenant).unwrap();
+                        assert_eq!((actual.checked_documents,actual.checked_items,actual.matching_items),(1,1,1));
+                        assert_eq!(actual.hits.len(),1);
+                        assert_eq!(actual.hits[0].origin,doc_ref.origin);
+                        assert_eq!(actual.hits[0].dot_score,1.0);
+                    }
+                    _=>panic!("unknown success case {case}"),
+                }
+            }
+            for history in [validation,execution] {
+                fs::write(&files.history,history).unwrap();
+                let replay=Command::new(&vector_bin).arg("--replay-history").arg(&files.history)
+                    .env_remove("KNOWLEDGE_VECTOR_DATABASE_URL").env_remove("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL")
+                    .env_remove("KNOWLEDGE_VECTOR_VOYAGE_API_KEY").env_remove("SEO_STATIC_RELEASE_ROOT")
+                    .env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1").output().unwrap();
+                assert!(replay.status.success(),"multimodal {case} replay: {}",String::from_utf8_lossy(&replay.stderr));
+                assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
+            }
+            let ledger:(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(reserved_cost),0)::bigint
+                FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(ledger,(if case=="compute_reuse" {1} else {0},0));
+            gate_a_pg_evidence(&contract.reference,if diagnostic.is_some() {
+                "native_effect_refused_execution_replay"
+            } else {
+                "native_read_scope_and_execution_replay"
+            });
+            eprintln!("CI_MULTIMODAL_NATIVE=PASS case={case} no_paid_send");
+        }
+        drop(mm_worker);
+        drop(qdrant);
+
 
 
 
