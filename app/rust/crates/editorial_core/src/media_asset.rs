@@ -4,8 +4,9 @@ use operation_protocol::{Operation, OperationContract};
 use crate::publishing_contracts::{publishing_contract, PublishingFailureV1 as Failure};
 
 pub use media_asset_contracts::{
-    MediaContentV1, MediaDimensionsV1, MediaFormatV1, MediaInspectRequestV1, MediaInspectionLevelV1,
-    MediaInspectionV1, MediaManifestV1, MediaMaterializeRequestV1, MediaSourceV1,
+    MediaContentV1, MediaDimensionsV1, MediaFormatV1, MediaInspectRequestV1,
+    MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1, MediaMaterializeRequestV1,
+    MediaSourceV1,
 };
 
 pub struct InspectMediaAsset;
