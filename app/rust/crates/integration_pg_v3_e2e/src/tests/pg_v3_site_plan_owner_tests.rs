@@ -566,7 +566,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text),
              pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text),
-             pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+             pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text),
+             pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION
@@ -620,6 +621,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)",false),
     ] {
         for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
             let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
@@ -4153,6 +4155,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT count(*) FROM kb.source_fragment_decision_revisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(fragments,2);
+        let receipts:Vec<(String,Vec<u8>)>=sqlx::query_as(
+            "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1 ORDER BY recorded_at")
+            .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(receipts.len(),4);
+        assert_eq!(receipts[1].0,graph_first.as_ref().unwrap().projection.revision);
+        assert_eq!(receipts[2].0,graph_final.as_ref().unwrap().projection.revision);
+        assert_eq!(receipts[2],receipts[3]);
+        assert!(sqlx::query("UPDATE pipeline.knowledge_graph_receipts_v1 SET revision=revision")
+            .execute(&pg.pool).await.is_err());
+        assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_graph_receipts_v1")
+            .fetch_one(&schema_reader_pg).await.is_err());
+        eprintln!("CI_KNOWLEDGE_GRAPH_RECEIPT=PASS exact_output immutable same_revision no_direct_read");
         eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
         eprintln!("CI_RESEARCH_QUESTIONS=PASS independent_without_candidate duplicate resolve reopen history stale_revision");
         eprintln!("CI_VERIFIED_KNOWLEDGE_SEARCH=PASS typed_subject_predicate scope_cursor historical held excludes_revoked");

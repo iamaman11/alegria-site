@@ -125,3 +125,17 @@ digest addresses this projection. No live Neo4j or direct provider
 interaction occurs in PG. The snapshot is currently bounded by the
 existing transport budget; larger production revision delivery and the
 native Neo4j owner route/freshness proof remain open.
+
+## 9. Exact producer receipts and independent graph admission
+
+The existing PG reader records the bounded canonical snapshot once per
+admitted dispatch, in the same transaction that reads the authoritative
+ledger. An exact retry returns those immutable bytes rather than a newer
+revision. This is execution evidence, not a second knowledge registry.
+The graph owner receives a Boolean admission (no graph body from SQL).
+Independent G02 checks an exact projection against the producer receipt;
+G01 checks exact snapshot bytes, using either an independently admitted
+external input or an existing History-attested produced input from the
+same parent. The two graph authorization functions must be granted only
+to the independent graph owner, not the PG graph producer. No new
+production role or deployment is installed by this migration.

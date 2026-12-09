@@ -1,12 +1,12 @@
 -- Authoritative graph source: read the actual immutable verified-knowledge
 -- ledger and its original basis under the existing topic policy. No new
--- table, arbitrary caller graph, site-wide grant or second source of truth.
+-- arbitrary caller graph, site-wide grant or second source of truth.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
-CREATE FUNCTION pipeline.prepare_knowledge_graph_history_v1(
+CREATE FUNCTION pipeline.admit_knowledge_graph_history_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
-RETURNS SETOF JSONB LANGUAGE plpgsql SECURITY DEFINER
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_req JSONB;v_context TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
@@ -28,6 +28,18 @@ BEGIN
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
         'graph.knowledge_history.prepare','postgres_store',
         'postgres.graph.knowledge_history.prepare','graph.knowledge_history_query');
+    RETURN v_context;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.admit_knowledge_graph_history_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.prepare_knowledge_graph_history_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS SETOF JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_context TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    v_context:=pipeline.admit_knowledge_graph_history_v1(p_run,p_parent_run,p_parent,p_input,p_instance);
     RETURN QUERY
         SELECT pipeline.resolve_verified_knowledge_read_v1(
             v_context,v_tenant,k.claim_key,'exact',k.revision)
@@ -37,4 +49,210 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.prepare_knowledge_graph_history_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
+-- Exact output of an admitted producer. Not a second source of knowledge.
+-- The bytes let a retry reproduce its original result even after more
+-- authoritative knowledge revisions have been appended.
+CREATE TABLE pipeline.knowledge_graph_receipts_v1 (
+    run_id UUID NOT NULL REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
+    instance TEXT NOT NULL CHECK(octet_length(instance) BETWEEN 1 AND 128),
+    tenant_id TEXT NOT NULL,
+    context_key TEXT NOT NULL REFERENCES pipeline.tenant_context_ownership(context_key),
+    parent_run TEXT NOT NULL REFERENCES pipeline.operation_dag_run_governance_v2(parent_workflow_run_id),
+    parent_sha256 TEXT NOT NULL CHECK(parent_sha256 ~ '^[0-9a-f]{64}$'),
+    dispatch_key TEXT NOT NULL UNIQUE CHECK(dispatch_key ~ '^[0-9a-f]{64}$'),
+    input_bytes BYTEA NOT NULL CHECK(octet_length(input_bytes) BETWEEN 1 AND 8192),
+    projection JSONB NOT NULL CHECK(jsonb_typeof(projection)='object'),
+    revision TEXT NOT NULL CHECK(revision ~ '^[0-9a-f]{64}$'),
+    snapshot_bytes BYTEA NOT NULL CHECK(octet_length(snapshot_bytes) BETWEEN 1 AND 458752),
+    snapshot_sha256 TEXT NOT NULL CHECK(snapshot_sha256 ~ '^[0-9a-f]{64}$'),
+    recorded_by NAME NOT NULL DEFAULT session_user,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(run_id,instance)
+);
+ALTER TABLE pipeline.knowledge_graph_receipts_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pipeline.knowledge_graph_receipts_v1 FROM PUBLIC;
+CREATE INDEX knowledge_graph_receipt_revision_v1 ON pipeline.knowledge_graph_receipts_v1
+    (tenant_id,context_key,revision);
+CREATE FUNCTION pipeline.guard_knowledge_graph_receipt_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'Knowledge graph receipt is immutable' USING ERRCODE='AV001';
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_knowledge_graph_receipt_v1() FROM PUBLIC;
+CREATE TRIGGER knowledge_graph_receipt_immutable BEFORE UPDATE OR DELETE
+    ON pipeline.knowledge_graph_receipts_v1 FOR EACH ROW
+    EXECUTE FUNCTION pipeline.guard_knowledge_graph_receipt_v1();
+CREATE TRIGGER knowledge_graph_receipt_no_truncate BEFORE TRUNCATE
+    ON pipeline.knowledge_graph_receipts_v1 FOR EACH STATEMENT
+    EXECUTE FUNCTION pipeline.guard_knowledge_graph_receipt_v1();
+
+-- A private, exact producer receipt call, using the same installed reader.
+-- NULL loads this dispatch only; non-NULL records its canonical result.
+CREATE FUNCTION pipeline.knowledge_graph_receipt_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT,
+    p_dispatch TEXT,p_snapshot BYTEA)
+RETURNS BYTEA LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_context TEXT;v_req JSONB;v_doc JSONB;v_projection JSONB;v_revision TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_old pipeline.knowledge_graph_receipts_v1%ROWTYPE;
+BEGIN
+    v_context:=pipeline.admit_knowledge_graph_history_v1(p_run,p_parent_run,p_parent,p_input,p_instance);
+    IF coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','SELECT')
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','INSERT')
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','UPDATE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','DELETE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','TRUNCATE')
+    THEN RAISE EXCEPTION 'Knowledge graph receipt identity denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_old FROM pipeline.knowledge_graph_receipts_v1 WHERE run_id=p_run AND instance=p_instance;
+    IF FOUND THEN
+        IF v_old.tenant_id IS DISTINCT FROM v_tenant OR v_old.context_key IS DISTINCT FROM v_context
+           OR v_old.parent_run IS DISTINCT FROM p_parent_run
+           OR v_old.parent_sha256 IS DISTINCT FROM encode(public.digest(p_parent,'sha256'),'hex')
+           OR v_old.dispatch_key IS DISTINCT FROM p_dispatch OR v_old.input_bytes IS DISTINCT FROM p_input
+           OR v_old.snapshot_sha256 IS DISTINCT FROM encode(public.digest(v_old.snapshot_bytes,'sha256'),'hex')
+           OR (p_snapshot IS NOT NULL AND p_snapshot IS DISTINCT FROM v_old.snapshot_bytes)
+        THEN RAISE EXCEPTION 'Knowledge graph exact receipt conflict' USING ERRCODE='AV003'; END IF;
+        RETURN v_old.snapshot_bytes;
+    END IF;
+    IF p_snapshot IS NULL THEN RETURN NULL; END IF;
+    IF octet_length(p_snapshot) NOT BETWEEN 1 AND 458752
+    THEN RAISE EXCEPTION 'Knowledge graph receipt size denied' USING ERRCODE='AV004'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_doc:=convert_from(p_snapshot,'UTF8')::jsonb;v_projection:=v_doc->'projection';
+    v_revision:=v_projection->>'revision';
+    IF v_projection->'scope' IS DISTINCT FROM (v_req->'scope'-'topic_key')
+       OR v_projection->'corpus' IS DISTINCT FROM jsonb_build_object(
+           'kind','topic_knowledge_history','topic_key',v_req#>>'{scope,topic_key}')
+       OR v_projection#>>'{source,owner}' IS DISTINCT FROM 'postgres_store'
+       OR v_projection#>>'{source,artifact_key}' IS DISTINCT FROM v_context
+       OR v_projection#>>'{source,revision}' IS DISTINCT FROM v_revision
+       OR coalesce(v_revision,'') !~ '^[0-9a-f]{64}$'
+       OR coalesce(v_projection->>'content_hash','') !~ '^[0-9a-f]{64}$'
+       OR v_projection#>>'{source,content_hash}' IS DISTINCT FROM v_projection->>'content_hash'
+       OR coalesce(v_doc->>'snapshot_hash','') !~ '^[0-9a-f]{64}$'
+       OR v_doc->'coverage' IS DISTINCT FROM '{"kind":"whole_revision"}'::jsonb
+       OR jsonb_typeof(v_doc->'nodes') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(v_doc->'edges') IS DISTINCT FROM 'array'
+    THEN RAISE EXCEPTION 'Knowledge graph receipt manifest denied' USING ERRCODE='AV003'; END IF;
+    IF v_projection->>'node_count' IS DISTINCT FROM jsonb_array_length(v_doc->'nodes')::text
+       OR v_projection->>'edge_count' IS DISTINCT FROM jsonb_array_length(v_doc->'edges')::text
+    THEN RAISE EXCEPTION 'Knowledge graph receipt coverage denied' USING ERRCODE='AV003'; END IF;
+    -- Serialize only identical projection identities, not all topic reads.
+    PERFORM pg_advisory_xact_lock(hashtextextended('knowledge-graph|'||v_tenant||'|'||v_context||'|'||v_revision,0));
+    IF EXISTS(SELECT 1 FROM pipeline.knowledge_graph_receipts_v1 r
+              WHERE r.tenant_id=v_tenant AND r.context_key=v_context AND r.revision=v_revision
+                AND (r.projection IS DISTINCT FROM v_projection OR r.snapshot_bytes IS DISTINCT FROM p_snapshot))
+    THEN RAISE EXCEPTION 'Knowledge graph revision content conflict' USING ERRCODE='AV003'; END IF;
+    INSERT INTO pipeline.knowledge_graph_receipts_v1(
+        run_id,instance,tenant_id,context_key,parent_run,parent_sha256,dispatch_key,input_bytes,
+        projection,revision,snapshot_bytes,snapshot_sha256)
+    VALUES(p_run,p_instance,v_tenant,v_context,p_parent_run,encode(public.digest(p_parent,'sha256'),'hex'),
+        p_dispatch,p_input,v_projection,v_revision,p_snapshot,encode(public.digest(p_snapshot,'sha256'),'hex'));
+    RETURN p_snapshot;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.knowledge_graph_receipt_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BYTEA) FROM PUBLIC;
+
+-- The graph owner gets only an admission decision. No source body or
+-- provider data crosses directly between PostgreSQL and Neo4j.
+CREATE FUNCTION pipeline.require_knowledge_graph_projection_v1(p_projection JSONB,p_snapshot BYTEA)
+RETURNS TEXT LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();v_context TEXT;
+BEGIN
+    v_context:='topic|'||(p_projection#>>'{scope,site_key}')||'|'||(p_projection#>>'{corpus,topic_key}');
+    IF v_tenant IS NULL OR p_projection#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR p_projection#>>'{corpus,kind}' IS DISTINCT FROM 'topic_knowledge_history'
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR has_function_privilege(session_user,'pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)','EXECUTE')
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','SELECT')
+       OR NOT EXISTS(SELECT 1 FROM pipeline.knowledge_graph_receipts_v1 r
+            WHERE r.tenant_id=v_tenant AND r.context_key=v_context
+              AND r.revision=p_projection->>'revision' AND r.projection=p_projection
+              AND r.snapshot_sha256=encode(public.digest(r.snapshot_bytes,'sha256'),'hex')
+              AND (p_snapshot IS NULL OR r.snapshot_bytes=p_snapshot))
+    THEN RAISE EXCEPTION 'Knowledge graph authoritative revision denied' USING ERRCODE='AV001'; END IF;
+    RETURN v_context;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.require_knowledge_graph_projection_v1(JSONB,BYTEA) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.authorize_graph_neighborhood_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;
+BEGIN
+    IF coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 32768
+    THEN RAISE EXCEPTION 'Graph neighborhood input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:=pipeline.require_knowledge_graph_projection_v1(v_req->'projection',NULL);
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
+        'graph.neighborhood.read','graph_neo4j','neo4j.graph.neighborhood.read','graph.neighborhood_query');
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_graph_neighborhood_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.authorize_graph_materialize_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_parent JSONB;v_node JSONB;v_binding JSONB;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 458752
+       OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
+    THEN RAISE EXCEPTION 'Graph materialization input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:=pipeline.require_knowledge_graph_projection_v1(v_req->'projection',p_input);
+    v_parent:=convert_from(p_parent,'UTF8')::jsonb;
+    IF (SELECT count(*) FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+            WHERE n->>'instance'=p_instance)<>1
+    THEN RAISE EXCEPTION 'Graph materialization node denied' USING ERRCODE='AV001'; END IF;
+    SELECT n INTO v_node FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+        WHERE n->>'instance'=p_instance;
+    v_binding:=v_node#>'{inputs,input}';
+    IF v_binding->>'source'='external' THEN
+        PERFORM pipeline.require_site_architect_single_external_v1(
+            p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
+            'graph.projection.materialize','graph_neo4j','neo4j.graph.projection.materialize','graph.snapshot');
+        RETURN;
+    END IF;
+    IF v_parent->>'schema_revision' IS DISTINCT FROM '6'
+       OR v_parent#>>'{plan,scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR v_parent#>>'{plan,scope,run_id}' IS DISTINCT FROM p_run::text
+       OR v_node->'operation' IS DISTINCT FROM '{"id":"graph.projection.materialize","revision":1}'::jsonb
+       OR v_node->'permitted_effects' IS DISTINCT FROM '["neo4j.graph.projection.materialize"]'::jsonb
+       OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('input',v_binding)
+       OR v_binding->>'source' IS DISTINCT FROM 'produced'
+       OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'graph_neo4j'
+       OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
+       OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
+       OR has_function_privilege(session_user,'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)','EXECUTE')
+       OR NOT EXISTS(SELECT 1 FROM pipeline.site_architect_produced_inputs_v1 a
+            JOIN pipeline.knowledge_graph_receipts_v1 r ON r.run_id=a.run_id
+                AND r.instance=a.producer_evidence->>'producer'
+                AND r.dispatch_key=a.producer_evidence->>'dispatch_execution_key'
+                AND r.snapshot_bytes=p_input AND r.tenant_id=v_tenant AND r.context_key=v_context
+            WHERE a.run_id=p_run AND a.instance=p_instance AND a.port='input'
+              AND a.tenant_id=v_tenant AND a.context_key=v_context AND a.parent_run=p_parent_run
+              AND a.parent_sha256=encode(public.digest(p_parent,'sha256'),'hex')
+              AND a.schema_id='graph.snapshot' AND a.schema_revision=1
+              AND a.input_sha256=encode(public.digest(p_input,'sha256'),'hex')
+              AND a.recorded_by<>session_user
+              AND v_binding=jsonb_build_object('source','produced',
+                  'producer',a.producer_evidence->>'producer','port',a.producer_evidence->>'port',
+                  'artifact',a.producer_evidence->>'artifact_id'))
+    THEN RAISE EXCEPTION 'Graph materialization produced input denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_policy_start_v1(
+        p_run,p_parent_run,p_parent,v_context,'neo4j.graph.projection.materialize');
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_graph_materialize_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
 COMMIT;

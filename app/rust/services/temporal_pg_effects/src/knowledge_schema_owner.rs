@@ -170,11 +170,15 @@ fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> 
 }
 
 fn functions(access: Access) -> Vec<&'static str> {
-    REGISTRATIONS
+    let mut functions: Vec<_> = REGISTRATIONS
         .iter()
         .filter(|entry| entry.access == access)
         .map(|entry| entry.sql_function)
-        .collect()
+        .collect();
+    if access == Access::Reader {
+        functions.push("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)");
+    }
+    functions
 }
 
 fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
@@ -459,7 +463,7 @@ impl KnowledgeSchemaOwner {
                 self.result(invocation, &output)
             }
             Request::PrepareKnowledgeGraph(input) => {
-                let output = prepare_knowledge_graph(pool, &input, run)
+                let output = prepare_knowledge_graph(pool, &input, run, &checked.execution_key)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)
@@ -641,8 +645,8 @@ mod tests {
         let writers = functions(Access::Writer);
         let readers = functions(Access::Reader);
         let unique: std::collections::BTreeSet<_> = writers.iter().chain(&readers).collect();
-        assert_eq!(unique.len(), REGISTRATIONS.len());
-        assert_eq!(writers.len() + readers.len(), REGISTRATIONS.len());
+        assert_eq!(unique.len(), REGISTRATIONS.len() + 1);
+        assert_eq!(writers.len() + readers.len(), REGISTRATIONS.len() + 1);
         let refs: std::collections::BTreeSet<_> =
             contracts().map(|contract| contract.reference).collect();
         assert_eq!(refs.len(), REGISTRATIONS.len());

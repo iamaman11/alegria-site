@@ -292,10 +292,31 @@ pub async fn prepare_knowledge_graph(
     pool: &PgPool,
     request: &PrepareKnowledgeGraphV1,
     run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
 ) -> Result<GraphSnapshotV1, Failure> {
     request.validate(run.tenant_id)?;
     let context = TopicContextIdentity::new(&request.scope.site_key, &request.scope.topic_key)
         .map_err(|_| Failure::InvalidInput)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let saved: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,NULL)",
+    )
+    .bind(run.run_id)
+    .bind(run.parent_run)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .bind(run.instance)
+    .bind(dispatch_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if let Some(saved) = saved {
+        let snapshot: GraphSnapshotV1 =
+            serde_json::from_slice(&saved).map_err(|_| Failure::ReceiptInvalid)?;
+        validate_snapshot(&snapshot, request, &saved, run.tenant_id)?;
+        tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+        return Ok(snapshot);
+    }
     let mut builder = HistoryGraph::new(context.context_key().to_string());
     let mut rows = sqlx::query_scalar::<_, Json<VerifiedReadState>>(
         "SELECT * FROM pipeline.prepare_knowledge_graph_history_v1($1,$2,$3,$4,$5)",
@@ -305,10 +326,56 @@ pub async fn prepare_knowledge_graph(
     .bind(run.parent_start)
     .bind(run.input_bytes)
     .bind(run.instance)
-    .fetch(pool);
+    .fetch(&mut *tx);
     while let Some(Json(state)) = rows.try_next().await.map_err(db_error)? {
         let record = verified_graph_record(&request.scope, state, run.tenant_id)?;
         builder.push(record)?;
     }
-    builder.finish(request)
+    drop(rows);
+    let snapshot = builder.finish(request)?;
+    let bytes = serde_json::to_vec(&snapshot).map_err(|_| Failure::WireInvalid)?;
+    validate_snapshot(&snapshot, request, &bytes, run.tenant_id)?;
+    let saved: Vec<u8> = sqlx::query_scalar(
+        "SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(run.run_id)
+    .bind(run.parent_run)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .bind(run.instance)
+    .bind(dispatch_key)
+    .bind(&bytes)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if saved != bytes {
+        return Err(Failure::ReceiptInvalid);
+    }
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(snapshot)
+}
+
+fn validate_snapshot(
+    snapshot: &GraphSnapshotV1,
+    request: &PrepareKnowledgeGraphV1,
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<(), Failure> {
+    snapshot.validate(tenant).map_err(graph_error)?;
+    if bytes.len() > GRAPH_ARTIFACT_BYTES {
+        return Err(Failure::ResultTooLarge);
+    }
+    if snapshot.projection.scope.site_key != request.scope.site_key
+        || snapshot.projection.corpus
+            != (GraphCorpusV1::TopicKnowledgeHistory {
+                topic_key: request.scope.topic_key.clone(),
+            })
+        || snapshot.coverage != GraphCoverageV1::WholeRevision
+        || snapshot.projection.revision
+            != digest(&(&request.scope, &snapshot.projection.content_hash))?
+        || serde_json::to_vec(snapshot).map_err(|_| Failure::WireInvalid)? != bytes
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(())
 }

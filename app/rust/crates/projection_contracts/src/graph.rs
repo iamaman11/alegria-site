@@ -27,6 +27,12 @@ pub enum GraphFailureV1 {
     ProjectionStale,
     #[error("graph.projection_incomplete")]
     ProjectionIncomplete,
+    #[error("graph.admission_denied")]
+    AdmissionDenied,
+    #[error("graph.history_unverified")]
+    HistoryUnverified,
+    #[error("graph.wire_invalid")]
+    WireInvalid,
 }
 
 fn valid_key(value: &str, max: usize) -> bool {
@@ -1008,4 +1014,67 @@ mod tests {
             select_neighborhood(&snapshot, &request, "tenant").unwrap()
         );
     }
+}
+
+/// Native graph operations, with provider-independent, exact typed ports.
+/// These declarations are not yet installed owner routes.
+pub struct MaterializeGraphProjection;
+
+impl operation_protocol::Operation for MaterializeGraphProjection {
+    type Input = GraphSnapshotV1;
+    type Output = GraphRevisionV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> operation_protocol::OperationContract {
+        graph_effect_contract(
+            "graph.projection.materialize",
+            "graph.snapshot",
+            "graph.revision",
+            "neo4j.graph.projection.materialize",
+        )
+    }
+}
+
+pub struct ReadGraphNeighborhood;
+
+impl operation_protocol::Operation for ReadGraphNeighborhood {
+    type Input = GraphNeighborhoodQueryV1;
+    type Output = GraphSnapshotV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> operation_protocol::OperationContract {
+        graph_effect_contract(
+            "graph.neighborhood.read",
+            "graph.neighborhood_query",
+            "graph.snapshot",
+            "neo4j.graph.neighborhood.read",
+        )
+    }
+}
+
+fn graph_effect_contract(
+    id: &str,
+    input: &str,
+    output: &str,
+    effect: &str,
+) -> operation_protocol::OperationContract {
+    use operation_protocol::{ArtifactSchema, IdempotencyPolicy, OperationContract, OperationRef};
+    let mut contract = OperationContract::pure_single_port(
+        OperationRef {
+            id: id.into(),
+            revision: 1,
+        },
+        "graph_neo4j".into(),
+        ArtifactSchema {
+            id: input.into(),
+            revision: 1,
+        },
+        ArtifactSchema {
+            id: output.into(),
+            revision: 1,
+        },
+    );
+    contract.idempotency = IdempotencyPolicy::Idempotent;
+    contract.effects.insert(effect.into());
+    contract
 }
