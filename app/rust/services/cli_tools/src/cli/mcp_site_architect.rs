@@ -244,12 +244,14 @@ enum McpDemandPageOutput {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpDemandReadInput {
+    #[schemars(schema_with = "mcp_canonical_uuid_schema")]
     canonical_run_id: uuid::Uuid,
     demand_page: seo_application::site_architect::DemandPageRequestV1,
     prepare_peer: Option<seo_application::site_architect::DemandPeerTargetV1>,
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct McpPreparedDemandPage {
     verified_page: seo_application::site_architect::DemandRunPageV1,
     preparation: seo_application::site_architect::PreparedDemandPeerBatchV1,
@@ -905,9 +907,7 @@ fn mcp_demand_read_result(
 fn mcp_site_architect_read_demand(args: Value) -> (Value, bool) {
     use seo_application::site_architect::DemandRunPageRequestV1;
 
-    if serde_json::to_vec(&args).map_or(true, |bytes| {
-        bytes.len() > SITE_ARCHITECT_MCP_OPERATOR_REQUEST_MAX_BYTES
-    }) {
+    if mcp_site_architect_authoring_envelope_too_large(&args) {
         return (mcp_bad_arguments("bounded Demand run locator required"), true);
     }
     let input: McpDemandReadInput = match serde_json::from_value(args.clone()) {
@@ -931,6 +931,9 @@ fn mcp_site_architect_read_demand(args: Value) -> (Value, bool) {
     if !request.valid()
         || args.get("canonical_run_id").and_then(Value::as_str)
             != Some(request.canonical_run_id.to_string().as_str())
+        || serde_json::to_vec(&request).map_or(true, |bytes| {
+            bytes.len() > SITE_ARCHITECT_MCP_OPERATOR_REQUEST_MAX_BYTES
+        })
     {
         return (mcp_bad_arguments("canonical run UUID and page limit 1–250 required"), true);
     }
@@ -945,13 +948,19 @@ fn mcp_site_architect_read_demand(args: Value) -> (Value, bool) {
                     &page, &request, target,
                 ) {
                     Ok(preparation) => {
-                        return (
-                            json!(McpPreparedDemandPage {
-                                verified_page: page,
-                                preparation,
-                            }),
-                            false,
-                        );
+                        let prepared = McpPreparedDemandPage {
+                            verified_page: page,
+                            preparation,
+                        };
+                        if serde_json::to_vec(&prepared).map_or(true, |bytes| {
+                            bytes.len() > SITE_ARCHITECT_MCP_OPERATOR_REPLY_MAX_BYTES as usize
+                        }) {
+                            return (
+                                mcp_bad_arguments("prepared page exceeds reply limit; reduce page size"),
+                                true,
+                            );
+                        }
+                        return (json!(prepared), false);
                     }
                     Err(_) => {
                         return (

@@ -211,6 +211,27 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_pages_preserve_exact_row_identity() {
+        let (mut page, mut locator, target) = fixture();
+        let all = prepare_demand_peer_batch(&page, &locator, &target).unwrap();
+        locator.demand_page.offset = 1;
+        locator.demand_page.limit = 1;
+        let DemandResultPageV1::Ideas { page: rows, .. } = &mut page.page else {
+            panic!("expected ideas");
+        };
+        rows.offset = 1;
+        rows.rows.remove(0);
+        let last = prepare_demand_peer_batch(&page, &locator, &target).unwrap();
+        assert_eq!(last.members, all.members[1..]);
+        let DemandResultPageV1::Ideas { page: rows, .. } = &mut page.page else {
+            panic!("expected ideas");
+        };
+        rows.rows[0].estimated_monthly_searches = Some(101);
+        let changed = prepare_demand_peer_batch(&page, &locator, &target).unwrap();
+        assert_ne!(last.members[0].item_key, changed.members[0].item_key);
+    }
+
+    #[test]
     fn refuses_wrong_locator_profile_or_batch_size_and_handles_empty_page() {
         let (mut page, mut locator, mut target) = fixture();
         locator.demand_page.limit = 17;
