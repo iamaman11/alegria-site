@@ -305,7 +305,7 @@ pub fn extract_published_release_links(
                     return Err(F::ContentMismatch);
                 }
                 media_files.insert(
-                    path,
+                    path.to_owned(),
                     PublishedMediaFileV1 {
                         relative_path: path.into(),
                         content_hash: media.content_hash.clone(),
