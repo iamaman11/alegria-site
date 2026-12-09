@@ -99,6 +99,27 @@ impl Operation for PreparePageInventory {
     }
 }
 
+/// Complete graph of one authorized topic, from a single durable read.
+pub struct PrepareTopicGraph;
+
+impl Operation for PrepareTopicGraph {
+    type Input = PreparePageInventoryV1;
+    type Output = GraphSnapshotV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = truth_domain::verified_support_contract::contract(
+            "graph.topic.prepare",
+            "postgres_store",
+            &[("input", "graph.topic_query")],
+            ("output", "graph.snapshot"),
+            Some("postgres.graph.topic.prepare"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InventoryRevision {
@@ -504,6 +525,20 @@ fn inventory_snapshot(
     pages: Vec<InventoryPage>,
 ) -> Result<GraphSnapshotV1, Failure> {
     let mut builder = HistoryGraph::new(context);
+    populate_inventory(&mut builder, scope, pages)?;
+    builder.finish(
+        scope,
+        GraphCorpusV1::TopicPageInventory {
+            topic_key: scope.topic_key.clone(),
+        },
+    )
+}
+
+fn populate_inventory(
+    builder: &mut HistoryGraph,
+    scope: &KnowledgeScopeV1,
+    pages: Vec<InventoryPage>,
+) -> Result<GraphNodeIdV1, Failure> {
     let topic_digest = digest(scope)?;
     let topic = builder.add_node(
         GraphNodeKindV1::Topic,
@@ -715,9 +750,40 @@ fn inventory_snapshot(
             )?;
         }
     }
+    Ok(topic)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum TopicGraphRow {
+    Knowledge(Box<VerifiedReadState>),
+    Page(Box<InventoryPage>),
+}
+
+fn finish_topic_graph(
+    mut builder: HistoryGraph,
+    scope: &KnowledgeScopeV1,
+    pages: Vec<InventoryPage>,
+) -> Result<GraphSnapshotV1, Failure> {
+    let topic = populate_inventory(&mut builder, scope, pages)?;
+    let knowledge: Vec<_> = builder
+        .nodes
+        .keys()
+        .filter(|id| {
+            matches!(
+                id.kind,
+                GraphNodeKindV1::Knowledge | GraphNodeKindV1::KnowledgeRevocation
+            )
+        })
+        .cloned()
+        .collect();
+    for id in knowledge {
+        // Topic membership is not proof that a page uses this knowledge.
+        builder.relate(&id, &topic, GraphRelationV1::About)?;
+    }
     builder.finish(
         scope,
-        GraphCorpusV1::TopicPageInventory {
+        GraphCorpusV1::TopicGraph {
             topic_key: scope.topic_key.clone(),
         },
     )
@@ -756,6 +822,25 @@ pub async fn prepare_page_inventory(
         pool,
         &request.scope,
         GraphCorpusV1::TopicPageInventory {
+            topic_key: request.scope.topic_key.clone(),
+        },
+        run,
+        dispatch_key,
+    )
+    .await
+}
+
+pub async fn prepare_topic_graph(
+    pool: &PgPool,
+    request: &PreparePageInventoryV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<GraphSnapshotV1, Failure> {
+    request.validate(run.tenant_id)?;
+    prepare_graph_snapshot(
+        pool,
+        &request.scope,
+        GraphCorpusV1::TopicGraph {
             topic_key: request.scope.topic_key.clone(),
         },
         run,
@@ -836,6 +921,40 @@ async fn prepare_graph_snapshot(
             }
             drop(rows);
             inventory_snapshot(context.context_key().to_string(), scope, pages)?
+        }
+        GraphCorpusV1::TopicGraph { .. } => {
+            let mut builder = HistoryGraph::new(context.context_key().to_string());
+            let mut rows = sqlx::query_scalar::<_, Json<TopicGraphRow>>(
+                "SELECT * FROM pipeline.prepare_topic_graph_v1($1,$2,$3,$4,$5)",
+            )
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch(&mut *tx);
+            let mut pages = Vec::new();
+            let mut bytes = 0_usize;
+            while let Some(Json(row)) = rows.try_next().await.map_err(db_error)? {
+                match row {
+                    TopicGraphRow::Knowledge(state) => {
+                        builder.push(verified_graph_record(scope, *state, run.tenant_id)?)?;
+                    }
+                    TopicGraphRow::Page(page) => {
+                        bytes = bytes.saturating_add(
+                            serde_json::to_vec(&page)
+                                .map_err(|_| Failure::WireInvalid)?
+                                .len(),
+                        );
+                        if bytes > GRAPH_ARTIFACT_BYTES {
+                            return Err(Failure::ResultTooLarge);
+                        }
+                        pages.push(*page);
+                    }
+                }
+            }
+            drop(rows);
+            finish_topic_graph(builder, scope, pages)?
         }
         GraphCorpusV1::SiteRevision => return Err(Failure::InvalidInput),
     };

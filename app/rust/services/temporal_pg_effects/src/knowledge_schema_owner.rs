@@ -11,8 +11,8 @@ use operation_protocol::{
 };
 use postgres_store::{
     knowledge_graph::{
-        prepare_knowledge_graph, prepare_page_inventory, PrepareKnowledgeGraph,
-        PreparePageInventory,
+        prepare_knowledge_graph, prepare_page_inventory, prepare_topic_graph, PrepareKnowledgeGraph,
+        PreparePageInventory, PrepareTopicGraph,
     },
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
@@ -128,6 +128,8 @@ knowledge_operations! {
         "pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)";
     PreparePageInventory: PreparePageInventory, Reader,
         "pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)";
+    PrepareTopicGraph: PrepareTopicGraph, Reader,
+        "pipeline.prepare_topic_graph_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
         "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
     ReadPolicy: ReadSourcePolicy, Reader,
@@ -476,6 +478,12 @@ impl KnowledgeSchemaOwner {
             }
             Request::PreparePageInventory(input) => {
                 let output = prepare_page_inventory(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PrepareTopicGraph(input) => {
+                let output = prepare_topic_graph(pool, &input, run, &checked.execution_key)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

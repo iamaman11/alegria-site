@@ -224,7 +224,9 @@ fn validate_revision(revision: &GraphRevisionV1, tenant: &str) -> Result<(), Fai
     revision.validate(tenant)?;
     if !matches!(
         revision.corpus,
-        GraphCorpusV1::TopicKnowledgeHistory { .. } | GraphCorpusV1::TopicPageInventory { .. }
+        GraphCorpusV1::TopicKnowledgeHistory { .. }
+            | GraphCorpusV1::TopicPageInventory { .. }
+            | GraphCorpusV1::TopicGraph { .. }
     ) {
         return Err(Failure::AdmissionDenied);
     }
@@ -401,6 +403,7 @@ impl GraphActivities {
             let id = match snapshot.projection.corpus {
                 GraphCorpusV1::TopicKnowledgeHistory { .. } => "graph.knowledge_history.prepare",
                 GraphCorpusV1::TopicPageInventory { .. } => "graph.page_inventory.prepare",
+                GraphCorpusV1::TopicGraph { .. } => "graph.topic.prepare",
                 GraphCorpusV1::SiteRevision => return Err(terminal(Failure::AdmissionDenied)),
             };
             OperationRef {

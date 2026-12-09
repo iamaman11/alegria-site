@@ -318,6 +318,7 @@ pub enum GraphCorpusV1 {
     SiteRevision,
     TopicKnowledgeHistory { topic_key: String },
     TopicPageInventory { topic_key: String },
+    TopicGraph { topic_key: String },
 }
 
 impl GraphCorpusV1 {
@@ -328,12 +329,14 @@ impl GraphCorpusV1 {
                 format!("topic_knowledge_history|{topic_key}")
             }
             Self::TopicPageInventory { topic_key } => format!("topic_page_inventory|{topic_key}"),
+            Self::TopicGraph { topic_key } => format!("topic_graph|{topic_key}"),
         }
     }
 
     fn validate(&self) -> Result<(), GraphFailureV1> {
-        if let Self::TopicKnowledgeHistory { topic_key } | Self::TopicPageInventory { topic_key } =
-            self
+        if let Self::TopicKnowledgeHistory { topic_key }
+        | Self::TopicPageInventory { topic_key }
+        | Self::TopicGraph { topic_key } = self
         {
             if !scope_key_valid(topic_key) {
                 return Err(GraphFailureV1::InvalidScope);
@@ -1638,7 +1641,9 @@ impl GraphLinkCandidateQueryV1 {
         self.selection.validate()?;
         if !matches!(
             self.projection.corpus,
-            GraphCorpusV1::SiteRevision | GraphCorpusV1::TopicPageInventory { .. }
+            GraphCorpusV1::SiteRevision
+                | GraphCorpusV1::TopicPageInventory { .. }
+                | GraphCorpusV1::TopicGraph { .. }
         ) {
             return Err(GraphFailureV1::InvalidQuery);
         }
