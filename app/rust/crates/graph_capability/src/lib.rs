@@ -41,23 +41,11 @@ pub async fn ensure_graph_contract_if_required(context_key: &str) -> Result<(), 
             message: format!("neo4j graph contract query failed for `{context_key}`: {err}"),
         })?;
 
-    if graph_gds_required {
-        let gds_queries = [
-            "CALL gds.version() YIELD version RETURN version",
-            "CALL gds.version() YIELD gdsVersion RETURN gdsVersion",
-            "CALL gds.version()",
-        ];
-        let mut gds_error = String::new();
-        for cypher in gds_queries {
-            match graph_neo4j::run_cypher(&graph, cypher).await {
-                Ok(_) => return Ok(()),
-                Err(err) => gds_error = err.to_string(),
-            }
-        }
-        return Err(DomainError::InfraUnavailable {
-            message: format!("neo4j gds capability unavailable for `{context_key}`: {gds_error}"),
-        });
-    }
+    graph_neo4j::capability::verify(&graph, graph_gds_required)
+        .await
+        .map_err(|err| DomainError::InfraUnavailable {
+            message: format!("neo4j installed capability denied for `{context_key}`: {err}"),
+        })?;
 
     Ok(())
 }

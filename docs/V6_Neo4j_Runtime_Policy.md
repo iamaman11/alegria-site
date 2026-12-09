@@ -52,3 +52,22 @@ Neo4j must not:
 - mutate publish authority verdicts on its own.
 
 Truth authority remains in deterministic truth-core steps.
+
+## 5. Stage 4 provider baseline (09.12.2026)
+
+The official release archives and compatibility matrix confirm Neo4j
+Database 2026.10.2 with GDS 2026.10.2 (2026.10 family).
+The adapter reads the actual database version, edition, explicit Cypher 25
+result, GDS function version and required procedure inventory. It refuses
+an unexpected version rather than attempting alternate procedure spellings.
+
+- [Database releases](https://neo4j.com/release-notes/database/)
+- [GDS releases](https://neo4j.com/release-notes/gds/)
+- [Compatibility](https://neo4j.com/docs/graph-data-science/current/installation/supported-neo4j-versions/)
+
+The existing isolated graph CI fixture exercises scoped projection including
+an isolated vertex, acyclic traversal on a cycle, PageRank, weakly connected
+components and node similarity; a foreign scope is excluded. It removes its
+disposable in-memory projection. This is a provider baseline, not a native
+subject operation or live Gate A proof. The public G02–G07 contracts,
+revision-bound projections and Temporal routes follow under #150/#94.
