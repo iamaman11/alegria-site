@@ -108,3 +108,20 @@ The existing complete-revision materializer is still transport-bound;
 the large graph fixture seeds physical rows directly. The authoritative
 PG manifest producer, large revision delivery, freshness/admission and
 independent Temporal route remain open.
+
+## 8. Authoritative knowledge-history graph source
+
+The PG owner prepares a typed graph snapshot directly from immutable
+verified-knowledge revisions and their exact original candidate, decision,
+source-policy and source-section evidence using the existing historical
+reader. No caller-supplied graph and no new authority table. The new
+graph.knowledge_history.prepare operation is independently routed by the
+existing PG knowledge reader, bound to the exact admitted topic. The
+corpus explicitly denotes TopicKnowledgeHistory; a complete revision is
+not the whole site. Confirmation and revocation nodes and history edges
+are distinct. Confirmed edge evidence means the persisted provenance
+relationship, not current factual eligibility. The immutable canonical
+digest addresses this projection. No live Neo4j or direct provider
+interaction occurs in PG. The snapshot is currently bounded by the
+existing transport budget; larger production revision delivery and the
+native Neo4j owner route/freshness proof remain open.

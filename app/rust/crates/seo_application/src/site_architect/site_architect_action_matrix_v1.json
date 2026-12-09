@@ -802,6 +802,13 @@
       "operations": [
         "knowledge.source_vectors.index@1"
       ]
+    },
+    {
+      "id": "KN-GRAPH-01",
+      "decision": "KEEP",
+      "operations": [
+        "graph.knowledge_history.prepare@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -922,7 +929,8 @@
     "evidence.sources.review_search@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.source_vectors.discover@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.source_vectors.analyze@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
-    "knowledge.semantic_analysis.read@1": "app/rust/crates/truth_domain/src/vector_similarity.rs"
+    "knowledge.semantic_analysis.read@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
+    "graph.knowledge_history.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

@@ -7,6 +7,8 @@ edition = "2021"
 anyhow = { workspace = true }
 blake3 = { workspace = true }
 contracts = { path = "../contracts" }
+futures-util = "0.3"
+schemars = { version = "1.2.3" }
 planning_contracts = { path = "../planning_contracts" }
 planning_domain = { path = "../planning_domain" }
 prost = { workspace = true }

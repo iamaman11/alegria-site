@@ -82,6 +82,11 @@ pub enum GraphNodeKindV1 {
     Source,
     SourceRevision,
     Knowledge,
+    SourceFragment,
+    SourcePolicyRevision,
+    KnowledgeRevocation,
+    ExpertDecision,
+    KnowledgeCandidate,
     Query,
     QueryGroup,
     Page,
@@ -109,6 +114,11 @@ impl GraphNodeKindV1 {
             Self::Source => "source",
             Self::SourceRevision => "source_revision",
             Self::Knowledge => "knowledge",
+            Self::SourceFragment => "source_fragment",
+            Self::SourcePolicyRevision => "source_policy_revision",
+            Self::KnowledgeRevocation => "knowledge_revocation",
+            Self::ExpertDecision => "expert_decision",
+            Self::KnowledgeCandidate => "knowledge_candidate",
             Self::Query => "query",
             Self::QueryGroup => "query_group",
             Self::Page => "page",
@@ -127,6 +137,11 @@ impl GraphNodeKindV1 {
             "source" => Ok(Self::Source),
             "source_revision" => Ok(Self::SourceRevision),
             "knowledge" => Ok(Self::Knowledge),
+            "source_fragment" => Ok(Self::SourceFragment),
+            "source_policy_revision" => Ok(Self::SourcePolicyRevision),
+            "knowledge_revocation" => Ok(Self::KnowledgeRevocation),
+            "expert_decision" => Ok(Self::ExpertDecision),
+            "knowledge_candidate" => Ok(Self::KnowledgeCandidate),
             "query" => Ok(Self::Query),
             "query_group" => Ok(Self::QueryGroup),
             "page" => Ok(Self::Page),
@@ -188,6 +203,8 @@ pub enum GraphRelationV1 {
     LinksTo,
     About,
     RelatedTo,
+    Revokes,
+    Supersedes,
 }
 
 impl GraphRelationV1 {
@@ -202,6 +219,8 @@ impl GraphRelationV1 {
             Self::LinksTo => "links_to",
             Self::About => "about",
             Self::RelatedTo => "related_to",
+            Self::Revokes => "revokes",
+            Self::Supersedes => "supersedes",
         }
     }
 
@@ -216,6 +235,8 @@ impl GraphRelationV1 {
             "links_to" => Ok(Self::LinksTo),
             "about" => Ok(Self::About),
             "related_to" => Ok(Self::RelatedTo),
+            "revokes" => Ok(Self::Revokes),
+            "supersedes" => Ok(Self::Supersedes),
             _ => Err(GraphFailureV1::InvalidSnapshot),
         }
     }
@@ -271,12 +292,44 @@ impl GraphEvidenceV1 {
     }
 }
 
+/// A revision can cover a precisely named subset of a site's durable
+/// artifacts. WholeRevision describes this corpus, never implicit site access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphCorpusV1 {
+    SiteRevision,
+    TopicKnowledgeHistory { topic_key: String },
+}
+
+impl GraphCorpusV1 {
+    pub fn physical_key(&self) -> String {
+        match self {
+            Self::SiteRevision => "site_revision".into(),
+            Self::TopicKnowledgeHistory { topic_key } => {
+                format!("topic_knowledge_history|{topic_key}")
+            }
+        }
+    }
+
+    fn validate(&self) -> Result<(), GraphFailureV1> {
+        if let Self::TopicKnowledgeHistory { topic_key } = self {
+            SiteGraphScopeV1 {
+                tenant_id: "scope".into(),
+                site_key: topic_key.clone(),
+            }
+            .validate("scope")?;
+        }
+        Ok(())
+    }
+}
+
 /// Exact projection manifest. Scope totals describe the immutable revision,
 /// not an imposed upper bound on the site or underlying provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphRevisionV1 {
     pub scope: SiteGraphScopeV1,
+    pub corpus: GraphCorpusV1,
     pub revision: String,
     pub source: GraphOriginV1,
     pub node_count: u64,
@@ -289,11 +342,17 @@ impl GraphRevisionV1 {
     /// physical version with the same business revision.
     pub fn physical_key(&self) -> Result<String, GraphFailureV1> {
         self.validate(&self.scope.tenant_id)?;
-        hash(&("site_graph_revision_v1", &self.scope, &self.revision))
+        hash(&(
+            "site_graph_revision_v1",
+            &self.scope,
+            &self.corpus,
+            &self.revision,
+        ))
     }
 
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         self.scope.validate(tenant)?;
+        self.corpus.validate()?;
         if !valid_key(&self.revision, 128)
             || !self.source.valid()
             || !digest_valid(&self.content_hash)
@@ -818,6 +877,7 @@ mod tests {
                     tenant_id: "tenant".into(),
                     site_key: "travel".into(),
                 },
+                corpus: GraphCorpusV1::SiteRevision,
                 revision: "r1".into(),
                 source: nodes[0].origin.clone(),
                 node_count: nodes.len() as u64,

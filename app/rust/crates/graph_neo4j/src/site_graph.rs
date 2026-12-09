@@ -60,7 +60,7 @@ async fn manifest_exists(graph: &Graph, expected: &GraphRevisionV1) -> Result<bo
         .execute(
             query(
                 "MATCH (m:SiteGraphRevision {revision_key:$key}) \
-                 RETURN m.tenant_id AS tenant,m.site_key AS site,m.revision AS revision, \
+                 RETURN m.tenant_id AS tenant,m.site_key AS site,m.revision AS revision,m.corpus AS corpus, \
                  m.content_hash AS hash,m.node_count AS nodes,m.edge_count AS edges, \
                  m.origin_owner AS owner,m.origin_key AS artifact, \
                  m.origin_revision AS origin_revision,m.origin_hash AS origin_hash",
@@ -75,6 +75,7 @@ async fn manifest_exists(graph: &Graph, expected: &GraphRevisionV1) -> Result<bo
         row.get::<String>("tenant")? == expected.scope.tenant_id
             && row.get::<String>("site")? == expected.scope.site_key
             && row.get::<String>("revision")? == expected.revision
+            && row.get::<String>("corpus")? == expected.corpus.physical_key()
             && row.get::<String>("hash")? == expected.content_hash
             && row.get::<i64>("nodes")? == i64::try_from(expected.node_count)?
             && row.get::<i64>("edges")? == i64::try_from(expected.edge_count)?
@@ -123,7 +124,7 @@ pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) ->
     tx.run(
         query(
             "CREATE (:SiteGraphRevision {revision_key:$key,tenant_id:$tenant,site_key:$site, \
-             revision:$revision,content_hash:$hash,node_count:$nodes,edge_count:$edges, \
+             revision:$revision,corpus:$corpus,content_hash:$hash,node_count:$nodes,edge_count:$edges, \
              origin_owner:$owner,origin_key:$artifact,origin_revision:$origin_revision, \
              origin_hash:$origin_hash})",
         )
@@ -131,6 +132,7 @@ pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) ->
         .param("tenant", expected.scope.tenant_id.clone())
         .param("site", expected.scope.site_key.clone())
         .param("revision", expected.revision.clone())
+        .param("corpus", expected.corpus.physical_key())
         .param("hash", expected.content_hash.clone())
         .param("nodes", i64::try_from(expected.node_count)?)
         .param("edges", i64::try_from(expected.edge_count)?)

@@ -191,6 +191,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
                 tenant_id: "tenant".into(),
                 site_key: "travel".into(),
             },
+            corpus: GraphCorpusV1::SiteRevision,
             revision: "r1".into(),
             source: origin,
             node_count: nodes.len() as u64,
@@ -370,6 +371,7 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
             tenant_id: "tenant".into(),
             site_key: "large-catalog".into(),
         },
+        corpus: GraphCorpusV1::SiteRevision,
         revision: "r1".into(),
         source: origin.clone(),
         node_count,
@@ -381,7 +383,7 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         .run(
             graph_neo4j::query(
                 "CREATE (:SiteGraphRevision {revision_key:$key,tenant_id:'tenant', \
-                 site_key:'large-catalog',revision:'r1',content_hash:$hash, \
+                 site_key:'large-catalog',revision:'r1',corpus:'site_revision',content_hash:$hash, \
                  node_count:$count,edge_count:0,origin_owner:$owner,origin_key:$artifact, \
                  origin_revision:$revision,origin_hash:$origin_hash})",
             )
