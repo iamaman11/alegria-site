@@ -1,6 +1,6 @@
 //! Provider-free peer analysis of an explicitly supplied embedding set.
 //! Similarity is advisory evidence, never verified Truth or proof of duplicate content.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{IdempotencyPolicy, Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
@@ -279,6 +279,8 @@ pub struct SourceMatrixReportV1 {
 pub struct SourceMatrixReadV1 {
     pub scope: crate::knowledge_model::KnowledgeScopeV1,
     pub analysis_revision: String,
+    /// Optional exact earlier revision to compare, never a mutable alias.
+    pub previous_revision: Option<String>,
 }
 
 impl SourceMatrixReadV1 {
@@ -290,11 +292,16 @@ impl SourceMatrixReadV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if self.analysis_revision.len() != 64
-            || !self
-                .analysis_revision
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        let valid = |revision: &str| {
+            revision.len() == 64
+                && revision
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !valid(&self.analysis_revision)
+            || self.previous_revision.as_ref().is_some_and(|previous| {
+                !valid(previous) || previous == &self.analysis_revision
+            })
         {
             return Err(Failure::InvalidInput);
         }
@@ -311,6 +318,183 @@ pub enum SourceMatrixReadResultV1 {
         computation_run_id: uuid::Uuid,
         dispatch_key: String,
     },
+    ComparisonNotFound {
+        missing_revisions: Vec<String>,
+    },
+    Compared {
+        comparison: Box<MatrixRevisionComparisonV1>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MatrixGroupTransitionKindV1 {
+    Unchanged,
+    MembershipChanged,
+    Split,
+    Merged,
+    Reorganized,
+    Disappeared,
+    Appeared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixGroupTransitionV1 {
+    pub previous_groups: Vec<MatrixGroupRefV1>,
+    pub current_groups: Vec<MatrixGroupRefV1>,
+    pub retained_members: Vec<String>,
+    pub kind: MatrixGroupTransitionKindV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixRevisionComparisonV1 {
+    pub previous_revision: String,
+    pub analysis_revision: String,
+    pub previous_profile: EmbeddingProfileV1,
+    pub profile: EmbeddingProfileV1,
+    pub previous_policy: SimilarityPolicyV1,
+    pub policy: SimilarityPolicyV1,
+    pub added_members: Vec<String>,
+    pub removed_members: Vec<String>,
+    /// Same logical key, but changed exact text/source/context identity.
+    pub changed_members: Vec<String>,
+    pub retained_members: usize,
+    pub transitions: Vec<MatrixGroupTransitionV1>,
+}
+
+/// Compare two independently verified reports. Links are exact retained
+/// identities, not similar wording. Components distinguish split/merge
+/// from many-to-many reorganization; no group ID is silently inherited.
+pub fn compare_matrix_revisions(
+    previous: &SourceMatrixReportV1,
+    current: &SourceMatrixReportV1,
+) -> Result<MatrixRevisionComparisonV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    if previous.scope != current.scope
+        || previous.profile.mode != current.profile.mode
+        || previous.analysis_revision == current.analysis_revision
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    let old: BTreeMap<_, _> = previous
+        .identities
+        .iter()
+        .map(|item| (item.key.as_str(), item))
+        .collect();
+    let new: BTreeMap<_, _> = current
+        .identities
+        .iter()
+        .map(|item| (item.key.as_str(), item))
+        .collect();
+    let mut retained = BTreeSet::new();
+    let mut removed_members = Vec::new();
+    let mut changed_members = Vec::new();
+    for (&key, item) in &old {
+        match new.get(key) {
+            None => removed_members.push(key.to_owned()),
+            Some(other) if item == other => {
+                retained.insert(key);
+            }
+            Some(_) => changed_members.push(key.to_owned()),
+        }
+    }
+    let added_members = new
+        .keys()
+        .filter(|key| !old.contains_key(**key))
+        .map(|key| (*key).to_owned())
+        .collect();
+    let group_index = |report: &SourceMatrixReportV1| -> BTreeMap<String, usize> {
+        report
+            .groups
+            .iter()
+            .enumerate()
+            .flat_map(|(i, group)| group.iter().map(move |key| (key.clone(), i)))
+            .collect()
+    };
+    let old_index = group_index(previous);
+    let new_index = group_index(current);
+    let old_len = previous.groups.len();
+    let mut edges = vec![BTreeSet::new(); old_len + current.groups.len()];
+    for &key in &retained {
+        let a = *old_index.get(key).ok_or(Failure::ReceiptInvalid)?;
+        let b = old_len + *new_index.get(key).ok_or(Failure::ReceiptInvalid)?;
+        edges[a].insert(b);
+        edges[b].insert(a);
+    }
+    let mut visited = BTreeSet::new();
+    let mut transitions = Vec::new();
+    for start in 0..edges.len() {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut pending = vec![start];
+        let mut a = BTreeSet::new();
+        let mut b = BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            if node < old_len {
+                a.insert(node);
+            } else {
+                b.insert(node - old_len);
+            }
+            for &next in &edges[node] {
+                if visited.insert(next) {
+                    pending.push(next);
+                }
+            }
+        }
+        let shared: Vec<String> = retained
+            .iter()
+            .filter(|key| old_index.get(**key).is_some_and(|i| a.contains(i)))
+            .map(|key| (*key).to_owned())
+            .collect();
+        let kind = match (a.len(), b.len()) {
+            (0, _) => MatrixGroupTransitionKindV1::Appeared,
+            (_, 0) => MatrixGroupTransitionKindV1::Disappeared,
+            (1, 1) => {
+                let left = *a.first().ok_or(Failure::ReceiptInvalid)?;
+                let right = *b.first().ok_or(Failure::ReceiptInvalid)?;
+                if previous.groups[left] == current.groups[right]
+                    && shared.len() == previous.groups[left].len()
+                {
+                    MatrixGroupTransitionKindV1::Unchanged
+                } else {
+                    MatrixGroupTransitionKindV1::MembershipChanged
+                }
+            }
+            (1, _) => MatrixGroupTransitionKindV1::Split,
+            (_, 1) => MatrixGroupTransitionKindV1::Merged,
+            _ => MatrixGroupTransitionKindV1::Reorganized,
+        };
+        let previous_groups = a
+            .into_iter()
+            .map(|ordinal| previous.group_reference(ordinal).ok_or(Failure::ReceiptInvalid))
+            .collect::<Result<Vec<_>, _>>()?;
+        let current_groups = b
+            .into_iter()
+            .map(|ordinal| current.group_reference(ordinal).ok_or(Failure::ReceiptInvalid))
+            .collect::<Result<Vec<_>, _>>()?;
+        transitions.push(MatrixGroupTransitionV1 {
+            previous_groups,
+            current_groups,
+            retained_members: shared,
+            kind,
+        });
+    }
+    Ok(MatrixRevisionComparisonV1 {
+        previous_revision: previous.analysis_revision.clone(),
+        analysis_revision: current.analysis_revision.clone(),
+        previous_profile: previous.profile,
+        profile: current.profile,
+        previous_policy: previous.policy,
+        policy: current.policy,
+        added_members,
+        removed_members,
+        changed_members,
+        retained_members: retained.len(),
+        transitions,
+    })
 }
 
 pub struct ReadSourceMatrix;
@@ -703,6 +887,41 @@ mod tests {
         invalid = request;
         invalid.references[1].profile.mode = EmbeddingModeV1::Query;
         assert!(invalid.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn compares_exact_group_membership_without_inheriting_group_ids() {
+        let set = set();
+        let reference =
+            EmbeddingReferenceV1::from_result(b"fixture", &set, &"a".repeat(64), "tenant").unwrap();
+        let request = SourceMatrixRequestV1 {
+            references: vec![reference],
+            policy: SimilarityPolicyV1 {
+                threshold_bps: 7000,
+            },
+        };
+        let scores = vec![
+            vec![1.0, 0.8, 0.0, 0.0],
+            vec![0.8, 1.0, 0.0, 0.0],
+            vec![0.0, 0.0, 1.0, 0.9],
+            vec![0.0, 0.0, 0.9, 1.0],
+        ];
+        let before = request.report(&scores, "tenant").unwrap();
+        let mut strict = request.clone();
+        strict.policy.threshold_bps = 8500;
+        let after = strict.report(&scores, "tenant").unwrap();
+        let delta = compare_matrix_revisions(&before, &after).unwrap();
+        assert_eq!(delta.retained_members, 4);
+        assert!(delta.added_members.is_empty());
+        assert_eq!(delta.transitions[0].kind, MatrixGroupTransitionKindV1::Split);
+        assert_eq!(delta.transitions[0].current_groups.len(), 2);
+        assert_eq!(delta.transitions[1].kind, MatrixGroupTransitionKindV1::Unchanged);
+        let reverse = compare_matrix_revisions(&after, &before).unwrap();
+        assert_eq!(reverse.transitions[0].kind, MatrixGroupTransitionKindV1::Merged);
+        assert!(compare_matrix_revisions(&before, &before).is_err());
+        let mut foreign = after.clone();
+        foreign.scope.topic_key = "foreign".into();
+        assert!(compare_matrix_revisions(&before, &foreign).is_err());
     }
 
     #[test]

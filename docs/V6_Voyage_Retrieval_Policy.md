@@ -194,7 +194,13 @@ is refused. An independent `knowledge.semantic_analysis.read` selects
 one exact analysis revision in its authenticated scope, verifies the
 original request and report and returns the computation locator. It needs
 neither Qdrant nor Voyage. This is a computed result, not an editorial
-decision or a new current-version pointer.
+decision or a new current-version pointer. An optional exact previous
+revision on the same read compares two saved reports without inference:
+added, removed and changed identities, retained members, and connected
+group transitions (unchanged, membership changed, split, merged,
+reorganized, appeared, disappeared). Both profiles and thresholds are
+explicit; membership comparison is not a claim that different models'
+scores are comparable, or proof of a historical predecessor relation.
 These groups are advisory and bounded. The existing MCP demand-page reader
 can also prepare a peer batch from the exact verified archived rows:
 select the target site/topic, explicit general-text model and dimension,

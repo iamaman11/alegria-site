@@ -1694,7 +1694,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .execute(&pg.pool).await.is_err());
         let read_contract=ReadSourceMatrix::contract();
         for (revision,found) in [(report.analysis_revision.clone(),true),("f".repeat(64),false)] {
-            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),analysis_revision:revision};
+            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),analysis_revision:revision,previous_revision:None};
             let bytes=serde_json::to_vec(&input).unwrap();
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),

@@ -126,18 +126,19 @@ REVOKE ALL ON FUNCTION pipeline.record_source_matrix_receipt_v1(UUID,TEXT,BYTEA,
 -- Independent PG owner read: no vector owner, Qdrant or provider required.
 CREATE FUNCTION pipeline.read_source_matrix_revision_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
-RETURNS TABLE(input_bytes BYTEA,report_bytes BYTEA,computation_run_id UUID,dispatch_key TEXT)
+RETURNS TABLE(analysis_revision TEXT,input_bytes BYTEA,report_bytes BYTEA,computation_run_id UUID,dispatch_key TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;v_revision TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+DECLARE v_req JSONB;v_context TEXT;v_revision TEXT;v_previous TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 32768
     THEN RAISE EXCEPTION 'Source matrix revision read denied' USING ERRCODE='AV001'; END IF;
     v_req:=convert_from(p_input,'UTF8')::jsonb;
     v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
-    v_revision:=v_req->>'analysis_revision';
+    v_revision:=v_req->>'analysis_revision';v_previous:=v_req->>'previous_revision';
     IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(v_revision,'') !~ '^[0-9a-f]{64}$'
+       OR (v_previous IS NOT NULL AND (v_previous !~ '^[0-9a-f]{64}$' OR v_previous=v_revision))
        OR has_any_column_privilege(session_user,'pipeline.source_matrix_receipts_v1','SELECT')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Source matrix revision scope denied' USING ERRCODE='AV001'; END IF;
@@ -145,14 +146,21 @@ BEGIN
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
         'knowledge.semantic_analysis.read','postgres_store',
         'postgres.knowledge.semantic_analysis.read','knowledge.source_matrix_read');
-    RETURN QUERY SELECT r.input_bytes,r.report_bytes,r.run_id,r.dispatch_key
-        FROM pipeline.source_matrix_receipts_v1 r
-        JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+    IF EXISTS(
+        SELECT 1 FROM pipeline.source_matrix_receipts_v1 r
         WHERE r.tenant_id=v_tenant AND r.context_key=v_context
-          AND b.tenant_id=v_tenant AND b.context_key=v_context
-          AND r.analysis_revision=v_revision
-          AND r.report_sha256=encode(public.digest(r.report_bytes,'sha256'),'hex')
-        ORDER BY r.recorded_at,r.run_id,r.instance LIMIT 1;
+          AND r.analysis_revision IN (v_revision,v_previous)
+          AND r.report_sha256 IS DISTINCT FROM encode(public.digest(r.report_bytes,'sha256'),'hex')
+    ) THEN RAISE EXCEPTION 'Source matrix saved report corrupt' USING ERRCODE='AV003'; END IF;
+    RETURN QUERY SELECT r.analysis_revision,r.input_bytes,r.report_bytes,r.run_id,r.dispatch_key
+        FROM (SELECT DISTINCT ON (receipt.analysis_revision) receipt.*
+            FROM pipeline.source_matrix_receipts_v1 receipt
+            JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=receipt.run_id
+            WHERE receipt.tenant_id=v_tenant AND receipt.context_key=v_context
+              AND b.tenant_id=v_tenant AND b.context_key=v_context
+              AND receipt.analysis_revision IN (v_revision,v_previous)
+            ORDER BY receipt.analysis_revision,receipt.recorded_at,receipt.run_id,receipt.instance
+        ) r ORDER BY r.analysis_revision;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_source_matrix_revision_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
