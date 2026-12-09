@@ -130,60 +130,79 @@ pub fn prepare_demand_peer_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use dataforseo_contracts::demand::{
+        DemandArchiveRefV1, DemandEvidenceV1, DemandModeV1, DemandMonthV1, DemandPageRequestV1,
+        DemandPeriodV1, DemandRowsPageV1, DemandRunPageStatusV1, DemandTargetV1, KeywordDemandRowV1,
+    };
+    use operation_protocol::RunScope;
 
     fn fixture() -> (DemandRunPageV1, DemandRunPageRequestV1, DemandPeerTargetV1) {
         let run = "11111111-1111-4111-8111-111111111111";
-        let locator: DemandRunPageRequestV1 = serde_json::from_value(json!({
-            "canonical_run_id": run,
-            "demand_page": {"offset": 0, "limit": 2}
-        }))
-        .unwrap();
-        let row = json!({
-            "keyword":"дубовый стол",
-            "corrected_keyword":null,
-            "estimated_monthly_searches":100,
-            "paid_competition":null,
-            "paid_competition_index":null,
-            "cpc_usd_micros":null,
-            "monthly_searches":null
-        });
-        let page: DemandRunPageV1 = serde_json::from_value(json!({
-            "status":"verified_demand_page",
-            "canonical_run_id":run,
-            "parent_workflow_run_id":"22222222-2222-4222-8222-222222222222",
-            "page":{
-                "kind":"ideas",
-                "seed_keywords":["стол"],
-                "page":{
-                    "archive":{
-                        "admission_id":"33333333-3333-4333-8333-333333333333",
-                        "dispatch_execution_key":"a".repeat(64),
-                        "raw_bytes":128,
-                        "normalized_bytes":256,
-                        "normalized_hash":"b".repeat(64)
+        let locator = DemandRunPageRequestV1 {
+            canonical_run_id: run.parse().unwrap(),
+            demand_page: DemandPageRequestV1 {
+                offset: 0,
+                limit: 2,
+            },
+        };
+        let row = KeywordDemandRowV1 {
+            keyword: "дубовый стол".into(),
+            corrected_keyword: None,
+            estimated_monthly_searches: Some(100),
+            paid_competition: None,
+            paid_competition_index: None,
+            cpc_usd_micros: None,
+            monthly_searches: None,
+        };
+        let page = DemandRunPageV1 {
+            status: DemandRunPageStatusV1::VerifiedDemandPage,
+            canonical_run_id: locator.canonical_run_id,
+            parent_workflow_run_id: "22222222-2222-4222-8222-222222222222".parse().unwrap(),
+            page: DemandResultPageV1::Ideas {
+                seed_keywords: vec!["стол".into()],
+                page: DemandRowsPageV1 {
+                    archive: DemandArchiveRefV1 {
+                        admission_id: "33333333-3333-4333-8333-333333333333".parse().unwrap(),
+                        dispatch_execution_key: "a".repeat(64),
+                        raw_bytes: 128,
+                        normalized_bytes: 256,
+                        normalized_hash: "b".repeat(64),
                     },
-                    "evidence":{
-                        "schema_revision":1,
-                        "target":{
-                            "scope":{"tenant_id":"tenant","run_id":run},
-                            "location_code":2643,
-                            "language_code":"ru",
-                            "search_partners":false,
-                            "period":{"from":{"year":2026,"month":1},"through":{"year":2026,"month":2}},
-                            "max_cost_usd_micros":10000
+                    evidence: DemandEvidenceV1 {
+                        schema_revision: dataforseo_contracts::SCHEMA_REVISION,
+                        target: DemandTargetV1 {
+                            scope: RunScope {
+                                tenant_id: "tenant".into(),
+                                run_id: run.into(),
+                            },
+                            location_code: 2643,
+                            language_code: "ru".into(),
+                            search_partners: false,
+                            period: DemandPeriodV1 {
+                                from: DemandMonthV1 {
+                                    year: 2026,
+                                    month: 1,
+                                },
+                                through: DemandMonthV1 {
+                                    year: 2026,
+                                    month: 2,
+                                },
+                            },
+                            max_cost_usd_micros: 10_000,
+                            mode: DemandModeV1::Standard,
                         },
-                        "provider_task_id":"44444444-4444-4444-8444-444444444444",
-                        "input_hash":"c".repeat(64),
-                        "provider_response_hash":"d".repeat(64),
-                        "provider_reported_cost_usd_micros":100,
-                        "provider_result_count":2
+                        provider_task_id: "44444444-4444-4444-8444-444444444444".parse().unwrap(),
+                        input_hash: "c".repeat(64),
+                        provider_response_hash: "d".repeat(64),
+                        provider_reported_cost_usd_micros: 100,
+                        provider_result_count: 2,
                     },
-                    "offset":0,"next_offset":null,"rows":[row.clone(),row]
-                }
-            }
-        }))
-        .unwrap();
+                    offset: 0,
+                    next_offset: None,
+                    rows: vec![row.clone(), row],
+                },
+            },
+        };
         let target = DemandPeerTargetV1 {
             site_key: "catalog".into(),
             topic_key: "furniture".into(),
