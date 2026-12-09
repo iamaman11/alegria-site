@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::TryStreamExt;
 use operation_protocol::{owner_content_hash, IdempotencyPolicy, Operation, OperationContract};
 use projection_contracts::graph::{
-    GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1,
-    GraphNodeV1, GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_ARTIFACT_BYTES,
+    GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1, GraphNodeV1,
+    GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_ARTIFACT_BYTES,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
