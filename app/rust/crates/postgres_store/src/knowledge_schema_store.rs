@@ -34,8 +34,8 @@ use truth_domain::research_questions::{
 };
 use truth_domain::source_catalog::{
     ExpectedSourceSectionV1, SourceCatalogReadResultV1, SourceCatalogReadV1,
-    SourceCatalogSelectionV1, SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1,
-    SourceSnapshotSummaryV1,
+    SourceCatalogSelectionV1, SourceCorpusCursorV1, SourcePolicyAssessmentV1, SourceProvenanceV1,
+    SourceSnapshotRefV1, SourceSnapshotSummaryV1,
 };
 use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
@@ -459,6 +459,7 @@ fn resolve_catalog_read(
     if !matches!(
         &request.selection,
         SourceCatalogSelectionV1::ListSections { .. }
+            | SourceCatalogSelectionV1::ListCorpusSections { .. }
     ) && state.page_materials.is_some()
     {
         return Err(Failure::ReceiptInvalid);
@@ -469,6 +470,9 @@ fn resolve_catalog_read(
             offset,
             limit,
         } => resolve_section_page(request, state, snapshot, *offset, *limit, tenant),
+        SourceCatalogSelectionV1::ListCorpusSections { after, limit } => {
+            resolve_corpus_page(request, state, after.as_ref(), *limit, tenant)
+        }
         SourceCatalogSelectionV1::ListObservations { .. } => {
             if state.material.is_some() || !state.rows.is_empty() {
                 return Err(Failure::ReceiptInvalid);
@@ -532,6 +536,70 @@ fn resolve_catalog_read(
             })
         }
     }
+}
+
+fn resolve_corpus_page(
+    request: &SourceCatalogReadV1,
+    state: CatalogReadState,
+    after: Option<&SourceCorpusCursorV1>,
+    limit: u16,
+    tenant: &str,
+) -> Result<SourceCatalogReadResultV1, Failure> {
+    let within = match after {
+        Some(SourceCorpusCursorV1::WithinSnapshot { snapshot, offset }) => {
+            Some((snapshot, *offset))
+        }
+        _ => None,
+    };
+    if state.rows.is_empty() {
+        if within.is_some() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        if state.material.is_some()
+            || state.observations.is_some()
+            || state.page_materials.as_ref().is_none_or(|items| !items.is_empty())
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        return Ok(SourceCatalogReadResultV1::CorpusEnd {
+            scope: request.scope.clone(),
+        });
+    }
+    if state.rows.len() != 1 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let summary = state.rows[0].summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
+    let snapshot = summary.reference;
+    let offset = if let Some((expected, offset)) = within {
+        if expected != &snapshot || offset as usize >= summary.section_count {
+            return Err(Failure::ReceiptInvalid);
+        }
+        offset
+    } else {
+        if matches!(after, Some(SourceCorpusCursorV1::AfterSnapshot { snapshot: prior }) if prior >= &snapshot)
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        0
+    };
+    let SourceCatalogReadResultV1::Sections {
+        source,
+        sections,
+        next_offset,
+    } = resolve_section_page(request, state, &snapshot, offset, limit, tenant)?
+    else {
+        return Err(Failure::ReceiptInvalid);
+    };
+    let next_after = match next_offset {
+        Some(offset) => SourceCorpusCursorV1::WithinSnapshot { snapshot, offset },
+        None => SourceCorpusCursorV1::AfterSnapshot { snapshot },
+    };
+    Ok(SourceCatalogReadResultV1::CorpusSections {
+        scope: request.scope.clone(),
+        source,
+        sections,
+        next_after,
+    })
 }
 
 fn resolve_section_page(

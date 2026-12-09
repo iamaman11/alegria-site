@@ -258,7 +258,7 @@ BEGIN
     v_selection:=v_req->'selection';v_kind:=v_selection->>'kind';
     IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_kind,'') NOT IN ('exact_section','list_snapshots','list_observations','list_sections')
+       OR coalesce(v_kind,'') NOT IN ('exact_section','list_snapshots','list_observations','list_sections','list_corpus_sections')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Source catalog scope denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
@@ -275,21 +275,53 @@ BEGIN
         IF jsonb_array_length(v_rows)=1 THEN
             v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_req->'scope',v_selection->'reference');
         END IF;
-    ELSIF v_kind='list_sections' THEN
-        v_source:=v_selection#>>'{snapshot,source_key}';
-        v_snapshot:=v_selection#>>'{snapshot,snapshot_ref}';
-        IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
-           OR coalesce(octet_length(v_snapshot),0) NOT BETWEEN 1 AND 512
-           OR jsonb_typeof(v_selection->'offset') IS DISTINCT FROM 'number'
-           OR coalesce(v_selection->>'offset','') !~ '^[0-9]+$'
-           OR (v_selection->>'offset')::numeric NOT BETWEEN 0 AND 2147483647
-           OR jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
+    ELSIF v_kind IN ('list_sections','list_corpus_sections') THEN
+        IF jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
            OR coalesce(v_selection->>'limit','') !~ '^[0-9]+$'
            OR (v_selection->>'limit')::numeric NOT BETWEEN 1 AND 16
         THEN RAISE EXCEPTION 'Source section page denied' USING ERRCODE='AV001'; END IF;
-        v_offset:=(v_selection->>'offset')::integer;
         v_limit:=(v_selection->>'limit')::integer;
-        v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,v_snapshot,NULL,NULL,2);
+        IF v_kind='list_sections' THEN
+            v_source:=v_selection#>>'{snapshot,source_key}';
+            v_snapshot:=v_selection#>>'{snapshot,snapshot_ref}';
+            IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
+               OR coalesce(octet_length(v_snapshot),0) NOT BETWEEN 1 AND 512
+               OR jsonb_typeof(v_selection->'offset') IS DISTINCT FROM 'number'
+               OR coalesce(v_selection->>'offset','') !~ '^[0-9]+$'
+               OR (v_selection->>'offset')::numeric NOT BETWEEN 0 AND 2147483647
+            THEN RAISE EXCEPTION 'Source section page identity denied' USING ERRCODE='AV001'; END IF;
+            v_offset:=(v_selection->>'offset')::integer;
+            v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,v_snapshot,NULL,NULL,2);
+        ELSE
+            v_after_source:=v_selection#>>'{after,snapshot,source_key}';
+            v_after_snapshot:=v_selection#>>'{after,snapshot,snapshot_ref}';
+            v_offset:=0;
+            IF v_selection->'after' IS NULL OR v_selection->'after'='null'::jsonb THEN
+                v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,NULL,NULL,NULL,NULL,1);
+            ELSE
+                IF coalesce(octet_length(v_after_source),0) NOT BETWEEN 1 AND 4096
+                   OR coalesce(octet_length(v_after_snapshot),0) NOT BETWEEN 1 AND 512
+                   OR coalesce(v_selection#>>'{after,kind}','') NOT IN ('after_snapshot','within_snapshot')
+                THEN RAISE EXCEPTION 'Source corpus cursor denied' USING ERRCODE='AV001'; END IF;
+                IF v_selection#>>'{after,kind}'='within_snapshot' THEN
+                    IF jsonb_typeof(v_selection#>'{after,offset}') IS DISTINCT FROM 'number'
+                       OR coalesce(v_selection#>>'{after,offset}','') !~ '^[0-9]+$'
+                       OR (v_selection#>>'{after,offset}')::numeric NOT BETWEEN 1 AND 2147483647
+                    THEN RAISE EXCEPTION 'Source corpus offset denied' USING ERRCODE='AV001'; END IF;
+                    v_offset:=(v_selection#>>'{after,offset}')::integer;
+                    v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_after_source,v_after_snapshot,NULL,NULL,2);
+                ELSE
+                    v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,NULL,NULL,v_after_source,v_after_snapshot,1);
+                END IF;
+            END IF;
+            IF v_rows#>>'{0,kind}'='authored' THEN
+                v_source:='authored:'||(v_rows#>>'{0,summary,source_key}');
+                v_snapshot:=v_rows#>>'{0,summary,snapshot_key}';
+            ELSE
+                v_source:=v_rows#>>'{0,source_key}';
+                v_snapshot:=v_rows#>>'{0,snapshot_ref}';
+            END IF;
+        END IF;
         v_page_materials:='[]'::jsonb;
         IF jsonb_array_length(v_rows)=1 THEN
             IF v_rows#>>'{0,kind}'='authored' THEN

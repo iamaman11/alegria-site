@@ -152,6 +152,16 @@ pages (up to 16 per request) as the input for index inspection. The catalog
 is still the only authority; concurrent changes to the set of snapshots
 mean a multi-request walk is not one global snapshot.
 
+For the whole scope, `list_corpus_sections` accepts a single continuation:
+start with no cursor, then use `within_snapshot` for the next document
+offset or `after_snapshot` for the next immutable snapshot in catalog order.
+The response includes the scope and exact section identities, and
+`corpus_end` explicitly terminates enumeration. No snapshot-list call is
+needed per document. All saved revisions are enumerated; authoritative
+review decides eligibility. Insertions behind the cursor are not covered
+by a completed walk. A client must not claim a consistent global snapshot
+or complete current index on that basis alone.
+
 The existing non-paid source text read supports an explicit `inspect_index`
 selection instead of lexical search. No query text, query embedding, ranking,
 or continuation of ranked hits is required. A confirmed missing collection is

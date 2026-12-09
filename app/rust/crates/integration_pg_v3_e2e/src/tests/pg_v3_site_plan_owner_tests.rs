@@ -2283,6 +2283,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 reference:cursor.fragment(section_order.to_string()),
             },
         };
+        use truth_domain::source_catalog::SourceCorpusCursorV1;
+        let corpus_page=|after| SourceCatalogReadV1 {
+            scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListCorpusSections {after,limit:1},
+        };
         let section_page=|snapshot,offset,limit| SourceCatalogReadV1 {
             scope:material.scope.clone(),selection:SourceCatalogSelectionV1::ListSections {
                 snapshot,offset,limit,
@@ -2408,6 +2412,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("section_page",ReadSourceCatalog::contract(),serde_json::to_vec(&section_page(cursor.clone(),0,1)).unwrap()),
             ("section_end",ReadSourceCatalog::contract(),serde_json::to_vec(&section_page(cursor.clone(),material.summary().section_count as u32,1)).unwrap()),
             ("section_missing",ReadSourceCatalog::contract(),serde_json::to_vec(&section_page(SourceSnapshotRefV1 {snapshot_ref:"missing".into(),..cursor.clone()},0,1)).unwrap()),
+            ("corpus_first",ReadSourceCatalog::contract(),serde_json::to_vec(&corpus_page(None)).unwrap()),
+            ("corpus_next",ReadSourceCatalog::contract(),serde_json::to_vec(&corpus_page(Some(SourceCorpusCursorV1::AfterSnapshot {snapshot:page_cursor.clone()}))).unwrap()),
+            ("corpus_end",ReadSourceCatalog::contract(),serde_json::to_vec(&corpus_page(Some(SourceCorpusCursorV1::AfterSnapshot {snapshot:SourceSnapshotRefV1 {source_key:"https://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.invalid".into(),snapshot_ref:"end".into()}}))).unwrap()),
             ("prepare",PrepareSourceEmbeddings::contract(),serde_json::to_vec(&preparation).unwrap()),
             ("prepare_rank",PrepareSourceRerank::contract(),serde_json::to_vec(&rank_preparation).unwrap()),
             ("rank_unassessed_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&current_only).unwrap()),
@@ -2539,6 +2546,24 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(sections[0].source,exact.source);
                         assert_eq!(sections[0].text_hash,blake3::hash(exact.text.as_bytes()).to_hex().to_string());
                         assert_eq!(next_offset,if source.section_count>1 {Some(1)} else {None});
+                    }
+                    ("corpus_first"|"corpus_next",SourceCatalogReadResultV1::CorpusSections {scope,source,sections,next_after})=>{
+                        assert_eq!(scope,material.scope);
+                        assert_eq!(sections.len(),usize::from(source.section_count>0));
+                        if case=="corpus_next" {
+                            check_summary(&source,second_page);
+                            let exact=second_page.section(0).unwrap();
+                            assert_eq!(sections[0].source,exact.source);
+                            assert_eq!(sections[0].text_hash,blake3::hash(exact.text.as_bytes()).to_hex().to_string());
+                        }
+                        let expected=if source.section_count>1 {
+                            SourceCorpusCursorV1::WithinSnapshot {snapshot:source.reference,offset:1}
+                        } else {SourceCorpusCursorV1::AfterSnapshot {snapshot:source.reference}};
+                        assert_eq!(next_after,expected);
+                    }
+                    ("corpus_end",SourceCatalogReadResultV1::CorpusEnd {scope})=>{
+                        assert_eq!(scope,material.scope);
+                        eprintln!("CI_SOURCE_CATALOG_CORPUS_CURSOR=PASS initial next_snapshot end");
                     }
                     ("section_end",SourceCatalogReadResultV1::Sections {source,sections,next_offset})=>{
                         check_summary(&source,&material);
