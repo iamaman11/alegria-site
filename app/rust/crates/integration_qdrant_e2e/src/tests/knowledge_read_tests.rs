@@ -704,7 +704,27 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(changed.validate("tenant").is_err());
     changed=discovery.clone();changed.examples[1].result_sha256="b".repeat(64);
     assert!(knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&changed,"tenant").await.is_err());
+    use truth_domain::vector_similarity::{SourceMatrixRequestV1,SimilarityPolicyV1};
+    let matrix_request=SourceMatrixRequestV1 {
+        references:discovery.examples.clone(),policy:SimilarityPolicyV1 {threshold_bps:7500},
+    };
+    let report=knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&matrix_request,"tenant").await.unwrap();
+    assert_eq!(report.identities.len(),3);
+    assert_eq!(report.compared_pairs,3);
+    assert_eq!(report.pairs.len(),3);
+    assert_eq!(report.groups.len(),2);
+    assert_eq!(report.pairs.iter().filter(|p|p.cosine>=0.75).count(),1);
+    assert!(report.pairs.iter().all(|p|p.same_source && !p.exact_text_match));
+    let mut changed=matrix_request.clone();changed.references.push(changed.references[0].clone());
+    assert!(changed.validate("tenant").is_err());
+    changed=matrix_request.clone();changed.references[1].scope.topic_key="foreign".into();
+    assert!(changed.validate("tenant").is_err());
+    changed=matrix_request.clone();changed.references[1].result_sha256="b".repeat(64);
+    assert!(knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&changed,"tenant").await.is_err());
+    assert!(matrix_request.report(&[vec![1.0,0.0],vec![0.0,1.0]],"tenant").is_err());
     vector_qdrant::delete_point_ids(&client,&collection,other_index.point_ids).await.unwrap();
+    assert!(knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&matrix_request,"tenant").await.is_err());
+    eprintln!("CI_SOURCE_MATRIX_QDRANT=PASS full_pair_coverage exact_vector_check complete_link duplicates_denied foreign_scope tamper missing");
     assert!(knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.is_err());
     eprintln!("CI_SOURCE_DISCOVERY_REFERENCE=PASS confirmed_readback example_exclusion invalid_pair foreign_scope tamper missing");
     let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);

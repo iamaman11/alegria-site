@@ -285,6 +285,77 @@ pub async fn discover_source_grouped(
         .collect()
 }
 
+/// Full pair matrix for an explicitly selected finite set of points.
+/// The server's general matrix endpoint samples points, so restrict the
+/// filter by exact IDs, request every neighbor, and reject incomplete or
+/// asymmetric responses. Do not pretend a sampled corpus is exhaustive.
+pub async fn complete_source_matrix(
+    client: &Qdrant,
+    collection: &str,
+    ids: &[String],
+    mut filter: Filter,
+) -> Result<Vec<Vec<f64>>> {
+    use qdrant_client::qdrant::{Condition, PointId, SearchMatrixPointsBuilder};
+    use std::collections::BTreeSet;
+
+    let n = ids.len();
+    ensure!((2..=32).contains(&n), "invalid source matrix size");
+    ensure!(
+        ids.iter().collect::<BTreeSet<_>>().len() == n,
+        "duplicate source matrix point"
+    );
+    let point_ids: Vec<PointId> = ids.iter().cloned().map(Into::into).collect();
+    filter.must.push(Condition::has_id(point_ids.clone()));
+    let response = client
+        .search_matrix_pairs(
+            SearchMatrixPointsBuilder::new(collection)
+                .filter(filter)
+                .sample(n as u64)
+                .limit((n - 1) as u64),
+        )
+        .await?
+        .result
+        .context("missing Qdrant source matrix result")?;
+    ensure!(
+        response.pairs.len() == n * (n - 1),
+        "incomplete Qdrant source matrix"
+    );
+    let index = |point: Option<PointId>| -> Result<usize> {
+        let point = point.context("missing Qdrant matrix point ID")?;
+        point_ids
+            .iter()
+            .position(|id| id == &point)
+            .context("foreign Qdrant matrix point")
+    };
+    let mut scores = vec![vec![None; n]; n];
+    for pair in response.pairs {
+        let a = index(pair.a)?;
+        let b = index(pair.b)?;
+        ensure!(
+            a != b && (-1.0001..=1.0001).contains(&pair.score),
+            "invalid Qdrant matrix pair"
+        );
+        ensure!(
+            scores[a][b]
+                .replace(f64::from(pair.score).clamp(-1.0, 1.0))
+                .is_none(),
+            "duplicate Qdrant matrix pair"
+        );
+    }
+    let mut complete = vec![vec![1.0; n]; n];
+    for a in 0..n {
+        for b in a + 1..n {
+            let ab = scores[a][b].context("missing Qdrant matrix pair")?;
+            let ba = scores[b][a].context("missing reciprocal Qdrant matrix pair")?;
+            ensure!((ab - ba).abs() <= 0.0001, "asymmetric Qdrant matrix");
+            let score = (ab + ba) / 2.0;
+            complete[a][b] = score;
+            complete[b][a] = score;
+        }
+    }
+    Ok(complete)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,7 +34,7 @@ use crate::vector_embedding_contract::{
     EmbeddingSetV1, ReadEmbeddingResult,
 };
 use crate::vector_rerank::{RerankDocuments, RerankFailureV1, RerankRequestV1, RerankResultV1};
-use crate::vector_similarity::SimilarityPolicyV1;
+use crate::vector_similarity::{AnalyzeSourceMatrix, SimilarityPolicyV1, SourceMatrixReportV1, SourceMatrixRequestV1};
 use crate::vector_sources::{
     DiscoverSourceVectors, IndexSourceVectors, SearchSourceText, SearchSourceVectors,
     SourceDiscoveryV1, SourceSearchCandidatesV1, SourceTextSearchV1, SourceVectorIndexReceiptV1,
@@ -632,6 +632,83 @@ pub fn validate_source_discovery(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
+pub fn source_matrix_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = AnalyzeSourceMatrix::contract();
+    let input = PortId::from("input");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            input.clone(),
+            descriptor::<SourceMatrixRequestV1>(&contract.inputs[&input], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<SourceMatrixReportV1>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<EmbeddingFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.embedding_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_source_matrix(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<SourceMatrixRequestV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    let request: SourceMatrixRequestV1 =
+        decode_unique_input(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    request.validate(tenant)?;
+    Ok(request)
+}
+
+pub fn validate_source_matrix(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
+    let contract = AnalyzeSourceMatrix::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    let input = request
+        .external_inputs
+        .get(&PortId::from("input"))
+        .ok_or(Failure::InvalidCorpus)?;
+    decode_source_matrix(&input.payload, &request.scope.tenant_id)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidCorpus)
+}
+
+pub fn encode_source_matrix_report(
+    report: &SourceMatrixReportV1,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    let bytes = serde_json::to_vec(report).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
 pub fn rerank_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     let contract = RerankDocuments::contract();
     let input = PortId::from("input");
@@ -811,6 +888,7 @@ pub fn encode_vector_search_catalog(
     rerank_route: &operation_protocol::PinnedOwnerRouteV1,
     text_search_route: &operation_protocol::PinnedOwnerRouteV1,
     discovery_route: &operation_protocol::PinnedOwnerRouteV1,
+    matrix_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
@@ -827,6 +905,8 @@ pub fn encode_vector_search_catalog(
         source_text_search_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let discovery_schema =
         source_discovery_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let matrix_schema =
+        source_matrix_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -875,6 +955,12 @@ pub fn encode_vector_search_catalog(
             "route": discovery_route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": discovery_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": AnalyzeSourceMatrix::contract(),
+            "route": matrix_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": matrix_schema,
             "native_effect_admission": "local_policy_v1",
         }],
     }))

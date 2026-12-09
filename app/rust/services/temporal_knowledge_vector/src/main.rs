@@ -529,6 +529,7 @@ impl VectorActivities {
             self.execute_rerank(&ctx, &invocation).await
         } else if source_search::is_text_search(&invocation.checked_dispatch.operation)
             || source_search::is_discovery(&invocation.checked_dispatch.operation)
+            || source_search::is_matrix(&invocation.checked_dispatch.operation)
         {
             self.execute_standalone_search(&ctx, &invocation).await
         } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
@@ -569,6 +570,14 @@ impl AlegriaOwnerValidateV1Workflow {
                 |error| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
                         std::io::Error::other(format!("knowledge.rerank.invalid: {error}")),
+                    ))
+                },
+            )
+        } else if source_search::is_matrix(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_matrix(&request).map_err(
+                |error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_matrix.invalid: {error}")),
                     ))
                 },
             )
@@ -760,6 +769,19 @@ async fn run_worker() -> Result<()> {
         &discovery.reference,
         &truth_domain::operation_owner_schema_json::source_discovery_owner_schema()?,
     )?;
+    let matrix = source_search::matrix_contract();
+    ensure!(
+        bundle.routes.catalog().contract(&matrix.reference) == Some(&matrix)
+            && bundle.routes.trusted_snapshot_for([&matrix.reference])?
+                == vec![route_for(&build, matrix.clone())?]
+            && bundle.native_start_mode(&matrix.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source matrix route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &matrix.reference,
+        &truth_domain::operation_owner_schema_json::source_matrix_owner_schema()?,
+    )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
     // refusal, never a paid claim. No caller/plan/catalog contains secrets.
@@ -865,6 +887,7 @@ async fn main() -> Result<()> {
                     &route_for(&build, rerank::contract())?,
                     &route_for(&build, source_search::text_contract())?,
                     &route_for(&build, source_search::discovery_contract())?,
+                    &route_for(&build, source_search::matrix_contract())?,
                 )?
             );
             return Ok(());

@@ -1,14 +1,16 @@
 //! Source-vector search uses previously computed vectors, never Voyage AI.
 use super::*;
 use knowledge_vector_core::source_retrieval::{
-    discover_source_vectors, search_source_text, search_source_vectors,
+    analyze_source_matrix, discover_source_vectors, search_source_text, search_source_vectors,
 };
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
-    decode_embedding_reference, decode_source_discovery, decode_source_search_policy,
-    decode_source_text_search, encode_source_search_matches,
+    decode_embedding_reference, decode_source_discovery, decode_source_matrix,
+    decode_source_search_policy, decode_source_text_search, encode_source_matrix_report,
+    encode_source_search_matches,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
+use truth_domain::vector_similarity::AnalyzeSourceMatrix;
 use truth_domain::vector_sources::{
     source_vector_collection, DiscoverSourceVectors, SearchSourceText, SearchSourceVectors,
     SourceVectorSearchV1,
@@ -38,6 +40,14 @@ pub(super) fn is_discovery(operation: &OperationRef) -> bool {
     operation == &discovery_contract().reference
 }
 
+pub(super) fn matrix_contract() -> OperationContract {
+    AnalyzeSourceMatrix::contract()
+}
+
+pub(super) fn is_matrix(operation: &OperationRef) -> bool {
+    operation == &matrix_contract().reference
+}
+
 impl VectorActivities {
     pub(super) async fn execute_standalone_search(
         &self,
@@ -60,7 +70,10 @@ impl VectorActivities {
             .map_err(|_| denied())?;
         let checked = &invocation.checked_dispatch;
         let discovery = is_discovery(&checked.operation);
-        let installed = if discovery {
+        let matrix = is_matrix(&checked.operation);
+        let installed = if matrix {
+            matrix_contract()
+        } else if discovery {
             discovery_contract()
         } else {
             text_contract()
@@ -91,7 +104,10 @@ impl VectorActivities {
         let tenant = &checked.scope.tenant_id;
         let bytes = &bound.artifact.payload;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
-        let statement = if discovery {
+        let statement = if matrix {
+            decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
+            "SELECT pipeline.authorize_source_matrix_v1($1,$2,$3,$4,$5)"
+        } else if discovery {
             decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
             "SELECT pipeline.authorize_source_discovery_v1($1,$2,$3,$4,$5)"
         } else {
@@ -111,18 +127,32 @@ impl VectorActivities {
             knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
                 .await
                 .map_err(|_| terminal("knowledge.source_search.transport_unavailable"))?;
-        let matches = if discovery {
-            let request = decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
-            discover_source_vectors(&qdrant, &request, tenant).await
+        let (collection, bytes) = if matrix {
+            let request = decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
+            let report = analyze_source_matrix(&qdrant, &request, tenant)
+                .await
+                .map_err(|_| terminal("knowledge.source_matrix.analysis_failed"))?;
+            (
+                source_vector_collection(report.profile),
+                encode_source_matrix_report(&report)
+                    .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?,
+            )
         } else {
-            let request = decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
-            search_source_text(&qdrant, &request, tenant).await
-        }
-        .map_err(|_| terminal("knowledge.source_search.retrieval_failed"))?;
-        matches.validate(tenant).map_err(|_| denied())?;
-        let collection = source_vector_collection(matches.profile);
-        let bytes = encode_source_search_matches(&matches)
-            .map_err(|_| terminal("knowledge.source_search.result_invalid"))?;
+            let matches = if discovery {
+                let request = decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
+                discover_source_vectors(&qdrant, &request, tenant).await
+            } else {
+                let request = decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
+                search_source_text(&qdrant, &request, tenant).await
+            }
+            .map_err(|_| terminal("knowledge.source_search.retrieval_failed"))?;
+            matches.validate(tenant).map_err(|_| denied())?;
+            (
+                source_vector_collection(matches.profile),
+                encode_source_search_matches(&matches)
+                    .map_err(|_| terminal("knowledge.source_search.result_invalid"))?,
+            )
+        };
         let receipt = format!(
             "{}:{}:{}:{}",
             installed.reference.id.as_str(),

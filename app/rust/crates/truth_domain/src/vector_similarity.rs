@@ -1,13 +1,16 @@
 //! Provider-free peer analysis of an explicitly supplied embedding set.
 //! Similarity is advisory evidence, never verified Truth or proof of duplicate content.
-use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
+use std::collections::BTreeSet;
+
+use operation_protocol::{IdempotencyPolicy, Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::vector_embedding_contract::{
     EmbeddedItemV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingProfileV1,
-    EmbeddingSetV1,
+    EmbeddingReferenceV1, EmbeddingSetV1,
 };
+use crate::vector_sources::source_point_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -118,8 +121,121 @@ pub fn analyze_peer_similarity(
             }
         }
     }
+    Ok(SimilarityReportV1 {
+        scope: set.scope.clone(),
+        profile: set.profile,
+        policy,
+        identities: items.iter().map(|item| item.identity.clone()).collect(),
+        pairs,
+        groups: complete_link_groups(
+            &scores,
+            threshold,
+            &items.iter().map(|i| i.identity.key.clone()).collect::<Vec<_>>(),
+        ),
+    })
+}
+
+/// Maximum explicitly selected source sections per complete matrix. This
+/// is an execution bound, not a limit on the corpus or site.
+pub const MAX_SOURCE_MATRIX_ITEMS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceMatrixRequestV1 {
+    pub references: Vec<EmbeddingReferenceV1>,
+    pub policy: SimilarityPolicyV1,
+}
+
+impl SourceMatrixRequestV1 {
+    /// Canonical source identities in the input order. Logical aliases and
+    /// duplicate physical addresses are rejected rather than sampled twice.
+    pub fn identities(&self, tenant: &str) -> Result<Vec<EmbeddingIdentityV1>, EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        let first = self.references.first().ok_or(Failure::InvalidCorpus)?;
+        if self.references.len() > MAX_SOURCE_MATRIX_ITEMS || self.policy.threshold_bps > 10_000 {
+            return Err(Failure::InvalidCorpus);
+        }
+        let mut identities = Vec::new();
+        let mut sections = BTreeSet::new();
+        let mut addresses = BTreeSet::new();
+        for reference in &self.references {
+            reference.validate_source(tenant)?;
+            if reference.scope != first.scope || reference.profile != first.profile {
+                return Err(Failure::InvalidProfile);
+            }
+            for (identity, address) in reference.items.iter().zip(&reference.points) {
+                let source = identity.source.as_ref().ok_or(Failure::InvalidCorpus)?;
+                if !sections.insert((&source.source_key, &source.snapshot_ref, &source.section_id))
+                    || !addresses.insert((&address.origin, address.ordinal))
+                {
+                    return Err(Failure::InvalidCorpus);
+                }
+                let mut identity = identity.clone();
+                identity.key = source_point_id(&reference.scope, reference.profile, &identity)?;
+                identities.push(identity);
+            }
+        }
+        if !(2..=MAX_SOURCE_MATRIX_ITEMS).contains(&identities.len()) {
+            return Err(Failure::InvalidCorpus);
+        }
+        Ok(identities)
+    }
+
+    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        self.identities(tenant).map(|_| ())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceMatrixPairV1 {
+    pub left: String,
+    pub right: String,
+    /// Dot product of confirmed unit vectors, not a probability.
+    pub cosine: f64,
+    pub exact_text_match: bool,
+    /// Same origin (e.g. two revisions) is distinct from overlap between
+    /// different documents. Neither implies SEO cannibalization.
+    pub same_source: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceMatrixReportV1 {
+    pub scope: crate::knowledge_model::KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub policy: SimilarityPolicyV1,
+    pub input_hash: String,
+    pub identities: Vec<EmbeddingIdentityV1>,
+    pub compared_pairs: usize,
+    /// Every unordered pair over the explicit selection, even below threshold.
+    pub pairs: Vec<SourceMatrixPairV1>,
+    pub groups: Vec<Vec<String>>,
+}
+
+pub struct AnalyzeSourceMatrix;
+
+impl Operation for AnalyzeSourceMatrix {
+    type Input = SourceMatrixRequestV1;
+    type Output = SourceMatrixReportV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.source_vectors.analyze",
+            "knowledge_vector",
+            &[("input", "knowledge.source_matrix_request")],
+            ("output", "knowledge.source_matrix_report"),
+            Some("qdrant.knowledge.source_vectors.analyze"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
+fn complete_link_groups(scores: &[Vec<f64>], threshold: f64, keys: &[String]) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    for i in 0..items.len() {
+    for i in 0..keys.len() {
         let matching = groups
             .iter_mut()
             .find(|group| group.iter().all(|&j| scores[i][j] >= threshold));
@@ -128,22 +244,74 @@ pub fn analyze_peer_similarity(
             None => groups.push(vec![i]),
         }
     }
-    Ok(SimilarityReportV1 {
-        scope: set.scope.clone(),
-        profile: set.profile,
-        policy,
-        identities: items.iter().map(|item| item.identity.clone()).collect(),
-        pairs,
-        groups: groups
-            .into_iter()
-            .map(|group| {
-                group
-                    .into_iter()
-                    .map(|i| items[i].identity.key.clone())
-                    .collect()
-            })
-            .collect(),
-    })
+    groups
+        .into_iter()
+        .map(|group| group.into_iter().map(|i| keys[i].clone()).collect())
+        .collect()
+}
+
+impl SourceMatrixRequestV1 {
+    /// The Qdrant adapter supplies a complete symmetric matrix in exact
+    /// request order. No absent pair may be treated as zero similarity.
+    pub fn report(
+        &self,
+        scores: &[Vec<f64>],
+        tenant: &str,
+    ) -> Result<SourceMatrixReportV1, EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        let identities = self.identities(tenant)?;
+        let n = identities.len();
+        if scores.len() != n || scores.iter().any(|row| row.len() != n) {
+            return Err(Failure::ReceiptInvalid);
+        }
+        for i in 0..n {
+            for j in 0..n {
+                if !(-1.0..=1.0).contains(&scores[i][j])
+                    || scores[i][j] != scores[j][i]
+                    || (i == j && scores[i][j] != 1.0)
+                {
+                    return Err(Failure::ReceiptInvalid);
+                }
+            }
+        }
+        let mut order: Vec<_> = (0..n).collect();
+        order.sort_by(|&a, &b| identities[a].key.cmp(&identities[b].key));
+        let identities: Vec<_> = order.iter().map(|&i| identities[i].clone()).collect();
+        let matrix: Vec<Vec<f64>> = order
+            .iter()
+            .map(|&i| order.iter().map(|&j| scores[i][j]).collect())
+            .collect();
+        let mut pairs = Vec::with_capacity(n * (n - 1) / 2);
+        for (i, left) in identities.iter().enumerate() {
+            for (j, right) in identities.iter().enumerate().skip(i + 1) {
+                pairs.push(SourceMatrixPairV1 {
+                    left: left.key.clone(),
+                    right: right.key.clone(),
+                    cosine: matrix[i][j],
+                    exact_text_match: left.text_hash == right.text_hash,
+                    same_source: left.source.as_ref().ok_or(Failure::ReceiptInvalid)?.source_key
+                        == right.source.as_ref().ok_or(Failure::ReceiptInvalid)?.source_key,
+                });
+            }
+        }
+        let first = &self.references[0];
+        let bytes = serde_json::to_vec(self).map_err(|_| Failure::InvalidCorpus)?;
+        let keys: Vec<_> = identities.iter().map(|item| item.key.clone()).collect();
+        Ok(SourceMatrixReportV1 {
+            scope: first.scope.clone(),
+            profile: first.profile,
+            policy: self.policy,
+            input_hash: blake3::hash(&bytes).to_hex().to_string(),
+            identities,
+            compared_pairs: pairs.len(),
+            groups: complete_link_groups(
+                &matrix,
+                f64::from(self.policy.threshold_bps) / 10_000.0,
+                &keys,
+            ),
+            pairs,
+        })
+    }
 }
 
 #[cfg(test)]

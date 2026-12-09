@@ -389,6 +389,65 @@ pub async fn discover_source_vectors(
     Ok(result)
 }
 
+/// Analyze all pairs among explicit confirmed source references. Native
+/// Search Matrix runs over their exact point IDs, never an arbitrary sample.
+/// Readback authenticates the coordinates and the matrix must agree with
+/// their dot products within floating-point tolerance.
+pub async fn analyze_source_matrix(
+    client: &Qdrant,
+    request: &truth_domain::vector_similarity::SourceMatrixRequestV1,
+    tenant: &str,
+) -> Result<truth_domain::vector_similarity::SourceMatrixReportV1> {
+    request.validate(tenant)?;
+    let first = &request.references[0];
+    let collection = truth_domain::vector_sources::source_vector_collection(first.profile);
+    let mut ids = Vec::new();
+    let mut vectors = Vec::new();
+    for reference in &request.references {
+        let set = read_embedding_reference(client, reference, tenant).await?;
+        let expected = reference_descriptors(reference, tenant)?;
+        let indexed = vector_qdrant::read_source_indexable_dense_vectors(
+            client,
+            &collection,
+            &expected,
+            true,
+        )
+        .await?;
+        for (((id, _), item), vector) in expected.into_iter().zip(set.items).zip(indexed) {
+            ensure!(vector == item.vector, "source matrix vector changed");
+            ids.push(id);
+            vectors.push(vector);
+        }
+    }
+    let filter = Filter::must(
+        partition(&first.scope, first.profile)
+            .into_iter()
+            .map(|(key, value)| Condition::matches(key, value))
+            .collect::<Vec<_>>(),
+    );
+    let matrix = vector_qdrant::source_text_search::complete_source_matrix(
+        client,
+        &collection,
+        &ids,
+        filter,
+    )
+    .await?;
+    for (i, left) in vectors.iter().enumerate() {
+        for (j, right) in vectors.iter().enumerate().skip(i + 1) {
+            let dot: f64 = left
+                .iter()
+                .zip(right)
+                .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                .sum();
+            ensure!(
+                (matrix[i][j] - dot).abs() <= 0.0002,
+                "Qdrant matrix disagrees with confirmed vectors"
+            );
+        }
+    }
+    Ok(request.report(&matrix, tenant)?)
+}
+
 fn collect_source_hits(
     scope: &KnowledgeScopeV1,
     mut profile: EmbeddingProfileV1,

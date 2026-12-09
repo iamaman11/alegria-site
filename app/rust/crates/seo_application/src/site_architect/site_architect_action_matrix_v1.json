@@ -748,6 +748,13 @@
       ]
     },
     {
+      "id": "KN-VEC-12",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.source_vectors.analyze@1"
+      ]
+    },
+    {
       "id": "KN-VEC-03",
       "decision": "KEEP",
       "operations": [
@@ -882,7 +889,8 @@
     "evidence.sources.prepare_rerank@1": "app/rust/crates/truth_domain/src/vector_rerank.rs",
     "knowledge.source_text.search@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "evidence.sources.review_search@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
-    "knowledge.source_vectors.discover@1": "app/rust/crates/truth_domain/src/vector_sources.rs"
+    "knowledge.source_vectors.discover@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
+    "knowledge.source_vectors.analyze@1": "app/rust/crates/truth_domain/src/vector_similarity.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

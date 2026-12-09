@@ -134,7 +134,7 @@ async fn knowledge_vector_native_acceptance(admitted:Option<VectorAcceptanceConf
     assert_eq!(actual_ids, std::collections::BTreeSet::from([
         "knowledge.embeddings.compute", "knowledge.embeddings.read",
         "knowledge.rerank", "knowledge.source_text.search", "knowledge.source_vectors.index",
-        "knowledge.source_vectors.discover",
+        "knowledge.source_vectors.discover", "knowledge.source_vectors.analyze",
         "knowledge.source_vectors.search", contract.reference.id.as_str(),
     ]));
     assert_eq!(entries.len(), actual_ids.len());
