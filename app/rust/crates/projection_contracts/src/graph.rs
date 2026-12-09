@@ -98,6 +98,8 @@ pub enum GraphNodeKindV1 {
     /// Saved CMS reference identities, not verified knowledge or source bytes.
     EditorialSnapshotReference,
     EditorialSupportReference,
+    /// Exact saved support payload, distinct from the verified knowledge ledger.
+    EditorialSupportEvidence,
     Query,
     QueryGroup,
     Page,
@@ -133,6 +135,7 @@ impl GraphNodeKindV1 {
             Self::KnowledgeCandidate => "knowledge_candidate",
             Self::EditorialSnapshotReference => "editorial_snapshot_reference",
             Self::EditorialSupportReference => "editorial_support_reference",
+            Self::EditorialSupportEvidence => "editorial_support_evidence",
             Self::Query => "query",
             Self::QueryGroup => "query_group",
             Self::Page => "page",
@@ -159,6 +162,7 @@ impl GraphNodeKindV1 {
             "knowledge_candidate" => Ok(Self::KnowledgeCandidate),
             "editorial_snapshot_reference" => Ok(Self::EditorialSnapshotReference),
             "editorial_support_reference" => Ok(Self::EditorialSupportReference),
+            "editorial_support_evidence" => Ok(Self::EditorialSupportEvidence),
             "query" => Ok(Self::Query),
             "query_group" => Ok(Self::QueryGroup),
             "page" => Ok(Self::Page),
@@ -818,13 +822,13 @@ struct ReviewSeed {
 }
 
 fn is_page(id: &GraphNodeIdV1) -> bool {
-    matches!(id.kind, GraphNodeKindV1::Page | GraphNodeKindV1::PageRevision)
+    matches!(
+        id.kind,
+        GraphNodeKindV1::Page | GraphNodeKindV1::PageRevision
+    )
 }
 
-fn review_seeds(
-    delta: &GraphRevisionComparisonV1,
-    side: GraphComparisonSideV1,
-) -> Vec<ReviewSeed> {
+fn review_seeds(delta: &GraphRevisionComparisonV1, side: GraphComparisonSideV1) -> Vec<ReviewSeed> {
     use GraphComparisonSideV1::{Baseline, Observed};
     use GraphReviewCauseV1::{AddedEdge, AddedNode, ChangedNode, RemovedEdge, RemovedNode};
     let mut seeds = Vec::new();
@@ -865,7 +869,10 @@ fn review_seeds(
     // version. Its dependents must be considered even if the old node was
     // retained unchanged in both graphs.
     for (index, edge) in delta.added_edges.iter().enumerate() {
-        if matches!(edge.relation, GraphRelationV1::Revokes | GraphRelationV1::Supersedes) {
+        if matches!(
+            edge.relation,
+            GraphRelationV1::Revokes | GraphRelationV1::Supersedes
+        ) {
             seeds.push(ReviewSeed {
                 root: edge.to.clone(),
                 cause: AddedEdge { index },
@@ -1300,7 +1307,10 @@ mod tests {
         let delta = compare_graph_revisions(&baseline, &observed, "tenant").unwrap();
         assert_eq!(delta.added_edges.len(), 1);
         assert_eq!(delta.added_nodes.len(), 1);
-        for side in [GraphComparisonSideV1::Baseline, GraphComparisonSideV1::Observed] {
+        for side in [
+            GraphComparisonSideV1::Baseline,
+            GraphComparisonSideV1::Observed,
+        ] {
             let reviews: Vec<_> = delta
                 .page_reviews
                 .iter()
@@ -1322,8 +1332,7 @@ mod tests {
                     && review.path.len() == 2
             }));
             assert!(reviews.iter().any(|review| {
-                review.page.key == "unconfirmed"
-                    && review.evidence == GraphEvidenceV1::Candidate
+                review.page.key == "unconfirmed" && review.evidence == GraphEvidenceV1::Candidate
             }));
             assert!(!reviews.iter().any(|review| review.page.key == "other-page"));
         }

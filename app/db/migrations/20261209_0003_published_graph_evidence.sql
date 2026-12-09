@@ -114,6 +114,14 @@ SELECT jsonb_build_object(
     'section_template_bindings',COALESCE(
         NULLIF((r).traceability_manifest#>'{traceability_manifest,section_template_bindings}','null'::jsonb),
         '[]'::jsonb),
+    'support_evidence',COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'support_ref',e.value->>'support_ref','content_hash',e.value->>'content_hash')
+            ORDER BY e.value->>'support_ref' COLLATE "C")
+        FROM jsonb_array_elements(COALESCE(
+            NULLIF((r).traceability_manifest#>'{traceability_manifest,support_evidence}','null'::jsonb),
+            '[]'::jsonb)) e(value)
+    ),'[]'::jsonb),
     'support_refs',COALESCE((
         SELECT jsonb_agg(DISTINCT ref.value ORDER BY ref.value)
         FROM jsonb_array_elements(COALESCE(

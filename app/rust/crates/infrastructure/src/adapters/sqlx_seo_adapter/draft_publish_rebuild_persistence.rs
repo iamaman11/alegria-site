@@ -45,6 +45,46 @@ fn assembled_section_template_bindings(
     Ok(selected.into_values().collect())
 }
 
+/// Preserve the actual support payload supplied to the editor, not a later
+/// lookup of the mutable rule catalog. Unresolved references remain references.
+fn assembled_support_evidence(
+    output: &DraftAssembleOutputPayload,
+) -> Result<Vec<Value>, DomainError> {
+    let (Some(draft), Some(brief)) = (&output.draft, &output.editorial_brief) else {
+        return Ok(Vec::new());
+    };
+    if brief.page_node_key != draft.page_node_key
+        || brief.page_brief_key != draft.page_brief_key
+        || brief.truth_snapshot_ref != draft.truth_snapshot_ref
+    {
+        return Err(validation_failure("support evidence scope differs"));
+    }
+    let used: BTreeSet<_> = draft
+        .claim_ledger
+        .iter()
+        .flat_map(|claim| claim.support_refs.iter())
+        .filter(|reference| !reference.trim().is_empty())
+        .collect();
+    let mut selected = BTreeMap::new();
+    for support in &brief.verified_support {
+        if !used.contains(&support.support_ref) {
+            continue;
+        }
+        let hash = operation_protocol::owner_content_hash(&support.encode_to_vec());
+        let value = json!({
+            "support_ref": support.support_ref,
+            "content_hash": hash,
+            "support": support,
+        });
+        if let Some(previous) = selected.insert(support.support_ref.clone(), value.clone()) {
+            if previous != value {
+                return Err(validation_failure("conflicting editorial support evidence"));
+            }
+        }
+    }
+    Ok(selected.into_values().collect())
+}
+
 pub async fn persist_draft_assemble_output(
     pool: &PgPool,
     run_id: &str,
@@ -130,6 +170,10 @@ pub async fn persist_draft_assemble_output(
         let section_templates = assembled_section_template_bindings(output)?;
         if !section_templates.is_empty() {
             traceability_manifest["section_template_bindings"] = json!(section_templates);
+        }
+        let support_evidence = assembled_support_evidence(output)?;
+        if !support_evidence.is_empty() {
+            traceability_manifest["support_evidence"] = json!(support_evidence);
         }
         let draft_write = sqlx::query(
             r#"
@@ -785,6 +829,58 @@ mod tests {
         assert_ne!(selected[0]["content_hash"], changed[0]["content_hash"]);
         output.content_block_plan.as_mut().unwrap().page_brief_key = "foreign".into();
         assert!(super::assembled_section_template_bindings(&output).is_err());
+    }
+
+    #[test]
+    fn exact_support_payload_is_pinned_only_when_referenced_by_a_claim() {
+        use contracts::generated::alegria::temporal::v1::{
+            ClaimLedgerEntry, DraftAssembleOutputPayload, DraftState, EditorialBrief,
+            SeoVerifiedFactSupportState,
+        };
+        let mut output = DraftAssembleOutputPayload {
+            draft: Some(DraftState {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                truth_snapshot_ref: "snapshot".into(),
+                claim_ledger: vec![ClaimLedgerEntry {
+                    support_refs: vec!["rule".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            editorial_brief: Some(EditorialBrief {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                truth_snapshot_ref: "snapshot".into(),
+                verified_support: vec![
+                    SeoVerifiedFactSupportState {
+                        support_ref: "rule".into(),
+                        fragment_text: "original evidence".into(),
+                        source_url: "https://example.test/source".into(),
+                        ..Default::default()
+                    },
+                    SeoVerifiedFactSupportState {
+                        support_ref: "unused".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let evidence = super::assembled_support_evidence(&output).unwrap();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0]["support_ref"], "rule");
+        assert_eq!(evidence[0]["support"]["fragment_text"], "original evidence");
+        output.editorial_brief.as_mut().unwrap().verified_support[0].fragment_text =
+            "replacement evidence".into();
+        let changed = super::assembled_support_evidence(&output).unwrap();
+        assert_ne!(evidence[0]["content_hash"], changed[0]["content_hash"]);
+        let brief = output.editorial_brief.as_mut().unwrap();
+        let mut conflict = brief.verified_support[0].clone();
+        conflict.fragment_text = "conflicting evidence".into();
+        brief.verified_support.push(conflict);
+        assert!(super::assembled_support_evidence(&output).is_err());
     }
 
     fn candidate() -> ApplicabilityRuleCandidate {

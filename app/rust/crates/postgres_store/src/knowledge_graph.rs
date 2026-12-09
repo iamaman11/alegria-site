@@ -259,7 +259,15 @@ struct InventoryRevision {
     body_sha256: String,
     truth_snapshot_ref: Option<String>,
     support_refs: Vec<String>,
+    support_evidence: Vec<InventorySupportEvidence>,
     section_template_bindings: Vec<InventoryTemplateBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventorySupportEvidence {
+    support_ref: String,
+    content_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,7 +435,7 @@ impl HistoryGraph {
             self.relate(page, &template, GraphRelationV1::UsesTemplate)?;
         }
         let Some(snapshot_ref) = &revision.truth_snapshot_ref else {
-            return if revision.support_refs.is_empty() {
+            return if revision.support_refs.is_empty() && revision.support_evidence.is_empty() {
                 Ok(())
             } else {
                 Err(Failure::ReceiptInvalid)
@@ -448,6 +456,17 @@ impl HistoryGraph {
             },
         })?;
         self.relate(page, &snapshot, GraphRelationV1::DependsOn)?;
+        let mut evidence_by_ref = BTreeMap::new();
+        for evidence in &revision.support_evidence {
+            if !revision.support_refs.contains(&evidence.support_ref)
+                || !is_sha256(&evidence.content_hash)
+                || evidence_by_ref
+                    .insert(&evidence.support_ref, &evidence.content_hash)
+                    .is_some()
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+        }
         for support_ref in &revision.support_refs {
             let reference_hash = digest(&(&self.context, snapshot_ref, support_ref))?;
             let support = self.insert_node(GraphNodeV1 {
@@ -465,6 +484,24 @@ impl HistoryGraph {
             })?;
             self.relate(page, &support, GraphRelationV1::DependsOn)?;
             self.relate(&support, &snapshot, GraphRelationV1::DependsOn)?;
+            if let Some(hash) = evidence_by_ref.get(support_ref) {
+                let evidence = self.insert_node(GraphNodeV1 {
+                    id: GraphNodeIdV1 {
+                        kind: GraphNodeKindV1::EditorialSupportEvidence,
+                        key: support_ref.clone(),
+                        revision: (*hash).clone(),
+                    },
+                    origin: GraphOriginV1 {
+                        owner: "postgres_store".into(),
+                        artifact_key: support_ref.clone(),
+                        revision: (*hash).clone(),
+                        content_hash: (*hash).clone(),
+                    },
+                })?;
+                // This revision used this exact payload. No claim is made
+                // about equivalence to a new verified-knowledge revision.
+                self.relate(page, &evidence, GraphRelationV1::DependsOn)?;
+            }
         }
         Ok(())
     }
@@ -1382,6 +1419,7 @@ mod inventory_tests {
                 body_sha256: "a".repeat(64),
                 truth_snapshot_ref: None,
                 support_refs: Vec::new(),
+                support_evidence: Vec::new(),
                 section_template_bindings: Vec::new(),
             }),
             published: None,
@@ -1478,6 +1516,7 @@ mod inventory_tests {
                 body_sha256: "e".repeat(64),
                 truth_snapshot_ref: None,
                 support_refs: Vec::new(),
+                support_evidence: Vec::new(),
                 section_template_bindings: Vec::new(),
             });
             page.cms_status = Some("draft".into());
@@ -1510,6 +1549,53 @@ mod inventory_tests {
         target.published.as_mut().unwrap().delivery_key = "f".repeat(64);
         assert!(
             inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err()
+        );
+    }
+
+    #[test]
+    fn inventory_distinguishes_two_exact_support_payloads_for_the_same_reference() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut first = page("first");
+        let mut second = page("second");
+        for (page, hash) in [(&mut first, "a".repeat(64)), (&mut second, "b".repeat(64))] {
+            let revision = page.current_revision.as_mut().unwrap();
+            revision.truth_snapshot_ref = Some("snapshot".into());
+            revision.support_refs = vec!["rule".into()];
+            revision.support_evidence.push(InventorySupportEvidence {
+                support_ref: "rule".into(),
+                content_hash: hash,
+            });
+        }
+        let graph = inventory_snapshot(
+            "topic|travel|visa".into(),
+            &scope,
+            vec![first.clone(), second.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.id.kind == GraphNodeKindV1::EditorialSupportEvidence)
+                .count(),
+            2
+        );
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from.key == "first"
+                && edge.to.kind == GraphNodeKindV1::EditorialSupportEvidence
+                && edge.to.revision == "a".repeat(64)
+        }));
+        assert!(!graph
+            .nodes
+            .iter()
+            .any(|node| node.id.kind == GraphNodeKindV1::Knowledge));
+        first.current_revision.as_mut().unwrap().support_refs.clear();
+        assert!(
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![first, second]).is_err()
         );
     }
 
