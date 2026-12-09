@@ -381,7 +381,9 @@ impl SourceSearchCandidatesV1 {
         use KnowledgeSchemaFailureV1 as Failure;
         let digest = |hash: &str| {
             hash.len() == 64
-                && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         };
         if !self.scope.valid_for(tenant)
             || self.profile.mode != EmbeddingModeV1::Document
@@ -392,7 +394,8 @@ impl SourceSearchCandidatesV1 {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
                 (
                     Some(query),
-                    SourceVectorScoreKindV1::DenseDot | SourceVectorScoreKindV1::ReciprocalRankFusion,
+                    SourceVectorScoreKindV1::DenseDot
+                    | SourceVectorScoreKindV1::ReciprocalRankFusion,
                 ) => query.text_hash != self.query_hash || query.source.is_some(),
                 _ => true,
             }
