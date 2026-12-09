@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use dataforseo_contracts::demand::{DemandPageRequestV1, DemandRunPageRequestV1, DemandRunPageV1};
+pub use dataforseo_contracts::demand::{
+    DemandPageRequestV1, DemandRunPageRequestV1, DemandRunPageV1,
+};
 use operation_protocol::{
     owner_content_hash, ArtifactBinding, ArtifactId, ArtifactSchema, ContractCatalog, EffectId,
     ExternalArtifact, IdempotencyPolicy, OperationInstanceId, OperationNode, PlanError, PlanHash,

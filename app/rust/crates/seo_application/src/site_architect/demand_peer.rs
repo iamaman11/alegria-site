@@ -25,7 +25,9 @@ impl DemandPeerTargetV1 {
     pub fn valid_model(&self) -> bool {
         matches!(
             self.model,
-            EmbeddingModelV1::Voyage4Large | EmbeddingModelV1::Voyage4 | EmbeddingModelV1::Voyage4Lite
+            EmbeddingModelV1::Voyage4Large
+                | EmbeddingModelV1::Voyage4
+                | EmbeddingModelV1::Voyage4Lite
         )
     }
 }
