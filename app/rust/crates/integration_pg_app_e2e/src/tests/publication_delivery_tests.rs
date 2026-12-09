@@ -818,6 +818,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
         include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
         include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
+        include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -991,6 +992,20 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
             "SELECT result_payload FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1")
             .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
         assert_eq!(stored,serde_json::to_value(&proof).unwrap());
+        let pinned: Value = sqlx::query_scalar(
+            "SELECT published_links_v1 FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
+            .bind(&receipt.delivery_key).fetch_one(pool).await.unwrap();
+        assert_eq!(pinned["delivery_key"],receipt.delivery_key);
+        assert_eq!(pinned["verification_key"],proof.release.verification_key);
+        assert_eq!(pinned["candidate_hash"],proof.release.candidate_hash);
+        assert_eq!(pinned["pages"].as_array().unwrap().len(),1);
+        assert_eq!(pinned["pages"][0]["revision_id"],revision_id);
+        let same: Value = sqlx::query_scalar(
+            "SELECT manifest_json->'published_release_links_v1' FROM site.publish_artifacts WHERE artifact_key=$1")
+            .bind(format!("publishing-{}",receipt.delivery_key)).fetch_one(pool).await.unwrap();
+        assert_eq!(pinned,same);
+        assert!(sqlx::query("UPDATE pipeline.publishing_finalizations_v1 SET published_links_v1=NULL WHERE delivery_key=$1")
+            .bind(&receipt.delivery_key).execute(pool).await.is_err());
         let current: (String,String) = sqlx::query_as(
             "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
             .bind(PAGE).fetch_one(pool).await.unwrap();

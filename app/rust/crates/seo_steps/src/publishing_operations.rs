@@ -477,7 +477,10 @@ mod tests {
         assert_eq!(result.pages[0].targets.len(), 1);
         assert_eq!(result.pages[0].targets[0].page_node_key, "target");
         assert_eq!(result.pages[0].targets[0].revision_id, "target-r1");
-        assert_eq!(result.pages[0].html_sha256, proof.observations[0].content_hash);
+        assert_eq!(
+            result.pages[0].html_sha256,
+            proof.observations[0].content_hash
+        );
         assert!(result.pages[1..].iter().all(|page| page.targets.is_empty()));
         let mut missing = proof.clone();
         missing.observations.pop();

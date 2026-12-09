@@ -204,6 +204,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
+        include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
     ] {
@@ -539,6 +542,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql"),
         include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql"),
         include_str!("../../../../../db/migrations/20261209_0002_knowledge_graph_history.sql"),
+        include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }

@@ -81,6 +81,7 @@ BEGIN
                     'freshness_class',r.freshness_class,'body_sha256',
                     encode(public.digest(convert_to(r.body_payload::text,'UTF8'),'sha256'),'hex'))
                 END,
+            'published',pub.evidence,
             'planned_targets',COALESCE((
                 SELECT jsonb_agg(q.target_page_key ORDER BY q.target_page_key COLLATE "C")
                 FROM (SELECT DISTINCT l.target_page_key FROM site.link_recommendations l
@@ -98,6 +99,8 @@ BEGIN
             AND c.scope_signature=s.scope_signature
         LEFT JOIN site.cms_page_revisions r ON r.revision_id=c.current_revision_id
             AND r.page_node_key=p.page_node_key
+        LEFT JOIN pipeline.current_verified_topic_links_v1(v_tenant,v_context) AS pub(evidence)
+            ON pub.evidence->>'page_key'=p.page_node_key
         WHERE s.context_key=v_context AND s.subject_kind='topic' AND o.tenant_id=v_tenant
         ORDER BY p.page_node_key COLLATE "C";
 END;

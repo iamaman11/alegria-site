@@ -110,6 +110,25 @@ struct InventoryRevision {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PublishedTarget {
+    page_node_key: String,
+    revision_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedPage {
+    page_key: String,
+    revision_id: String,
+    delivery_key: String,
+    verification_key: String,
+    candidate_hash: String,
+    html_sha256: String,
+    targets: Vec<PublishedTarget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InventoryPage {
     key: String,
     scope_signature: String,
@@ -122,6 +141,7 @@ struct InventoryPage {
     cms_status: Option<String>,
     current_revision_id: Option<String>,
     current_revision: Option<InventoryRevision>,
+    published: Option<PublishedPage>,
     planned_targets: Vec<String>,
 }
 
@@ -223,6 +243,20 @@ impl HistoryGraph {
             .ok_or(Failure::ReceiptInvalid)?
             .origin
             .clone();
+        self.relate_origin(from, to, relation, evidence, origin)
+    }
+
+    fn relate_origin(
+        &mut self,
+        from: &GraphNodeIdV1,
+        to: &GraphNodeIdV1,
+        relation: GraphRelationV1,
+        evidence: GraphEvidenceV1,
+        origin: GraphOriginV1,
+    ) -> Result<(), Failure> {
+        if !self.nodes.contains_key(from) || !self.nodes.contains_key(to) || !origin.valid() {
+            return Err(Failure::ReceiptInvalid);
+        }
         let edge = GraphEdgeV1 {
             from: from.clone(),
             to: to.clone(),
@@ -360,6 +394,10 @@ impl HistoryGraph {
     }
 }
 
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn inventory_snapshot(
     context: String,
     scope: &KnowledgeScopeV1,
@@ -375,6 +413,7 @@ fn inventory_snapshot(
         topic_digest,
     )?;
     let mut identities = BTreeMap::new();
+    let mut revisions = BTreeMap::new();
     for page in &pages {
         if !page.canonical_path.starts_with('/')
             || page.canonical_path.starts_with("//")
@@ -411,6 +450,8 @@ fn inventory_snapshot(
                 hash,
             )?;
             builder.relate(&revision_id, &id, GraphRelationV1::About)?;
+            builder.relate(&revision_id, &topic, GraphRelationV1::About)?;
+            revisions.insert(page.key.clone(), revision_id);
         }
         if let Some(key) = &page.cluster_key {
             let hash = digest(&(&page.scope_signature, key))?;
@@ -422,6 +463,9 @@ fn inventory_snapshot(
                 hash,
             )?;
             builder.relate(&id, &group, GraphRelationV1::About)?;
+            if let Some(revision) = revisions.get(&page.key) {
+                builder.relate(revision, &group, GraphRelationV1::About)?;
+            }
         }
         if let Some(key) = &page.blueprint_key {
             let hash = digest(key)?;
@@ -450,6 +494,42 @@ fn inventory_snapshot(
                 }
                 // Navigation hierarchy is not a content dependency.
                 builder.relate(id, parent, GraphRelationV1::RelatedTo)?;
+            }
+        }
+        if let Some(published) = &page.published {
+            let source = revisions.get(&page.key).ok_or(Failure::ReceiptInvalid)?;
+            if published.page_key != page.key
+                || published.revision_id != source.revision
+                || page.cms_status.as_deref() != Some("published")
+                || page.current_revision.as_ref().map(|r| r.revision_status.as_str())
+                    != Some("published")
+                || !is_sha256(&published.candidate_hash)
+                || !is_sha256(&published.delivery_key)
+                || !is_sha256(&published.verification_key)
+                || !is_sha256(&published.html_sha256)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let origin = GraphOriginV1 {
+                owner: "publication_runtime".into(),
+                artifact_key: format!("publishing-{}", published.delivery_key),
+                revision: published.verification_key.clone(),
+                content_hash: published.html_sha256.clone(),
+            };
+            for target in &published.targets {
+                let target_id = revisions
+                    .get(&target.page_node_key)
+                    .ok_or(Failure::ReceiptInvalid)?;
+                if target_id.revision != target.revision_id || target_id == source {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                builder.relate_origin(
+                    source,
+                    target_id,
+                    GraphRelationV1::LinksTo,
+                    GraphEvidenceV1::Confirmed,
+                    origin.clone(),
+                )?;
             }
         }
         for target in &page.planned_targets {
@@ -654,8 +734,57 @@ mod inventory_tests {
                 freshness_class: "fresh".into(),
                 body_sha256: "a".repeat(64),
             }),
+            published: None,
             planned_targets: Vec::new(),
         }
+    }
+
+    #[test]
+    fn inventory_preserves_verified_revision_links_separately_from_plans() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut source = page("source");
+        source.planned_targets.push("target".into());
+        source.published = Some(PublishedPage {
+            page_key: "source".into(),
+            revision_id: "source-r1".into(),
+            delivery_key: "a".repeat(64),
+            verification_key: "b".repeat(64),
+            candidate_hash: "c".repeat(64),
+            html_sha256: "d".repeat(64),
+            targets: vec![PublishedTarget {
+                page_node_key: "target".into(),
+                revision_id: "target-r1".into(),
+            }],
+        });
+        let target = page("target");
+        let graph = inventory_snapshot(
+            "topic|travel|visa".into(),
+            &scope,
+            vec![source.clone(), target.clone()],
+        )
+        .unwrap();
+        let confirmed = graph
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.relation == GraphRelationV1::LinksTo
+                    && edge.evidence == GraphEvidenceV1::Confirmed
+            })
+            .unwrap();
+        assert_eq!(confirmed.from.kind, GraphNodeKindV1::PageRevision);
+        assert_eq!(confirmed.to.revision, "target-r1");
+        assert_eq!(confirmed.origin.owner, "publication_runtime");
+        assert_eq!(confirmed.origin.revision, "b".repeat(64));
+        assert_eq!(confirmed.origin.content_hash, "d".repeat(64));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.relation == GraphRelationV1::LinksTo && edge.evidence == GraphEvidenceV1::Candidate
+        }));
+        source.published.as_mut().unwrap().targets[0].revision_id = "stale".into();
+        assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err());
     }
 
     #[test]

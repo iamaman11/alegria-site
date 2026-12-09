@@ -270,3 +270,19 @@ not every URL reachable on the internet. A prior finalized release without
 the evidence must not be interpreted as an empty link set. The graph source
 still needs to select the currently authoritative finalized release and
 corroborate its complete evidence before exposing SiteRevision or G07.
+
+### Immutable publication links in the topic graph
+
+The native finalization now pins `published_links_v1` on its existing
+append-only finalization receipt. The trigger corroborates release identity,
+page coverage against HTTPS HTML observations, current CMS identities and
+exact target revisions. The private PG graph source reads only current
+unambiguous finalized releases, with tenant and owned-topic filtering.
+Unresolved replacements or rollback reservations, missing historical link
+evidence and ambiguous origins do not produce confirmed current links.
+Confirmed LinksTo edges use PageRevision endpoints and the exact publishing
+delivery, verification and HTML digest as provenance. Planned edges remain
+separate candidates. TopicPageInventory is still not a complete site
+publication corpus; absence of a confirmed edge is not proof of no link.
+Native Publishing admission still uses visa contexts; generic topic
+publishing and full-site assembly require their own physical acceptance.
