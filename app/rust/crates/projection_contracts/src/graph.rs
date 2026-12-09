@@ -736,6 +736,109 @@ pub fn select_neighborhood(
     .seal(tenant)
 }
 
+/// Compare two explicitly selected complete snapshots, not the clock.
+/// An identical historical pair alone is not proof of present-day freshness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphRevisionPairV1 {
+    pub baseline: GraphRevisionV1,
+    pub observed: GraphRevisionV1,
+}
+
+impl GraphRevisionPairV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        self.baseline.validate(tenant)?;
+        self.observed.validate(tenant)?;
+        if self.baseline.scope != self.observed.scope
+            || self.baseline.corpus != self.observed.corpus
+        {
+            return Err(GraphFailureV1::InvalidScope);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphNodeChangeV1 {
+    pub before: GraphNodeV1,
+    pub after: GraphNodeV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphRevisionComparisonV1 {
+    pub revisions: GraphRevisionPairV1,
+    pub identical: bool,
+    pub added_nodes: Vec<GraphNodeV1>,
+    pub removed_nodes: Vec<GraphNodeV1>,
+    pub changed_nodes: Vec<GraphNodeChangeV1>,
+    pub added_edges: Vec<GraphEdgeV1>,
+    pub removed_edges: Vec<GraphEdgeV1>,
+}
+
+pub fn compare_graph_revisions(
+    baseline: &GraphSnapshotV1,
+    observed: &GraphSnapshotV1,
+    tenant: &str,
+) -> Result<GraphRevisionComparisonV1, GraphFailureV1> {
+    let revisions = GraphRevisionPairV1 {
+        baseline: baseline.projection.clone(),
+        observed: observed.projection.clone(),
+    };
+    revisions.validate(tenant)?;
+    baseline.validate(tenant)?;
+    observed.validate(tenant)?;
+    if baseline.coverage != GraphCoverageV1::WholeRevision
+        || observed.coverage != GraphCoverageV1::WholeRevision
+    {
+        return Err(GraphFailureV1::ProjectionIncomplete);
+    }
+    let before: BTreeMap<_, _> = baseline.nodes.iter().map(|n| (&n.id, n)).collect();
+    let after: BTreeMap<_, _> = observed.nodes.iter().map(|n| (&n.id, n)).collect();
+    let before_edges: BTreeSet<_> = baseline.edges.iter().collect();
+    let after_edges: BTreeSet<_> = observed.edges.iter().collect();
+    let result = GraphRevisionComparisonV1 {
+        identical: baseline == observed,
+        revisions,
+        added_nodes: observed
+            .nodes
+            .iter()
+            .filter(|node| !before.contains_key(&node.id))
+            .cloned()
+            .collect(),
+        removed_nodes: baseline
+            .nodes
+            .iter()
+            .filter(|node| !after.contains_key(&node.id))
+            .cloned()
+            .collect(),
+        changed_nodes: observed
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let previous = before.get(&node.id)?;
+                (*previous != node).then(|| GraphNodeChangeV1 {
+                    before: (**previous).clone(),
+                    after: node.clone(),
+                })
+            })
+            .collect(),
+        added_edges: after_edges
+            .difference(&before_edges)
+            .map(|edge| (**edge).clone())
+            .collect(),
+        removed_edges: before_edges
+            .difference(&after_edges)
+            .map(|edge| (**edge).clone())
+            .collect(),
+    };
+    if wire_len(&result)? > GRAPH_ARTIFACT_BYTES {
+        return Err(GraphFailureV1::ResultTooLarge);
+    }
+    Ok(result)
+}
+
 /// G06 is pure: it reports what the supplied snapshot proves and never
 /// promotes candidate paths to confirmed dependencies. It cannot grant
 /// publishing rights or establish freshness on its own.
@@ -915,6 +1018,37 @@ mod tests {
         .seal("tenant")
         .unwrap();
         (snapshot, query)
+    }
+
+    #[test]
+    fn revision_comparison_preserves_exact_changes_and_rejects_foreign_corpus() {
+        let (baseline, _) = fixture();
+        let same = compare_graph_revisions(&baseline, &baseline, "tenant").unwrap();
+        assert!(same.identical);
+        assert!(same.added_nodes.is_empty() && same.removed_edges.is_empty());
+
+        let mut observed = baseline.clone();
+        observed.edges.pop();
+        observed.nodes[0].origin.content_hash = "b".repeat(64);
+        observed.projection.revision = "r2".into();
+        observed.projection.edge_count = observed.edges.len() as u64;
+        observed.projection.content_hash =
+            GraphSnapshotV1::body_hash(&observed.nodes, &observed.edges).unwrap();
+        let observed = observed.seal("tenant").unwrap();
+        let delta = compare_graph_revisions(&baseline, &observed, "tenant").unwrap();
+        assert!(!delta.identical);
+        assert_eq!(delta.changed_nodes.len(), 1);
+        assert_eq!(delta.removed_edges.len(), 1);
+        assert!(delta.added_nodes.is_empty() && delta.removed_nodes.is_empty());
+        assert_eq!(delta.removed_edges[0], *baseline.edges.last().unwrap());
+
+        let mut foreign = observed;
+        foreign.projection.scope.site_key = "another-site".into();
+        let foreign = foreign.seal("tenant").unwrap();
+        assert_eq!(
+            compare_graph_revisions(&baseline, &foreign, "tenant"),
+            Err(GraphFailureV1::InvalidScope)
+        );
     }
 
     #[test]

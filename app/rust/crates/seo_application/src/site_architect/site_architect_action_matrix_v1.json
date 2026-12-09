@@ -879,6 +879,13 @@
       "operations": [
         "graph.site.prepare@1"
       ]
+    },
+    {
+      "id": "KN-GRAPH-12",
+      "decision": "KEEP",
+      "operations": [
+        "graph.revisions.compare@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1010,7 +1017,8 @@
     "graph.page_inventory.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
     "graph.links.discover@1": "app/rust/crates/projection_contracts/src/graph.rs",
     "graph.topic.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
-    "graph.site.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
+    "graph.site.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.revisions.compare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

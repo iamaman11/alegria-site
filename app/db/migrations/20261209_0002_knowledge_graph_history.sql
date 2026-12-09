@@ -329,6 +329,60 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.knowledge_graph_receipt_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BYTEA) FROM PUBLIC;
 
+-- Both manifests must identify exact, immutable, same-scope owner receipts.
+-- This read never guesses the latest projection from receipt insertion time.
+CREATE FUNCTION pipeline.read_graph_revision_pair_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS TABLE(baseline BYTEA,observed BYTEA) LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_before JSONB;v_after JSONB;v_context TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 8192
+    THEN RAISE EXCEPTION 'Graph comparison input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_before:=v_req->'baseline';v_after:=v_req->'observed';
+    IF jsonb_typeof(v_req) IS DISTINCT FROM 'object'
+       OR (v_req-ARRAY['baseline','observed']::text[])<>'{}'::jsonb
+       OR jsonb_typeof(v_before) IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_after) IS DISTINCT FROM 'object'
+       OR v_before#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR v_before->'scope' IS DISTINCT FROM v_after->'scope'
+       OR v_before->'corpus' IS DISTINCT FROM v_after->'corpus'
+    THEN RAISE EXCEPTION 'Graph comparison scope denied' USING ERRCODE='AV001'; END IF;
+    IF v_before#>>'{corpus,kind}'='site_revision' THEN
+        v_context:='site|'||(v_before#>>'{scope,site_key}');
+        IF coalesce(v_context,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+        THEN RAISE EXCEPTION 'Graph comparison site denied' USING ERRCODE='AV001'; END IF;
+    ELSE
+        v_context:='topic|'||(v_before#>>'{scope,site_key}')||'|'||(v_before#>>'{corpus,topic_key}');
+        IF coalesce(v_before#>>'{corpus,kind}','') NOT IN
+            ('topic_knowledge_history','topic_page_inventory','topic_graph')
+           OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+        THEN RAISE EXCEPTION 'Graph comparison topic denied' USING ERRCODE='AV001'; END IF;
+    END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
+        'graph.revisions.compare','postgres_store','postgres.graph.revisions.compare','graph.revision_pair');
+    SELECT r.snapshot_bytes INTO baseline
+        FROM pipeline.knowledge_graph_receipts_v1 r
+        WHERE r.tenant_id=v_tenant AND r.context_key=v_context
+            AND r.revision=v_before->>'revision' AND r.projection=v_before
+            AND r.snapshot_sha256=encode(public.digest(r.snapshot_bytes,'sha256'),'hex')
+        ORDER BY r.run_id,r.instance LIMIT 1;
+    SELECT r.snapshot_bytes INTO observed
+        FROM pipeline.knowledge_graph_receipts_v1 r
+        WHERE r.tenant_id=v_tenant AND r.context_key=v_context
+            AND r.revision=v_after->>'revision' AND r.projection=v_after
+            AND r.snapshot_sha256=encode(public.digest(r.snapshot_bytes,'sha256'),'hex')
+        ORDER BY r.run_id,r.instance LIMIT 1;
+    IF baseline IS NULL OR observed IS NULL
+    THEN RAISE EXCEPTION 'Graph comparison receipt unavailable' USING ERRCODE='AV001'; END IF;
+    RETURN NEXT;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.read_graph_revision_pair_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
 -- The graph owner gets only an admission decision. No source body or
 -- provider data crosses directly between PostgreSQL and Neo4j.
 CREATE FUNCTION pipeline.require_knowledge_graph_projection_v1(p_projection JSONB,p_snapshot BYTEA)

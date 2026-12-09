@@ -24,7 +24,8 @@ use super::knowledge_schema_store::{
 };
 
 pub use projection_contracts::graph::{
-    GraphCorpusV1, GraphNodeKindV1, GraphRelationV1, GraphSnapshotV1,
+    GraphCorpusV1, GraphNodeKindV1, GraphRelationV1, GraphRevisionComparisonV1,
+    GraphRevisionPairV1, GraphSnapshotV1,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -150,6 +151,69 @@ impl Operation for PrepareSiteGraph {
         contract.idempotency = IdempotencyPolicy::Idempotent;
         contract
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct CompareGraphRevisionsV1(pub GraphRevisionPairV1);
+
+impl CompareGraphRevisionsV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        self.0.validate(tenant).map_err(graph_error)
+    }
+}
+
+pub struct CompareGraphRevisions;
+
+impl Operation for CompareGraphRevisions {
+    type Input = CompareGraphRevisionsV1;
+    type Output = GraphRevisionComparisonV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        truth_domain::verified_support_contract::contract(
+            "graph.revisions.compare",
+            "postgres_store",
+            &[("input", "graph.revision_pair")],
+            ("output", "graph.revision_comparison"),
+            Some("postgres.graph.revisions.compare"),
+        )
+    }
+}
+
+pub async fn compare_saved_graph_revisions(
+    pool: &PgPool,
+    request: &GraphRevisionPairV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<GraphRevisionComparisonV1, Failure> {
+    request.validate(run.tenant_id).map_err(graph_error)?;
+    let (baseline, observed): (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT * FROM pipeline.read_graph_revision_pair_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let decode = |bytes: Vec<u8>, manifest: &GraphRevisionV1| {
+        if bytes.len() > GRAPH_ARTIFACT_BYTES {
+            return Err(Failure::ResultTooLarge);
+        }
+        let snapshot: GraphSnapshotV1 =
+            serde_json::from_slice(&bytes).map_err(|_| Failure::ReceiptInvalid)?;
+        if &snapshot.projection != manifest
+            || serde_json::to_vec(&snapshot).map_err(|_| Failure::WireInvalid)? != bytes
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(snapshot)
+    };
+    let baseline = decode(baseline, &request.baseline)?;
+    let observed = decode(observed, &request.observed)?;
+    projection_contracts::graph::compare_graph_revisions(&baseline, &observed, run.tenant_id)
+        .map_err(graph_error)
 }
 
 #[derive(Clone, Copy)]
