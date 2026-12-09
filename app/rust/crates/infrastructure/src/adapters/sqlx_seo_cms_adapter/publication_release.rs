@@ -1238,7 +1238,9 @@ pub async fn finalize_native_publishing_release_in_tx(
     };
     let envelope = cms_event_outbox(&event, run_id);
     let payload_hash = primitives::hash::blake3_hex(envelope.payload_bytes());
+    let link_evidence = seo_steps::publishing_operations::extract_published_release_links(input, &proof)?;
     let manifest = json!({
+        "published_release_links_v1": link_evidence,
         "native_delivery_key": input.delivery.delivery_key,
         "native_candidate_hash": input.delivery.admission.candidate_hash,
         "native_manifest_hash": manifest_hash,

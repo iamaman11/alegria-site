@@ -156,6 +156,131 @@ impl OwnerPureOperation for ValidatePublishingPreview {
     }
 }
 
+/// Extract links only after matching every page to the exact HTTPS observation.
+/// This is evidence extraction, not independent authority to certify a release.
+/// The native finalization transaction corroborates the verification receipt.
+pub fn extract_published_release_links(
+    input: &ReleaseVerifyInputV1,
+    proof: &ReleaseVerificationV1,
+) -> Result<editorial_core::publishing_contracts::PublishedReleaseLinksV1, PublishingFailureV1> {
+    use editorial_core::publishing_contracts::{
+        PublishedLinkTargetV1, PublishedPageLinksV1, PublishedReleaseLinksV1,
+    };
+    use PublishingFailureV1 as F;
+    validate_release_verification(input)?;
+    if proof.delivery_key != input.delivery.delivery_key
+        || proof.release.release_key != input.delivery.release_key
+        || proof.release.revision != input.delivery.admission.revision
+        || proof.release.scope_signature != input.delivery.admission.scope_signature
+        || proof.release.candidate_hash != input.artifact.candidate_hash
+        || !key(&proof.release.verification_key)
+    {
+        return Err(F::IdentityMismatch);
+    }
+    let candidate = &input.artifact.candidate;
+    let base = url::Url::parse(&candidate.base_url).map_err(|_| F::InvalidPath)?;
+    let normalize = |path: &str| {
+        if path == "/" {
+            "/".to_owned()
+        } else {
+            path.trim_end_matches('/').to_owned()
+        }
+    };
+    let mut routes = BTreeMap::new();
+    for page in &candidate.pages {
+        if routes
+            .insert(normalize(&page.canonical_url_path), page)
+            .is_some()
+        {
+            return Err(F::IdentityMismatch);
+        }
+    }
+    let files: BTreeMap<_, _> = candidate
+        .files
+        .iter()
+        .map(|file| (file.relative_path.as_str(), file))
+        .collect();
+    let mut observations = BTreeMap::new();
+    for observation in &proof.observations {
+        if observations
+            .insert(observation.relative_path.as_str(), observation)
+            .is_some()
+        {
+            return Err(F::IdentityMismatch);
+        }
+    }
+    let selector = Selector::parse("body a[href], body area[href]").expect("static selector");
+    let base_selector = Selector::parse("base[href]").expect("static selector");
+    let mut pages = Vec::new();
+    let mut links = 0_usize;
+    for page in &candidate.pages {
+        let file = files
+            .get(page.relative_path.as_str())
+            .ok_or(F::ContentMismatch)?;
+        let observed = observations
+            .get(page.relative_path.as_str())
+            .ok_or(F::ContentMismatch)?;
+        if observed.http_status != 200
+            || observed.content_hash != file.content_hash
+            || observed.byte_len != file.content.len() as u64
+        {
+            return Err(F::ContentMismatch);
+        }
+        let doc = Html::parse_document(&file.content);
+        let document_url = base
+            .join(&page.canonical_url_path)
+            .map_err(|_| F::InvalidPath)?;
+        let resolution_base = match doc.select(&base_selector).next() {
+            Some(element) => document_url
+                .join(element.value().attr("href").ok_or(F::InvalidPath)?)
+                .map_err(|_| F::InvalidPath)?,
+            None => document_url,
+        };
+        let mut targets = BTreeSet::new();
+        for element in doc.select(&selector) {
+            let Some(href) = element.value().attr("href") else {
+                continue;
+            };
+            let Ok(target) = resolution_base.join(href) else {
+                continue;
+            };
+            if target.origin() != base.origin()
+                || !target.username().is_empty()
+                || target.password().is_some()
+            {
+                continue;
+            }
+            if let Some(other) = routes.get(&normalize(target.path())) {
+                if other.page_node_key != page.page_node_key {
+                    targets.insert(PublishedLinkTargetV1 {
+                        page_node_key: other.page_node_key.clone(),
+                        revision_id: other.revision_id.clone(),
+                    });
+                }
+            }
+        }
+        links = links.saturating_add(targets.len());
+        if links > MAX_KEYS {
+            return Err(F::InputTooLarge);
+        }
+        pages.push(PublishedPageLinksV1 {
+            page_node_key: page.page_node_key.clone(),
+            revision_id: page.revision_id.clone(),
+            canonical_url_path: page.canonical_url_path.clone(),
+            html_sha256: file.content_hash.clone(),
+            targets: targets.into_iter().collect(),
+        });
+    }
+    pages.sort_by(|a, b| a.page_node_key.cmp(&b.page_node_key));
+    Ok(PublishedReleaseLinksV1 {
+        delivery_key: proof.delivery_key.clone(),
+        verification_key: proof.release.verification_key.clone(),
+        candidate_hash: input.artifact.candidate_hash.clone(),
+        origin: candidate.base_url.clone(),
+        pages,
+    })
+}
+
 pub struct DetectPublishingRebuildImpact;
 
 impl Operation for DetectPublishingRebuildImpact {

@@ -18,9 +18,9 @@ use projection_contracts::graph::{
     GraphCommunityQueryV1, GraphCommunityResultV1, GraphCommunitySelectionV1, GraphCorpusV1,
     GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphNeighborhoodQueryV1,
     GraphNeighborhoodSelectionV1, GraphPageRankQueryV1, GraphPageRankResultV1,
-    GraphPageRankSelectionV1, GraphRevisionImpactResultV1,
-    GraphRevisionV1, GraphSimilarityQueryV1, GraphSimilarityResultV1, GraphSimilaritySelectionV1,
-    GraphSnapshotV1, MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
+    GraphPageRankSelectionV1, GraphRevisionImpactResultV1, GraphRevisionV1, GraphSimilarityQueryV1,
+    GraphSimilarityResultV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
+    MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
@@ -534,12 +534,9 @@ impl GraphActivities {
                     decode(&bound.artifact.payload, GRAPH_ARTIFACT_BYTES).map_err(terminal)?;
                 let selection_value: GraphImpactSelectionV1 =
                     decode(&selection.artifact.payload, 8192).map_err(terminal)?;
-                let result = GraphRevisionImpactResultV1::from_snapshot(
-                    snapshot,
-                    selection_value,
-                    tenant,
-                )
-                .map_err(terminal)?;
+                let result =
+                    GraphRevisionImpactResultV1::from_snapshot(snapshot, selection_value, tenant)
+                        .map_err(terminal)?;
                 sqlx::query("SELECT pipeline.authorize_graph_impact_v1($1,$2,$3,$4,$5,$6)")
                     .bind(run)
                     .bind(&invocation.parent.run_id)
@@ -1100,10 +1097,7 @@ mod tests {
         let saved = request(
             &contract,
             vec![
-                (
-                    "snapshot",
-                    serde_json::to_vec(&bounded).unwrap(),
-                ),
+                ("snapshot", serde_json::to_vec(&bounded).unwrap()),
                 ("selection", selection_bytes.clone()),
             ],
         );

@@ -255,3 +255,18 @@ and rejected if different. Analysis references the supplied snapshot's edge
 ordinals and does not traverse again on the attested produced path. The
 native revision-based helper remains for direct integration tests. No
 claim of current factual eligibility or full-site coverage follows.
+
+### Published links evidence
+
+Native publication finalization extracts internal links from the canonical
+HTML whose hashes and lengths match the exact HTTPS verification receipt.
+The existing immutable publication manifest metadata contains the typed
+`published_release_links_v1` evidence, with release/verification identity,
+all page revision identities, HTML hashes and deduplicated same-release
+targets. Resolve HTML hrefs against the document/base URL; do not infer links
+from planning recommendations. External URLs, self links and unknown routes
+are not page-to-page edges. The evidence describes links inside this release,
+not every URL reachable on the internet. A prior finalized release without
+the evidence must not be interpreted as an empty link set. The graph source
+still needs to select the currently authoritative finalized release and
+corroborate its complete evidence before exposing SiteRevision or G07.
