@@ -71,30 +71,6 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.prepare_source_embeddings_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
-CREATE FUNCTION pipeline.prepare_source_rerank_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
-RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
-BEGIN
-    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
-    THEN RAISE EXCEPTION 'Rerank preparation input denied' USING ERRCODE='AV001'; END IF;
-    v_req:=convert_from(p_input,'UTF8')::jsonb;
-    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
-    IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
-       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_req->>'model','') NOT IN ('rerank-3','rerank-3-lite')
-       OR coalesce(v_req->>'freshness','') NOT IN ('current_only','include_historical')
-       OR coalesce(octet_length(v_req->>'query'),0) NOT BETWEEN 1 AND 131072
-    THEN RAISE EXCEPTION 'Rerank preparation scope or profile denied' USING ERRCODE='AV001'; END IF;
-    PERFORM pipeline.require_site_architect_single_external_v1(
-        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
-        'evidence.sources.prepare_rerank','postgres_store',
-        'postgres.evidence.sources.prepare_rerank','evidence.source_rerank_preparation');
-    RETURN pipeline.prepared_source_sections_v1(v_context,v_tenant,v_req->'scope',v_req->'sections',32);
-END;
-$$;
-REVOKE ALL ON FUNCTION pipeline.prepare_source_rerank_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
 -- One scoped observation relation shared by chronological catalog paging
 -- and latest-revision verification. No duplicated source state.
 CREATE FUNCTION pipeline.source_observation_rows_v1(
@@ -167,16 +143,18 @@ REVOKE ALL ON FUNCTION pipeline.latest_source_observations_v1(TEXT,TEXT,TEXT) FR
 -- Admission may record parent governance, so keep it separate from
 -- the read-only STABLE snapshot assessment. One snapshot for all sections,
 -- latest observations and source policy revisions in this bounded batch.
-CREATE FUNCTION pipeline.review_source_search_rows_v1(
-    v_context TEXT,v_tenant TEXT,v_req JSONB)
+CREATE FUNCTION pipeline.assess_source_sections_v1(
+    v_context TEXT,v_tenant TEXT,v_scope JSONB,v_references JSONB)
 RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
-DECLARE v_hit JSONB;v_ref JSONB;v_rows JSONB;
+DECLARE v_ref JSONB;v_rows JSONB;
     v_material JSONB;v_source TEXT;v_snapshot TEXT;v_latest JSONB;
     v_out JSONB:='[]'::jsonb;v_cache JSONB:='{}'::jsonb;
     v_assessed BIGINT:=floor(extract(epoch FROM statement_timestamp()))::bigint;
 BEGIN
-    FOR v_hit IN SELECT value FROM jsonb_array_elements(v_req->'hits') LOOP
-        v_ref:=v_hit#>'{identity,source}';
+    IF jsonb_typeof(v_references) IS DISTINCT FROM 'array'
+       OR jsonb_array_length(v_references)>32
+    THEN RAISE EXCEPTION 'Source assessment section bound exceeded' USING ERRCODE='AV001'; END IF;
+    FOR v_ref IN SELECT value FROM jsonb_array_elements(v_references) LOOP
         v_source:=v_ref->>'source_key';v_snapshot:=v_ref->>'snapshot_ref';
         IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
            OR coalesce(octet_length(v_snapshot),0) NOT BETWEEN 1 AND 512
@@ -186,7 +164,7 @@ BEGIN
         v_material:=NULL;
         IF jsonb_array_length(v_rows)=1 THEN
             v_rows:=pipeline.source_catalog_with_policies_v1(v_context,v_rows);
-            v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_req->'scope',v_ref);
+            v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_scope,v_ref);
         END IF;
         v_latest:=v_cache->v_source;
         IF v_latest IS NULL THEN
@@ -200,8 +178,35 @@ BEGIN
     RETURN jsonb_build_object('assessed_at_utc_seconds',v_assessed,'items',v_out);
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.review_source_search_rows_v1(TEXT,TEXT,JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.assess_source_sections_v1(TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
 
+CREATE FUNCTION pipeline.prepare_source_rerank_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Rerank preparation input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_req->>'model','') NOT IN ('rerank-3','rerank-3-lite')
+       OR coalesce(v_req->>'freshness','') NOT IN ('current_only','include_historical')
+       OR coalesce(octet_length(v_req->>'query'),0) NOT BETWEEN 1 AND 131072
+    THEN RAISE EXCEPTION 'Rerank preparation scope or profile denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
+        'evidence.sources.prepare_rerank','postgres_store',
+        'postgres.evidence.sources.prepare_rerank','evidence.source_rerank_preparation');
+    IF jsonb_typeof(v_req->'sections') IS DISTINCT FROM 'array'
+       OR jsonb_array_length(v_req->'sections') NOT BETWEEN 1 AND 32
+    THEN RAISE EXCEPTION 'Rerank preparation section bound exceeded' USING ERRCODE='AV001'; END IF;
+    RETURN pipeline.assess_source_sections_v1(v_context,v_tenant,v_req->'scope',v_req->'sections');
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.prepare_source_rerank_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
 CREATE FUNCTION pipeline.review_source_search_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
@@ -223,7 +228,9 @@ BEGIN
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
         'evidence.sources.review_search','postgres_store',
         'postgres.evidence.sources.review_search','knowledge.source_search_candidates');
-    RETURN pipeline.review_source_search_rows_v1(v_context,v_tenant,v_req);
+    RETURN pipeline.assess_source_sections_v1(v_context,v_tenant,v_req->'scope',
+        (SELECT coalesce(jsonb_agg(hit.value#>'{identity,source}' ORDER BY hit.ordinality),'[]'::jsonb)
+         FROM jsonb_array_elements(v_req->'hits') WITH ORDINALITY AS hit(value,ordinality)));
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.review_source_search_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

@@ -598,24 +598,38 @@ pub async fn review_source_search(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    if state.items.len() != request.hits.len() {
+    let assessed_at = state.assessed_at_utc_seconds;
+    let reads = resolve_source_assessments(
+        request.hits.iter().map(|hit| hit.read.clone()).collect(),
+        state,
+        run.tenant_id,
+    )?;
+    request.review(reads, assessed_at, run.tenant_id)
+}
+
+type SourceAssessmentRead = (
+    SourceCatalogReadResultV1,
+    Vec<truth_domain::source_catalog::SourceObservationV1>,
+);
+
+fn resolve_source_assessments(
+    requests: Vec<SourceCatalogReadV1>,
+    state: SourceSearchReviewState,
+    tenant: &str,
+) -> Result<Vec<SourceAssessmentRead>, Failure> {
+    if state.items.len() != requests.len() || state.assessed_at_utc_seconds == 0 {
         return Err(Failure::ReceiptInvalid);
     }
-    let reads = request
-        .hits
+    requests
         .iter()
         .zip(state.items)
-        .map(|(hit, row)| {
+        .map(|(request, row)| {
             if row.catalog.assessed_at_utc_seconds != state.assessed_at_utc_seconds {
                 return Err(Failure::ReceiptInvalid);
             }
-            Ok((
-                resolve_catalog_read(&hit.read, row.catalog, run.tenant_id)?,
-                row.newest,
-            ))
+            Ok((resolve_catalog_read(request, row.catalog, tenant)?, row.newest))
         })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    request.review(reads, state.assessed_at_utc_seconds, run.tenant_id)
+        .collect()
 }
 
 pub async fn prepare_source_rerank(
@@ -624,7 +638,7 @@ pub async fn prepare_source_rerank(
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<RerankRequestV1, Failure> {
     request.validate(run.tenant_id)?;
-    let Json(states): Json<Vec<CatalogReadState>> =
+    let Json(state): Json<SourceSearchReviewState> =
         sqlx::query_scalar("SELECT pipeline.prepare_source_rerank_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
@@ -634,13 +648,19 @@ pub async fn prepare_source_rerank(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    let reads = resolve_prepared_sections(
-        &request.scope,
-        request.sections.iter().collect(),
-        states,
+    let assessed_at = state.assessed_at_utc_seconds;
+    let reads = resolve_source_assessments(
+        request
+            .sections
+            .iter()
+            .map(|source| {
+                truth_domain::vector_sources::exact_source_read(&request.scope, source.clone())
+            })
+            .collect(),
+        state,
         run.tenant_id,
     )?;
-    request.prepare(reads, run.tenant_id)
+    request.prepare(reads, assessed_at, run.tenant_id)
 }
 
 pub async fn commit_source_policy(

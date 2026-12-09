@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::knowledge_model::KnowledgeScopeV1;
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
 use crate::operations::FactSourceV1;
-use crate::source_catalog::{SourceCatalogReadResultV1, SourceFreshnessV1};
+use crate::source_catalog::{SourceCatalogReadResultV1, SourceObservationV1};
+use crate::vector_sources::{assess_source_revision, SourceSearchFreshnessV1};
 
 pub const MAX_RERANK_DOCUMENTS: usize = 32;
 pub const MAX_RERANK_TEXT_BYTES: usize = 128 * 1024;
@@ -263,16 +264,17 @@ impl PrepareSourceRerankV1 {
     /// provides their bytes, actual identity and policy assessment.
     pub fn prepare(
         &self,
-        reads: Vec<SourceCatalogReadResultV1>,
+        reads: Vec<(SourceCatalogReadResultV1, Vec<SourceObservationV1>)>,
+        assessed_at: u64,
         tenant: &str,
     ) -> Result<RerankRequestV1, KnowledgeSchemaFailureV1> {
         use KnowledgeSchemaFailureV1 as Failure;
         self.validate(tenant)?;
-        if reads.len() != self.sections.len() {
+        if assessed_at == 0 || reads.len() != self.sections.len() {
             return Err(Failure::ReceiptInvalid);
         }
         let mut documents = Vec::with_capacity(reads.len());
-        for (reference, read) in self.sections.iter().zip(reads) {
+        for (reference, (read, newest)) in self.sections.iter().zip(reads) {
             let SourceCatalogReadResultV1::Found {
                 source,
                 section,
@@ -290,16 +292,14 @@ impl PrepareSourceRerankV1 {
             {
                 return Err(Failure::ReceiptInvalid);
             }
-            if source.latest_observed_at_utc_seconds > source.assessment.assessed_at_utc_seconds
-                || matches!(
-                    source.assessment.freshness,
-                    SourceFreshnessV1::Withdrawn | SourceFreshnessV1::ObservationInFuture
-                )
-                || (self.freshness == RerankSourceFreshnessV1::CurrentOnly
-                    && !matches!(
-                        source.assessment.freshness,
-                        SourceFreshnessV1::Current { .. }
-                    ))
+            let freshness = match self.freshness {
+                RerankSourceFreshnessV1::CurrentOnly => SourceSearchFreshnessV1::CurrentLatest,
+                RerankSourceFreshnessV1::IncludeHistorical => {
+                    SourceSearchFreshnessV1::IncludeHistorical
+                }
+            };
+            if assess_source_revision(&source, reference, &newest, assessed_at, freshness, None)?
+                .is_some()
             {
                 return Err(Failure::AdmissionDenied);
             }
@@ -433,9 +433,13 @@ mod tests {
         };
         assert!(preparation.validate("tenant").is_ok());
         assert!(preparation.validate("foreign").is_err());
-        assert!(preparation.prepare(Vec::new(), "tenant").is_err());
+        assert!(preparation.prepare(Vec::new(), 100, "tenant").is_err());
         assert!(preparation
-            .prepare(vec![SourceCatalogReadResultV1::SnapshotNotFound], "tenant")
+            .prepare(
+                vec![(SourceCatalogReadResultV1::SnapshotNotFound, Vec::new())],
+                100,
+                "tenant",
+            )
             .is_err());
         preparation.sections.push(source);
         assert!(preparation.validate("tenant").is_err());
@@ -446,7 +450,7 @@ mod tests {
         use crate::authored_source::{AuthoredSourceOriginV1, DeclaredMaterialPermissionV1};
         use crate::knowledge_model::EvidenceSectionV1;
         use crate::source_catalog::{
-            SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1,
+            SourceFreshnessV1, SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1,
             SourceSnapshotSummaryV1,
         };
 
@@ -465,39 +469,49 @@ mod tests {
             freshness: RerankSourceFreshnessV1::CurrentOnly,
         };
         let reads = |freshness, observed| {
-            vec![SourceCatalogReadResultV1::Found {
-                source: SourceSnapshotSummaryV1 {
+            vec![(
+                SourceCatalogReadResultV1::Found {
+                    source: SourceSnapshotSummaryV1 {
+                        reference: SourceSnapshotRefV1 {
+                            source_key: reference.source_key.clone(),
+                            snapshot_ref: reference.snapshot_ref.clone(),
+                        },
+                        provenance: SourceProvenanceV1::Authored {
+                            origin: AuthoredSourceOriginV1::SuppliedDocument,
+                            origin_reference: "manual".into(),
+                            permission: DeclaredMaterialPermissionV1::InternalResearch,
+                        },
+                        assessment: SourcePolicyAssessmentV1 {
+                            policy: None,
+                            assessed_at_utc_seconds: 100,
+                            freshness,
+                        },
+                        observed_at_utc_seconds: observed,
+                        latest_observed_at_utc_seconds: observed,
+                        observation_count: 1,
+                        recorded_at_utc_seconds: 100,
+                        published_at_utc_seconds: None,
+                        content_hash: hash(&text),
+                        section_count: 1,
+                        first_section: Some(reference.clone()),
+                    },
+                    section: EvidenceSectionV1 {
+                        scope: preparation.scope.clone(),
+                        source: reference.clone(),
+                        text: text.clone(),
+                    },
+                    section_content_hash: hash(&text),
+                    next_section: None,
+                },
+                vec![SourceObservationV1 {
                     reference: SourceSnapshotRefV1 {
                         source_key: reference.source_key.clone(),
                         snapshot_ref: reference.snapshot_ref.clone(),
                     },
-                    provenance: SourceProvenanceV1::Authored {
-                        origin: AuthoredSourceOriginV1::SuppliedDocument,
-                        origin_reference: "manual".into(),
-                        permission: DeclaredMaterialPermissionV1::InternalResearch,
-                    },
-                    assessment: SourcePolicyAssessmentV1 {
-                        policy: None,
-                        assessed_at_utc_seconds: 100,
-                        freshness,
-                    },
                     observed_at_utc_seconds: observed,
-                    latest_observed_at_utc_seconds: observed,
-                    observation_count: 1,
                     recorded_at_utc_seconds: 100,
-                    published_at_utc_seconds: None,
-                    content_hash: hash(&text),
-                    section_count: 1,
-                    first_section: Some(reference.clone()),
-                },
-                section: EvidenceSectionV1 {
-                    scope: preparation.scope.clone(),
-                    source: reference.clone(),
-                    text: text.clone(),
-                },
-                section_content_hash: hash(&text),
-                next_section: None,
-            }]
+                }],
+            )]
         };
         let current = SourceFreshnessV1::Current {
             valid_until_utc_seconds: 120,
@@ -505,23 +519,41 @@ mod tests {
         let stale = SourceFreshnessV1::Stale {
             valid_until_utc_seconds: 90,
         };
-        assert!(preparation.prepare(reads(current, 50), "tenant").is_ok());
-        assert!(preparation.prepare(reads(stale, 50), "tenant").is_err());
         assert!(preparation
-            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 50), "tenant")
+            .prepare(reads(current, 50), 100, "tenant")
+            .is_ok());
+        assert!(preparation
+            .prepare(reads(stale, 50), 100, "tenant")
             .is_err());
+        assert!(preparation
+            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 50), 100, "tenant")
+            .is_err());
+        let mut superseded = reads(current, 50);
+        let mut newer = superseded[0].1[0].clone();
+        newer.reference.snapshot_ref = "revision-two".into();
+        newer.observed_at_utc_seconds = 60;
+        superseded[0].1.insert(0, newer);
+        assert!(preparation
+            .prepare(superseded.clone(), 100, "tenant")
+            .is_err());
+        let mut tied = superseded.clone();
+        tied[0].1[0].observed_at_utc_seconds = 50;
+        assert!(preparation.prepare(tied, 100, "tenant").is_err());
         preparation.freshness = RerankSourceFreshnessV1::IncludeHistorical;
-        let prepared = preparation.prepare(reads(stale, 50), "tenant").unwrap();
+        assert!(preparation.prepare(superseded, 100, "tenant").is_ok());
+        let prepared = preparation
+            .prepare(reads(stale, 50), 100, "tenant")
+            .unwrap();
         assert_eq!(prepared.documents[0].source.as_ref(), Some(&reference));
         assert_eq!(prepared.documents[0].text, text);
         assert!(preparation
-            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 50), "tenant")
+            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 50), 100, "tenant")
             .is_ok());
         assert!(preparation
-            .prepare(reads(SourceFreshnessV1::Withdrawn, 50), "tenant")
+            .prepare(reads(SourceFreshnessV1::Withdrawn, 50), 100, "tenant")
             .is_err());
         assert!(preparation
-            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 101), "tenant")
+            .prepare(reads(SourceFreshnessV1::PolicyUnknown, 101), 100, "tenant")
             .is_err());
     }
 

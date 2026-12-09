@@ -11,7 +11,7 @@ use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
 use crate::operations::FactSourceV1;
 use crate::source_catalog::{
     SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1, SourceFreshnessV1,
-    SourceObservationV1,
+    SourceObservationV1, SourceSnapshotSummaryV1,
 };
 use crate::vector_embedding_contract::{
     EmbeddingCorpusV1, EmbeddingDocumentV1, EmbeddingModelV1, EmbeddingProfileV1, EmbeddingTextV1,
@@ -610,6 +610,74 @@ pub struct ReviewedSourceSearchV1 {
     pub assessments: Vec<SourceSearchAssessmentV1>,
 }
 
+/// Common source revision eligibility for search and paid rerank preparation.
+/// All metadata comes from one stable catalog snapshot, never the vector index.
+pub(crate) fn assess_source_revision(
+    source: &SourceSnapshotSummaryV1,
+    reference: &FactSourceV1,
+    newest: &[SourceObservationV1],
+    assessed_at: u64,
+    freshness: SourceSearchFreshnessV1,
+    content_exclusion: Option<SourceSearchExclusionV1>,
+) -> Result<Option<SourceSearchExclusionV1>, KnowledgeSchemaFailureV1> {
+    use KnowledgeSchemaFailureV1 as Failure;
+    use SourceSearchExclusionV1 as Exclusion;
+    if assessed_at == 0
+        || source.reference.source_key != reference.source_key
+        || source.reference.snapshot_ref != reference.snapshot_ref
+        || source.assessment.assessed_at_utc_seconds != assessed_at
+        || newest.is_empty()
+        || newest.len() > 2
+        || newest.iter().any(|entry| {
+            !entry.reference.valid()
+                || entry.reference.source_key != reference.source_key
+                || entry.observed_at_utc_seconds == 0
+                || entry.recorded_at_utc_seconds == 0
+        })
+        || newest.windows(2).any(|pair| {
+            pair[0].reference == pair[1].reference
+                || pair[0].observed_at_utc_seconds < pair[1].observed_at_utc_seconds
+                || (pair[0].observed_at_utc_seconds == pair[1].observed_at_utc_seconds
+                    && pair[0].reference.snapshot_ref <= pair[1].reference.snapshot_ref)
+        })
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let latest = &newest[0];
+    let observed = source.latest_observed_at_utc_seconds;
+    if observed == 0 || latest.observed_at_utc_seconds < observed {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(if source.assessment.freshness == SourceFreshnessV1::Withdrawn {
+        Some(Exclusion::Withdrawn)
+    } else if observed > assessed_at
+        || source.assessment.freshness == SourceFreshnessV1::ObservationInFuture
+    {
+        Some(Exclusion::FutureObservation)
+    } else if content_exclusion.is_some() {
+        content_exclusion
+    } else if freshness == SourceSearchFreshnessV1::IncludeHistorical {
+        None
+    } else if latest.observed_at_utc_seconds > assessed_at {
+        Some(Exclusion::FutureObservation)
+    } else if observed < latest.observed_at_utc_seconds {
+        Some(Exclusion::Superseded)
+    } else if newest.get(1).is_some_and(|other| {
+        other.observed_at_utc_seconds == latest.observed_at_utc_seconds
+    }) {
+        Some(Exclusion::AmbiguousLatest)
+    } else if latest.reference.snapshot_ref != reference.snapshot_ref {
+        return Err(Failure::ReceiptInvalid);
+    } else {
+        match source.assessment.freshness {
+            SourceFreshnessV1::Current { .. } => None,
+            SourceFreshnessV1::Stale { .. } => Some(Exclusion::Stale),
+            SourceFreshnessV1::PolicyUnknown => Some(Exclusion::PolicyUnknown),
+            _ => return Err(Failure::ReceiptInvalid),
+        }
+    })
+}
+
 impl SourceSearchCandidatesV1 {
     /// The existing catalog owner supplies exact reads and the two newest
     /// observations at a common database statement time. Two distinct
@@ -662,65 +730,23 @@ impl SourceSearchCandidatesV1 {
                 }
                 _ => return Err(Failure::ReceiptInvalid),
             };
-            if source.reference.source_key != reference.source_key
-                || source.reference.snapshot_ref != reference.snapshot_ref
-                || source.assessment.assessed_at_utc_seconds != assessed_at
-                || newest.is_empty()
-                || newest.len() > 2
-                || newest.iter().any(|entry| {
-                    !entry.reference.valid()
-                        || entry.reference.source_key != reference.source_key
-                        || entry.observed_at_utc_seconds == 0
-                        || entry.recorded_at_utc_seconds == 0
-                })
-                || newest.windows(2).any(|pair| {
-                    pair[0].observed_at_utc_seconds < pair[1].observed_at_utc_seconds
-                        || (pair[0].observed_at_utc_seconds == pair[1].observed_at_utc_seconds
-                            && pair[0].reference.snapshot_ref <= pair[1].reference.snapshot_ref)
-                })
-            {
-                return Err(Failure::ReceiptInvalid);
-            }
-            let latest = &newest[0];
-            let observed = source.latest_observed_at_utc_seconds;
-            if latest.observed_at_utc_seconds < observed {
-                return Err(Failure::ReceiptInvalid);
-            }
-            item.freshness = Some(source.assessment.freshness);
-            item.latest_observed_at_utc_seconds = Some(latest.observed_at_utc_seconds);
-            item.snapshot_observed_at_utc_seconds = Some(observed);
-            item.policy_revision = source.assessment.policy.as_ref().map(|p| p.policy.revision);
-            item.exclusion = if source.assessment.freshness == SourceFreshnessV1::Withdrawn {
-                Some(Exclusion::Withdrawn)
-            } else if observed > assessed_at
-                || source.assessment.freshness == SourceFreshnessV1::ObservationInFuture
-            {
-                Some(Exclusion::FutureObservation)
-            } else if text_hash.is_none() {
-                Some(Exclusion::SectionMissing)
-            } else if text_hash.as_ref() != Some(&hit.identity.text_hash) {
-                Some(Exclusion::TextChanged)
-            } else if self.freshness == SourceSearchFreshnessV1::IncludeHistorical {
-                None
-            } else if latest.observed_at_utc_seconds > assessed_at {
-                Some(Exclusion::FutureObservation)
-            } else if observed < latest.observed_at_utc_seconds {
-                Some(Exclusion::Superseded)
-            } else if newest.get(1).is_some_and(|other| {
-                other.observed_at_utc_seconds == latest.observed_at_utc_seconds
-                    && other.reference.snapshot_ref != latest.reference.snapshot_ref
-            }) {
-                Some(Exclusion::AmbiguousLatest)
-            } else if latest.reference.snapshot_ref != reference.snapshot_ref {
-                return Err(Failure::ReceiptInvalid);
-            } else {
-                match source.assessment.freshness {
-                    SourceFreshnessV1::Current { .. } => None,
-                    SourceFreshnessV1::Stale { .. } => Some(Exclusion::Stale),
-                    SourceFreshnessV1::PolicyUnknown => Some(Exclusion::PolicyUnknown),
-                    _ => return Err(Failure::ReceiptInvalid),
-                }
+            let content_exclusion = match text_hash.as_ref() {
+                None => Some(Exclusion::SectionMissing),
+                Some(hash) if hash != &hit.identity.text_hash => Some(Exclusion::TextChanged),
+                _ => None,
             };
+            item.exclusion = assess_source_revision(
+                &source,
+                reference,
+                &newest,
+                assessed_at,
+                self.freshness,
+                content_exclusion,
+            )?;
+            item.freshness = Some(source.assessment.freshness);
+            item.latest_observed_at_utc_seconds = Some(newest[0].observed_at_utc_seconds);
+            item.snapshot_observed_at_utc_seconds = Some(source.latest_observed_at_utc_seconds);
+            item.policy_revision = source.assessment.policy.as_ref().map(|p| p.policy.revision);
             assessments.push(item);
         }
         Ok(ReviewedSourceSearchV1 {
