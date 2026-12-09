@@ -579,7 +579,9 @@ impl SourceMatrixReadV1 {
         if let SourceMatrixSelectionV1::Assemble { corpus, .. } = &self.selection {
             if corpus.references.first().map(|reference| &reference.scope) != Some(&self.scope)
                 || revisions.len()
-                    > corpus.matrix_count(tenant).map_err(|_| Failure::InvalidInput)?
+                    > corpus
+                        .matrix_count(tenant)
+                        .map_err(|_| Failure::InvalidInput)?
             {
                 return Err(Failure::InvalidInput);
             }
