@@ -1,7 +1,6 @@
 //! Shared Voyage provider contract lives in its own narrowly compiled crate.
 pub use voyage_api::*;
 
-
 /// Build a provider part from a private, already materialized asset.
 /// This is a local read/encoding adapter, not authorization to send,
 /// a license decision, media decoding, or a new storage implementation.
@@ -39,12 +38,27 @@ pub fn prepare_materialized_media(
     context: &str,
     manifest: &seo_steps::publishing_operations::media_asset::MediaManifestV1,
 ) -> Result<PreparedMaterializedMedia, seo_steps::publishing_operations::PublishingFailureV1> {
+    let bytes = super::media_asset_adapter::read_manifest_bytes(
+        root,
+        tenant,
+        context,
+        manifest,
+        voyage_api::multimodal::MAX_MEDIA_BYTES,
+    )?;
+    encode_verified_media(bytes, &manifest.inspection)
+}
+
+#[cfg(unix)]
+fn encode_verified_media(
+    bytes: Vec<u8>,
+    inspection: &seo_steps::publishing_operations::media_asset::MediaInspectionV1,
+) -> Result<PreparedMaterializedMedia, seo_steps::publishing_operations::PublishingFailureV1> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use seo_steps::publishing_operations::media_asset::{MediaFormatV1, MediaInspectionLevelV1};
     use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
-    use voyage_api::multimodal::{MAX_IMAGE_PIXELS, MAX_MEDIA_BYTES};
+    use voyage_api::multimodal::MAX_IMAGE_PIXELS;
 
-    let mime = match manifest.inspection.format {
+    let mime = match inspection.format {
         MediaFormatV1::Png => "image/png",
         MediaFormatV1::Jpeg => "image/jpeg",
         MediaFormatV1::Webp => "image/webp",
@@ -52,24 +66,17 @@ pub fn prepare_materialized_media(
         MediaFormatV1::IsoBaseMedia => "video/mp4",
         _ => return Err(Failure::InvalidInput),
     };
-    let video = manifest.inspection.format == MediaFormatV1::IsoBaseMedia;
+    let video = inspection.format == MediaFormatV1::IsoBaseMedia;
     if !video {
-        if manifest.inspection.level != MediaInspectionLevelV1::RasterHeader {
+        if inspection.level != MediaInspectionLevelV1::RasterHeader {
             return Err(Failure::InvalidInput);
         }
-        let dimensions = manifest.inspection.dimensions.ok_or(Failure::InvalidInput)?;
+        let dimensions = inspection.dimensions.ok_or(Failure::InvalidInput)?;
         let pixels = u64::from(dimensions.width) * u64::from(dimensions.height);
         if pixels == 0 || pixels > MAX_IMAGE_PIXELS {
             return Err(Failure::InputTooLarge);
         }
     }
-    let bytes = super::media_asset_adapter::read_manifest_bytes(
-        root,
-        tenant,
-        context,
-        manifest,
-        MAX_MEDIA_BYTES,
-    )?;
     if video && !mp4_video_container(&bytes) {
         return Err(Failure::InvalidInput);
     }
@@ -80,6 +87,116 @@ pub fn prepare_materialized_media(
         } else {
             PreparedMediaKind::Image
         },
+    })
+}
+
+/// An ordered local batch, with no mutable media URL or caller path.
+#[cfg(unix)]
+pub struct PreparedMultimodalBatch {
+    request_sha256: String,
+    input_type: Option<VoyageInputType>,
+    items: Vec<Vec<PreparedPart>>,
+}
+
+#[cfg(unix)]
+enum PreparedPart {
+    Text(String),
+    Media(PreparedMaterializedMedia),
+}
+
+#[cfg(unix)]
+impl PreparedMultimodalBatch {
+    pub fn request_sha256(&self) -> &str {
+        &self.request_sha256
+    }
+
+    pub fn input_type(&self) -> Option<VoyageInputType> {
+        self.input_type
+    }
+
+    pub fn parts(&self) -> Vec<Vec<voyage_api::multimodal::MultimodalPart<'_>>> {
+        use voyage_api::multimodal::MultimodalPart;
+        self.items
+            .iter()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        PreparedPart::Text(text) => MultimodalPart::Text { text },
+                        PreparedPart::Media(media) => media.as_part(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// Resolve only assets in the authenticated request topic. The caller
+/// must supply an owner-configured private root, not a path from the DTO.
+/// Preparation does not reserve money or authorize any provider send.
+#[cfg(unix)]
+pub fn prepare_multimodal_batch(
+    root: &std::path::Path,
+    tenant: &str,
+    request: &truth_domain::vector_multimodal::MultimodalRequestV1,
+) -> Result<PreparedMultimodalBatch, seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::media_asset::{
+        MediaContentV1, MediaFormatV1, MediaSourceV1,
+    };
+    use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
+    use truth_domain::site_scope::TopicContextIdentity;
+    use truth_domain::vector_embedding_contract::{EmbeddingFailureV1, EmbeddingModeV1};
+    use truth_domain::vector_multimodal::{MultimodalContentV1, MultimodalMediaFormatV1};
+
+    let request_sha256 = request.request_digest(tenant).map_err(|error| match error {
+        EmbeddingFailureV1::BudgetExceeded => Failure::InputTooLarge,
+        EmbeddingFailureV1::InvalidScope => Failure::IdentityMismatch,
+        _ => Failure::InvalidInput,
+    })?;
+    let context = TopicContextIdentity::new(&request.scope.site_key, &request.scope.topic_key)
+        .map_err(|_| Failure::IdentityMismatch)?;
+    let mut items = Vec::with_capacity(request.items.len());
+    for item in &request.items {
+        let mut parts = Vec::with_capacity(item.content.len());
+        for part in &item.content {
+            parts.push(match part {
+                MultimodalContentV1::Text { text } => PreparedPart::Text(text.clone()),
+                MultimodalContentV1::Media { asset } => {
+                    let format = match asset.format {
+                        MultimodalMediaFormatV1::Png => MediaFormatV1::Png,
+                        MultimodalMediaFormatV1::Jpeg => MediaFormatV1::Jpeg,
+                        MultimodalMediaFormatV1::Webp => MediaFormatV1::Webp,
+                        MultimodalMediaFormatV1::Gif => MediaFormatV1::Gif,
+                        MultimodalMediaFormatV1::Mp4 => MediaFormatV1::IsoBaseMedia,
+                    };
+                    let source = MediaSourceV1 {
+                        content_hash: asset.content_hash.clone(),
+                        byte_length: asset.byte_length,
+                        content: MediaContentV1::Staged,
+                    };
+                    let (bytes, inspection) = super::media_asset_adapter::read_addressed_media(
+                        root,
+                        tenant,
+                        context.context_key(),
+                        &source,
+                        format,
+                        voyage_api::multimodal::MAX_MEDIA_BYTES,
+                    )?;
+                    PreparedPart::Media(encode_verified_media(bytes, &inspection)?)
+                }
+            });
+        }
+        items.push(parts);
+    }
+    let input_type = match request.profile.mode {
+        EmbeddingModeV1::Query => Some(VoyageInputType::Query),
+        EmbeddingModeV1::Document => Some(VoyageInputType::Document),
+        EmbeddingModeV1::Peer => None,
+    };
+    Ok(PreparedMultimodalBatch {
+        request_sha256,
+        input_type,
+        items,
     })
 }
 

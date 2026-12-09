@@ -326,13 +326,21 @@ fn manifest_reader(
     if manifest.storage_key != storage_key(tenant, context, &manifest.inspection) {
         return Err(Failure::InvalidPath);
     }
+    let reader = addressed_reader(root, tenant, context, &source, manifest.inspection.format)?;
+    Ok((reader, source))
+}
+
+fn addressed_reader(
+    root: &Path,
+    tenant: &str,
+    context: &str,
+    source: &MediaSourceV1,
+    format: MediaFormatV1,
+) -> Result<File, Failure> {
+    source.validate()?;
     let directory = scope_directory(root, "media-assets-v1", tenant, context, false)?;
-    let path = directory.join(format!(
-        "{}.{}",
-        source.content_hash,
-        manifest.inspection.format.extension()
-    ));
-    Ok((open_private_file(&path, source.byte_length)?, source))
+    let path = directory.join(format!("{}.{}", source.content_hash, format.extension()));
+    open_private_file(&path, source.byte_length)
 }
 
 pub(super) fn verify_manifest(
@@ -359,12 +367,41 @@ pub(super) fn read_manifest_bytes(
     manifest: &MediaManifestV1,
     max_bytes: usize,
 ) -> Result<Vec<u8>, Failure> {
-    let length = usize::try_from(manifest.inspection.byte_length)
-        .map_err(|_| Failure::InputTooLarge)?;
+    let (reader, source) = manifest_reader(root, tenant, context, manifest)?;
+    let (bytes, actual) = read_verified_bytes(reader, &source, max_bytes)?;
+    if actual != manifest.inspection {
+        return Err(Failure::ReadbackMismatch);
+    }
+    Ok(bytes)
+}
+
+/// The canonical address is derived from typed materialized format and
+/// digest. Re-inspect the physical content; never trust a caller MIME.
+pub(super) fn read_addressed_media(
+    root: &Path,
+    tenant: &str,
+    context: &str,
+    source: &MediaSourceV1,
+    format: MediaFormatV1,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, MediaInspectionV1), Failure> {
+    let reader = addressed_reader(root, tenant, context, source, format)?;
+    let (bytes, actual) = read_verified_bytes(reader, source, max_bytes)?;
+    if actual.format != format {
+        return Err(Failure::ReadbackMismatch);
+    }
+    Ok((bytes, actual))
+}
+
+fn read_verified_bytes(
+    reader: File,
+    source: &MediaSourceV1,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, MediaInspectionV1), Failure> {
+    let length = usize::try_from(source.byte_length).map_err(|_| Failure::InputTooLarge)?;
     if length > max_bytes {
         return Err(Failure::InputTooLarge);
     }
-    let (reader, source) = manifest_reader(root, tenant, context, manifest)?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
@@ -373,11 +410,8 @@ pub(super) fn read_manifest_bytes(
         .take(source.byte_length + 1)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
-    let actual = inspect_reader(Cursor::new(&bytes), &source)?;
-    if actual != manifest.inspection {
-        return Err(Failure::ReadbackMismatch);
-    }
-    Ok(bytes)
+    let actual = inspect_reader(Cursor::new(&bytes), source)?;
+    Ok((bytes, actual))
 }
 
 pub(super) fn materialize(
@@ -520,6 +554,72 @@ mod tests {
         fs::write(&target, b"tampered").unwrap();
         assert!(materialize(&root, "tenant", "context", &source).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"tampered");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepares_ordered_batch_from_exact_topic_assets() {
+        use super::super::voyage_api_adapter::prepare_multimodal_batch;
+        use truth_domain::knowledge_model::KnowledgeScopeV1;
+        use truth_domain::vector_embedding_contract::{EmbeddingDimensionV1, EmbeddingModeV1};
+        use truth_domain::vector_multimodal::*;
+        use voyage_api::multimodal::MultimodalPart;
+
+        let root = std::env::temp_dir().join(format!("media-owner-{}", uuid::Uuid::new_v4()));
+        DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let context = "topic|catalog|furniture";
+        let manifest = materialize(&root, "tenant", context, &inline(PNG)).unwrap();
+        let asset = MultimodalMediaRefV1 {
+            content_hash: manifest.inspection.content_hash.clone(),
+            byte_length: manifest.inspection.byte_length,
+            format: MultimodalMediaFormatV1::Png,
+        };
+        let request = MultimodalRequestV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            profile: MultimodalProfileV1 {
+                model: MultimodalModelV1::VoyageMultimodal35,
+                dimension: EmbeddingDimensionV1::D1024,
+                mode: EmbeddingModeV1::Document,
+            },
+            items: vec![MultimodalItemV1 {
+                key: "table".into(),
+                content: vec![
+                    MultimodalContentV1::Text {
+                        text: "oak table".into(),
+                    },
+                    MultimodalContentV1::Media { asset },
+                    MultimodalContentV1::Text {
+                        text: "solid wood".into(),
+                    },
+                ],
+            }],
+        };
+        let prepared = prepare_multimodal_batch(&root, "tenant", &request).unwrap();
+        assert_eq!(
+            prepared.request_sha256(),
+            request.request_digest("tenant").unwrap()
+        );
+        assert_eq!(prepared.input_type(), Some(voyage_api::VoyageInputType::Document));
+        let parts = prepared.parts();
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(parts[0].as_slice(), [
+            MultimodalPart::Text { text: "oak table" },
+            MultimodalPart::ImageBase64 { .. },
+            MultimodalPart::Text { text: "solid wood" }
+        ]));
+        let mut foreign = request.clone();
+        foreign.scope.topic_key = "foreign".into();
+        assert!(prepare_multimodal_batch(&root, "tenant", &foreign).is_err());
+        assert!(prepare_multimodal_batch(&root, "foreign", &request).is_err());
+        let target = root.join(&manifest.storage_key);
+        let mut changed = PNG.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(target, changed).unwrap();
+        assert!(prepare_multimodal_batch(&root, "tenant", &request).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

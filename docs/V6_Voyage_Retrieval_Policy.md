@@ -271,8 +271,13 @@ a separate multimodal result digest and locator. The trusted tariff
 checks actual usage against the exact reserved amount and requested
 modalities. One request is bounded to 16 items, 128 parts, 128 KiB text
 and 20 MB aggregate media, counting repeated parts; these are transport
-budgets, not a media library limit. Neither the typed media address nor
-this result digest independently proves a stored asset or paid receipt.
+budgets, not a media library limit. The local batch adapter resolves every typed asset address in the exact
+authenticated topic, independently checks the bytes and physical format,
+then preserves item and part order and maps query/document/peer mode to
+the provider input type. It performs no provider send. The same canonical
+storage reader is shared with manifest readback. Neither the typed media
+address nor this result digest independently proves a stored asset or
+paid receipt.
 Independent paid admission/usage persistence, vector owner wiring,
 model-specific storage and cross-modal retrieval remain to be integrated
 and accepted. No live paid request
