@@ -29,6 +29,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::authored_source::ImportAuthoredSource;
     use truth_domain::source_catalog::ReadSourceCatalog;
     use truth_domain::vector_rerank::PrepareSourceRerank;
+    use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
     use truth_domain::vector_sources::{PrepareSourceEmbeddings,ReviewSourceSearch};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
     use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
@@ -96,10 +97,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),23);
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),24);
     for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),
+        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -124,6 +125,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<PrepareSourceRerank>(failure).unwrap()
         } else if contract.reference==ReviewSourceSearch::contract().reference {
             owner_schema::<ReviewSourceSearch>(failure).unwrap()
+        } else if contract.reference==ReadSourceMatrix::contract().reference {
+            owner_schema::<ReadSourceMatrix>(failure).unwrap()
         } else if contract.reference==CommitSourcePolicy::contract().reference {
             owner_schema::<CommitSourcePolicy>(failure).unwrap()
         } else if contract.reference==ReadSourcePolicy::contract().reference {
@@ -520,6 +523,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261208_0015_native_source_vector_search.sql"),
         include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql"),
         include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql"),
+        include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -547,7 +551,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
-         GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text),
+             pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean),
@@ -559,6 +564,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
              pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text),
              pipeline.authorize_source_discovery_v1(uuid,text,bytea,bytea,text),
              pipeline.authorize_source_matrix_v1(uuid,text,bytea,bytea,text),
+             pipeline.load_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text),
+             pipeline.record_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text,bytea),
              pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea),
              pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea) TO {vector_owner};"
     ))).execute(&pg.pool).await.unwrap();
@@ -588,6 +595,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)",false),
     ] {
         for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
             let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
@@ -615,7 +623,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -1144,6 +1152,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text)",
             "pipeline.authorize_source_discovery_v1(uuid,text,bytea,bytea,text)",
             "pipeline.authorize_source_matrix_v1(uuid,text,bytea,bytea,text)",
+            "pipeline.load_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text)",
+            "pipeline.record_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)",
         ] {
             for (pool,expected) in [(&vector_owner_pg,true),(&schema_reader_pg,false),
                 (&policy_start_pg,false)] {
@@ -1602,6 +1612,112 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(paid,0);
         eprintln!("CI_SOURCE_DISCOVERY_SQL=PASS fabricated_example_denied no_paid_reservation");
+
+        // Synthetic provider result, real installed-policy SQL receipt fence.
+        // Confirm a new exact peer manifest, then exercise immutable matrix
+        // storage and an independent Temporal PG reader.
+        use truth_domain::vector_similarity::{AnalyzeSourceMatrix,SourceMatrixRequestV1,SimilarityPolicyV1};
+        let mut peer=request_a.clone();peer.profile.mode=EmbeddingModeV1::Peer;
+        peer.corpus=EmbeddingCorpusV1::Text {items:vec![
+            EmbeddingTextV1 {key:"peer-a".into(),text:"oak table peer receipt".into(),source:None},
+            EmbeddingTextV1 {key:"peer-b".into(),text:"oak chair peer receipt".into(),source:None},
+        ]};
+        let peer_bytes=serde_json::to_vec(&peer).unwrap();
+        let peer_run=Uuid::new_v4();let peer_parent=Uuid::new_v4().to_string();
+        let peer_child=Uuid::new_v4().to_string();
+        let peer_dispatch=blake3::hash(peer_run.as_bytes()).to_hex().to_string();
+        let (peer_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &peer_run.to_string(),&ComputeEmbeddings::contract().reference,&peer_bytes).unwrap();
+        let peer_start=serde_json::to_vec(&peer_plan).unwrap();
+        let peer_instance=peer_plan.plan.nodes[0].instance.as_str();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(peer_run).bind(topic.context_key()).bind("ci-native-principal")
+            .bind(&peer_start).fetch_one(&policy_start_pg).await.unwrap());
+        let identities=peer.identities(tenant).unwrap();
+        let mut tx=vector_owner_pg.begin().await.unwrap();
+        let existing:Vec<serde_json::Value>=sqlx::query_scalar("SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
+            .bind(peer_run).bind(&peer_parent).bind(&peer_start).bind(peer_instance)
+            .bind(&peer_bytes).bind(sqlx::types::Json(serde_json::to_value(&identities).unwrap()))
+            .fetch_all(&mut *tx).await.unwrap();
+        assert!(existing.is_empty());
+        let (state,nonce):(String,Option<Uuid>)=sqlx::query_as(
+            "SELECT state,send_permit FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(peer_run).bind(peer_instance).bind(&peer_parent).bind(&peer_child).bind(&peer_dispatch)
+            .bind(&peer_start).bind(&peer_bytes).bind("voyage-4").bind(true).bind(sqlx::types::Json(&peer))
+            .fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state,"started");
+        let set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
+            items:identities.into_iter().enumerate().map(|(i,identity)| {
+                let mut vector=vec![0.0;256];vector[i]=1.0;EmbeddedItemV1 {identity,vector}
+            }).collect()};
+        let reference=EmbeddingReferenceV1::from_result(&peer_bytes,&set,&peer_dispatch,tenant).unwrap();
+        let manifest=serde_json::to_vec(&reference).unwrap();
+        assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(peer_run).bind(peer_instance).bind(nonce.unwrap()).bind(&peer_dispatch)
+            .bind(&reference.result_sha256).bind(10_i64).bind(10_i64).bind(&manifest)
+            .fetch_one(&vector_owner_pg).await.unwrap(),reference.result_sha256);
+        let matrix=SourceMatrixRequestV1 {references:vec![reference],policy:SimilarityPolicyV1 {threshold_bps:8000}};
+        let report=matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
+        let report_bytes=serde_json::to_vec(&report).unwrap();
+        let matrix_bytes=serde_json::to_vec(&matrix).unwrap();
+        let matrix_contract=AnalyzeSourceMatrix::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&matrix_contract).unwrap()).unwrap();
+        vector_routes.register(matrix_contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
+        let matrix_run=Uuid::new_v4();let matrix_parent=Uuid::new_v4().to_string();
+        let matrix_dispatch=blake3::hash(matrix_run.as_bytes()).to_hex().to_string();
+        let (matrix_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &matrix_run.to_string(),&matrix_contract.reference,&matrix_bytes).unwrap();
+        let matrix_start=serde_json::to_vec(&matrix_plan).unwrap();
+        let matrix_instance=matrix_plan.plan.nodes[0].instance.as_str();
+        let load=|| sqlx::query_scalar::<_,Option<Vec<u8>>>("SELECT pipeline.load_source_matrix_receipt_v1($1,$2,$3,$4,$5,$6)")
+            .bind(matrix_run).bind(&matrix_parent).bind(&matrix_start).bind(&matrix_bytes)
+            .bind(matrix_instance).bind(&matrix_dispatch);
+        let record=|bytes:Vec<u8>| sqlx::query_scalar::<_,bool>("SELECT pipeline.record_source_matrix_receipt_v1($1,$2,$3,$4,$5,$6,$7)")
+            .bind(matrix_run).bind(&matrix_parent).bind(&matrix_start).bind(&matrix_bytes)
+            .bind(matrix_instance).bind(&matrix_dispatch).bind(bytes);
+        assert!(record(report_bytes.clone()).fetch_one(&vector_owner_pg).await.is_err());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(matrix_run).bind(topic.context_key()).bind("ci-native-principal").bind(&matrix_start)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        assert_eq!(load().fetch_one(&vector_owner_pg).await.unwrap(),None);
+        let mut invalid=report.clone();invalid.scope.topic_key="foreign".into();
+        assert!(record(serde_json::to_vec(&invalid).unwrap()).fetch_one(&vector_owner_pg).await.is_err());
+        assert!(record(report_bytes.clone()).fetch_one(&vector_owner_pg).await.unwrap());
+        assert!(record(report_bytes.clone()).fetch_one(&vector_owner_pg).await.unwrap());
+        assert_eq!(load().fetch_one(&vector_owner_pg).await.unwrap(),Some(report_bytes.clone()));
+        let mut changed=report.clone();changed.analysis_revision="f".repeat(64);
+        assert!(record(serde_json::to_vec(&changed).unwrap()).fetch_one(&vector_owner_pg).await.is_err());
+        assert!(record(report_bytes).fetch_one(&schema_reader_pg).await.is_err());
+        assert!(sqlx::query("UPDATE pipeline.source_matrix_receipts_v1 SET analysis_revision='changed'")
+            .execute(&pg.pool).await.is_err());
+        let read_contract=ReadSourceMatrix::contract();
+        for (revision,found) in [(report.analysis_revision.clone(),true),("f".repeat(64),false)] {
+            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),analysis_revision:revision};
+            let bytes=serde_json::to_vec(&input).unwrap();
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &read_contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let output:SourceMatrixReadResultV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+            gate_a_pg_child_readback(&client,&read_contract.reference,&receipt).await;
+            if found {
+                assert_eq!(output,SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),
+                    computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()});
+            } else {assert_eq!(output,SourceMatrixReadResultV1::NotFound);}
+        }
+        eprintln!("CI_SOURCE_MATRIX_RECEIPT=PASS exact_input immutable retry independent_read missing no_provider");
 
 
     }
