@@ -553,32 +553,33 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          VALUES('ci-foreign-nav-item','ci-legacy-shared-menu','ci-legacy-shared-group',
          'ci-foreign-nav-page',$1,'page','Foreign warranty','/foreign-shop/warranty/')",
     ).bind(&foreign_signature).execute(&pg.pool).await.unwrap();
-    for migration in [
-        include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
-        include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
-        include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
-        include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
-        include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
-        include_str!("../../../../../db/migrations/20261208_0003_authored_entity_dictionary.sql"),
-        include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
-        include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0006_knowledge_candidate_revisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0007_candidate_expert_decisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0008_knowledge_admissibility.sql"),
-        include_str!("../../../../../db/migrations/20261208_0009_verified_knowledge.sql"),
-        include_str!("../../../../../db/migrations/20261208_0010_verified_knowledge_read.sql"),
-        include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql"),
-        include_str!("../../../../../db/migrations/20261208_0014_native_voyage_paid_dispatch.sql"),
-        include_str!("../../../../../db/migrations/20261208_0015_native_source_vector_search.sql"),
-        include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql"),
-        include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql"),
-        include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql"),
-        include_str!("../../../../../db/migrations/20261209_0002_knowledge_graph_history.sql"),
-        include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql"),
+    for (name,migration) in [
+        ("20261207_0007_navigation_scope_identity.sql",include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql")),
+        ("20261207_0008_navigation_scope_admission.sql",include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql")),
+        ("20261207_0009_authored_knowledge_schema.sql",include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
+        ("20261207_0010_knowledge_schema_start_admission.sql",include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql")),
+        ("20261208_0001_installed_execution_policy.sql",include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
+        ("20261208_0003_authored_entity_dictionary.sql",include_str!("../../../../../db/migrations/20261208_0003_authored_entity_dictionary.sql")),
+        ("20261208_0004_authored_source_snapshots.sql",include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql")),
+        ("20261208_0005_source_policy_revisions.sql",include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql")),
+        ("20261208_0006_knowledge_candidate_revisions.sql",include_str!("../../../../../db/migrations/20261208_0006_knowledge_candidate_revisions.sql")),
+        ("20261208_0007_candidate_expert_decisions.sql",include_str!("../../../../../db/migrations/20261208_0007_candidate_expert_decisions.sql")),
+        ("20261208_0008_knowledge_admissibility.sql",include_str!("../../../../../db/migrations/20261208_0008_knowledge_admissibility.sql")),
+        ("20261208_0009_verified_knowledge.sql",include_str!("../../../../../db/migrations/20261208_0009_verified_knowledge.sql")),
+        ("20261208_0010_verified_knowledge_read.sql",include_str!("../../../../../db/migrations/20261208_0010_verified_knowledge_read.sql")),
+        ("20261208_0011_research_questions.sql",include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql")),
+        ("20261208_0012_source_fragment_decisions.sql",include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql")),
+        ("20261208_0013_produced_input_history.sql",include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
+        ("20261208_0014_native_voyage_paid_dispatch.sql",include_str!("../../../../../db/migrations/20261208_0014_native_voyage_paid_dispatch.sql")),
+        ("20261208_0015_native_source_vector_search.sql",include_str!("../../../../../db/migrations/20261208_0015_native_source_vector_search.sql")),
+        ("20261208_0016_prepare_source_embeddings.sql",include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql")),
+        ("20261208_0017_native_source_vector_index.sql",include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql")),
+        ("20261209_0001_source_matrix_receipts.sql",include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql")),
+        ("20261209_0002_knowledge_graph_history.sql",include_str!("../../../../../db/migrations/20261209_0002_knowledge_graph_history.sql")),
+        ("20261209_0003_published_graph_evidence.sql",include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql")),
     ] {
-        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+        sqlx::raw_sql(migration).execute(&pg.pool).await
+            .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

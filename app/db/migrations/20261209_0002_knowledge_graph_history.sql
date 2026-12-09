@@ -296,9 +296,9 @@ BEGIN
     v_doc:=convert_from(p_snapshot,'UTF8')::jsonb;v_projection:=v_doc->'projection';
     v_revision:=v_projection->>'revision';
     IF v_projection->'scope' IS DISTINCT FROM ((v_req->'scope')-'topic_key'::text)
-       OR v_projection->'corpus' IS DISTINCT FROM CASE WHEN v_kind='site_revision'
+       OR v_projection->'corpus' IS DISTINCT FROM (CASE WHEN v_kind='site_revision'
            THEN jsonb_build_object('kind',v_kind)
-           ELSE jsonb_build_object('kind',v_kind,'topic_key',v_req#>>'{scope,topic_key}') END
+           ELSE jsonb_build_object('kind',v_kind,'topic_key',v_req#>>'{scope,topic_key}') END)
        OR v_projection#>>'{source,owner}' IS DISTINCT FROM 'postgres_store'
        OR v_projection#>>'{source,artifact_key}' IS DISTINCT FROM v_context
        OR v_projection#>>'{source,revision}' IS DISTINCT FROM v_revision
