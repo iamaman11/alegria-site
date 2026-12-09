@@ -100,6 +100,45 @@ pub struct GraphNodeIdV1 {
     pub revision: String,
 }
 
+impl GraphNodeKindV1 {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Topic => "topic",
+            Self::Entity => "entity",
+            Self::Concept => "concept",
+            Self::Source => "source",
+            Self::SourceRevision => "source_revision",
+            Self::Knowledge => "knowledge",
+            Self::Query => "query",
+            Self::QueryGroup => "query_group",
+            Self::Page => "page",
+            Self::PageRevision => "page_revision",
+            Self::Template => "template",
+            Self::Media => "media",
+            Self::Locale => "locale",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Result<Self, GraphFailureV1> {
+        match value {
+            "topic" => Ok(Self::Topic),
+            "entity" => Ok(Self::Entity),
+            "concept" => Ok(Self::Concept),
+            "source" => Ok(Self::Source),
+            "source_revision" => Ok(Self::SourceRevision),
+            "knowledge" => Ok(Self::Knowledge),
+            "query" => Ok(Self::Query),
+            "query_group" => Ok(Self::QueryGroup),
+            "page" => Ok(Self::Page),
+            "page_revision" => Ok(Self::PageRevision),
+            "template" => Ok(Self::Template),
+            "media" => Ok(Self::Media),
+            "locale" => Ok(Self::Locale),
+            _ => Err(GraphFailureV1::InvalidSnapshot),
+        }
+    }
+}
+
 impl GraphNodeIdV1 {
     pub fn valid(&self) -> bool {
         valid_key(&self.key, 256) && valid_key(&self.revision, 128)
@@ -152,6 +191,37 @@ pub enum GraphRelationV1 {
 }
 
 impl GraphRelationV1 {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DependsOn => "depends_on",
+            Self::DerivedFrom => "derived_from",
+            Self::Cites => "cites",
+            Self::UsesMedia => "uses_media",
+            Self::UsesTemplate => "uses_template",
+            Self::TranslationOf => "translation_of",
+            Self::LinksTo => "links_to",
+            Self::About => "about",
+            Self::RelatedTo => "related_to",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Result<Self, GraphFailureV1> {
+        match value {
+            "depends_on" => Ok(Self::DependsOn),
+            "derived_from" => Ok(Self::DerivedFrom),
+            "cites" => Ok(Self::Cites),
+            "uses_media" => Ok(Self::UsesMedia),
+            "uses_template" => Ok(Self::UsesTemplate),
+            "translation_of" => Ok(Self::TranslationOf),
+            "links_to" => Ok(Self::LinksTo),
+            "about" => Ok(Self::About),
+            "related_to" => Ok(Self::RelatedTo),
+            _ => Err(GraphFailureV1::InvalidSnapshot),
+        }
+    }
+}
+
+impl GraphRelationV1 {
     pub fn is_dependency(self) -> bool {
         matches!(
             self,
@@ -184,6 +254,23 @@ pub struct GraphEdgeV1 {
     pub origin: GraphOriginV1,
 }
 
+impl GraphEvidenceV1 {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Candidate => "candidate",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Result<Self, GraphFailureV1> {
+        match value {
+            "confirmed" => Ok(Self::Confirmed),
+            "candidate" => Ok(Self::Candidate),
+            _ => Err(GraphFailureV1::InvalidSnapshot),
+        }
+    }
+}
+
 /// Exact projection manifest. Scope totals describe the immutable revision,
 /// not an imposed upper bound on the site or underlying provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -198,6 +285,14 @@ pub struct GraphRevisionV1 {
 }
 
 impl GraphRevisionV1 {
+    /// Scope and revision only: changed contents cannot create a second
+    /// physical version with the same business revision.
+    pub fn physical_key(&self) -> Result<String, GraphFailureV1> {
+        self.validate(&self.scope.tenant_id)?;
+        hash(&("site_graph_revision_v1", &self.scope, &self.revision))
+    }
+
+
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         self.scope.validate(tenant)?;
         if !valid_key(&self.revision, 128)

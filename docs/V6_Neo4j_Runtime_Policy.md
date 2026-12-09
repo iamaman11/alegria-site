@@ -86,3 +86,17 @@ and never represents a bounded snapshot as whole-site coverage.
 The structural digest alone is not evidence of authoritative origin or
 freshness. Native projection readback and independent admission remain
 to be implemented. Public operations are not registered by this slice.
+
+## 7. Physical revision representation
+
+SiteGraphRevision, SiteGraphNode and SITE_GRAPH_EDGE use exact unique
+identities installed by the existing schema installer. Nodes and edges
+are real native Neo4j objects, not a JSON document stored in the graph.
+The revision key binds tenant/site/revision, not the contents; a changed
+same revision is refused. Creation uses one transaction with bounded
+UNWIND batches. Readback checks native ordinals, endpoints, scope,
+counts and the complete canonical body hash. G02 currently extracts a
+bounded neighborhood from this verified full transported revision. It
+does not yet implement scalable native traversal for a graph larger
+than the transport budget. The authoritative PG manifest producer,
+freshness/admission and independent Temporal route remain open.

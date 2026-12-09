@@ -151,4 +151,113 @@ async fn graph_capability_probe_binds_context_key() {
         .await
         .unwrap();
     eprintln!("CI_GRAPH_STAGE4_PROVIDER=PASS neo4j_2026_10_2 gds_2026_10_2 cypher25_acyclic scoped_projection pagerank wcc node_similarity");
+    verify_site_revision(&graph).await;
+}
+
+async fn verify_site_revision(graph: &graph_neo4j::Graph) {
+    use graph_neo4j::site_graph::{self, contracts::*};
+    use std::collections::BTreeSet;
+
+    let origin = GraphOriginV1 {
+        owner: "postgres_store".into(),
+        artifact_key: "fixture".into(),
+        revision: "r1".into(),
+        content_hash: "a".repeat(64),
+    };
+    let make = |kind, key: &str| GraphNodeV1 {
+        id: GraphNodeIdV1 {
+            kind,
+            key: key.into(),
+            revision: "r1".into(),
+        },
+        origin: origin.clone(),
+    };
+    let source = make(GraphNodeKindV1::SourceRevision, "entry-rule");
+    let page = make(GraphNodeKindV1::PageRevision, "guide");
+    let isolated = make(GraphNodeKindV1::Media, "unused-image");
+    let mut nodes = vec![source.clone(), page.clone(), isolated];
+    nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    let edges = vec![GraphEdgeV1 {
+        from: page.id.clone(),
+        to: source.id.clone(),
+        relation: GraphRelationV1::Cites,
+        evidence: GraphEvidenceV1::Confirmed,
+        origin: origin.clone(),
+    }];
+    let full = GraphSnapshotV1 {
+        projection: GraphRevisionV1 {
+            scope: SiteGraphScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "travel".into(),
+            },
+            revision: "r1".into(),
+            source: origin,
+            node_count: nodes.len() as u64,
+            edge_count: edges.len() as u64,
+            content_hash: GraphSnapshotV1::body_hash(&nodes, &edges).unwrap(),
+        },
+        coverage: GraphCoverageV1::WholeRevision,
+        nodes,
+        edges,
+        snapshot_hash: String::new(),
+    }
+    .seal("tenant")
+    .unwrap();
+    assert!(site_graph::read_revision(graph, &full.projection, "tenant").await.is_err());
+    site_graph::materialize(graph, &full, "tenant").await.unwrap();
+    site_graph::materialize(graph, &full, "tenant").await.unwrap();
+    assert_eq!(
+        site_graph::read_revision(graph, &full.projection, "tenant")
+            .await
+            .unwrap(),
+        full
+    );
+    let mut foreign = full.clone();
+    foreign.projection.scope.site_key = "furniture".into();
+    let foreign = foreign.seal("tenant").unwrap();
+    site_graph::materialize(graph, &foreign, "tenant")
+        .await
+        .unwrap();
+    let request = GraphNeighborhoodQueryV1 {
+        projection: full.projection.clone(),
+        selection: GraphNeighborhoodSelectionV1 {
+            root: source.id.clone(),
+            direction: GraphDirectionV1::Incoming,
+            relations: BTreeSet::from([GraphRelationV1::Cites]),
+            max_hops: 2,
+            max_nodes: 10,
+            max_edges: 10,
+        },
+    };
+    let actual = site_graph::neighborhood(graph, &request, "tenant").await.unwrap();
+    assert_eq!(actual, select_neighborhood(&full, &request, "tenant").unwrap());
+    assert_eq!(actual.nodes.len(), 2);
+    assert_eq!(actual.edges.len(), 1);
+    assert!(site_graph::neighborhood(graph, &request, "foreign").await.is_err());
+    let mut changed = full.clone();
+    changed.nodes[0].origin.content_hash = "b".repeat(64);
+    changed.projection.content_hash =
+        GraphSnapshotV1::body_hash(&changed.nodes, &changed.edges).unwrap();
+    let changed = changed.seal("tenant").unwrap();
+    assert!(site_graph::materialize(graph, &changed, "tenant").await.is_err());
+    let key = full.projection.physical_key().unwrap();
+    graph
+        .run(
+            graph_neo4j::query(
+                "MATCH (n:SiteGraphNode {revision_key:$key,ordinal:0}) \
+                 SET n.origin_hash=$hash",
+            )
+            .param("key", key)
+            .param("hash", "c".repeat(64)),
+        )
+        .await
+        .unwrap();
+    assert!(site_graph::neighborhood(graph, &request, "tenant").await.is_err());
+    assert_eq!(
+        site_graph::read_revision(graph, &foreign.projection, "tenant")
+            .await
+            .unwrap(),
+        foreign
+    );
+    eprintln!("CI_SITE_GRAPH_REVISION=PASS native_nodes native_edges exact_manifest immutable_reuse cross_site isolated_node tamper_denied neighborhood");
 }

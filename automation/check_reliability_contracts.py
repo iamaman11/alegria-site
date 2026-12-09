@@ -395,6 +395,9 @@ NEO4J_UNIQUE_IDENTITIES = frozenset({
     ("Node", "PageBrief", "page_brief_key"),
     ("Relationship", "RECOMMENDS_LINK_TO", "link_recommendation_key"),
     ("Relationship", "CONFLICTS_WITH", "conflict_key"),
+    ("Node", "SiteGraphRevision", "revision_key"),
+    ("Node", "SiteGraphNode", "uid"),
+    ("Relationship", "SITE_GRAPH_EDGE", "uid"),
 })
 
 
