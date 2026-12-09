@@ -16,7 +16,9 @@ use truth_domain::{
     knowledge_model::KnowledgeScopeV1,
     knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
     site_scope::TopicContextIdentity,
-    verified_knowledge_read::{VerifiedKnowledgeRecordV1, VerifiedKnowledgeUseV1},
+    verified_knowledge_read::{
+        EditorialKnowledgeReferenceV1, VerifiedKnowledgeRecordV1, VerifiedKnowledgeUseV1,
+    },
 };
 
 use super::knowledge_schema_store::{
@@ -959,6 +961,42 @@ fn finish_topic_graph(
     )
 }
 
+/// Resolve exact saved editorial locators against the already restored
+/// knowledge receipts of this topic. A locator alone cannot establish
+/// that the independent editorial admission verified the same evidence.
+fn resolve_editorial_knowledge_references(builder: &mut HistoryGraph) -> Result<(), Failure> {
+    let mut knowledge = BTreeMap::new();
+    for node in builder.nodes.values() {
+        if node.id.kind == GraphNodeKindV1::Knowledge {
+            let reference = EditorialKnowledgeReferenceV1::support_ref_for_hash(
+                &node.origin.content_hash,
+            );
+            if knowledge.insert(reference, node.id.clone()).is_some() {
+                return Err(Failure::ReceiptInvalid);
+            }
+        }
+    }
+    let references: Vec<_> = builder
+        .nodes
+        .keys()
+        .filter(|id| id.kind == GraphNodeKindV1::EditorialSupportReference)
+        .filter_map(|id| {
+            knowledge
+                .get(&id.key)
+                .map(|target| (id.clone(), target.clone()))
+        })
+        .collect();
+    for (reference, target) in references {
+        builder.relate_evidence(
+            &reference,
+            &target,
+            GraphRelationV1::DependsOn,
+            GraphEvidenceV1::Candidate,
+        )?;
+    }
+    Ok(())
+}
+
 fn populate_topic_graph(
     builder: &mut HistoryGraph,
     scope: &KnowledgeScopeV1,
@@ -966,6 +1004,7 @@ fn populate_topic_graph(
     site_scope: bool,
 ) -> Result<(), Failure> {
     let topic = populate_inventory(builder, scope, pages, site_scope)?;
+    resolve_editorial_knowledge_references(builder)?;
     let knowledge: Vec<_> = builder
         .nodes
         .keys()
@@ -1550,6 +1589,69 @@ mod inventory_tests {
         assert!(
             inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err()
         );
+    }
+
+    #[test]
+    fn exact_editorial_locator_resolves_only_to_its_original_knowledge_receipt() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut builder = HistoryGraph::new("topic|travel|visa".into());
+        let original = builder
+            .add_node(
+                GraphNodeKindV1::Knowledge,
+                "claim".into(),
+                "1".into(),
+                "verified_knowledge",
+                "a".repeat(64),
+            )
+            .unwrap();
+        let replacement = builder
+            .add_node(
+                GraphNodeKindV1::Knowledge,
+                "claim".into(),
+                "2".into(),
+                "verified_knowledge",
+                "b".repeat(64),
+            )
+            .unwrap();
+        let mut page = page("source");
+        let revision = page.current_revision.as_mut().unwrap();
+        revision.truth_snapshot_ref = Some("snapshot".into());
+        revision.support_refs = vec![
+            EditorialKnowledgeReferenceV1::support_ref_for_hash(&"a".repeat(64)),
+            EditorialKnowledgeReferenceV1::support_ref_for_hash(&"f".repeat(64)),
+            "claim".into(),
+        ];
+        let graph = finish_topic_graph(builder, &scope, vec![page]).unwrap();
+        let resolved: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.from.kind == GraphNodeKindV1::EditorialSupportReference
+                    && edge.to.kind == GraphNodeKindV1::Knowledge
+            })
+            .collect();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].to, original);
+        assert_ne!(resolved[0].to, replacement);
+        assert_eq!(resolved[0].evidence, GraphEvidenceV1::Candidate);
+        let impact = projection_contracts::graph::analyze_impact(
+            &graph,
+            &projection_contracts::graph::GraphImpactQueryV1 { changed: original },
+            "tenant",
+        )
+        .unwrap();
+        assert!(impact
+            .possible_in_snapshot
+            .iter()
+            .any(|path| path.affected.kind == GraphNodeKindV1::PageRevision));
+        assert!(!impact
+            .confirmed_in_snapshot
+            .iter()
+            .any(|path| path.affected.kind == GraphNodeKindV1::PageRevision));
     }
 
     #[test]

@@ -32,7 +32,11 @@ fn assembled_section_template_bindings(
         if matches.next().is_some() || binding.template_version == 0 {
             return Err(validation_failure("ambiguous section template provenance"));
         }
-        let hash = operation_protocol::owner_content_hash(&binding.encode_to_vec());
+        // Heading and required are per-page choices, not template content.
+        let mut definition = binding.clone();
+        definition.heading.clear();
+        definition.required = false;
+        let hash = operation_protocol::owner_content_hash(&definition.encode_to_vec());
         selected.insert(
             (binding.template_key.clone(), binding.template_version, hash.clone()),
             json!({
@@ -401,19 +405,38 @@ pub async fn persist_draft_assemble_output(
     Ok(())
 }
 
+fn normalized_assembly_for_persistence(
+    input: &DraftNormalizeInputPayload,
+    output: &DraftNormalizeOutputPayload,
+) -> DraftAssembleOutputPayload {
+    // The normalization input contains the actual support and template
+    // payloads. Do not lose that evidence when adapting to persistence.
+    let editorial_brief = output.draft.as_ref().map(|draft| {
+        contracts::generated::alegria::temporal::v1::EditorialBrief {
+            page_node_key: draft.page_node_key.clone(),
+            page_brief_key: draft.page_brief_key.clone(),
+            truth_snapshot_ref: draft.truth_snapshot_ref.clone(),
+            verified_support: input.verified_support.clone(),
+            section_templates: input.section_templates.clone(),
+            ..Default::default()
+        }
+    });
+    DraftAssembleOutputPayload {
+        page_brief: output.page_brief.clone(),
+        draft: output.draft.clone(),
+        editorial_brief,
+        llm_request: None,
+        content_block_plan: output.content_block_plan.clone(),
+    }
+}
+
 pub async fn persist_draft_normalize_output(
     pool: &PgPool,
     input: &DraftNormalizeInputPayload,
     output: &DraftNormalizeOutputPayload,
 ) -> Result<(), DomainError> {
     upsert_runtime_blob(pool, &input.run_id, "draft_normalize_output", output).await?;
-    let output_as_assemble = DraftAssembleOutputPayload {
-        page_brief: output.page_brief.clone(),
-        draft: output.draft.clone(),
-        editorial_brief: None,
-        llm_request: None,
-        content_block_plan: output.content_block_plan.clone(),
-    };
+    let output_as_assemble = normalized_assembly_for_persistence(input, output);
     persist_draft_assemble_output(pool, &input.run_id, &output_as_assemble).await
 }
 
@@ -869,6 +892,17 @@ mod tests {
             ..Default::default()
         };
         let evidence = super::assembled_support_evidence(&output).unwrap();
+        let input = contracts::generated::alegria::temporal::v1::DraftNormalizeInputPayload {
+            verified_support: output.editorial_brief.as_ref().unwrap().verified_support.clone(),
+            ..Default::default()
+        };
+        let normalized =
+            contracts::generated::alegria::temporal::v1::DraftNormalizeOutputPayload {
+                draft: output.draft.clone(),
+                ..Default::default()
+            };
+        let adapted = super::normalized_assembly_for_persistence(&input, &normalized);
+        assert_eq!(super::assembled_support_evidence(&adapted).unwrap(), evidence);
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0]["support_ref"], "rule");
         assert_eq!(evidence[0]["support"]["fragment_text"], "original evidence");

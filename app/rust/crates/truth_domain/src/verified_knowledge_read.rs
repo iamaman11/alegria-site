@@ -127,6 +127,13 @@ pub struct VerifiedKnowledgeRecordV1 {
     pub editorial_reference: Option<EditorialKnowledgeReferenceV1>,
 }
 
+impl EditorialKnowledgeReferenceV1 {
+    /// A content locator, not evidence of publication admission.
+    pub fn support_ref_for_hash(receipt_hash: &str) -> String {
+        format!("verified-knowledge-v1:{receipt_hash}")
+    }
+}
+
 impl VerifiedKnowledgeRecordV1 {
     pub fn current_editorial_reference(
         &self,
@@ -150,11 +157,10 @@ impl VerifiedKnowledgeRecordV1 {
             return Err(Failure::ReceiptInvalid);
         }
         receipt.validate_for(commit, &receipt.dispatch_key)?;
-        let receipt_hash = owner_content_hash(
-            &serde_json::to_vec(receipt).map_err(|_| Failure::WireInvalid)?,
-        );
+        let receipt_hash =
+            owner_content_hash(&serde_json::to_vec(receipt).map_err(|_| Failure::WireInvalid)?);
         Ok(Some(EditorialKnowledgeReferenceV1 {
-            support_ref: format!("verified-knowledge-v1:{receipt_hash}"),
+            support_ref: EditorialKnowledgeReferenceV1::support_ref_for_hash(&receipt_hash),
             scope: commit.scope.clone(),
             claim_key: commit.claim_key.clone(),
             revision: commit.revision,
