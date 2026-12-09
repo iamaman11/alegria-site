@@ -1002,6 +1002,12 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         assert_eq!(pinned["candidate_hash"],proof.release.candidate_hash);
         assert_eq!(pinned["pages"].as_array().unwrap().len(),1);
         assert_eq!(pinned["pages"][0]["revision_id"],revision_id);
+        let graph_revision: Value = sqlx::query_scalar(
+            "SELECT pipeline.cms_graph_revision_v1(r) FROM site.cms_page_revisions r WHERE r.revision_id=$1")
+            .bind(&revision_id).fetch_one(pool).await.unwrap();
+        assert_eq!(graph_revision["truth_snapshot_ref"],truth_ref);
+        assert_eq!(graph_revision["support_refs"],json!([]));
+        assert_eq!(graph_revision["section_template_bindings"],json!([]));
         let same: Value = sqlx::query_scalar(
             "SELECT manifest_json->'published_release_links_v1' FROM site.publish_artifacts WHERE artifact_key=$1")
             .bind(format!("publishing-{}",receipt.delivery_key)).fetch_one(pool).await.unwrap();

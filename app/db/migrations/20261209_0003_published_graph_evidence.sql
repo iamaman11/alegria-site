@@ -87,12 +87,15 @@ CREATE TRIGGER publishing_finalization_pins_links_v1
 -- reference resolves to a verified knowledge or source revision. Both the
 -- editorial and published readers use the same immutable revision payload.
 CREATE FUNCTION pipeline.cms_graph_revision_v1(r site.cms_page_revisions)
-RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $
+RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
 SELECT jsonb_build_object(
     'revision_id',(r).revision_id,'revision_status',(r).revision_status,
     'freshness_class',(r).freshness_class,
     'body_sha256',encode(public.digest(convert_to((r).body_payload::text,'UTF8'),'sha256'),'hex'),
     'truth_snapshot_ref',NULLIF((r).traceability_manifest->>'truth_snapshot_ref',''),
+    'section_template_bindings',COALESCE(
+        NULLIF((r).traceability_manifest#>'{traceability_manifest,section_template_bindings}','null'::jsonb),
+        '[]'::jsonb),
     'support_refs',COALESCE((
         SELECT jsonb_agg(DISTINCT ref.value ORDER BY ref.value)
         FROM jsonb_array_elements(COALESCE(
@@ -100,7 +103,7 @@ SELECT jsonb_build_object(
         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(
             NULLIF(claim.value->'support_refs','null'::jsonb),'[]'::jsonb)) ref(value)
     ),'[]'::jsonb));
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.cms_graph_revision_v1(site.cms_page_revisions) FROM PUBLIC;
 
 -- Private read used only by the already admitted PostgreSQL graph source.

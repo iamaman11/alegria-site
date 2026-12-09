@@ -108,6 +108,15 @@ struct InventoryRevision {
     body_sha256: String,
     truth_snapshot_ref: Option<String>,
     support_refs: Vec<String>,
+    section_template_bindings: Vec<InventoryTemplateBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryTemplateBinding {
+    template_key: String,
+    template_version: u32,
+    content_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +245,26 @@ impl HistoryGraph {
         page: &GraphNodeIdV1,
         revision: &InventoryRevision,
     ) -> Result<(), Failure> {
+        for binding in &revision.section_template_bindings {
+            if binding.template_version == 0 || !is_sha256(&binding.content_hash) {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let template_revision = format!("{}:{}", binding.template_version, binding.content_hash);
+            let template = self.insert_node(GraphNodeV1 {
+                id: GraphNodeIdV1 {
+                    kind: GraphNodeKindV1::Template,
+                    key: binding.template_key.clone(),
+                    revision: template_revision.clone(),
+                },
+                origin: GraphOriginV1 {
+                    owner: "postgres_store".into(),
+                    artifact_key: binding.template_key.clone(),
+                    revision: template_revision,
+                    content_hash: binding.content_hash.clone(),
+                },
+            })?;
+            self.relate(page, &template, GraphRelationV1::UsesTemplate)?;
+        }
         let Some(snapshot_ref) = &revision.truth_snapshot_ref else {
             return if revision.support_refs.is_empty() {
                 Ok(())
@@ -817,6 +846,7 @@ mod inventory_tests {
                 body_sha256: "a".repeat(64),
                 truth_snapshot_ref: None,
                 support_refs: Vec::new(),
+                section_template_bindings: Vec::new(),
             }),
             published: None,
             planned_targets: Vec::new(),
@@ -910,6 +940,7 @@ mod inventory_tests {
                 body_sha256: "e".repeat(64),
                 truth_snapshot_ref: None,
                 support_refs: Vec::new(),
+                section_template_bindings: Vec::new(),
             });
             page.cms_status = Some("draft".into());
         }
@@ -994,6 +1025,49 @@ mod inventory_tests {
         assert!(
             inventory_snapshot("topic|travel|visa".into(), &scope, vec![first, second]).is_err()
         );
+    }
+
+    #[test]
+    fn inventory_keeps_exact_template_versions_across_public_and_editorial_revisions() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut source = page("source");
+        source
+            .current_revision
+            .as_mut()
+            .unwrap()
+            .section_template_bindings
+            .push(InventoryTemplateBinding {
+                template_key: "overview".into(),
+                template_version: 1,
+                content_hash: "a".repeat(64),
+            });
+        source.published = Some(publication(&source, Vec::new()));
+        source.current_revision_id = Some("source-r2".into());
+        let revision = source.current_revision.as_mut().unwrap();
+        revision.revision_id = "source-r2".into();
+        revision.section_template_bindings[0].template_version = 2;
+        revision.section_template_bindings[0].content_hash = "b".repeat(64);
+        let graph =
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).unwrap();
+        let edges: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.relation == GraphRelationV1::UsesTemplate
+                    && edge.evidence == GraphEvidenceV1::Confirmed
+            })
+            .collect();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().any(|edge| {
+            edge.from.revision == "source-r1" && edge.to.revision == format!("1:{}", "a".repeat(64))
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge.from.revision == "source-r2" && edge.to.revision == format!("2:{}", "b".repeat(64))
+        }));
     }
 
     #[test]

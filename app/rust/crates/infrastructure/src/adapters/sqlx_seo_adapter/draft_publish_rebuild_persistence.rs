@@ -1,3 +1,50 @@
+/// Pin only exact section bindings selected by the assembly plan. Never
+/// resolve a historical template reference against today's mutable catalog.
+fn assembled_section_template_bindings(
+    output: &DraftAssembleOutputPayload,
+) -> Result<Vec<Value>, DomainError> {
+    let (Some(draft), Some(brief), Some(plan)) = (
+        &output.draft,
+        &output.editorial_brief,
+        &output.content_block_plan,
+    ) else {
+        return Ok(Vec::new());
+    };
+    if brief.page_node_key != draft.page_node_key
+        || brief.page_brief_key != draft.page_brief_key
+        || plan.page_node_key != draft.page_node_key
+        || plan.page_brief_key != draft.page_brief_key
+    {
+        return Err(validation_failure("section template provenance scope differs"));
+    }
+    let mut selected = BTreeMap::new();
+    for item in &plan.items {
+        if item.template_key.is_empty() {
+            continue;
+        }
+        let mut matches = brief.section_templates.iter().filter(|binding| {
+            binding.template_key == item.template_key && binding.section_role == item.section_role
+        });
+        let Some(binding) = matches.next() else {
+            // An unbound plan key is not proof of a template revision.
+            continue;
+        };
+        if matches.next().is_some() || binding.template_version == 0 {
+            return Err(validation_failure("ambiguous section template provenance"));
+        }
+        let hash = operation_protocol::owner_content_hash(&binding.encode_to_vec());
+        selected.insert(
+            (binding.template_key.clone(), binding.template_version, hash.clone()),
+            json!({
+                "template_key": binding.template_key,
+                "template_version": binding.template_version,
+                "content_hash": hash,
+            }),
+        );
+    }
+    Ok(selected.into_values().collect())
+}
+
 pub async fn persist_draft_assemble_output(
     pool: &PgPool,
     run_id: &str,
@@ -67,6 +114,23 @@ pub async fn persist_draft_assemble_output(
 
     if let Some(draft) = output.draft.as_ref() {
         non_empty(&draft.page_draft_key, "page_draft_key")?;
+        let mut traceability_manifest = json!({
+            "traceability_entries": draft.traceability_entries.clone(),
+            "claim_ledger": draft.claim_ledger.clone(),
+            "content_blocks": draft.content_blocks.clone(),
+            "faq_json": draft.faq_json.clone(),
+            "schema_markup_json": draft.schema_markup_json.clone(),
+            "llm_provider_key": draft.llm_provider_key.clone(),
+            "llm_model_key": draft.llm_model_key.clone(),
+            "generation_request_key": draft.generation_request_key.clone(),
+            "editorial_locale": draft.editorial_locale.clone(),
+            "seo_title": output.page_brief.as_ref().map(|brief| brief.title.as_str()),
+            "seo_meta_description": output.page_brief.as_ref().map(|brief| brief.meta_description.as_str()),
+        });
+        let section_templates = assembled_section_template_bindings(output)?;
+        if !section_templates.is_empty() {
+            traceability_manifest["section_template_bindings"] = json!(section_templates);
+        }
         let draft_write = sqlx::query(
             r#"
             INSERT INTO site.page_drafts
@@ -89,19 +153,7 @@ pub async fn persist_draft_assemble_output(
         .bind(&draft.page_brief_key)
         .bind(draft.draft_revision as i32)
         .bind(&draft.body_markdown)
-        .bind(Json(json!({
-            "traceability_entries": draft.traceability_entries.clone(),
-            "claim_ledger": draft.claim_ledger.clone(),
-            "content_blocks": draft.content_blocks.clone(),
-            "faq_json": draft.faq_json.clone(),
-            "schema_markup_json": draft.schema_markup_json.clone(),
-            "llm_provider_key": draft.llm_provider_key.clone(),
-            "llm_model_key": draft.llm_model_key.clone(),
-            "generation_request_key": draft.generation_request_key.clone(),
-            "editorial_locale": draft.editorial_locale.clone(),
-            "seo_title": output.page_brief.as_ref().map(|brief| brief.title.as_str()),
-            "seo_meta_description": output.page_brief.as_ref().map(|brief| brief.meta_description.as_str()),
-        })))
+        .bind(Json(traceability_manifest))
         .bind(&draft.qa_verdict)
         .bind(Json(json!([])))
         .bind(&draft.truth_snapshot_ref)
@@ -678,6 +730,62 @@ mod tests {
     use seo_domain::applicability::{
         decide_support_resolution, ApplicabilityRuleCandidate, SupportResolutionDecision,
     };
+
+    #[test]
+    fn exact_selected_template_binding_is_pinned_not_the_current_catalog() {
+        use contracts::generated::alegria::temporal::v1::{
+            ContentBlockPlanItemState, ContentBlockPlanState, DraftAssembleOutputPayload,
+            DraftState, EditorialBrief, SectionTemplateBinding,
+        };
+        let mut output = DraftAssembleOutputPayload {
+            draft: Some(DraftState {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                ..Default::default()
+            }),
+            editorial_brief: Some(EditorialBrief {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                section_templates: vec![
+                    SectionTemplateBinding {
+                        template_key: "guide".into(),
+                        section_role: "overview".into(),
+                        template_version: 3,
+                        template_body: "exact selected text".into(),
+                        ..Default::default()
+                    },
+                    SectionTemplateBinding {
+                        template_key: "unused".into(),
+                        section_role: "fees".into(),
+                        template_version: 9,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            content_block_plan: Some(ContentBlockPlanState {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                items: vec![ContentBlockPlanItemState {
+                    template_key: "guide".into(),
+                    section_role: "overview".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let selected = super::assembled_section_template_bindings(&output).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["template_key"], "guide");
+        assert_eq!(selected[0]["template_version"], 3);
+        output.editorial_brief.as_mut().unwrap().section_templates[0].template_body =
+            "changed text".into();
+        let changed = super::assembled_section_template_bindings(&output).unwrap();
+        assert_ne!(selected[0]["content_hash"], changed[0]["content_hash"]);
+        output.content_block_plan.as_mut().unwrap().page_brief_key = "foreign".into();
+        assert!(super::assembled_section_template_bindings(&output).is_err());
+    }
 
     fn candidate() -> ApplicabilityRuleCandidate {
         ApplicabilityRuleCandidate {
