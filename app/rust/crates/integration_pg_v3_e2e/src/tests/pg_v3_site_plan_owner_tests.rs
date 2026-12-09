@@ -3808,6 +3808,35 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let fragment_read=|version| serde_json::to_vec(&SourceFragmentDecisionReadV1 {
             scope:schema_scope.clone(),decision_key:fragment.decision_key.clone(),version,
         }).unwrap();
+        // DBA-only editorial fixture: the graph producer must read actual
+        // persisted CMS revisions, not a caller-authored graph or fake receipt.
+        for (page,path,kind) in [
+            ("ci-topic-root","/en-gb/furniture-shop/warranty/","hub_page"),
+            ("ci-topic-care","/en-gb/furniture-shop/warranty/care/","detail_page"),
+        ] {
+            let blueprint=format!("{page}-graph-blueprint");
+            let brief=format!("{page}-graph-brief");
+            let draft=format!("{page}-graph-draft");
+            let revision=format!("{page}-graph-revision");
+            sqlx::query("INSERT INTO site.page_blueprints (blueprint_key,page_type_key,dominant_intent)
+                VALUES ($1,$2,'informational')")
+                .bind(&blueprint).bind(kind).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.page_briefs (page_brief_key,page_node_key,blueprint_key,title)
+                VALUES ($1,$2,$3,'Graph editorial fixture')")
+                .bind(&brief).bind(page).bind(&blueprint).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.page_drafts (page_draft_key,page_node_key,page_brief_key,draft_revision,body_markdown,truth_snapshot_ref)
+                VALUES ($1,$2,$3,1,'Graph editorial fixture','ci-graph-fixture')")
+                .bind(&draft).bind(page).bind(&brief).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.cms_page_revisions (revision_id,page_node_key,page_draft_key,page_brief_key,title,h1,blueprint_key,revision_status)
+                VALUES ($1,$2,$3,$4,'Graph editorial fixture','Graph editorial fixture',$5,'approved')")
+                .bind(&revision).bind(page).bind(&draft).bind(&brief).bind(&blueprint)
+                .execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.cms_pages (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status)
+                VALUES ($1,$2,$3,'en-gb',$4,'informational',$5,$6,'approved')")
+                .bind(page).bind(&topic_signature).bind(path).bind(kind)
+                .bind(format!("{page}-graph-document")).bind(&revision)
+                .execute(&pg.pool).await.unwrap();
+        }
         let inventory_bytes=serde_json::to_vec(&PreparePageInventoryV1 {scope:schema_scope.clone()}).unwrap();
         let mut foreign_inventory=PreparePageInventoryV1 {scope:schema_scope.clone()};
         foreign_inventory.scope.site_key="foreign-shop".into();
@@ -4390,7 +4419,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         Box::pin(verify_native_graph_composition(
             &pg.pool,&policy_start_pg,&client,&temporal,&routes,&graph_bin,&build,
             &files.catalog,&files.history,&graph_url,&effect_url,tenant,topic.context_key(),
-            &schema_scope,graph_final.as_ref().unwrap(),
+            &schema_scope,graph_final.as_ref().unwrap(),inventory_first.as_ref().unwrap(),
         )).await;
         eprintln!("CI_KNOWLEDGE_GRAPH_RECEIPT=PASS exact_output immutable same_revision no_direct_read");
         eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
@@ -4492,6 +4521,7 @@ async fn verify_native_graph_composition(
     catalog:&std::path::Path,history_path:&std::path::Path,graph_url:&str,history_url:&str,
     tenant:&str,context:&str,scope:&truth_domain::knowledge_model::KnowledgeScopeV1,
     saved:&projection_contracts::graph::GraphSnapshotV1,
+    inventory:&projection_contracts::graph::GraphSnapshotV1,
 ) {
     use operation_protocol::{
         compile_unadmitted_inline_recipe,InlinePureRecipe,InlinePureRecipeStep,InlinePureSource,
@@ -4605,6 +4635,36 @@ async fn verify_native_graph_composition(
         cases.push((name,analytics_recipe(AnalyzeGraphCommunities::contract().reference,
             serde_json::to_vec(&GraphCommunitySelectionV1 {algorithm,relations:cites.clone(),include_candidates:false}).unwrap())));
     }
+    // Materialize the independently prepared page inventory, then use
+    // its exact revision in a separate links-discovery Workflow.
+    let page_revision=|key:&str| inventory.nodes.iter().find(|n|
+        n.id.kind==GraphNodeKindV1::PageRevision && n.id.key==key).unwrap().id.clone();
+    let links_selection=GraphLinkCandidateSelectionV1 {
+        source:page_revision("ci-topic-root"),
+        eligible_targets:BTreeSet::from([page_revision("ci-topic-care")]),
+        max_candidates:10,
+    };
+    let expected_links=discover_link_candidates(inventory,&links_selection,tenant).unwrap();
+    assert!(!expected_links.link_absence_verified);
+    assert!(inventory.edges.iter().any(|e|e.relation==GraphRelationV1::LinksTo
+        && e.from.key==links_selection.source.key && e.to.key=="ci-topic-care"));
+    assert!(expected_links.candidates.is_empty());
+    let links_recipe=|selection:&GraphLinkCandidateSelectionV1| InlinePureRecipe {steps:vec![
+        step("links",DiscoverGraphLinkCandidates::contract().reference,BTreeMap::from([
+            ("projection".into(),literal(serde_json::to_vec(&inventory.projection).unwrap())),
+            ("selection".into(),literal(serde_json::to_vec(selection).unwrap())),
+        ])),
+    ]};
+    let mut forged_links=links_selection.clone();
+    let mut missing=page_revision("ci-topic-care");
+    missing.revision="missing-editorial-revision".into();
+    forged_links.eligible_targets=BTreeSet::from([missing]);
+    cases.push(("page_projection",InlinePureRecipe {steps:vec![
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(inventory).unwrap()))])),
+    ]}));
+    cases.push(("saved_links",links_recipe(&links_selection)));
+    cases.push(("forged_links",links_recipe(&forged_links)));
     for (name,recipe) in cases {
         let run_id=Uuid::new_v4();
         let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
@@ -4616,8 +4676,15 @@ async fn verify_native_graph_composition(
         let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
-        let receipt:OperationDagReceiptV1=timeout(Duration::from_secs(120),
-            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap()
+        let completed=timeout(Duration::from_secs(120),
+            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+        if name=="forged_links" {
+            assert!(completed.is_err(),"unknown page revision must be rejected");
+            assert!(worker.child.try_wait().unwrap().is_none());
+            eprintln!("CI_NATIVE_GRAPH_LINKS_FORGED=PASS missing_revision_denied");
+            continue;
+        }
+        let receipt:OperationDagReceiptV1=completed
             .unwrap_or_else(|error| panic!("native graph acceptance {name} failed: {error:?}"))
             .to_value(&PayloadConverter::serde_json());
         assert_eq!(receipt.order.len(),recipe.steps.len());
@@ -4626,6 +4693,18 @@ async fn verify_native_graph_composition(
             "SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
             .bind(run_id).fetch_one(pool).await.unwrap();
         assert_eq!(attestations,if name=="composed" {3} else {0});
+        if name=="page_projection" {
+            let actual:GraphRevisionV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
+            assert_eq!(actual,inventory.projection);
+        }
+        if name=="saved_links" {
+            let actual:GraphLinkCandidateResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:links:output".into()].payload).unwrap();
+            assert_eq!(actual,expected_links);
+            assert!(!actual.link_absence_verified);
+            eprintln!("CI_NATIVE_GRAPH_LINKS=PASS independent_saved_revision existing_link_excluded");
+        }
         if name=="saved_projection" || name=="composed" {
             let actual:GraphRevisionV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
@@ -4677,7 +4756,8 @@ async fn verify_native_graph_composition(
         }
         let instances:&[&str]=match name {
             "composed"=>&["project","read","impact"],
-            "saved_projection"=>&["project"],
+            "saved_projection"|"page_projection"=>&["project"],
+            "saved_links"=>&["links"],
             "saved_read"=>&["read"],
             "saved_impact"=>&["impact"],
             _=>&["analytics"],
