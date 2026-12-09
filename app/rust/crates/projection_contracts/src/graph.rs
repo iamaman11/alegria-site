@@ -209,7 +209,13 @@ impl GraphRevisionV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphCoverageV1 {
     WholeRevision,
-    BoundedNeighborhood,
+    BoundedNeighborhood {
+        selection: GraphNeighborhoodSelectionV1,
+        /// Some eligible neighbors are beyond the requested hop limit.
+        depth_boundary: bool,
+        /// At least one eligible node or edge did not fit the result budget.
+        budget_boundary: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -237,7 +243,9 @@ impl GraphSnapshotV1 {
         nodes: &[GraphNodeV1],
         edges: &[GraphEdgeV1],
     ) -> Result<String, GraphFailureV1> {
-        hash(&(nodes, edges))
+        let bytes = serde_json::to_vec(&(nodes, edges))
+            .map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+        Ok(owner_content_hash(&bytes))
     }
 
     fn digest(&self) -> Result<String, GraphFailureV1> {
@@ -277,6 +285,19 @@ impl GraphSnapshotV1 {
         {
             return Err(Failure::ProjectionIncomplete);
         }
+        if let GraphCoverageV1::BoundedNeighborhood { selection, .. } = &self.coverage {
+            selection.validate()?;
+            if !nodes.contains(&selection.root)
+                || self.nodes.len() > usize::from(selection.max_nodes)
+                || self.edges.len() > usize::from(selection.max_edges)
+                || self
+                    .edges
+                    .iter()
+                    .any(|e| !selection.relations.contains(&e.relation))
+            {
+                return Err(Failure::InvalidSnapshot);
+            }
+        }
         if self.digest()? != self.snapshot_hash {
             return Err(Failure::InvalidSnapshot);
         }
@@ -298,6 +319,12 @@ pub enum GraphDirectionV1 {
 #[serde(deny_unknown_fields)]
 pub struct GraphNeighborhoodQueryV1 {
     pub projection: GraphRevisionV1,
+    pub selection: GraphNeighborhoodSelectionV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphNeighborhoodSelectionV1 {
     pub root: GraphNodeIdV1,
     pub direction: GraphDirectionV1,
     pub relations: BTreeSet<GraphRelationV1>,
@@ -309,6 +336,12 @@ pub struct GraphNeighborhoodQueryV1 {
 impl GraphNeighborhoodQueryV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         self.projection.validate(tenant)?;
+        self.selection.validate()
+    }
+}
+
+impl GraphNeighborhoodSelectionV1 {
+    pub fn validate(&self) -> Result<(), GraphFailureV1> {
         if !self.root.valid()
             || self.relations.is_empty()
             || !(1..=16).contains(&self.max_hops)
@@ -319,6 +352,94 @@ impl GraphNeighborhoodQueryV1 {
         }
         Ok(())
     }
+}
+
+/// Exact bounded extraction from an already verified full revision. This
+/// is also the deterministic oracle for the native provider's traversal.
+/// A partial input cannot establish that the requested neighborhood is
+/// complete. No graph-engine or provider call is made here.
+pub fn select_neighborhood(
+    full: &GraphSnapshotV1,
+    request: &GraphNeighborhoodQueryV1,
+    tenant: &str,
+) -> Result<GraphSnapshotV1, GraphFailureV1> {
+    use GraphDirectionV1::{Both, Incoming, Outgoing};
+    use GraphFailureV1 as Failure;
+    request.validate(tenant)?;
+    full.validate(tenant)?;
+    if full.projection != request.projection || full.coverage != GraphCoverageV1::WholeRevision {
+        return Err(Failure::ProjectionIncomplete);
+    }
+    let selection = &request.selection;
+    let nodes: BTreeMap<_, _> = full.nodes.iter().map(|n| (&n.id, n)).collect();
+    if !nodes.contains_key(&selection.root) {
+        return Err(Failure::InvalidQuery);
+    }
+    let mut adjacency = BTreeMap::<&GraphNodeIdV1, Vec<(usize, &GraphNodeIdV1)>>::new();
+    for (ordinal, edge) in full.edges.iter().enumerate() {
+        if selection.relations.contains(&edge.relation) {
+            if matches!(selection.direction, Outgoing | Both) {
+                adjacency
+                    .entry(&edge.from)
+                    .or_default()
+                    .push((ordinal, &edge.to));
+            }
+            if matches!(selection.direction, Incoming | Both) {
+                adjacency
+                    .entry(&edge.to)
+                    .or_default()
+                    .push((ordinal, &edge.from));
+            }
+        }
+    }
+    let mut included = BTreeMap::from([(&selection.root, 0_u8)]);
+    let mut queue = VecDeque::from([&selection.root]);
+    let mut selected_edges = BTreeSet::new();
+    let mut depth_boundary = false;
+    let mut budget_boundary = false;
+    while let Some(node) = queue.pop_front() {
+        let depth = included[node];
+        if let Some(edges) = adjacency.get(node) {
+            for &(ordinal, neighbor) in edges {
+                if selected_edges.contains(&ordinal) {
+                    continue;
+                }
+                let known = included.contains_key(neighbor);
+                if depth == selection.max_hops && !known {
+                    depth_boundary = true;
+                    continue;
+                }
+                if selected_edges.len() == usize::from(selection.max_edges)
+                    || (!known && included.len() == usize::from(selection.max_nodes))
+                {
+                    budget_boundary = true;
+                    continue;
+                }
+                if !known {
+                    included.insert(neighbor, depth + 1);
+                    queue.push_back(neighbor);
+                }
+                selected_edges.insert(ordinal);
+            }
+        }
+    }
+    let selected_nodes = included.keys().map(|id| nodes[*id].clone()).collect();
+    let edges = selected_edges
+        .into_iter()
+        .map(|ordinal| full.edges[ordinal].clone())
+        .collect();
+    GraphSnapshotV1 {
+        projection: full.projection.clone(),
+        coverage: GraphCoverageV1::BoundedNeighborhood {
+            selection: selection.clone(),
+            depth_boundary,
+            budget_boundary,
+        },
+        nodes: selected_nodes,
+        edges,
+        snapshot_hash: String::new(),
+    }
+    .seal(tenant)
 }
 
 /// G06 is pure: it reports what the supplied snapshot proves and never
@@ -529,11 +650,63 @@ mod tests {
             snapshot.clone().seal("tenant"),
             Err(GraphFailureV1::ProjectionIncomplete)
         );
-        snapshot.coverage = GraphCoverageV1::BoundedNeighborhood;
-        let partial = snapshot.seal("tenant").unwrap();
+        let original = fixture().0;
+        let request = GraphNeighborhoodQueryV1 {
+            projection: original.projection.clone(),
+            selection: GraphNeighborhoodSelectionV1 {
+                root: query.changed.clone(),
+                direction: GraphDirectionV1::Incoming,
+                relations: BTreeSet::from([GraphRelationV1::Cites, GraphRelationV1::DependsOn]),
+                max_hops: 1,
+                max_nodes: 10,
+                max_edges: 10,
+            },
+        };
+        let partial = select_neighborhood(&original, &request, "tenant").unwrap();
+        assert!(matches!(
+            partial.coverage,
+            GraphCoverageV1::BoundedNeighborhood {
+                depth_boundary: true,
+                budget_boundary: false,
+                ..
+            }
+        ));
+        assert_eq!(partial.nodes.len(), 3);
+        assert_eq!(partial.edges.len(), 2);
+        let impact = analyze_impact(&partial, &query, "tenant").unwrap();
+        assert_eq!(impact.confirmed_in_snapshot.len(), 1);
+        assert_eq!(impact.possible_in_snapshot.len(), 1);
+        assert_eq!(impact.coverage, partial.coverage);
+        assert!(select_neighborhood(&partial, &request, "tenant").is_err());
+    }
+
+    #[test]
+    fn bounded_traversal_reports_budget_and_keeps_canonical_identity() {
+        let (snapshot, query) = fixture();
+        let request = GraphNeighborhoodQueryV1 {
+            projection: snapshot.projection.clone(),
+            selection: GraphNeighborhoodSelectionV1 {
+                root: query.changed,
+                direction: GraphDirectionV1::Incoming,
+                relations: BTreeSet::from([GraphRelationV1::Cites, GraphRelationV1::DependsOn]),
+                max_hops: 8,
+                max_nodes: 2,
+                max_edges: 1,
+            },
+        };
+        let result = select_neighborhood(&snapshot, &request, "tenant").unwrap();
+        assert_eq!(result.nodes.len(), 2);
+        assert_eq!(result.edges.len(), 1);
+        assert!(matches!(
+            result.coverage,
+            GraphCoverageV1::BoundedNeighborhood {
+                budget_boundary: true,
+                ..
+            }
+        ));
         assert_eq!(
-            analyze_impact(&partial, &query, "tenant").unwrap().coverage,
-            GraphCoverageV1::BoundedNeighborhood
+            result,
+            select_neighborhood(&snapshot, &request, "tenant").unwrap()
         );
     }
 }
