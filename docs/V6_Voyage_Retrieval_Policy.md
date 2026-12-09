@@ -234,6 +234,30 @@ still require implementation and acceptance.
 These are acceptance requirements, not evidence that the operations or live
 provider calls have already been accepted.
 
+### Multimodal transport and monetary boundary
+
+Official Voyage API and pricing documentation checked 2026-12-09:
+https://docs.voyageai.com/reference/multimodal-embeddings-api and
+https://docs.voyageai.com/docs/pricing. The active model is
+`voyage-multimodal-3.5`. The transport accepts ordered text, image and MP4
+parts, using only inline data URLs for media: no mutable remote URL is
+accepted as immutable content. It sends once, explicitly disables
+truncation, checks every returned index, finite float32 vector and the
+documented default 1024 dimension, and retains text tokens, image pixels,
+video pixels and total model tokens separately. Other advertised
+dimensions require verified REST parameter support before enabling them.
+Syntax validation is not media provenance or decoded-image validation.
+The typed tariff accounts for text and pixel charges separately with
+checked arithmetic; it does not treat the combined context token count
+as the invoice quantity or assume free-tier credits. At the checked date
+the published rates are USD 0.12 per million text tokens and USD 0.60 per
+billion visual pixels, with provider image resizing/billing rules.
+Actual rates and resource ceilings must be installed by the trusted
+owner. The new transport and tariff alone grant no execution authority:
+immutable media resolution and digest, paid admission/usage receipt,
+model-specific storage and cross-modal retrieval remain to be integrated
+and accepted. No live paid request was made.
+
 ### 3.3 Parameter policy
 
 - retrieval indexing:

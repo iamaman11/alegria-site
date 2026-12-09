@@ -193,6 +193,27 @@ impl<'a> SingleRequestVoyage<'a> {
         )
     }
 
+    /// Transport only. A durable multimodal monetary reservation and
+    /// immutable media verification must precede this single-send effect.
+    pub async fn embed_multimodal(
+        &self,
+        inputs: &[crate::multimodal::MultimodalInput<'_>],
+        input_type: Option<VoyageInputType>,
+    ) -> Result<crate::multimodal::MeteredMultimodalEmbeddings> {
+        use crate::multimodal::{decode_response, prepare_body, ENDPOINT};
+        let body = prepare_body(self.embedding_model, inputs, input_type)?;
+        let response = SingleJsonPost::prepare_bearer(
+            ENDPOINT,
+            self.api_key,
+            body,
+            MAX_RESPONSE_BYTES,
+            Duration::from_secs(30),
+        )?
+        .execute()
+        .await?;
+        decode_response(&response, inputs)
+    }
+
     pub async fn rerank(
         &self,
         query: &str,

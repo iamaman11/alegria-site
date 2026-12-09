@@ -24,6 +24,108 @@ impl ModelTariff {
     }
 }
 
+/// Separate text and visual tariffs: total model tokens are a context
+/// limit, not the billable text-token count for a multimodal request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultimodalTariff {
+    pub model: String,
+    pub max_total_tokens: u64,
+    pub max_text_tokens: u64,
+    pub max_image_pixels: u64,
+    pub max_video_pixels: u64,
+    pub usd_micros_per_million_text_tokens: u64,
+    pub usd_micros_per_billion_pixels: u64,
+}
+
+impl MultimodalTariff {
+    fn price(&self, text: u64, images: u64, video: u64) -> Result<u64> {
+        // Both components are rounded only after summing exact numerators
+        // over their common denominator, using checked wide arithmetic.
+        let text = u128::from(text)
+            .checked_mul(u128::from(self.usd_micros_per_million_text_tokens))
+            .and_then(|n| n.checked_mul(1000))
+            .context("Voyage multimodal text cost overflow")?;
+        let pixels = (u128::from(images) + u128::from(video))
+            .checked_mul(u128::from(self.usd_micros_per_billion_pixels))
+            .context("Voyage multimodal pixel cost overflow")?;
+        let total = text
+            .checked_add(pixels)
+            .context("Voyage multimodal total cost overflow")?;
+        Ok(u64::try_from(total.div_ceil(1_000_000_000))?)
+    }
+
+    pub fn maximum_cost(&self) -> Result<u64> {
+        ensure!(
+            self.model == voyage_api::multimodal::MODEL
+                && (1..=voyage_api::multimodal::MAX_TOTAL_TOKENS)
+                    .contains(&self.max_total_tokens)
+                && self.max_text_tokens <= self.max_total_tokens
+                && self.usd_micros_per_million_text_tokens > 0
+                && self.usd_micros_per_billion_pixels > 0,
+            "Voyage invalid multimodal tariff"
+        );
+        self.price(
+            self.max_text_tokens,
+            self.max_image_pixels,
+            self.max_video_pixels,
+        )
+    }
+
+    pub fn verify_usage(&self, usage: voyage_api::multimodal::MultimodalUsage) -> Result<u64> {
+        let reserved = self.maximum_cost()?;
+        ensure!(
+            (1..=self.max_total_tokens).contains(&usage.total_tokens)
+                && usage.text_tokens <= self.max_text_tokens
+                && usage.text_tokens <= usage.total_tokens
+                && usage.image_pixels <= self.max_image_pixels
+                && usage.video_pixels <= self.max_video_pixels,
+            "Voyage multimodal usage exceeds admission"
+        );
+        let cost = self.price(usage.text_tokens, usage.image_pixels, usage.video_pixels)?;
+        ensure!(cost <= reserved, "Voyage multimodal cost exceeds reservation");
+        Ok(cost)
+    }
+}
+
+#[cfg(test)]
+mod multimodal_tariff_tests {
+    use super::*;
+    use voyage_api::multimodal::MultimodalUsage;
+
+    #[test]
+    fn charges_separate_text_and_visual_usage_and_rejects_excess() {
+        let tariff = MultimodalTariff {
+            model: voyage_api::multimodal::MODEL.into(),
+            max_total_tokens: 320_000,
+            max_text_tokens: 100_000,
+            max_image_pixels: 2_000_000,
+            max_video_pixels: 4_000_000,
+            usd_micros_per_million_text_tokens: 120_000,
+            usd_micros_per_billion_pixels: 600_000,
+        };
+        assert_eq!(tariff.maximum_cost().unwrap(), 15_600);
+        let usage = MultimodalUsage {
+            text_tokens: 1000,
+            image_pixels: 1_000_000,
+            video_pixels: 2_000_000,
+            total_tokens: 5000,
+        };
+        assert_eq!(tariff.verify_usage(usage).unwrap(), 1920);
+        assert!(tariff
+            .verify_usage(MultimodalUsage {
+                video_pixels: 4_000_001,
+                ..usage
+            })
+            .is_err());
+        assert!(tariff
+            .verify_usage(MultimodalUsage {
+                total_tokens: 320_001,
+                ..usage
+            })
+            .is_err());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchBudget {
     pub embedding: ModelTariff,
