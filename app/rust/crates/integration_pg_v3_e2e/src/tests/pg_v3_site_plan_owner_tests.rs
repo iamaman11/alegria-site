@@ -878,7 +878,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind("pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)")
             .fetch_one(pool).await.unwrap());
     }
-    let temporal=TemporalHarness::start().await.unwrap();
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=temporal_start");
+    let temporal=Box::pin(TemporalHarness::start()).await.unwrap();
+    eprintln!("CI_SITE_PLAN_PHASE_END=temporal_start");
     let mut parent_process=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
         .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
@@ -909,6 +911,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         routes.register(contract,route).unwrap();
     }
     let input_schema=contract.inputs[&"changes".into()].clone();
+    // Keep the large async acceptance phases out of the parent future.
+    // Preserve the default test thread stack; no RUST_MIN_STACK override.
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=site_plan_commit");
+    Box::pin(async {
     for case in 0..5 {
         // 0/1/2: visa success, stale, ungranted.
         // 3: topic success. 4: same topic bytes under the wrong visa context.
@@ -1145,6 +1151,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(leaked,0);
     eprintln!("CI_TEMPORAL_PG_SITE_PLAN_COMMIT=PASS");
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=site_plan_commit");
 
     // Independent read fixture: deliberately not the scope just built by
     // planning.commit. Existing persisted rows require no prior Workflow.
@@ -1197,7 +1205,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:"furniture-shop".into(),topic_key:"warranty".into()};
     // Real SQL ledger fixture. Only a synthetic result digest and usage are supplied;
     // no Voyage key, provider HTTP call or live acceptance is involved.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=vector_receipts");
+    Box::pin(async {
         use truth_domain::vector_embedding_contract::{
             ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
             EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
@@ -2233,7 +2242,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_SOURCE_MATRIX_ASSEMBLY_SQL=PASS exact_selection pending complete missing_revision independent_read");
 
 
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=vector_receipts");
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,
         entity_types:vec!["table".into()],units:Vec::new(),applicability_dimensions:Vec::new(),
@@ -2250,6 +2260,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_commit=|schema:KnowledgeSchemaV1| serde_json::to_vec(&KnowledgeSchemaCommitRequestV1 {
         expected_revision:schema.revision-1,schema,
     }).unwrap();
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=scoped_reads_and_schema");
+    Box::pin(async {
     for (contract,bytes,case) in [
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
@@ -2498,9 +2510,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE context_key=$1)")
         .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(count,(2,2));
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=scoped_reads_and_schema");
     // One policy, repeated commit and identical read DTOs in one actual DAG.
     // Every child has its own identity and no one-use permission.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=schema_composition_and_mcp");
+    Box::pin(async {
         use operation_protocol::{
             compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
         };
@@ -2810,9 +2825,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
         eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=schema_composition_and_mcp");
     // Real native independent dictionary Starts under the installed policy.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=entity_dictionary");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::knowledge_model::EntityRefV1;
         let entity=|key:&str,label:&str| AuthoredEntityV1 {
@@ -2889,10 +2906,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,(2,2));
         eprintln!("CI_AUTHORED_ENTITY_DICTIONARY=PASS independent_commit_read ambiguous_alias revision_fence no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=entity_dictionary");
     // Authored-source independent starts: duplicate import retains one immutable
     // snapshot, distinct missing section/snapshot, conflict cannot replace bytes.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=authored_sources");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::authored_source::{
             AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReceiptV1,
@@ -3415,9 +3434,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(1,0,0));
         eprintln!("CI_KNOWLEDGE_COMPOSITION=PASS one_parent three_native_children external_ordering independent_readback no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=authored_sources");
     // Versioned source policy does not mutate prior decisions or source content.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=source_policy");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::operations::{FactAuthorityClassV1,FactSourcePolicyV1};
         use truth_domain::source_policy::{
@@ -3618,10 +3639,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             eprintln!("CI_LONG_SOURCE_POLICY_INDEX=PASS exact_4096_bytes compact_index exact_lookup no_fabricated_capture");
         }
         eprintln!("CI_SOURCE_POLICY=PASS versioned_actor withdraw historical_read missing_source conflict no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=source_policy");
     // Generic candidate persistence against the stored schema, dictionary and
     // authored source. Exact quotation alone must not become verified Truth.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=verified_knowledge_and_graph");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::authored_source::{
             AuthoredSourceImportV1,AuthoredSourceOriginV1,DeclaredMaterialPermissionV1,
@@ -4378,11 +4401,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
         eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution supplementary_evidence_missing_and_forged_rollback");
         eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=verified_knowledge_and_graph");
     // SQL boundary fixture only: the trusted adapter's capability is tested
     // with an isolated synthetic producer, never claimed as Temporal History.
     // No product operation or compatibility is fabricated in the catalog.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=produced_input_boundary");
+    Box::pin(async {
         use operation_protocol::{compile_unadmitted_inline_recipe, InlinePureRecipe,
             InlinePureRecipeStep, InlinePureSource, OperationContract, OperationRef,PortId,
             ProducedArtifactEvidenceV1};
@@ -4452,7 +4477,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,1);
         eprintln!("CI_PRODUCED_SQL_FENCE=PASS fixture_only exact_input edge distinct_login immutable_repeat changed_bytes_denied");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=produced_input_boundary");
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }
 
