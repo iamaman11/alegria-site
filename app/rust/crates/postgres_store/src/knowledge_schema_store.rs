@@ -546,9 +546,7 @@ fn resolve_corpus_page(
     tenant: &str,
 ) -> Result<SourceCatalogReadResultV1, Failure> {
     let within = match after {
-        Some(SourceCorpusCursorV1::WithinSnapshot { snapshot, offset }) => {
-            Some((snapshot, *offset))
-        }
+        Some(SourceCorpusCursorV1::WithinSnapshot { snapshot, offset }) => Some((snapshot, *offset)),
         _ => None,
     };
     if state.rows.is_empty() {
@@ -576,8 +574,11 @@ fn resolve_corpus_page(
         }
         offset
     } else {
-        if matches!(after, Some(SourceCorpusCursorV1::AfterSnapshot { snapshot: prior }) if prior >= &snapshot)
-        {
+        let non_advancing = matches!(
+            after,
+            Some(SourceCorpusCursorV1::AfterSnapshot { snapshot: prior }) if prior >= &snapshot
+        );
+        if non_advancing {
             return Err(Failure::ReceiptInvalid);
         }
         0

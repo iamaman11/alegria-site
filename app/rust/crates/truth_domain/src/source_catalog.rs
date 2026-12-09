@@ -244,7 +244,9 @@ impl SourceObservationV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceCorpusCursorV1 {
-    AfterSnapshot { snapshot: SourceSnapshotRefV1 },
+    AfterSnapshot {
+        snapshot: SourceSnapshotRefV1,
+    },
     WithinSnapshot {
         snapshot: SourceSnapshotRefV1,
         offset: u32,

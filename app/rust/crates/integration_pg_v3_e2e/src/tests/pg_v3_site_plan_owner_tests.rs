@@ -2412,9 +2412,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("section_page",ReadSourceCatalog::contract(),serde_json::to_vec(&section_page(cursor.clone(),0,1)).unwrap()),
             ("section_end",ReadSourceCatalog::contract(),serde_json::to_vec(&section_page(cursor.clone(),material.summary().section_count as u32,1)).unwrap()),
             ("section_missing",ReadSourceCatalog::contract(),serde_json::to_vec(&section_page(SourceSnapshotRefV1 {snapshot_ref:"missing".into(),..cursor.clone()},0,1)).unwrap()),
-            ("corpus_first",ReadSourceCatalog::contract(),serde_json::to_vec(&corpus_page(None)).unwrap()),
             ("corpus_next",ReadSourceCatalog::contract(),serde_json::to_vec(&corpus_page(Some(SourceCorpusCursorV1::AfterSnapshot {snapshot:page_cursor.clone()}))).unwrap()),
-            ("corpus_end",ReadSourceCatalog::contract(),serde_json::to_vec(&corpus_page(Some(SourceCorpusCursorV1::AfterSnapshot {snapshot:SourceSnapshotRefV1 {source_key:"https://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.invalid".into(),snapshot_ref:"end".into()}}))).unwrap()),
             ("prepare",PrepareSourceEmbeddings::contract(),serde_json::to_vec(&preparation).unwrap()),
             ("prepare_rank",PrepareSourceRerank::contract(),serde_json::to_vec(&rank_preparation).unwrap()),
             ("rank_unassessed_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&current_only).unwrap()),
@@ -2547,23 +2545,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(sections[0].text_hash,blake3::hash(exact.text.as_bytes()).to_hex().to_string());
                         assert_eq!(next_offset,if source.section_count>1 {Some(1)} else {None});
                     }
-                    ("corpus_first"|"corpus_next",SourceCatalogReadResultV1::CorpusSections {scope,source,sections,next_after})=>{
+                    ("corpus_next",SourceCatalogReadResultV1::CorpusSections {scope,source,sections,next_after})=>{
                         assert_eq!(scope,material.scope);
                         assert_eq!(sections.len(),usize::from(source.section_count>0));
-                        if case=="corpus_next" {
-                            check_summary(&source,second_page);
-                            let exact=second_page.section(0).unwrap();
-                            assert_eq!(sections[0].source,exact.source);
-                            assert_eq!(sections[0].text_hash,blake3::hash(exact.text.as_bytes()).to_hex().to_string());
-                        }
+                        check_summary(&source,second_page);
+                        let exact=second_page.section(0).unwrap();
+                        assert_eq!(sections[0].source,exact.source);
+                        assert_eq!(sections[0].text_hash,blake3::hash(exact.text.as_bytes()).to_hex().to_string());
                         let expected=if source.section_count>1 {
                             SourceCorpusCursorV1::WithinSnapshot {snapshot:source.reference,offset:1}
                         } else {SourceCorpusCursorV1::AfterSnapshot {snapshot:source.reference}};
                         assert_eq!(next_after,expected);
-                    }
-                    ("corpus_end",SourceCatalogReadResultV1::CorpusEnd {scope})=>{
-                        assert_eq!(scope,material.scope);
-                        eprintln!("CI_SOURCE_CATALOG_CORPUS_CURSOR=PASS initial next_snapshot end");
                     }
                     ("section_end",SourceCatalogReadResultV1::Sections {source,sections,next_offset})=>{
                         check_summary(&source,&material);
@@ -2639,6 +2631,79 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let summary:truth_domain::authored_source::AuthoredSourceSummaryV1=serde_json::from_value(row["summary"].clone()).unwrap();
             assert!(summary==material.summary() || summary==second.summary());
         }
+        // Walk from the beginning with exactly the returned continuation.
+        // Compare the entire registered fixture against the authoritative
+        // snapshot catalog, including the independently imported large source.
+        let catalog_rows:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
+            "SELECT pipeline.source_catalog_rows_v1($1,$2,NULL,NULL,NULL,NULL,128)")
+            .bind(topic.context_key()).bind(tenant).fetch_one(&pg.pool).await.unwrap();
+        let mut expected_counts=std::collections::BTreeMap::new();
+        for row in catalog_rows.0.as_array().unwrap() {
+            let (reference,count)=if row["kind"]=="authored" {
+                let summary:truth_domain::authored_source::AuthoredSourceSummaryV1=serde_json::from_value(row["summary"].clone()).unwrap();
+                (SourceSnapshotRefV1 {source_key:format!("authored:{}",summary.source_key),snapshot_ref:summary.snapshot_key},summary.section_count)
+            } else {
+                (SourceSnapshotRefV1 {source_key:row["source_key"].as_str().unwrap().into(),snapshot_ref:row["snapshot_ref"].as_str().unwrap().into()},row["section_ids"].as_array().unwrap().len())
+            };
+            assert!(expected_counts.insert(reference,count).is_none());
+        }
+        let mut seen_counts=std::collections::BTreeMap::<SourceSnapshotRefV1,usize>::new();
+        let mut seen_sections=std::collections::BTreeSet::new();
+        let mut after=None;
+        let mut completed_walk=false;
+        let mut continued_within=false;
+        let contract=ReadSourceCatalog::contract();
+        // This cap is only a fixture termination assertion, not a product limit.
+        for _ in 0..128 {
+            let request=SourceCatalogReadV1 {scope:material.scope.clone(),
+                selection:SourceCatalogSelectionV1::ListCorpusSections {after:after.clone(),limit:16}};
+            let run_id=Uuid::new_v4();
+            let bytes=serde_json::to_vec(&request).unwrap();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &contract.reference,&bytes).unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let page:SourceCatalogReadResultV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            match page {
+                SourceCatalogReadResultV1::CorpusSections {scope,source,sections,next_after}=>{
+                    assert_eq!(scope,material.scope);
+                    assert!(sections.len()<=16);
+                    assert_eq!(expected_counts.get(&source.reference),Some(&source.section_count));
+                    let count=seen_counts.entry(source.reference.clone()).or_default();
+                    *count+=sections.len();
+                    for section in sections {
+                        assert_eq!(section.source.source_key,source.reference.source_key);
+                        assert_eq!(section.source.snapshot_ref,source.reference.snapshot_ref);
+                        assert!(seen_sections.insert((section.source.source_key,section.source.snapshot_ref,section.source.section_id)));
+                    }
+                    assert_ne!(after.as_ref(),Some(&next_after));
+                    if matches!(&next_after,SourceCorpusCursorV1::WithinSnapshot {..}) {
+                        continued_within=true;
+                    }
+                    after=Some(next_after);
+                }
+                SourceCatalogReadResultV1::CorpusEnd {scope}=>{
+                    assert_eq!(scope,material.scope);
+                    completed_walk=true;
+                    break;
+                }
+                _=>panic!("unexpected corpus page"),
+            }
+        }
+        assert!(completed_walk);
+        assert!(continued_within);
+        assert_eq!(seen_counts,expected_counts);
+        eprintln!("CI_SOURCE_CATALOG_CORPUS_CURSOR=PASS full_walk exact_counts unique_sections continuation end");
         eprintln!("CI_AUTHORED_SOURCE=PASS import automatic_identity repeated_observation changed_snapshot exact_section keyset_pages missing no_approval_no_grant");
 
         // A real multi-node installed-policy DAG, not three unrelated Starts.
