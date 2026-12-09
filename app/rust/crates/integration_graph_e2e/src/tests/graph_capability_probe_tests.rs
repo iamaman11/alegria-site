@@ -40,12 +40,15 @@ async fn graph_capability_probe_binds_context_key() {
         .await
         .unwrap();
     let mut paths = graph
-        .execute(query(
-            "CYPHER 25 MATCH p = ACYCLIC \
+        .execute(
+            query(
+                "CYPHER 25 MATCH p = ACYCLIC \
              (:GraphStage4Probe {scope:$scope,key:'a'})-[:PROBE_LINK]->{1,4}(n) \
              WHERE all(v IN nodes(p) WHERE v.scope = $scope) \
              RETURN [v IN nodes(p) | v.key] AS keys ORDER BY keys",
-        ).param("scope", "one"))
+            )
+            .param("scope", "one"),
+        )
         .await
         .unwrap();
     let path: Vec<String> = paths.next().await.unwrap().unwrap().get("keys").unwrap();
@@ -53,12 +56,16 @@ async fn graph_capability_probe_binds_context_key() {
     assert!(paths.next().await.unwrap().is_none());
 
     let mut projected = graph
-        .execute(query(
-            "CYPHER 25 MATCH (n:GraphStage4Probe {scope:$scope}) \
+        .execute(
+            query(
+                "CYPHER 25 MATCH (n:GraphStage4Probe {scope:$scope}) \
              OPTIONAL MATCH (n)-[:PROBE_LINK]->(m:GraphStage4Probe {scope:$scope}) \
              WITH gds.graph.project($name,n,m) AS g \
              RETURN g.nodeCount AS nodes,g.relationshipCount AS edges",
-        ).param("scope", "one").param("name", "stage4-known-graph"))
+            )
+            .param("scope", "one")
+            .param("name", "stage4-known-graph"),
+        )
         .await
         .unwrap();
     let counts = projected.next().await.unwrap().unwrap();
@@ -67,11 +74,14 @@ async fn graph_capability_probe_binds_context_key() {
     assert!(projected.next().await.unwrap().is_none());
 
     let mut ranks = graph
-        .execute(query(
-            "CYPHER 25 CALL gds.pageRank.stream($name,{concurrency:1}) \
+        .execute(
+            query(
+                "CYPHER 25 CALL gds.pageRank.stream($name,{concurrency:1}) \
              YIELD nodeId,score RETURN gds.util.asNode(nodeId).key AS key,score \
              ORDER BY score DESC,key",
-        ).param("name", "stage4-known-graph"))
+            )
+            .param("name", "stage4-known-graph"),
+        )
         .await
         .unwrap();
     let mut rank = Vec::new();
@@ -83,34 +93,44 @@ async fn graph_capability_probe_binds_context_key() {
     }
     assert_eq!(rank.len(), 4);
     assert_eq!(rank[0].0, "c");
-    assert_eq!(rank.iter().map(|(key,_)| key.as_str()).collect::<std::collections::BTreeSet<_>>(),
-        std::collections::BTreeSet::from(["a","b","c","d"]));
+    assert_eq!(
+        rank.iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from(["a", "b", "c", "d"])
+    );
 
     let mut components = graph
-        .execute(query(
-            "CYPHER 25 CALL gds.wcc.stream($name,{concurrency:1}) \
+        .execute(
+            query(
+                "CYPHER 25 CALL gds.wcc.stream($name,{concurrency:1}) \
              YIELD nodeId,componentId \
              RETURN gds.util.asNode(nodeId).key AS key,componentId",
-        ).param("name", "stage4-known-graph"))
+            )
+            .param("name", "stage4-known-graph"),
+        )
         .await
         .unwrap();
     let mut members = std::collections::BTreeMap::new();
     while let Some(row) = components.next().await.unwrap() {
         let key: String = row.get("key").unwrap();
         let id: i64 = row.get("componentId").unwrap();
-        assert!(members.insert(key,id).is_none());
+        assert!(members.insert(key, id).is_none());
     }
     assert_eq!(members.len(), 4);
-    assert_eq!(members["a"],members["b"]);
-    assert_eq!(members["a"],members["c"]);
-    assert_ne!(members["a"],members["d"]);
+    assert_eq!(members["a"], members["b"]);
+    assert_eq!(members["a"], members["c"]);
+    assert_ne!(members["a"], members["d"]);
 
     let mut similarities = graph
-        .execute(query(
-            "CYPHER 25 CALL gds.nodeSimilarity.stream($name,{concurrency:1,topK:10}) \
+        .execute(
+            query(
+                "CYPHER 25 CALL gds.nodeSimilarity.stream($name,{concurrency:1,topK:10}) \
              YIELD node1,node2,similarity \
              RETURN gds.util.asNode(node1).key AS first,gds.util.asNode(node2).key AS second,similarity",
-        ).param("name", "stage4-known-graph"))
+            )
+            .param("name", "stage4-known-graph"),
+        )
         .await
         .unwrap();
     let mut found = false;
@@ -120,13 +140,15 @@ async fn graph_capability_probe_binds_context_key() {
         let similarity: f64 = row.get("similarity").unwrap();
         assert!(first != "x" && second != "x");
         assert!((0.0..=1.0).contains(&similarity));
-        if matches!((first.as_str(),second.as_str()),("a","b")|("b","a")) {
-            assert_eq!(similarity,1.0);
+        if matches!((first.as_str(), second.as_str()), ("a", "b") | ("b", "a")) {
+            assert_eq!(similarity, 1.0);
             found = true;
         }
     }
     assert!(found, "shared neighbor must have Jaccard similarity one");
-    graph.run(query("CYPHER 25 CALL gds.graph.drop($name)").param("name","stage4-known-graph"))
-        .await.unwrap();
+    graph
+        .run(query("CYPHER 25 CALL gds.graph.drop($name)").param("name", "stage4-known-graph"))
+        .await
+        .unwrap();
     eprintln!("CI_GRAPH_STAGE4_PROVIDER=PASS neo4j_2026_10_2 gds_2026_10_2 cypher25_acyclic scoped_projection pagerank wcc node_similarity");
 }

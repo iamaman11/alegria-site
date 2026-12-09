@@ -8,11 +8,12 @@ pub const NEO4J_VERSION: &str = "2026.10.2";
 pub const GDS_VERSION: &str = "2026.10.2";
 const REQUIRED_PROCEDURES: &[&str] = &[
     "gds.graph.drop",
-    "gds.graph.project",
     "gds.nodeSimilarity.stream",
     "gds.pageRank.stream",
     "gds.wcc.stream",
 ];
+
+const REQUIRED_FUNCTIONS: &[&str] = &["gds.graph.project", "gds.util.asNode", "gds.version"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphCapabilities {
@@ -20,6 +21,7 @@ pub struct GraphCapabilities {
     pub edition: String,
     pub gds_version: Option<String>,
     pub procedures: BTreeSet<String>,
+    pub functions: BTreeSet<String>,
 }
 
 pub async fn verify(graph: &Graph, require_gds: bool) -> Result<GraphCapabilities> {
@@ -54,6 +56,7 @@ async fn verify_inner(graph: &Graph, require_gds: bool) -> Result<GraphCapabilit
         edition,
         gds_version: None,
         procedures: BTreeSet::new(),
+        functions: BTreeSet::new(),
     };
     let mut dialect = graph
         .execute(query("CYPHER 25 RETURN 25 AS dialect"))
@@ -80,7 +83,7 @@ async fn verify_inner(graph: &Graph, require_gds: bool) -> Result<GraphCapabilit
     );
     let mut rows = graph
         .execute(query(
-            "CYPHER 25 SHOW PROCEDURES YIELD name WHERE name STARTS WITH 'gds.' RETURN name",
+            "CYPHER 25 SHOW PROCEDURES EXECUTABLE BY CURRENT USER YIELD name WHERE name STARTS WITH 'gds.' RETURN name",
         ))
         .await
         .context("list available GDS procedures")?;
@@ -94,6 +97,25 @@ async fn verify_inner(graph: &Graph, require_gds: bool) -> Result<GraphCapabilit
         ensure!(
             capabilities.procedures.contains(*name),
             "required GDS procedure unavailable: {name}"
+        );
+    }
+    let mut rows = graph
+        .execute(query(
+            "CYPHER 25 SHOW FUNCTIONS EXECUTABLE BY CURRENT USER \
+             YIELD name WHERE name STARTS WITH 'gds.' RETURN name",
+        ))
+        .await
+        .context("list available GDS functions")?;
+    while let Some(row) = rows.next().await? {
+        let name: String = row.get("name")?;
+        if REQUIRED_FUNCTIONS.contains(&name.as_str()) {
+            capabilities.functions.insert(name);
+        }
+    }
+    for name in REQUIRED_FUNCTIONS {
+        ensure!(
+            capabilities.functions.contains(*name),
+            "required GDS function unavailable: {name}"
         );
     }
     capabilities.gds_version = Some(version);
