@@ -818,6 +818,8 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
         include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
         include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
+        include_str!("../../../../../db/migrations/20261207_0004_subject_context_ownership.sql"),
+        include_str!("../../../../../db/migrations/20261207_0005_site_scope_subject_identity.sql"),
         include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
