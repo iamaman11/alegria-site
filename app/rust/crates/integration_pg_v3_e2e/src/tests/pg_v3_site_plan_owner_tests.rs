@@ -577,6 +577,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261209_0001_source_matrix_receipts.sql",include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql")),
         ("20261209_0002_knowledge_graph_history.sql",include_str!("../../../../../db/migrations/20261209_0002_knowledge_graph_history.sql")),
         ("20261209_0003_published_graph_evidence.sql",include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql")),
+        ("20261210_0001_site_state_business_identity.sql",include_str!("../../../../../db/migrations/20261210_0001_site_state_business_identity.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -1196,7 +1197,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(&source_hash).execute(&pg.pool).await.unwrap();
     let observation_scope=ObservationScopeV1 {tenant_id:tenant.into(),context_key:context.into()};
     let site_request=|after:Option<String>| SiteStateRequestV1 {
-        scope:observation_scope.clone(),scope_signature:read_signature.clone(),
+        tenant_id:tenant.into(),
+        scope:PlanningScopeV1::Visa(planning_contracts::VisaPlanningScopeV1 {
+            market:"ci-existing-read-site".into(),locale:"en-US".into(),
+            country_code:"ES".into(),visa_type:"tourist".into(),applicant_profile:"standard".into(),
+            raw_scope_tuple:None,scope_signature:None,
+        }),
         page:ObservationPageV1 {after,limit:1},
     };
     let evidence_request=|kind| KnowledgeEvidenceQueryV1 {
@@ -2266,8 +2272,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
         (ReadSiteState::contract(),serde_json::to_vec(&SiteStateRequestV1 {
-            scope:ObservationScopeV1 {tenant_id:tenant.into(),context_key:topic.context_key().into()},
-            scope_signature:topic_signature.clone(),
+            tenant_id:tenant.into(),scope:topic_scope.clone(),
             page:ObservationPageV1 {after:None,limit:10},
         }).unwrap(),"site_topic"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Candidate)).unwrap(),"candidate"),
@@ -2420,6 +2425,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let input:SiteStateRequestV1=serde_json::from_slice(&bytes).unwrap();
             let observed:SiteStateSnapshotV1=serde_json::from_slice(&output.payload).unwrap();
             observed.validate_for(&input).unwrap();
+            assert_eq!(observed.scope_signature, input.scope.signature().unwrap());
             if case=="site_topic" {
                 assert_eq!(observed.pages.len(),2);
                 assert_eq!(observed.pages[0].page_key,"ci-topic-care");
@@ -2553,8 +2559,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 id:"site".into(),operation:ReadSiteState::contract().reference,
                 inputs:BTreeMap::from([("input".into(),InlinePureSource::Literal {
                     payload:serde_json::to_vec(&serde_json::to_value(&SiteStateRequestV1 {
-                        scope:ObservationScopeV1 {tenant_id:tenant.into(),context_key:topic.context_key().into()},
-                        scope_signature:topic_signature.clone(),
+                        tenant_id:tenant.into(),scope:topic_scope.clone(),
                         page:ObservationPageV1 {after:None,limit:10},
                     }).unwrap()).unwrap(),
                 })]),after:BTreeSet::from(["read_again".into()]),
