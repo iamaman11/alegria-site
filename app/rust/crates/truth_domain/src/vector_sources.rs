@@ -34,14 +34,7 @@ fn valid_source_exclusions(keys: &[String]) -> bool {
         })
 }
 
-/// Exact section and content identity obtained from the source catalog.
-/// An index observation is not an authoritative catalog or freshness claim.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectedSourceSectionV1 {
-    pub source: FactSourceV1,
-    pub text_hash: String,
-}
+pub use crate::source_catalog::ExpectedSourceSectionV1;
 
 fn valid_index_inspection(sections: &[ExpectedSourceSectionV1]) -> bool {
     let mut seen = BTreeSet::new();

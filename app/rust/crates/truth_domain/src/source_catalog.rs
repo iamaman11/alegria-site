@@ -147,6 +147,15 @@ pub struct SourceSnapshotSummaryV1 {
     pub first_section: Option<FactSourceV1>,
 }
 
+/// Exact section and content identity obtained from the source catalog.
+/// Immutable reference and digest, not a freshness or truth claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedSourceSectionV1 {
+    pub source: FactSourceV1,
+    pub text_hash: String,
+}
+
 /// Filter by declared origin, observation time and literal text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -242,6 +251,12 @@ pub enum SourceCatalogSelectionV1 {
     ExactSection {
         reference: FactSourceV1,
     },
+    /// Enumerate exact immutable sections in their saved document order.
+    ListSections {
+        snapshot: SourceSnapshotRefV1,
+        offset: u32,
+        limit: u16,
+    },
     ListObservations {
         source_key: String,
         after: Option<SourceObservationCursorV1>,
@@ -279,6 +294,11 @@ impl SourceCatalogReadV1 {
                     })
             }
             SourceCatalogSelectionV1::ExactSection { reference } => reference.reference_valid(),
+            SourceCatalogSelectionV1::ListSections {
+                snapshot,
+                offset,
+                limit,
+            } => snapshot.valid() && *offset <= i32::MAX as u32 && (1..=16).contains(limit),
             SourceCatalogSelectionV1::ListObservations {
                 source_key,
                 after,
@@ -438,6 +458,11 @@ pub enum SourceCatalogReadResultV1 {
     },
     SectionNotFound {
         source: SourceSnapshotSummaryV1,
+    },
+    Sections {
+        source: SourceSnapshotSummaryV1,
+        sections: Vec<ExpectedSourceSectionV1>,
+        next_offset: Option<u32>,
     },
     Found {
         source: SourceSnapshotSummaryV1,

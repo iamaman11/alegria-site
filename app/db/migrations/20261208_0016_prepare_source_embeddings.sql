@@ -240,4 +240,136 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.review_source_search_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+-- Extend the installed catalog read with bounded section identity pages.
+CREATE OR REPLACE FUNCTION pipeline.read_source_catalog_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;v_source TEXT;v_snapshot TEXT;v_rows JSONB;
+    v_selection JSONB;v_kind TEXT;v_after_source TEXT;v_after_snapshot TEXT;v_limit INTEGER;
+    v_material JSONB;v_filter JSONB;v_observations JSONB;v_after_time BIGINT;
+    v_assessed_at BIGINT;v_offset INTEGER;v_section_id TEXT;v_page_materials JSONB;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 32768
+    THEN RAISE EXCEPTION 'Source catalog input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    v_selection:=v_req->'selection';v_kind:=v_selection->>'kind';
+    IF v_tenant IS NULL OR v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_kind,'') NOT IN ('exact_section','list_snapshots','list_observations','list_sections')
+       OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
+    THEN RAISE EXCEPTION 'Source catalog scope denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,'evidence.sources.read',
+        'postgres_store','postgres.evidence.sources.read','evidence.source_catalog_read');
+    IF v_kind='exact_section' THEN
+        v_source:=v_selection#>>'{reference,source_key}';
+        v_snapshot:=v_selection#>>'{reference,snapshot_ref}';
+        IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
+           OR coalesce(octet_length(v_snapshot),0) NOT BETWEEN 1 AND 512
+           OR coalesce(octet_length(v_selection#>>'{reference,section_id}'),0) NOT BETWEEN 1 AND 512
+        THEN RAISE EXCEPTION 'Source catalog exact identity denied' USING ERRCODE='AV001'; END IF;
+        v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,v_snapshot,NULL,NULL,2);
+        IF jsonb_array_length(v_rows)=1 THEN
+            v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_req->'scope',v_selection->'reference');
+        END IF;
+    ELSIF v_kind='list_sections' THEN
+        v_source:=v_selection#>>'{snapshot,source_key}';
+        v_snapshot:=v_selection#>>'{snapshot,snapshot_ref}';
+        IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
+           OR coalesce(octet_length(v_snapshot),0) NOT BETWEEN 1 AND 512
+           OR jsonb_typeof(v_selection->'offset') IS DISTINCT FROM 'number'
+           OR coalesce(v_selection->>'offset','') !~ '^[0-9]+$'
+           OR (v_selection->>'offset')::numeric NOT BETWEEN 0 AND 2147483647
+           OR jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
+           OR coalesce(v_selection->>'limit','') !~ '^[0-9]+$'
+           OR (v_selection->>'limit')::numeric NOT BETWEEN 1 AND 16
+        THEN RAISE EXCEPTION 'Source section page denied' USING ERRCODE='AV001'; END IF;
+        v_offset:=(v_selection->>'offset')::integer;
+        v_limit:=(v_selection->>'limit')::integer;
+        v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,v_snapshot,NULL,NULL,2);
+        v_page_materials:='[]'::jsonb;
+        IF jsonb_array_length(v_rows)=1 THEN
+            IF v_rows#>>'{0,kind}'='authored' THEN
+                -- The authored immutable material contains all sections.
+                -- Fetch once, not once for every selected fragment.
+                v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_req->'scope',
+                    jsonb_build_object('source_key',v_source,'snapshot_ref',v_snapshot,'section_id','0'));
+            ELSIF v_rows#>>'{0,kind}'='captured' THEN
+                FOR v_section_id IN SELECT id.value FROM
+                    jsonb_array_elements_text(v_rows#>'{0,section_ids}') WITH ORDINALITY AS id(value,ordinality)
+                    ORDER BY id.ordinality LIMIT v_limit OFFSET v_offset
+                LOOP
+                    v_page_materials:=v_page_materials||jsonb_build_array(
+                        pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_req->'scope',
+                            jsonb_build_object('source_key',v_source,'snapshot_ref',v_snapshot,'section_id',v_section_id)));
+                END LOOP;
+            ELSE RAISE EXCEPTION 'Source section page origin denied' USING ERRCODE='AV001'; END IF;
+        END IF;
+    ELSIF v_kind='list_observations' THEN
+        v_source:=v_selection->>'source_key';
+        v_after_snapshot:=v_selection#>>'{after,snapshot_ref}';
+        IF coalesce(octet_length(v_source),0) NOT BETWEEN 1 AND 4096
+           OR (v_after_snapshot IS NULL)<>(v_selection#>>'{after,observed_at_utc_seconds}' IS NULL)
+           OR (v_after_snapshot IS NOT NULL AND
+                (octet_length(v_after_snapshot) NOT BETWEEN 1 AND 512
+                 OR jsonb_typeof(v_selection#>'{after,observed_at_utc_seconds}') IS DISTINCT FROM 'number'
+                 OR coalesce(v_selection#>>'{after,observed_at_utc_seconds}','') !~ '^[0-9]+$'))
+           OR jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
+           OR coalesce(v_selection->>'limit','') !~ '^[0-9]+$'
+           OR (v_selection->>'limit')::numeric NOT BETWEEN 1 AND 16
+        THEN RAISE EXCEPTION 'Source observation page denied' USING ERRCODE='AV001'; END IF;
+        IF (v_selection#>>'{after,observed_at_utc_seconds}')::numeric NOT BETWEEN 1 AND 9223372036854775807
+        THEN RAISE EXCEPTION 'Source observation cursor denied' USING ERRCODE='AV001'; END IF;
+        v_after_time:=(v_selection#>>'{after,observed_at_utc_seconds}')::bigint;
+        v_limit:=(v_selection->>'limit')::integer;
+        v_observations:=pipeline.source_observations_v1(v_context,v_tenant,v_source,v_after_time,v_after_snapshot,v_limit+1);
+        v_rows:='[]'::jsonb;
+    ELSE
+        v_source:=v_selection->>'source_key';v_after_source:=v_selection#>>'{after,source_key}';
+        v_after_snapshot:=v_selection#>>'{after,snapshot_ref}';
+        IF (v_source IS NOT NULL AND octet_length(v_source) NOT BETWEEN 1 AND 4096)
+           OR (v_after_source IS NULL)<>(v_after_snapshot IS NULL)
+           OR (v_after_source IS NOT NULL AND (octet_length(v_after_source) NOT BETWEEN 1 AND 4096
+                OR octet_length(v_after_snapshot) NOT BETWEEN 1 AND 512
+                OR (v_source IS NOT NULL AND v_source<>v_after_source)))
+           OR jsonb_typeof(v_selection->'limit') IS DISTINCT FROM 'number'
+           OR coalesce(v_selection->>'limit','') !~ '^[0-9]+$'
+           OR (v_selection->>'limit')::numeric NOT BETWEEN 1 AND 16
+        THEN RAISE EXCEPTION 'Source catalog page denied' USING ERRCODE='AV001'; END IF;
+        v_limit:=(v_selection->>'limit')::integer;
+        v_filter:=coalesce(nullif(v_selection->'filter','null'::jsonb),'{}'::jsonb);
+        IF jsonb_typeof(v_filter) IS DISTINCT FROM 'object'
+        THEN RAISE EXCEPTION 'Source catalog filter denied' USING ERRCODE='AV001'; END IF;
+        IF EXISTS(SELECT 1 FROM jsonb_object_keys(v_filter) AS f(key)
+                WHERE f.key NOT IN ('query','origin','observed_from_utc_seconds','observed_to_utc_seconds'))
+           OR (v_filter->>'query' IS NOT NULL AND
+                (jsonb_typeof(v_filter->'query') IS DISTINCT FROM 'string'
+                 OR octet_length(v_filter->>'query') NOT BETWEEN 1 AND 256
+                 OR btrim(v_filter->>'query')<>v_filter->>'query'
+                 OR v_filter->>'query' COLLATE "C" ~ '[[:cntrl:]]'))
+           OR (v_filter->>'origin' IS NOT NULL AND
+                coalesce(v_filter->>'origin','') NOT IN ('captured','author_statement','customer_question','supplied_document'))
+           OR EXISTS(SELECT 1 FROM jsonb_each(v_filter) AS f(key,value)
+                WHERE f.key IN ('observed_from_utc_seconds','observed_to_utc_seconds') AND f.value<>'null'::jsonb
+                  AND (jsonb_typeof(f.value) IS DISTINCT FROM 'number' OR f.value::text !~ '^[0-9]+$'))
+        THEN RAISE EXCEPTION 'Source catalog filter denied' USING ERRCODE='AV001'; END IF;
+        IF (v_filter->>'observed_from_utc_seconds')::numeric NOT BETWEEN 1 AND 9223372036854775807
+           OR (v_filter->>'observed_to_utc_seconds')::numeric NOT BETWEEN 1 AND 9223372036854775807
+           OR (v_filter->>'observed_from_utc_seconds')::numeric > (v_filter->>'observed_to_utc_seconds')::numeric
+        THEN RAISE EXCEPTION 'Source catalog date range denied' USING ERRCODE='AV001'; END IF;
+        v_rows:=pipeline.source_catalog_rows_v1(v_context,v_tenant,v_source,NULL,v_after_source,v_after_snapshot,v_limit+1,v_filter);
+    END IF;
+    v_assessed_at:=floor(extract(epoch FROM statement_timestamp()))::bigint;
+    -- The policy helper is installed in the immediately following migration.
+    IF jsonb_array_length(v_rows)>0 THEN
+        v_rows:=pipeline.source_catalog_with_policies_v1(v_context,v_rows);
+    END IF;
+    RETURN jsonb_build_object('rows',v_rows,'material',v_material,'observations',v_observations,
+        'assessed_at_utc_seconds',v_assessed_at,'page_materials',v_page_materials);
+END;
+$$;
+
 COMMIT;

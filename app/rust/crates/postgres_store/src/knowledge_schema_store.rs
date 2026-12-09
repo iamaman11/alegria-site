@@ -33,7 +33,8 @@ use truth_domain::research_questions::{
     ResearchQuestionPageV1, ResearchQuestionQueryV1,
 };
 use truth_domain::source_catalog::{
-    SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1,
+    ExpectedSourceSectionV1, SourceCatalogReadResultV1, SourceCatalogReadV1,
+    SourceCatalogSelectionV1,
     SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1, SourceSnapshotSummaryV1,
 };
 use truth_domain::source_fragment_decisions::{
@@ -427,6 +428,8 @@ struct CatalogReadState {
     material: Option<FragmentMaterial>,
     observations: Option<Vec<truth_domain::source_catalog::SourceObservationV1>>,
     assessed_at_utc_seconds: u64,
+    #[serde(default)]
+    page_materials: Option<Vec<FragmentMaterial>>,
 }
 
 pub async fn read_source_catalog(
@@ -453,7 +456,19 @@ fn resolve_catalog_read(
     state: CatalogReadState,
     tenant: &str,
 ) -> Result<SourceCatalogReadResultV1, Failure> {
+    if !matches!(
+        &request.selection,
+        SourceCatalogSelectionV1::ListSections { .. }
+    ) && state.page_materials.is_some()
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
     match &request.selection {
+        SourceCatalogSelectionV1::ListSections {
+            snapshot,
+            offset,
+            limit,
+        } => resolve_section_page(request, state, snapshot, *offset, *limit, tenant),
         SourceCatalogSelectionV1::ListObservations { .. } => {
             if state.material.is_some() || !state.rows.is_empty() {
                 return Err(Failure::ReceiptInvalid);
@@ -517,6 +532,91 @@ fn resolve_catalog_read(
             })
         }
     }
+}
+
+fn resolve_section_page(
+    request: &SourceCatalogReadV1,
+    state: CatalogReadState,
+    snapshot: &SourceSnapshotRefV1,
+    offset: u32,
+    limit: u16,
+    tenant: &str,
+) -> Result<SourceCatalogReadResultV1, Failure> {
+    let materials = state.page_materials.ok_or(Failure::ReceiptInvalid)?;
+    if state.observations.is_some() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    if state.rows.is_empty() && state.material.is_none() && materials.is_empty() {
+        return Ok(SourceCatalogReadResultV1::SnapshotNotFound);
+    }
+    if state.rows.len() != 1 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let row = &state.rows[0];
+    let source = row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
+    if &source.reference != snapshot {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let start = offset as usize;
+    if start > source.section_count {
+        return Err(Failure::InvalidInput);
+    }
+    let end = (start + usize::from(limit)).min(source.section_count);
+    let mut sections = Vec::with_capacity(end - start);
+    match row {
+        CatalogRow::Authored { summary, .. } => {
+            let material = state.material.ok_or(Failure::ReceiptInvalid)?;
+            let authored = material.authored.as_ref().ok_or(Failure::ReceiptInvalid)?;
+            if authored.summary() != *summary || !materials.is_empty() {
+                return Err(Failure::ReceiptInvalid);
+            }
+            for position in start..end {
+                let reference = snapshot.fragment(position.to_string());
+                sections.push(section_identity(request, &reference, &material, tenant)?);
+            }
+        }
+        CatalogRow::Captured { section_ids, .. } => {
+            if state.material.is_some() || materials.len() != end - start {
+                return Err(Failure::ReceiptInvalid);
+            }
+            for (id, material) in section_ids[start..end].iter().zip(&materials) {
+                let reference = snapshot.fragment(id.to_string());
+                sections.push(section_identity(request, &reference, material, tenant)?);
+            }
+        }
+    }
+    let next_offset = if end < source.section_count {
+        Some(u32::try_from(end).map_err(|_| Failure::ResultTooLarge)?)
+    } else {
+        None
+    };
+    Ok(SourceCatalogReadResultV1::Sections {
+        source,
+        sections,
+        next_offset,
+    })
+}
+
+fn section_identity(
+    request: &SourceCatalogReadV1,
+    reference: &truth_domain::operations::FactSourceV1,
+    material: &FragmentMaterial,
+    tenant: &str,
+) -> Result<ExpectedSourceSectionV1, Failure> {
+    let section = resolve_section(
+        &request.scope,
+        reference,
+        material.authored.as_ref(),
+        material.captured.as_ref(),
+        material.captured_hash.as_deref(),
+        material.observed_at_utc_seconds,
+        tenant,
+    )?
+    .ok_or(Failure::ReceiptInvalid)?;
+    Ok(ExpectedSourceSectionV1 {
+        source: section.source,
+        text_hash: blake3::hash(section.text.as_bytes()).to_hex().to_string(),
+    })
 }
 
 pub async fn prepare_source_embeddings(

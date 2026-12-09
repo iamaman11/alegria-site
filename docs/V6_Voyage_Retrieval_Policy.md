@@ -144,6 +144,14 @@ point from an obsolete, missing, changed or otherwise ineligible source
 never counts as an eligible section. These are bounded observations, not
 a whole-corpus coverage proof or a transaction shared by both stores.
 
+The existing source catalog read also lists exact section identities for
+one immutable snapshot in document order, with an explicit next offset.
+Each page returns the exact saved text hash and reference without copying
+source text into the output. Use catalog snapshot pages followed by section
+pages (up to 16 per request) as the input for index inspection. The catalog
+is still the only authority; concurrent changes to the set of snapshots
+mean a multi-request walk is not one global snapshot.
+
 The provider-free peer-analysis core compares cosine similarity within one
 validated embedding profile, returns exact item identities and qualifying
 pairs, and groups by deterministic complete-link membership. It includes
