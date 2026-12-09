@@ -390,7 +390,10 @@ impl GraphBodyDigestV1 {
         if self.in_edges
             || !node.id.valid()
             || !node.origin.valid()
-            || self.previous_node.as_ref().is_some_and(|id| id >= &node.id)
+            || self
+                .previous_node
+                .as_ref()
+                .is_some_and(|id| id >= &node.id)
         {
             return Err(GraphFailureV1::InvalidSnapshot);
         }
@@ -846,7 +849,10 @@ mod tests {
             for edge in edges {
                 digest.push_edge(edge).unwrap();
             }
-            assert_eq!(digest.finish(), (original, nodes.len() as u64, edges.len() as u64));
+            assert_eq!(
+                digest.finish(),
+                (original, nodes.len() as u64, edges.len() as u64)
+            );
         }
         let mut digest = GraphBodyDigestV1::default();
         digest.push_node(&snapshot.nodes[0]).unwrap();

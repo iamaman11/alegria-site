@@ -152,6 +152,7 @@ async fn graph_capability_probe_binds_context_key() {
         .unwrap();
     eprintln!("CI_GRAPH_STAGE4_PROVIDER=PASS neo4j_2026_10_2 gds_2026_10_2 cypher25_acyclic scoped_projection pagerank wcc node_similarity");
     verify_site_revision(&graph).await;
+    verify_large_neighborhood(&graph).await;
 }
 
 async fn verify_site_revision(graph: &graph_neo4j::Graph) {
@@ -240,6 +241,23 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     );
     assert_eq!(actual.nodes.len(), 2);
     assert_eq!(actual.edges.len(), 1);
+    for direction in [
+        GraphDirectionV1::Incoming,
+        GraphDirectionV1::Outgoing,
+        GraphDirectionV1::Both,
+    ] {
+        for max_nodes in [1, 2, 10] {
+            let mut selected = request.clone();
+            selected.selection.direction = direction;
+            selected.selection.max_nodes = max_nodes;
+            assert_eq!(
+                site_graph::neighborhood(graph, &selected, "tenant")
+                    .await
+                    .unwrap(),
+                select_neighborhood(&full, &selected, "tenant").unwrap()
+            );
+        }
+    }
     assert!(site_graph::neighborhood(graph, &request, "foreign")
         .await
         .is_err());
@@ -308,5 +326,140 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     assert!(site_graph::read_revision(graph, &foreign.projection, "tenant")
         .await
         .is_err());
+    let mut damaged = request.clone();
+    damaged.projection = foreign.projection.clone();
+    assert!(site_graph::neighborhood(graph, &damaged, "tenant")
+        .await
+        .is_err());
     eprintln!("CI_SITE_GRAPH_REVISION=PASS native_nodes native_edges exact_manifest immutable_reuse cross_site isolated_node tamper_denied missing_edge cross_scope_edge neighborhood");
+}
+
+async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
+    use graph_neo4j::site_graph::{self, contracts::*};
+    use std::collections::BTreeSet;
+
+    // Seed native rows directly in this provider fixture to exceed the
+    // transported whole-revision budget without a production import path.
+    let origin = GraphOriginV1 {
+        owner: "postgres_store".into(),
+        artifact_key: "large-fixture".into(),
+        revision: "r1".into(),
+        content_hash: "a".repeat(64),
+    };
+    let mut digest = GraphBodyDigestV1::default();
+    let mut keys = Vec::new();
+    let mut bytes = 0;
+    for ordinal in 0..2048 {
+        let key = format!("{ordinal:06}-{}", "x".repeat(220));
+        let node = GraphNodeV1 {
+            id: GraphNodeIdV1 {
+                kind: GraphNodeKindV1::Page,
+                key: key.clone(),
+                revision: "r1".into(),
+            },
+            origin: origin.clone(),
+        };
+        bytes += node.wire_len().unwrap();
+        digest.push_node(&node).unwrap();
+        keys.push(key);
+    }
+    assert!(bytes > GRAPH_ARTIFACT_BYTES);
+    let (content_hash, node_count, edge_count) = digest.finish();
+    let projection = GraphRevisionV1 {
+        scope: SiteGraphScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "large-catalog".into(),
+        },
+        revision: "r1".into(),
+        source: origin.clone(),
+        node_count,
+        edge_count,
+        content_hash,
+    };
+    let key = projection.physical_key().unwrap();
+    graph
+        .run(
+            graph_neo4j::query(
+                "CREATE (:SiteGraphRevision {revision_key:$key,tenant_id:'tenant', \
+                 site_key:'large-catalog',revision:'r1',content_hash:$hash, \
+                 node_count:$count,edge_count:0,origin_owner:$owner,origin_key:$artifact, \
+                 origin_revision:$revision,origin_hash:$origin_hash})",
+            )
+            .param("key", key.clone())
+            .param("hash", projection.content_hash.clone())
+            .param("count", node_count as i64)
+            .param("owner", origin.owner.clone())
+            .param("artifact", origin.artifact_key.clone())
+            .param("revision", origin.revision.clone())
+            .param("origin_hash", origin.content_hash.clone()),
+        )
+        .await
+        .unwrap();
+    let root = keys[0].clone();
+    graph
+        .run(
+            graph_neo4j::query(
+                "UNWIND range(0,size($keys)-1) AS i \
+                 CREATE (:SiteGraphNode {uid:$key+':'+toString(i),revision_key:$key, \
+                 ordinal:i,kind:'page',business_key:$keys[i],business_revision:'r1', \
+                 origin_owner:$owner,origin_key:$artifact,origin_revision:$revision, \
+                 origin_hash:$origin_hash})",
+            )
+            .param("key", key.clone())
+            .param("keys", keys)
+            .param("owner", origin.owner)
+            .param("artifact", origin.artifact_key)
+            .param("revision", origin.revision)
+            .param("origin_hash", origin.content_hash),
+        )
+        .await
+        .unwrap();
+    assert!(site_graph::read_revision(graph, &projection, "tenant")
+        .await
+        .is_err());
+    let request = GraphNeighborhoodQueryV1 {
+        projection,
+        selection: GraphNeighborhoodSelectionV1 {
+            root: GraphNodeIdV1 {
+                kind: GraphNodeKindV1::Page,
+                key: root,
+                revision: "r1".into(),
+            },
+            direction: GraphDirectionV1::Both,
+            relations: BTreeSet::from([GraphRelationV1::LinksTo]),
+            max_hops: 2,
+            max_nodes: 10,
+            max_edges: 10,
+        },
+    };
+    let result = site_graph::neighborhood(graph, &request, "tenant")
+        .await
+        .unwrap();
+    assert_eq!(result.nodes.len(), 1);
+    assert!(result.edges.is_empty());
+    assert!(matches!(
+        result.coverage,
+        GraphCoverageV1::BoundedNeighborhood {
+            depth_boundary: false,
+            budget_boundary: false,
+            ..
+        }
+    ));
+    // A changed node outside the selected neighborhood must still fail
+    // full streaming verification.
+    graph
+        .run(
+            graph_neo4j::query(
+                "MATCH (n:SiteGraphNode {revision_key:$key,ordinal:2047}) \
+                 SET n.origin_hash=$hash",
+            )
+            .param("key", key)
+            .param("hash", "b".repeat(64)),
+        )
+        .await
+        .unwrap();
+    assert!(site_graph::neighborhood(graph, &request, "tenant")
+        .await
+        .is_err());
+    eprintln!("CI_SITE_GRAPH_STREAM=PASS 2048_nodes beyond_transport_budget bounded_neighborhood off_neighborhood_tamper");
 }

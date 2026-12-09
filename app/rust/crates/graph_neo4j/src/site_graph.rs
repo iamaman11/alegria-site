@@ -337,13 +337,18 @@ async fn scan_revision(
         on_node(index, node)?;
         count += 1;
     }
-    ensure!(count as u64 == expected.node_count, GraphFailureV1::ProjectionIncomplete);
+    ensure!(
+        count as u64 == expected.node_count,
+        GraphFailureV1::ProjectionIncomplete
+    );
     let cypher = format!(
         "MATCH (a)-[e:SITE_GRAPH_EDGE]->(b) \
          WHERE e.revision_key=$key OR a.revision_key=$key OR b.revision_key=$key \
          RETURN {EDGE_COLUMNS} ORDER BY ordinal"
     );
-    let mut rows = graph.execute(query(&cypher).param("key", key.clone())).await?;
+    let mut rows = graph
+        .execute(query(&cypher).param("key", key.clone()))
+        .await?;
     let mut count = 0;
     while let Some(row) = rows.next().await? {
         let edge = decode_edge(&row, &key, expected)?;
@@ -444,7 +449,11 @@ pub async fn neighborhood(
     let mut nodes = BTreeMap::from([(root_index, (root, 0_u8))]);
     let mut queue = VecDeque::from([root_index]);
     let mut edges = BTreeMap::<usize, GraphEdgeV1>::new();
-    let relations: Vec<_> = selection.relations.iter().map(|r| r.as_str().to_string()).collect();
+    let relations: Vec<_> = selection
+        .relations
+        .iter()
+        .map(|r| r.as_str().to_string())
+        .collect();
     let incoming = matches!(selection.direction, Incoming | Both);
     let outgoing = matches!(selection.direction, Outgoing | Both);
     let cypher = format!(

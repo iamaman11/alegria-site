@@ -95,8 +95,16 @@ are real native Neo4j objects, not a JSON document stored in the graph.
 The revision key binds tenant/site/revision, not the contents; a changed
 same revision is refused. Creation uses one transaction with bounded
 UNWIND batches. Readback checks native ordinals, endpoints, scope,
-counts and the complete canonical body hash. G02 currently extracts a
-bounded neighborhood from this verified full transported revision. It
-does not yet implement scalable native traversal for a graph larger
-than the transport budget. The authoritative PG manifest producer,
-freshness/admission and independent Temporal route remain open.
+counts and the complete canonical body hash. G02 now queries native scoped adjacency for the requested direction
+and relationship types. The application retains only the selected
+bounded result. It streams the complete revision's canonical digest and
+corroborates returned objects and the eligibility of omitted edges;
+the full transport envelope is no longer required for neighborhood
+reads. The complete integrity scan is still O(nodes + edges) and the
+native row ordering can require server-side sorting; this is not a
+claim of constant latency or Neo4j snapshot isolation. Published
+revisions must remain immutable through the installed writer.
+The existing complete-revision materializer is still transport-bound;
+the large graph fixture seeds physical rows directly. The authoritative
+PG manifest producer, large revision delivery, freshness/admission and
+independent Temporal route remain open.
