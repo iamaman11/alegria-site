@@ -1162,9 +1162,7 @@ mod inventory_tests {
                 && edge.evidence == GraphEvidenceV1::Confirmed
         }));
         source.published.as_mut().unwrap().media_files[0].content_hash = "invalid".into();
-        assert!(
-            inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err()
-        );
+        assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err());
     }
 
     #[test]

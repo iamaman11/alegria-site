@@ -288,7 +288,10 @@ pub fn extract_published_release_links(
                     continue;
                 };
                 if path.ends_with(".html")
-                    || matches!(path, "sitemap.xml" | "robots.txt" | "alegria-static-manifest.json")
+                    || matches!(
+                        path,
+                        "sitemap.xml" | "robots.txt" | "alegria-static-manifest.json"
+                    )
                 {
                     continue;
                 }
@@ -469,10 +472,13 @@ mod tests {
             <span href="/unlinked">Not a link</span>
             </body></html>"#;
         let mut artifact = artifact(html);
-        artifact.candidate.files.push(RenderedReleaseFileV1::from_text(
-            "assets/photo.svg".into(),
-            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
-        ));
+        artifact
+            .candidate
+            .files
+            .push(RenderedReleaseFileV1::from_text(
+                "assets/photo.svg".into(),
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
+            ));
         for name in ["target", "unlinked"] {
             let path = format!("{name}/index.html");
             artifact
@@ -550,7 +556,10 @@ mod tests {
             [publishing_content_hash(b"body{color:red}")]
         );
         assert_eq!(result.pages[0].media_files.len(), 1);
-        assert_eq!(result.pages[0].media_files[0].relative_path, "assets/photo.svg");
+        assert_eq!(
+            result.pages[0].media_files[0].relative_path,
+            "assets/photo.svg"
+        );
         let mut forged_media = proof.clone();
         let media = forged_media
             .observations
