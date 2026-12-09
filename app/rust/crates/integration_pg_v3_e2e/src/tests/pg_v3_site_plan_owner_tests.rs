@@ -1714,15 +1714,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let delta=truth_domain::vector_similarity::compare_matrix_revisions(&report,&next_report).unwrap();
         assert_eq!(delta.transitions[0].kind,truth_domain::vector_similarity::MatrixGroupTransitionKindV1::Merged);
         assert_eq!(delta.retained_members,2);
+        use truth_domain::vector_similarity::{MatrixCorpusV1,SourceMatrixSelectionV1};
+        let corpus=MatrixCorpusV1 {references:matrix.references.clone(),policy:matrix.policy};
+        let pending=corpus.assemble(tenant,std::iter::empty()).unwrap();
+        let complete=corpus.assemble(tenant,[&report]).unwrap();
         let read_contract=ReadSourceMatrix::contract();
-        for (revision,previous_revision,expected) in [
-            (report.analysis_revision.clone(),None,SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),
-                computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()}),
-            ("f".repeat(64),None,SourceMatrixReadResultV1::NotFound),
-            (next_report.analysis_revision.clone(),Some(report.analysis_revision.clone()),SourceMatrixReadResultV1::Compared {comparison:Box::new(delta)}),
-            (next_report.analysis_revision.clone(),Some("f".repeat(64)),SourceMatrixReadResultV1::ComparisonNotFound {missing_revisions:vec!["f".repeat(64)]}),
+        for (selection,expected) in [
+            (SourceMatrixSelectionV1::Exact {analysis_revision:report.analysis_revision.clone()},
+                SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()}),
+            (SourceMatrixSelectionV1::Exact {analysis_revision:"f".repeat(64)},SourceMatrixReadResultV1::NotFound),
+            (SourceMatrixSelectionV1::Compare {analysis_revision:next_report.analysis_revision.clone(),previous_revision:report.analysis_revision.clone()},
+                SourceMatrixReadResultV1::Compared {comparison:Box::new(delta)}),
+            (SourceMatrixSelectionV1::Compare {analysis_revision:next_report.analysis_revision.clone(),previous_revision:"f".repeat(64)},
+                SourceMatrixReadResultV1::ComparisonNotFound {missing_revisions:vec!["f".repeat(64)]}),
+            (SourceMatrixSelectionV1::Assemble {corpus:corpus.clone(),revisions:vec![]},
+                SourceMatrixReadResultV1::Assembled {progress:Box::new(pending)}),
+            (SourceMatrixSelectionV1::Assemble {corpus:corpus.clone(),revisions:vec![report.analysis_revision.clone()]},
+                SourceMatrixReadResultV1::Assembled {progress:Box::new(complete)}),
+            (SourceMatrixSelectionV1::Assemble {corpus,revisions:vec!["f".repeat(64)]},
+                SourceMatrixReadResultV1::AssemblyNotFound {missing_revisions:vec!["f".repeat(64)]}),
         ] {
-            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),analysis_revision:revision,previous_revision};
+            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),selection};
             let bytes=serde_json::to_vec(&input).unwrap();
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
@@ -1744,6 +1756,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }
         eprintln!("CI_SOURCE_MATRIX_RECEIPT=PASS exact_input immutable retry independent_read missing no_provider");
         eprintln!("CI_SOURCE_MATRIX_COMPARISON=PASS independent_read exact_versions merge missing_revision no_provider");
+        eprintln!("CI_SOURCE_MATRIX_ASSEMBLY_SQL=PASS exact_selection pending complete missing_revision independent_read");
 
 
     }

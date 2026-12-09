@@ -48,7 +48,7 @@ use truth_domain::source_policy::{
 use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
 use truth_domain::vector_rerank::{PrepareSourceRerankV1, RerankRequestV1};
 use truth_domain::vector_similarity::{
-    compare_matrix_revisions, SourceMatrixReadResultV1, SourceMatrixReadV1,
+    compare_matrix_revisions, SourceMatrixReadResultV1, SourceMatrixReadV1, SourceMatrixSelectionV1,
 };
 use truth_domain::vector_sources::{
     PrepareSourceEmbeddingsV1, ReviewedSourceSearchV1, SourceSearchCandidatesV1,
@@ -1709,6 +1709,7 @@ pub async fn read_source_matrix(
         decode_source_matrix, decode_source_matrix_report,
     };
     request.validate(run.tenant_id)?;
+    let revisions = request.revisions();
     let rows: Vec<(String, Vec<u8>, Vec<u8>, Uuid, String)> =
         sqlx::query_as("SELECT * FROM pipeline.read_source_matrix_revision_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
@@ -1727,8 +1728,7 @@ pub async fn read_source_matrix(
             .map_err(|_| Failure::ReceiptInvalid)?;
         if report.scope != request.scope
             || report.analysis_revision != revision
-            || (revision != request.analysis_revision
-                && request.previous_revision.as_ref() != Some(&revision))
+            || !revisions.contains(&revision.as_str())
             || computation_run_id.is_nil()
             || dispatch_key.len() != 64
             || !dispatch_key
@@ -1741,36 +1741,50 @@ pub async fn read_source_matrix(
             return Err(Failure::ReceiptInvalid);
         }
     }
-    let current = reports.remove(&request.analysis_revision);
-    if let Some(previous_revision) = &request.previous_revision {
-        let previous = reports.remove(previous_revision);
-        return match (previous, current) {
-            (Some((previous, _, _)), Some((current, _, _))) => {
-                let comparison = compare_matrix_revisions(&previous, &current)
-                    .map_err(|_| Failure::InvalidInput)?;
-                Ok(SourceMatrixReadResultV1::Compared {
-                    comparison: Box::new(comparison),
-                })
-            }
-            (previous, current) => {
-                let mut missing_revisions = Vec::new();
-                if previous.is_none() {
-                    missing_revisions.push(previous_revision.clone());
+    let missing_revisions: Vec<String> = revisions
+        .into_iter()
+        .filter(|revision| !reports.contains_key(*revision))
+        .map(str::to_owned)
+        .collect();
+    match &request.selection {
+        SourceMatrixSelectionV1::Exact { analysis_revision } => {
+            match reports.remove(analysis_revision) {
+                None => Ok(SourceMatrixReadResultV1::NotFound),
+                Some((report, computation_run_id, dispatch_key)) => {
+                    Ok(SourceMatrixReadResultV1::Found {
+                        report: Box::new(report),
+                        computation_run_id,
+                        dispatch_key,
+                    })
                 }
-                if current.is_none() {
-                    missing_revisions.push(request.analysis_revision.clone());
-                }
-                Ok(SourceMatrixReadResultV1::ComparisonNotFound { missing_revisions })
             }
-        };
-    }
-    match current {
-        None => Ok(SourceMatrixReadResultV1::NotFound),
-        Some((report, computation_run_id, dispatch_key)) => Ok(SourceMatrixReadResultV1::Found {
-            report: Box::new(report),
-            computation_run_id,
-            dispatch_key,
-        }),
+        }
+        SourceMatrixSelectionV1::Compare {
+            analysis_revision,
+            previous_revision,
+        } => {
+            if !missing_revisions.is_empty() {
+                return Ok(SourceMatrixReadResultV1::ComparisonNotFound { missing_revisions });
+            }
+            let previous = &reports[previous_revision].0;
+            let current = &reports[analysis_revision].0;
+            let comparison =
+                compare_matrix_revisions(previous, current).map_err(|_| Failure::InvalidInput)?;
+            Ok(SourceMatrixReadResultV1::Compared {
+                comparison: Box::new(comparison),
+            })
+        }
+        SourceMatrixSelectionV1::Assemble { corpus, .. } => {
+            if !missing_revisions.is_empty() {
+                return Ok(SourceMatrixReadResultV1::AssemblyNotFound { missing_revisions });
+            }
+            let progress = corpus
+                .assemble(run.tenant_id, reports.values().map(|(report, _, _)| report))
+                .map_err(|_| Failure::ReceiptInvalid)?;
+            Ok(SourceMatrixReadResultV1::Assembled {
+                progress: Box::new(progress),
+            })
+        }
     }
 }
 
@@ -1787,6 +1801,7 @@ fn db_error(error: sqlx::Error) -> Failure {
             Some("P0002") => Failure::GovernancePending,
             Some("AV005" | "23505") => Failure::RevisionConflict,
             Some("AV003") => Failure::ReceiptInvalid,
+            Some("AV004") => Failure::ResultTooLarge,
             _ => Failure::PersistenceUnavailable,
         };
     }

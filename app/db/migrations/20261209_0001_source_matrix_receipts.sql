@@ -128,17 +128,31 @@ CREATE FUNCTION pipeline.read_source_matrix_revision_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS TABLE(analysis_revision TEXT,input_bytes BYTEA,report_bytes BYTEA,computation_run_id UUID,dispatch_key TEXT)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;v_revision TEXT;v_previous TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+DECLARE v_req JSONB;v_context TEXT;v_selection JSONB;v_revisions TEXT[];v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
-    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 32768
+    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
     THEN RAISE EXCEPTION 'Source matrix revision read denied' USING ERRCODE='AV001'; END IF;
     v_req:=convert_from(p_input,'UTF8')::jsonb;
     v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
-    v_revision:=v_req->>'analysis_revision';v_previous:=v_req->>'previous_revision';
+    v_selection:=v_req->'selection';
+    IF v_selection->>'kind'='exact' THEN
+        v_revisions:=ARRAY[v_selection->>'analysis_revision'];
+    ELSIF v_selection->>'kind'='compare' THEN
+        v_revisions:=ARRAY[v_selection->>'previous_revision',v_selection->>'analysis_revision'];
+    ELSIF v_selection->>'kind'='assemble' THEN
+        IF jsonb_typeof(v_selection->'revisions') IS DISTINCT FROM 'array'
+           OR jsonb_array_length(v_selection->'revisions')>496
+           OR v_selection#>'{corpus,references,0,scope}' IS DISTINCT FROM v_req->'scope'
+           OR EXISTS(SELECT 1 FROM jsonb_array_elements(v_selection->'revisions') r
+                WHERE jsonb_typeof(r.value) IS DISTINCT FROM 'string')
+        THEN RAISE EXCEPTION 'Source matrix assembly selection denied' USING ERRCODE='AV001'; END IF;
+        v_revisions:=ARRAY(SELECT jsonb_array_elements_text(v_selection->'revisions'));
+    ELSE RAISE EXCEPTION 'Source matrix revision selection denied' USING ERRCODE='AV001'; END IF;
     IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_revision,'') !~ '^[0-9a-f]{64}$'
-       OR (v_previous IS NOT NULL AND (v_previous !~ '^[0-9a-f]{64}$' OR v_previous=v_revision))
+       OR EXISTS(SELECT 1 FROM unnest(v_revisions) AS r(revision)
+            WHERE r.revision IS NULL OR r.revision !~ '^[0-9a-f]{64}$')
+       OR cardinality(v_revisions)<>(SELECT count(DISTINCT r.revision) FROM unnest(v_revisions) AS r(revision))
        OR has_any_column_privilege(session_user,'pipeline.source_matrix_receipts_v1','SELECT')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Source matrix revision scope denied' USING ERRCODE='AV001'; END IF;
@@ -149,16 +163,24 @@ BEGIN
     IF EXISTS(
         SELECT 1 FROM pipeline.source_matrix_receipts_v1 r
         WHERE r.tenant_id=v_tenant AND r.context_key=v_context
-          AND r.analysis_revision IN (v_revision,v_previous)
+          AND r.analysis_revision=ANY(v_revisions)
           AND r.report_sha256 IS DISTINCT FROM encode(public.digest(r.report_bytes,'sha256'),'hex')
     ) THEN RAISE EXCEPTION 'Source matrix saved report corrupt' USING ERRCODE='AV003'; END IF;
+    -- Bound the total bytes delivered to one exact assembly, not corpus size.
+    IF (SELECT coalesce(sum(octet_length(r.input_bytes)::bigint+octet_length(r.report_bytes)::bigint),0)
+        FROM (SELECT DISTINCT ON (receipt.analysis_revision) receipt.input_bytes,receipt.report_bytes
+            FROM pipeline.source_matrix_receipts_v1 receipt
+            WHERE receipt.tenant_id=v_tenant AND receipt.context_key=v_context
+              AND receipt.analysis_revision=ANY(v_revisions)
+            ORDER BY receipt.analysis_revision,receipt.recorded_at,receipt.run_id,receipt.instance) r)>67108864
+    THEN RAISE EXCEPTION 'Source matrix assembly byte budget exceeded' USING ERRCODE='AV004'; END IF;
     RETURN QUERY SELECT r.analysis_revision,r.input_bytes,r.report_bytes,r.run_id,r.dispatch_key
         FROM (SELECT DISTINCT ON (receipt.analysis_revision) receipt.*
             FROM pipeline.source_matrix_receipts_v1 receipt
             JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=receipt.run_id
             WHERE receipt.tenant_id=v_tenant AND receipt.context_key=v_context
               AND b.tenant_id=v_tenant AND b.context_key=v_context
-              AND receipt.analysis_revision IN (v_revision,v_previous)
+              AND receipt.analysis_revision=ANY(v_revisions)
             ORDER BY receipt.analysis_revision,receipt.recorded_at,receipt.run_id,receipt.instance
         ) r ORDER BY r.analysis_revision;
 END;

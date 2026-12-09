@@ -849,6 +849,44 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     let mut changed=peer_matrix.clone();changed.references[0].result_sha256="b".repeat(64);
     assert!(knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&changed,"tenant").await.is_err());
     eprintln!("CI_PEER_MATRIX_QDRANT=PASS cross_batch 18_items 153_pairs exact_reuse 19_items 171_pairs");
+
+    // Three complete native 32-item matrices cover every pair of a
+    // 48-item corpus, including the cross-batch comparisons.
+    use truth_domain::vector_similarity::{MatrixCorpusV1,MatrixCorpusProgressV1};
+    let mut corpus_refs=Vec::new();
+    for batch in 0..3 {
+        let mut peer=request.clone();
+        peer.profile.mode=EmbeddingModeV1::Peer;
+        peer.corpus=EmbeddingCorpusV1::Text {items:(0..16).map(|i|EmbeddingTextV1 {
+            key:format!("corpus-{batch}-{i:02}"),text:format!("semantic corpus {batch} {i}"),source:None,
+        }).collect()};
+        let identities=peer.identities("tenant").unwrap();
+        let set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
+            items:identities.into_iter().enumerate().map(|(i,identity)| {
+                let mut vector=vec![0.0;256];vector[i%2]=1.0;EmbeddedItemV1 {identity,vector}
+            }).collect()};
+        let origin=format!("{:064x}",batch+100);
+        let bytes=serde_json::to_vec(&peer).unwrap();
+        let receipt=EmbeddingReferenceV1::from_result(&bytes,&set,&origin,"tenant").unwrap();
+        persist_embedding_result(&client,&peer,&set,&origin,"tenant").await.unwrap();
+        corpus_refs.push(receipt);
+    }
+    let corpus=MatrixCorpusV1 {references:corpus_refs,policy:SimilarityPolicyV1 {threshold_bps:9000}};
+    let mut reports=Vec::new();
+    for covered in [0,496,872] {
+        let MatrixCorpusProgressV1::Pending {coverage,next_request}=corpus.assemble("tenant",&reports).unwrap() else {panic!("expected pending corpus")};
+        assert_eq!(coverage.required_pairs,1128);
+        assert_eq!(coverage.covered_pairs,covered);
+        let report=knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&next_request,"tenant").await.unwrap();
+        reports.push(report);
+    }
+    let MatrixCorpusProgressV1::Complete {coverage,groups,..}=corpus.assemble("tenant",&reports).unwrap() else {panic!("expected complete corpus")};
+    assert_eq!(coverage.covered_pairs,1128);
+    assert_eq!(coverage.confirmed_matrices,3);
+    assert_eq!(groups.len(),2);
+    assert_eq!(groups[0].len(),24);
+    assert_eq!(groups[1].len(),24);
+    eprintln!("CI_PEER_CORPUS_QDRANT=PASS 48_items 3_native_matrices 1128_unique_pairs complete_link");
     assert!(knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.is_err());
     eprintln!("CI_SOURCE_DISCOVERY_REFERENCE=PASS confirmed_readback example_exclusion invalid_pair foreign_scope tamper missing");
     let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);

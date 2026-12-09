@@ -194,13 +194,31 @@ is refused. An independent `knowledge.semantic_analysis.read` selects
 one exact analysis revision in its authenticated scope, verifies the
 original request and report and returns the computation locator. It needs
 neither Qdrant nor Voyage. This is a computed result, not an editorial
-decision or a new current-version pointer. An optional exact previous
-revision on the same read compares two saved reports without inference:
+decision or a new current-version pointer. The typed read selection
+`compare` compares two exact saved reports without inference:
 added, removed and changed identities, retained members, and connected
 group transitions (unchanged, membership changed, split, merged,
 reorganized, appeared, disappeared). Both profiles and thresholds are
 explicit; membership comparison is not a claim that different models'
 scores are comparable, or proof of a historical predecessor relation.
+The same read supports `assemble` with an explicit corpus (whole confirmed
+embedding manifests and a single policy) and exact saved matrix revisions.
+It validates the supplied selection, partitions whole manifests into
+half-matrix blocks and returns the first missing native matrix request.
+Call the existing analyze operation for that request and supply its saved
+revision on the next read. Every report is authenticated through the
+existing PG receipt, and checked against the exact planned input. Overlap
+must agree; duplicate, unrelated or incomplete reports are refused.
+No partial groups are promoted to a complete result. After every required
+pair is present, stable-key complete-link is applied to the entire selected
+corpus, with a content-addressed assembly result and exact matrix revision
+references. This is coverage of the caller's explicit selection, not proof
+of the entire demand archive. One assembly is bounded to 256 logical items,
+496 matrices, half of the existing input byte limit for its manifest plan,
+and 64 MiB of stored request/report bytes. These are quadratic execution
+budgets, not the size limit of a site; larger global grouping and durable
+assembly revisions still need implementation. The assemble read does not
+write a new business revision or independently verify demand archive provenance.
 These groups are advisory and bounded. The existing MCP demand-page reader
 can also prepare a peer batch from the exact verified archived rows:
 select the target site/topic, explicit general-text model and dimension,
