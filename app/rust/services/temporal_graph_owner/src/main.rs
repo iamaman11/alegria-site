@@ -828,7 +828,10 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         if argument == "--install-schema" {
-            ensure!(args.next().is_none(), "unexpected schema installation argument");
+            ensure!(
+                args.next().is_none(),
+                "unexpected schema installation argument"
+            );
             let graph = Graph::new(
                 &std::env::var("NEO4J_URI")?,
                 &std::env::var("NEO4J_USER")?,
