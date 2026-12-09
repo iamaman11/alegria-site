@@ -62,6 +62,69 @@ impl Operation for PrepareKnowledgeGraph {
     }
 }
 
+/// The current owned topic's planning and CMS page inventory. This is
+/// not a full published-site link crawl or a truth-freshness assertion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreparePageInventoryV1 {
+    pub scope: KnowledgeScopeV1,
+}
+
+impl PreparePageInventoryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        Ok(())
+    }
+}
+
+pub struct PreparePageInventory;
+
+impl Operation for PreparePageInventory {
+    type Input = PreparePageInventoryV1;
+    type Output = GraphSnapshotV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = truth_domain::verified_support_contract::contract(
+            "graph.page_inventory.prepare",
+            "postgres_store",
+            &[("input", "graph.page_inventory_query")],
+            ("output", "graph.snapshot"),
+            Some("postgres.graph.page_inventory.prepare"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryRevision {
+    revision_id: String,
+    revision_status: String,
+    freshness_class: String,
+    body_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryPage {
+    key: String,
+    scope_signature: String,
+    canonical_path: String,
+    locale: String,
+    lifecycle_state: String,
+    parent_key: Option<String>,
+    cluster_key: Option<String>,
+    blueprint_key: Option<String>,
+    cms_status: Option<String>,
+    current_revision_id: Option<String>,
+    current_revision: Option<InventoryRevision>,
+    planned_targets: Vec<String>,
+}
+
 fn graph_error(error: GraphFailureV1) -> Failure {
     match error {
         GraphFailureV1::ResultTooLarge => Failure::ResultTooLarge,
@@ -144,6 +207,16 @@ impl HistoryGraph {
         to: &GraphNodeIdV1,
         relation: GraphRelationV1,
     ) -> Result<(), Failure> {
+        self.relate_evidence(from, to, relation, GraphEvidenceV1::Confirmed)
+    }
+
+    fn relate_evidence(
+        &mut self,
+        from: &GraphNodeIdV1,
+        to: &GraphNodeIdV1,
+        relation: GraphRelationV1,
+        evidence: GraphEvidenceV1,
+    ) -> Result<(), Failure> {
         let origin = self
             .nodes
             .get(from)
@@ -154,7 +227,7 @@ impl HistoryGraph {
             from: from.clone(),
             to: to.clone(),
             relation,
-            evidence: GraphEvidenceV1::Confirmed,
+            evidence,
             origin,
         };
         if !self.edges.contains(&edge) {
@@ -251,20 +324,22 @@ impl HistoryGraph {
         Ok(())
     }
 
-    fn finish(self, request: &PrepareKnowledgeGraphV1) -> Result<GraphSnapshotV1, Failure> {
+    fn finish(
+        self,
+        scope: &KnowledgeScopeV1,
+        corpus: GraphCorpusV1,
+    ) -> Result<GraphSnapshotV1, Failure> {
         let nodes: Vec<_> = self.nodes.into_values().collect();
         let edges: Vec<_> = self.edges.into_iter().collect();
         let content_hash = GraphSnapshotV1::body_hash(&nodes, &edges).map_err(graph_error)?;
-        let revision = digest(&(&request.scope, &content_hash))?;
+        let revision = digest(&(scope, &content_hash))?;
         let snapshot = GraphSnapshotV1 {
             projection: GraphRevisionV1 {
                 scope: SiteGraphScopeV1 {
-                    tenant_id: request.scope.tenant_id.clone(),
-                    site_key: request.scope.site_key.clone(),
+                    tenant_id: scope.tenant_id.clone(),
+                    site_key: scope.site_key.clone(),
                 },
-                corpus: GraphCorpusV1::TopicKnowledgeHistory {
-                    topic_key: request.scope.topic_key.clone(),
-                },
+                corpus,
                 revision: revision.clone(),
                 source: GraphOriginV1 {
                     owner: "postgres_store".into(),
@@ -281,8 +356,118 @@ impl HistoryGraph {
             edges,
             snapshot_hash: String::new(),
         };
-        snapshot.seal(&request.scope.tenant_id).map_err(graph_error)
+        snapshot.seal(&scope.tenant_id).map_err(graph_error)
     }
+}
+
+fn inventory_snapshot(
+    context: String,
+    scope: &KnowledgeScopeV1,
+    pages: Vec<InventoryPage>,
+) -> Result<GraphSnapshotV1, Failure> {
+    let mut builder = HistoryGraph::new(context);
+    let topic_digest = digest(scope)?;
+    let topic = builder.add_node(
+        GraphNodeKindV1::Topic,
+        scope.topic_key.clone(),
+        topic_digest.clone(),
+        "topic",
+        topic_digest,
+    )?;
+    let mut identities = BTreeMap::new();
+    for page in &pages {
+        if !page.canonical_path.starts_with('/')
+            || page.canonical_path.starts_with("//")
+            || page.scope_signature.is_empty()
+            || page.locale.is_empty()
+            || page.lifecycle_state.is_empty()
+            || page.current_revision_id.as_deref()
+                != page.current_revision.as_ref().map(|r| r.revision_id.as_str())
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let hash = digest(page)?;
+        let id = builder.add_node(
+            GraphNodeKindV1::Page,
+            page.key.clone(),
+            hash.clone(),
+            "page_inventory",
+            hash,
+        )?;
+        if identities.insert(page.key.clone(), id.clone()).is_some() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        builder.relate(&id, &topic, GraphRelationV1::About)?;
+        if let Some(revision) = &page.current_revision {
+            let hash = digest(revision)?;
+            let revision_id = builder.add_node(
+                GraphNodeKindV1::PageRevision,
+                page.key.clone(),
+                revision.revision_id.clone(),
+                "cms_revision",
+                hash,
+            )?;
+            builder.relate(&revision_id, &id, GraphRelationV1::About)?;
+        }
+        if let Some(key) = &page.cluster_key {
+            let hash = digest(&(&page.scope_signature, key))?;
+            let group = builder.add_node(
+                GraphNodeKindV1::QueryGroup,
+                key.clone(),
+                hash.clone(),
+                "query_group_identity",
+                hash,
+            )?;
+            builder.relate(&id, &group, GraphRelationV1::About)?;
+        }
+        if let Some(key) = &page.blueprint_key {
+            let hash = digest(key)?;
+            let template = builder.add_node(
+                GraphNodeKindV1::Template,
+                key.clone(),
+                hash.clone(),
+                "blueprint_identity",
+                hash,
+            )?;
+            // This is a planning assignment, not observed published use.
+            builder.relate_evidence(
+                &id,
+                &template,
+                GraphRelationV1::UsesTemplate,
+                GraphEvidenceV1::Candidate,
+            )?;
+        }
+    }
+    for page in &pages {
+        let id = &identities[&page.key];
+        if let Some(parent) = &page.parent_key {
+            if let Some(parent) = identities.get(parent) {
+                if parent == id {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                // Navigation hierarchy is not a content dependency.
+                builder.relate(id, parent, GraphRelationV1::RelatedTo)?;
+            }
+        }
+        for target in &page.planned_targets {
+            let target = identities.get(target).ok_or(Failure::ReceiptInvalid)?;
+            if target == id {
+                return Err(Failure::ReceiptInvalid);
+            }
+            builder.relate_evidence(
+                id,
+                target,
+                GraphRelationV1::LinksTo,
+                GraphEvidenceV1::Candidate,
+            )?;
+        }
+    }
+    builder.finish(
+        scope,
+        GraphCorpusV1::TopicPageInventory {
+            topic_key: scope.topic_key.clone(),
+        },
+    )
 }
 
 /// The SQL statement fixes the authorized topic and resolves all immutable
@@ -295,7 +480,45 @@ pub async fn prepare_knowledge_graph(
     dispatch_key: &str,
 ) -> Result<GraphSnapshotV1, Failure> {
     request.validate(run.tenant_id)?;
-    let context = TopicContextIdentity::new(&request.scope.site_key, &request.scope.topic_key)
+    prepare_graph_snapshot(
+        pool,
+        &request.scope,
+        GraphCorpusV1::TopicKnowledgeHistory {
+            topic_key: request.scope.topic_key.clone(),
+        },
+        run,
+        dispatch_key,
+    )
+    .await
+}
+
+pub async fn prepare_page_inventory(
+    pool: &PgPool,
+    request: &PreparePageInventoryV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<GraphSnapshotV1, Failure> {
+    request.validate(run.tenant_id)?;
+    prepare_graph_snapshot(
+        pool,
+        &request.scope,
+        GraphCorpusV1::TopicPageInventory {
+            topic_key: request.scope.topic_key.clone(),
+        },
+        run,
+        dispatch_key,
+    )
+    .await
+}
+
+async fn prepare_graph_snapshot(
+    pool: &PgPool,
+    scope: &KnowledgeScopeV1,
+    corpus: GraphCorpusV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<GraphSnapshotV1, Failure> {
+    let context = TopicContextIdentity::new(&scope.site_key, &scope.topic_key)
         .map_err(|_| Failure::InvalidInput)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let saved: Option<Vec<u8>> =
@@ -312,28 +535,59 @@ pub async fn prepare_knowledge_graph(
     if let Some(saved) = saved {
         let snapshot: GraphSnapshotV1 =
             serde_json::from_slice(&saved).map_err(|_| Failure::ReceiptInvalid)?;
-        validate_snapshot(&snapshot, request, &saved, run.tenant_id)?;
+        validate_snapshot(&snapshot, scope, &corpus, &saved, run.tenant_id)?;
         tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
         return Ok(snapshot);
     }
-    let mut builder = HistoryGraph::new(context.context_key().to_string());
-    let mut rows = sqlx::query_scalar::<_, Json<VerifiedReadState>>(
-        "SELECT * FROM pipeline.prepare_knowledge_graph_history_v1($1,$2,$3,$4,$5)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(run.instance)
-    .fetch(&mut *tx);
-    while let Some(Json(state)) = rows.try_next().await.map_err(db_error)? {
-        let record = verified_graph_record(&request.scope, state, run.tenant_id)?;
-        builder.push(record)?;
-    }
-    drop(rows);
-    let snapshot = builder.finish(request)?;
+    let snapshot = match &corpus {
+        GraphCorpusV1::TopicKnowledgeHistory { .. } => {
+            let mut builder = HistoryGraph::new(context.context_key().to_string());
+            let mut rows = sqlx::query_scalar::<_, Json<VerifiedReadState>>(
+                "SELECT * FROM pipeline.prepare_knowledge_graph_history_v1($1,$2,$3,$4,$5)",
+            )
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch(&mut *tx);
+            while let Some(Json(state)) = rows.try_next().await.map_err(db_error)? {
+                let record = verified_graph_record(scope, state, run.tenant_id)?;
+                builder.push(record)?;
+            }
+            drop(rows);
+            builder.finish(scope, corpus.clone())?
+        }
+        GraphCorpusV1::TopicPageInventory { .. } => {
+            let mut rows = sqlx::query_scalar::<_, Json<InventoryPage>>(
+                "SELECT * FROM pipeline.prepare_page_inventory_graph_v1($1,$2,$3,$4,$5)",
+            )
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch(&mut *tx);
+            let mut pages = Vec::new();
+            let mut bytes = 0_usize;
+            while let Some(Json(page)) = rows.try_next().await.map_err(db_error)? {
+                bytes = bytes.saturating_add(
+                    serde_json::to_vec(&page)
+                        .map_err(|_| Failure::WireInvalid)?
+                        .len(),
+                );
+                if bytes > GRAPH_ARTIFACT_BYTES {
+                    return Err(Failure::ResultTooLarge);
+                }
+                pages.push(page);
+            }
+            drop(rows);
+            inventory_snapshot(context.context_key().to_string(), scope, pages)?
+        }
+        GraphCorpusV1::SiteRevision => return Err(Failure::InvalidInput),
+    };
     let bytes = serde_json::to_vec(&snapshot).map_err(|_| Failure::WireInvalid)?;
-    validate_snapshot(&snapshot, request, &bytes, run.tenant_id)?;
+    validate_snapshot(&snapshot, scope, &corpus, &bytes, run.tenant_id)?;
     let saved: Vec<u8> =
         sqlx::query_scalar("SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,$7)")
             .bind(run.run_id)
@@ -355,7 +609,8 @@ pub async fn prepare_knowledge_graph(
 
 fn validate_snapshot(
     snapshot: &GraphSnapshotV1,
-    request: &PrepareKnowledgeGraphV1,
+    scope: &KnowledgeScopeV1,
+    corpus: &GraphCorpusV1,
     bytes: &[u8],
     tenant: &str,
 ) -> Result<(), Failure> {
@@ -363,17 +618,84 @@ fn validate_snapshot(
     if bytes.len() > GRAPH_ARTIFACT_BYTES {
         return Err(Failure::ResultTooLarge);
     }
-    if snapshot.projection.scope.site_key != request.scope.site_key
-        || snapshot.projection.corpus
-            != (GraphCorpusV1::TopicKnowledgeHistory {
-                topic_key: request.scope.topic_key.clone(),
-            })
+    if snapshot.projection.scope.site_key != scope.site_key
+        || &snapshot.projection.corpus != corpus
         || snapshot.coverage != GraphCoverageV1::WholeRevision
-        || snapshot.projection.revision
-            != digest(&(&request.scope, &snapshot.projection.content_hash))?
+        || snapshot.projection.revision != digest(&(scope, &snapshot.projection.content_hash))?
         || serde_json::to_vec(snapshot).map_err(|_| Failure::WireInvalid)? != bytes
     {
         return Err(Failure::ReceiptInvalid);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    fn page(key: &str) -> InventoryPage {
+        InventoryPage {
+            key: key.into(),
+            scope_signature: "travel-pl".into(),
+            canonical_path: format!("/{key}/"),
+            locale: "pl".into(),
+            lifecycle_state: "published".into(),
+            parent_key: None,
+            cluster_key: Some("travel-query".into()),
+            blueprint_key: Some("guide".into()),
+            cms_status: Some("published".into()),
+            current_revision_id: Some(format!("{key}-r1")),
+            current_revision: Some(InventoryRevision {
+                revision_id: format!("{key}-r1"),
+                revision_status: "published".into(),
+                freshness_class: "fresh".into(),
+                body_sha256: "a".repeat(64),
+            }),
+            planned_targets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn inventory_preserves_cms_identity_and_never_promotes_planned_links() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut source = page("source");
+        source.planned_targets.push("target".into());
+        let target = page("target");
+        let graph = inventory_snapshot(
+            "topic|travel|visa".into(),
+            &scope,
+            vec![source.clone(), target.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            graph.projection.corpus,
+            GraphCorpusV1::TopicPageInventory {
+                topic_key: "visa".into(),
+            }
+        );
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.id.kind == GraphNodeKindV1::PageRevision)
+                .count(),
+            2
+        );
+        assert!(graph.edges.iter().any(|edge| {
+            edge.relation == GraphRelationV1::LinksTo
+                && edge.evidence == GraphEvidenceV1::Candidate
+        }));
+        assert!(!graph.edges.iter().any(|edge| {
+            edge.relation == GraphRelationV1::LinksTo
+                && edge.evidence == GraphEvidenceV1::Confirmed
+        }));
+        assert_eq!(
+            graph,
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![target, source]).unwrap()
+        );
+    }
 }

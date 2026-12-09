@@ -1061,3 +1061,16 @@ G07, provide a receipted authoritative SiteRevision with actual links and
 exact eligible page revision identities. Separately prove G02-produced
 snapshot consumption in G06, rather than only its revision-based
 convenience route.
+
+`graph.page_inventory.prepare@1` extends the existing PostgreSQL graph
+source and immutable receipt, with a separate TopicPageInventory corpus.
+It reads all planning/CMS pages in the owned topic, current revision
+identity, query-group and blueprint identities, navigation hierarchy, and
+in-topic planned links. Planned links and blueprint assignments remain
+candidate evidence. No current-public-link claim or whole-site claim is
+made. The same materializer accepts either exact producer by corpus and
+History; no new queue or storage is introduced. The schema reader needs
+EXECUTE on `pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)`
+and the installed topic policy must include `postgres.graph.page_inventory.prepare`.
+Physical verification, actual rendered links and cross-topic site assembly
+remain open.

@@ -4,13 +4,20 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
-CREATE FUNCTION pipeline.admit_knowledge_graph_history_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+CREATE FUNCTION pipeline.admit_graph_source_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT,p_operation TEXT)
 RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;
+DECLARE v_req JSONB;v_context TEXT;v_effect TEXT;v_schema TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
+    CASE p_operation
+      WHEN 'graph.knowledge_history.prepare' THEN
+        v_effect:='postgres.graph.knowledge_history.prepare';v_schema:='graph.knowledge_history_query';
+      WHEN 'graph.page_inventory.prepare' THEN
+        v_effect:='postgres.graph.page_inventory.prepare';v_schema:='graph.page_inventory_query';
+      ELSE RAISE EXCEPTION 'Graph source operation denied' USING ERRCODE='AV001';
+    END CASE;
     IF p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 8192
     THEN RAISE EXCEPTION 'Knowledge graph input denied' USING ERRCODE='AV001'; END IF;
     v_req:=convert_from(p_input,'UTF8')::jsonb;
@@ -26,12 +33,11 @@ BEGIN
     THEN RAISE EXCEPTION 'Knowledge graph topic scope denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
-        'graph.knowledge_history.prepare','postgres_store',
-        'postgres.graph.knowledge_history.prepare','graph.knowledge_history_query');
+        p_operation,'postgres_store',v_effect,v_schema);
     RETURN v_context;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.admit_knowledge_graph_history_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.admit_graph_source_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.prepare_knowledge_graph_history_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
@@ -39,7 +45,8 @@ RETURNS SETOF JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_context TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
-    v_context:=pipeline.admit_knowledge_graph_history_v1(p_run,p_parent_run,p_parent,p_input,p_instance);
+    v_context:=pipeline.admit_graph_source_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,'graph.knowledge_history.prepare');
     RETURN QUERY
         SELECT pipeline.resolve_verified_knowledge_read_v1(
             v_context,v_tenant,k.claim_key,'exact',k.revision)
@@ -49,6 +56,53 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.prepare_knowledge_graph_history_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
+-- Authoritative current page inventory; recommendations remain candidate
+-- evidence. Read all matching owned topic scopes in a single MVCC statement.
+CREATE FUNCTION pipeline.prepare_page_inventory_graph_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS SETOF JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_context TEXT;v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    v_context:=pipeline.admit_graph_source_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,'graph.page_inventory.prepare');
+    RETURN QUERY
+        SELECT jsonb_build_object(
+            'key',p.page_node_key,'scope_signature',s.scope_signature,
+            'canonical_path',p.canonical_url_path,'locale',s.locale,
+            'lifecycle_state',p.lifecycle_state,
+            'parent_key',NULLIF(p.parent_page_node_key,''),
+            'cluster_key',NULLIF(p.keyword_cluster_key,''),
+            'blueprint_key',NULLIF(p.blueprint_key,''),
+            'cms_status',c.current_status,'current_revision_id',c.current_revision_id,
+            'current_revision',CASE WHEN r.revision_id IS NULL THEN NULL ELSE
+                jsonb_build_object('revision_id',r.revision_id,'revision_status',r.revision_status,
+                    'freshness_class',r.freshness_class,'body_sha256',
+                    encode(public.digest(convert_to(r.body_payload::text,'UTF8'),'sha256'),'hex'))
+                END,
+            'planned_targets',COALESCE((
+                SELECT jsonb_agg(q.target_page_key ORDER BY q.target_page_key COLLATE "C")
+                FROM (SELECT DISTINCT l.target_page_key FROM site.link_recommendations l
+                    JOIN site.page_nodes t ON t.page_node_key=l.target_page_key
+                    JOIN site.site_scopes ts ON ts.scope_signature=t.scope_signature
+                    WHERE l.source_page_key=p.page_node_key
+                      AND l.scope_signature=s.scope_signature
+                      AND l.status IN ('candidate','accepted','applied')
+                      AND ts.context_key=v_context AND ts.subject_kind='topic') q
+                ),'[]'::jsonb))
+        FROM site.page_nodes p
+        JOIN site.site_scopes s ON s.scope_signature=p.scope_signature
+        JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+        LEFT JOIN site.cms_pages c ON c.page_node_key=p.page_node_key
+            AND c.scope_signature=s.scope_signature
+        LEFT JOIN site.cms_page_revisions r ON r.revision_id=c.current_revision_id
+            AND r.page_node_key=p.page_node_key
+        WHERE s.context_key=v_context AND s.subject_kind='topic' AND o.tenant_id=v_tenant
+        ORDER BY p.page_node_key COLLATE "C";
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.prepare_page_inventory_graph_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
 
 -- Exact output of an admitted producer. Not a second source of knowledge.
 -- The bytes let a retry reproduce its original result even after more
@@ -96,10 +150,19 @@ CREATE FUNCTION pipeline.knowledge_graph_receipt_v1(
 RETURNS BYTEA LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_context TEXT;v_req JSONB;v_doc JSONB;v_projection JSONB;v_revision TEXT;
+    v_operation TEXT;v_kind TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_old pipeline.knowledge_graph_receipts_v1%ROWTYPE;
 BEGIN
-    v_context:=pipeline.admit_knowledge_graph_history_v1(p_run,p_parent_run,p_parent,p_input,p_instance);
+    IF coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
+    THEN RAISE EXCEPTION 'Graph receipt parent denied' USING ERRCODE='AV001'; END IF;
+    SELECT n#>>'{operation,id}' INTO v_operation
+      FROM jsonb_array_elements(convert_from(p_parent,'UTF8')::jsonb#>'{plan,nodes}') n
+      WHERE n->>'instance'=p_instance;
+    v_context:=pipeline.admit_graph_source_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_operation);
+    v_kind:=CASE v_operation WHEN 'graph.knowledge_history.prepare'
+        THEN 'topic_knowledge_history' ELSE 'topic_page_inventory' END;
     IF coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
        OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','SELECT')
        OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','INSERT')
@@ -126,7 +189,7 @@ BEGIN
     v_revision:=v_projection->>'revision';
     IF v_projection->'scope' IS DISTINCT FROM (v_req->'scope'-'topic_key')
        OR v_projection->'corpus' IS DISTINCT FROM jsonb_build_object(
-           'kind','topic_knowledge_history','topic_key',v_req#>>'{scope,topic_key}')
+           'kind',v_kind,'topic_key',v_req#>>'{scope,topic_key}')
        OR v_projection#>>'{source,owner}' IS DISTINCT FROM 'postgres_store'
        OR v_projection#>>'{source,artifact_key}' IS DISTINCT FROM v_context
        OR v_projection#>>'{source,revision}' IS DISTINCT FROM v_revision
@@ -166,7 +229,8 @@ DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();v_context TEXT;
 BEGIN
     v_context:='topic|'||(p_projection#>>'{scope,site_key}')||'|'||(p_projection#>>'{corpus,topic_key}');
     IF v_tenant IS NULL OR p_projection#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
-       OR p_projection#>>'{corpus,kind}' IS DISTINCT FROM 'topic_knowledge_history'
+       OR coalesce(p_projection#>>'{corpus,kind}','') NOT IN
+           ('topic_knowledge_history','topic_page_inventory')
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR has_function_privilege(session_user,'pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)','EXECUTE')
        OR has_any_column_privilege(session_user,'pipeline.knowledge_graph_receipts_v1','SELECT')

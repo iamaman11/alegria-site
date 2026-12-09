@@ -10,7 +10,9 @@ use operation_protocol::{
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
-    knowledge_graph::{prepare_knowledge_graph, PrepareKnowledgeGraph},
+    knowledge_graph::{
+        prepare_knowledge_graph, prepare_page_inventory, PrepareKnowledgeGraph, PreparePageInventory,
+    },
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
@@ -123,6 +125,8 @@ knowledge_operations! {
         "pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)";
     PrepareKnowledgeGraph: PrepareKnowledgeGraph, Reader,
         "pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)";
+    PreparePageInventory: PreparePageInventory, Reader,
+        "pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
         "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
     ReadPolicy: ReadSourcePolicy, Reader,
@@ -465,6 +469,12 @@ impl KnowledgeSchemaOwner {
             }
             Request::PrepareKnowledgeGraph(input) => {
                 let output = prepare_knowledge_graph(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PreparePageInventory(input) => {
+                let output = prepare_page_inventory(pool, &input, run, &checked.execution_key)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

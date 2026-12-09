@@ -307,6 +307,7 @@ impl GraphEvidenceV1 {
 pub enum GraphCorpusV1 {
     SiteRevision,
     TopicKnowledgeHistory { topic_key: String },
+    TopicPageInventory { topic_key: String },
 }
 
 impl GraphCorpusV1 {
@@ -316,11 +317,14 @@ impl GraphCorpusV1 {
             Self::TopicKnowledgeHistory { topic_key } => {
                 format!("topic_knowledge_history|{topic_key}")
             }
+            Self::TopicPageInventory { topic_key } => format!("topic_page_inventory|{topic_key}"),
         }
     }
 
     fn validate(&self) -> Result<(), GraphFailureV1> {
-        if let Self::TopicKnowledgeHistory { topic_key } = self {
+        if let Self::TopicKnowledgeHistory { topic_key } | Self::TopicPageInventory { topic_key } =
+            self
+        {
             if !scope_key_valid(topic_key) {
                 return Err(GraphFailureV1::InvalidScope);
             }

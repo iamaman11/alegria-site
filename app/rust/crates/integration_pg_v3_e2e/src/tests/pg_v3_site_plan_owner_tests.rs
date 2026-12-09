@@ -567,6 +567,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text),
              pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text),
              pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text),
+             pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text),
              pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
@@ -621,6 +622,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)",false),
     ] {
         for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {

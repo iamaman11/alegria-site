@@ -233,3 +233,14 @@ page identities and actual links. Full-snapshot transport limits are not
 site size limits. The existing G06 contract must also support a separately
 produced G02 snapshot as required by issue #150; the current convenience
 revision-based route is not that acceptance proof.
+
+## 15. Authoritative owned-topic page inventory
+
+The new PG source reads canonical planning and CMS rows in one authorized
+topic, with the current CMS revision, body digest, query-group and blueprint
+identities, and candidate planning links. It emits a distinct immutable
+TopicPageInventory revision and reuses the existing exact producer receipt.
+No inferred confirmed LinksTo edge, fake content dependency or whole-site
+coverage is allowed. The graph materializer verifies the selected producer
+against the corpus and actual History. The topic inventory is not the final
+SiteRevision required for G07, and does not replace the authoritative CMS.

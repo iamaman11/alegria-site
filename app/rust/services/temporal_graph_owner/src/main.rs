@@ -201,7 +201,10 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T, Failure>
 
 fn validate_revision(revision: &GraphRevisionV1, tenant: &str) -> Result<(), Failure> {
     revision.validate(tenant)?;
-    if !matches!(revision.corpus, GraphCorpusV1::TopicKnowledgeHistory { .. }) {
+    if !matches!(
+        revision.corpus,
+        GraphCorpusV1::TopicKnowledgeHistory { .. } | GraphCorpusV1::TopicPageInventory { .. }
+    ) {
         return Err(Failure::AdmissionDenied);
     }
     Ok(())
@@ -349,8 +352,15 @@ impl GraphActivities {
             .get(&port)
             .ok_or_else(|| terminal(Failure::InvalidQuery))?;
         let producer = if materialize {
+            let snapshot = decode_snapshot(&bound.artifact.payload, &checked.scope.tenant_id)
+                .map_err(terminal)?;
+            let id = match snapshot.projection.corpus {
+                GraphCorpusV1::TopicKnowledgeHistory { .. } => "graph.knowledge_history.prepare",
+                GraphCorpusV1::TopicPageInventory { .. } => "graph.page_inventory.prepare",
+                GraphCorpusV1::SiteRevision => return Err(terminal(Failure::AdmissionDenied)),
+            };
             OperationRef {
-                id: "graph.knowledge_history.prepare".into(),
+                id: id.into(),
                 revision: 1,
             }
         } else {

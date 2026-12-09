@@ -851,6 +851,13 @@
       "operations": [
         "graph.impact.analyze@1"
       ]
+    },
+    {
+      "id": "KN-GRAPH-08",
+      "decision": "KEEP",
+      "operations": [
+        "graph.page_inventory.prepare@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -978,7 +985,8 @@
     "graph.pagerank.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
     "graph.communities.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
     "graph.similarity.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
-    "graph.impact.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs"
+    "graph.impact.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.page_inventory.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
