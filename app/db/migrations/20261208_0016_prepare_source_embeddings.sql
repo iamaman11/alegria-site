@@ -164,30 +164,17 @@ RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
 $$;
 REVOKE ALL ON FUNCTION pipeline.latest_source_observations_v1(TEXT,TEXT,TEXT) FROM PUBLIC;
 
-CREATE FUNCTION pipeline.review_source_search_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
-RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $$
-DECLARE v_req JSONB;v_context TEXT;v_hit JSONB;v_ref JSONB;v_rows JSONB;
+-- Admission may record parent governance, so keep it separate from
+-- the read-only STABLE snapshot assessment. One snapshot for all sections,
+-- latest observations and source policy revisions in this bounded batch.
+CREATE FUNCTION pipeline.review_source_search_rows_v1(
+    v_context TEXT,v_tenant TEXT,v_req JSONB)
+RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE v_hit JSONB;v_ref JSONB;v_rows JSONB;
     v_material JSONB;v_source TEXT;v_snapshot TEXT;v_latest JSONB;
     v_out JSONB:='[]'::jsonb;v_cache JSONB:='{}'::jsonb;
     v_assessed BIGINT:=floor(extract(epoch FROM statement_timestamp()))::bigint;
-    v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
-    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
-    THEN RAISE EXCEPTION 'Source search review input denied' USING ERRCODE='AV001'; END IF;
-    v_req:=convert_from(p_input,'UTF8')::jsonb;
-    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
-    IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
-       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(v_req->>'freshness','') NOT IN ('current_latest','include_historical')
-       OR jsonb_typeof(v_req->'hits') IS DISTINCT FROM 'array'
-       OR jsonb_array_length(v_req->'hits')>32
-    THEN RAISE EXCEPTION 'Source search review scope or bound denied' USING ERRCODE='AV001'; END IF;
-    PERFORM pipeline.require_site_architect_single_external_v1(
-        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
-        'evidence.sources.review_search','postgres_store',
-        'postgres.evidence.sources.review_search','knowledge.source_search_candidates');
     FOR v_hit IN SELECT value FROM jsonb_array_elements(v_req->'hits') LOOP
         v_ref:=v_hit#>'{identity,source}';
         v_source:=v_ref->>'source_key';v_snapshot:=v_ref->>'snapshot_ref';
@@ -211,6 +198,32 @@ BEGIN
             'assessed_at_utc_seconds',v_assessed),'newest',v_latest));
     END LOOP;
     RETURN jsonb_build_object('assessed_at_utc_seconds',v_assessed,'items',v_out);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.review_source_search_rows_v1(TEXT,TEXT,JSONB) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.review_source_search_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_req JSONB;v_context TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Source search review input denied' USING ERRCODE='AV001'; END IF;
+    v_req:=convert_from(p_input,'UTF8')::jsonb;
+    v_context:='topic|'||(v_req#>>'{scope,site_key}')||'|'||(v_req#>>'{scope,topic_key}');
+    IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(v_req->>'freshness','') NOT IN ('current_latest','include_historical')
+       OR jsonb_typeof(v_req->'hits') IS DISTINCT FROM 'array'
+       OR jsonb_array_length(v_req->'hits')>32
+    THEN RAISE EXCEPTION 'Source search review scope or bound denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
+        'evidence.sources.review_search','postgres_store',
+        'postgres.evidence.sources.review_search','knowledge.source_search_candidates');
+    RETURN pipeline.review_source_search_rows_v1(v_context,v_tenant,v_req);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.review_source_search_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

@@ -37,8 +37,7 @@ use crate::vector_rerank::{RerankDocuments, RerankFailureV1, RerankRequestV1, Re
 use crate::vector_similarity::SimilarityPolicyV1;
 use crate::vector_sources::{
     IndexSourceVectors, SearchSourceText, SearchSourceVectors, SourceSearchCandidatesV1,
-    SourceTextSearchV1, SourceVectorIndexReceiptV1, 
-    SourceVectorSearchPolicyV1,
+    SourceTextSearchV1, SourceVectorIndexReceiptV1, SourceVectorSearchPolicyV1,
 };
 use crate::verified_support_contract::KnowledgeFailureV1;
 
@@ -488,7 +487,7 @@ pub fn validate_source_search_request(
 }
 
 pub fn encode_source_search_matches(
-    result: &
+    result: &SourceSearchCandidatesV1,
 ) -> Result<Vec<u8>, EmbeddingFailureV1> {
     let bytes = serde_json::to_vec(result).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
     if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {

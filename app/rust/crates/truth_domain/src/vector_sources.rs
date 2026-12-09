@@ -390,9 +390,10 @@ impl SourceSearchCandidatesV1 {
             || !digest(&self.query_hash)
             || match (&self.query, self.score_kind) {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
-                (Some(query), SourceVectorScoreKindV1::DenseDot | SourceVectorScoreKindV1::ReciprocalRankFusion) => {
-                    query.text_hash != self.query_hash || query.source.is_some()
-                }
+                (
+                    Some(query),
+                    SourceVectorScoreKindV1::DenseDot | SourceVectorScoreKindV1::ReciprocalRankFusion,
+                ) => query.text_hash != self.query_hash || query.source.is_some(),
                 _ => true,
             }
         {
@@ -405,7 +406,8 @@ impl SourceSearchCandidatesV1 {
                 || !digest(&hit.identity.text_hash)
                 || hit.read != exact_source_read(&self.scope, source.clone())
                 || source_point_id(&self.scope, self.profile, &hit.identity)
-                    .map_err(|_| Failure::InvalidInput)? != hit.identity.key
+                    .map_err(|_| Failure::InvalidInput)?
+                    != hit.identity.key
                 || !keys.insert(&hit.identity.key)
                 || !hit.score.is_finite()
                 || match self.score_kind {
@@ -503,9 +505,16 @@ impl SourceSearchCandidatesV1 {
                     continue;
                 }
                 SourceCatalogReadResultV1::SectionNotFound { source } => (source, None),
-                SourceCatalogReadResultV1::Found { source, section, section_content_hash, .. } => {
-                    if section.scope != self.scope || &section.source != reference
-                        || blake3::hash(section.text.as_bytes()).to_hex().as_str() != section_content_hash
+                SourceCatalogReadResultV1::Found {
+                    source,
+                    section,
+                    section_content_hash,
+                    ..
+                } => {
+                    if section.scope != self.scope
+                        || &section.source != reference
+                        || blake3::hash(section.text.as_bytes()).to_hex().as_str()
+                            != section_content_hash
                     {
                         return Err(Failure::ReceiptInvalid);
                     }
@@ -516,7 +525,8 @@ impl SourceSearchCandidatesV1 {
             if source.reference.source_key != reference.source_key
                 || source.reference.snapshot_ref != reference.snapshot_ref
                 || source.assessment.assessed_at_utc_seconds != assessed_at
-                || newest.is_empty() || newest.len() > 2
+                || newest.is_empty()
+                || newest.len() > 2
                 || newest.iter().any(|entry| {
                     !entry.reference.valid()
                         || entry.reference.source_key != reference.source_key
@@ -542,7 +552,9 @@ impl SourceSearchCandidatesV1 {
             item.policy_revision = source.assessment.policy.as_ref().map(|p| p.policy.revision);
             item.exclusion = if source.assessment.freshness == SourceFreshnessV1::Withdrawn {
                 Some(Exclusion::Withdrawn)
-            } else if observed > assessed_at || source.assessment.freshness == SourceFreshnessV1::ObservationInFuture {
+            } else if observed > assessed_at
+                || source.assessment.freshness == SourceFreshnessV1::ObservationInFuture
+            {
                 Some(Exclusion::FutureObservation)
             } else if text_hash.is_none() {
                 Some(Exclusion::SectionMissing)
@@ -580,7 +592,10 @@ impl SourceSearchCandidatesV1 {
             assessed_at_utc_seconds: assessed_at,
             candidate_limit: self.limit,
             candidate_count: assessments.len(),
-            accepted_count: assessments.iter().filter(|item| item.exclusion.is_none()).count(),
+            accepted_count: assessments
+                .iter()
+                .filter(|item| item.exclusion.is_none())
+                .count(),
             assessments,
         })
     }
