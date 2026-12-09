@@ -4,7 +4,15 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+media_asset_store = { path = "../media_asset_store" }
 anyhow = { workspace = true }
 truth_domain = { path = "../truth_domain" }
 vector_qdrant = { path = "../vector_qdrant" }
 voyage_api = { path = "../voyage_api" }
+
+[target.'cfg(unix)'.dependencies]
+base64 = "0.22.1"
+
+[target.'cfg(unix)'.dev-dependencies]
+operation_protocol = { path = "../operation_protocol" }
+uuid = { workspace = true }

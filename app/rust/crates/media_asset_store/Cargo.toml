@@ -1,0 +1,12 @@
+[package]
+name = "media_asset_store"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+editorial_core = { path = "../editorial_core" }
+
+[target.'cfg(unix)'.dependencies]
+operation_protocol = { path = "../operation_protocol" }
+blake3 = { workspace = true }
+uuid = { workspace = true }

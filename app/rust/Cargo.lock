@@ -2192,6 +2192,7 @@ dependencies = [
  "http_client",
  "hyper",
  "hyper-util",
+ "media_asset_store",
  "operation_protocol",
  "playwright-rs",
  "policies",
@@ -2732,7 +2733,11 @@ name = "knowledge_vector_core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "media_asset_store",
+ "operation_protocol",
  "truth_domain",
+ "uuid",
  "vector_qdrant",
  "voyage_api",
 ]
@@ -2899,6 +2904,16 @@ checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest",
+]
+
+[[package]]
+name = "media_asset_store"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "editorial_core",
+ "operation_protocol",
+ "uuid",
 ]
 
 [[package]]
